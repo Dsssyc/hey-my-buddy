@@ -135,9 +135,9 @@ describe("work macro task reads", () => {
 
   it("accepts nullable summary fields from the service's standalone projection", async () => {
     const source = listSummary(macroTaskTimelineFixture().macroTask);
-    const standalone = { ...source, kind: "standalone" as const, titleSource: "none" as const,
-      summary: null, project: null, createdAt: null, lastActivityAt: null };
-    const payload = { groups: macroTaskGroups([standalone]), totals: { all: 1, active: 1, host: 0, review: 0 },
+    const standalone = { ...source, macroTaskId: "run:fixture-root", kind: "standalone" as const, titleSource: "none" as const,
+      title: null, createdAt: null, lastActivityAt: null };
+    const payload = { groups: macroTaskGroups([source, standalone]), totals: { all: 2, active: 2, host: 0, review: 0 },
       defaults: { firstLimit: 5, groupLimit: 20 }, cursor: 41, changed: false };
     const api = createApi("/private", vi.fn(async () => new Response(JSON.stringify(payload))) as typeof fetch);
     await expect(api.macroTasks({})).resolves.toEqual(payload);

@@ -341,7 +341,6 @@ describe("invalid login session (0.16 multi-window: no handoff UX)", () => {
     expect((await screen.findAllByText(/暂时不能发现模型/)).length).toBeGreaterThan(0);
     // Browsing and the read-only detail keep working.
     await user.click(screen.getByRole("link", { name: "任务" }));
-    await user.click(await screen.findByRole("button", { name: /独立微任务/ }));
     await user.click(await screen.findByRole("button", { name: /只读微任务/ }));
     await waitFor(() => expect(document.querySelector('[data-key="row:readonly-task"]')).toBeTruthy());
     await user.dblClick(document.querySelector('[data-key="row:readonly-task"]') as HTMLElement);

@@ -420,11 +420,12 @@ class MacroTaskReadTests(WorkflowTestCase):
         self.assertTrue(all(group['nextCursor'] is None for group in listed['groups']))
         self.assertFalse(listed['changed'])
         ids = [item['macroTaskId'] for item in macro_summaries(listed)]
-        self.assertEqual(ids, [first['macroTaskId'], f"run:{loose['runId']}"])
+        self.assertEqual(ids, [f"run:{loose['runId']}", first['macroTaskId']])
         self.assertEqual([group['id'] for group in listed['groups']],
-                         ['project:' + listed['groups'][0]['project']['id'], 'standalone'])
-        self.assertEqual([group['total'] for group in listed['groups']], [1, 1])
-        grouped, standalone = macro_summaries(listed)
+                         ['project:' + listed['groups'][0]['project']['id']])
+        self.assertEqual(listed['groups'][0]['total'], 2)
+        standalone, grouped = macro_summaries(listed)
+        self.assertEqual(standalone['project']['id'], grouped['project']['id'])
         self.assertEqual(standalone['kind'], 'standalone')
         self.assertEqual(standalone['title'], 'standalone work')
         self.assertEqual(standalone['titleSource'], 'title')
@@ -456,21 +457,21 @@ class MacroTaskReadTests(WorkflowTestCase):
                        ('2026-01-01T00:00:00Z', 20, other['runId']))
 
         tied = sorted([loose_id, other_id])
-        expected_standalone = {
-            'activity-desc': [other_id, loose_id],
-            'activity-asc': [loose_id, other_id],
-            'created-desc': list(reversed(tied)),
-            'created-asc': tied,
+        expected = {
+            'activity-desc': [macro_id, other_id, loose_id],
+            'activity-asc': [loose_id, other_id, macro_id],
+            'created-desc': [macro_id, *reversed(tied)],
+            'created-asc': [*tied, macro_id],
         }
-        self.assertEqual([row['macroTaskId'] for row in macro_summaries(self.list_(board))],
-                         [macro_id, *expected_standalone['activity-desc']])
-        for sort, order in expected_standalone.items():
+        group = self.list_(board)['groups'][0]['id']
+        for sort, order in expected.items():
             with self.subTest(sort=sort):
                 full = self.list_(board, sort=sort)
-                self.assertEqual([row['macroTaskId'] for row in macro_summaries(full)], [macro_id, *order])
+                self.assertEqual(len(full['groups']), 1)
+                self.assertEqual([row['macroTaskId'] for row in macro_summaries(full)], order)
                 seen, before = [], None
                 for _ in order:
-                    page = self.list_(board, sort=sort, group='standalone', limit=1,
+                    page = self.list_(board, sort=sort, group=group, limit=1,
                                       **({'before': before} if before else {}))['groups'][0]
                     self.assertEqual(len(page['macroTasks']), 1)
                     seen.extend(row['macroTaskId'] for row in page['macroTasks'])
@@ -478,9 +479,9 @@ class MacroTaskReadTests(WorkflowTestCase):
                 self.assertEqual(seen, order)
                 self.assertIsNone(before)
 
-        first_page = self.list_(board, sort='created-asc', group='standalone', limit=1)['groups'][0]
+        first_page = self.list_(board, sort='created-asc', group=group, limit=1)['groups'][0]
         with self.assertRaises(BoardError) as error:
-            self.list_(board, sort='created-desc', group='standalone', limit=1, before=first_page['nextCursor'])
+            self.list_(board, sort='created-desc', group=group, limit=1, before=first_page['nextCursor'])
         self.assertEqual((error.exception.code, error.exception.details.get('field')),
                          ('INVALID_ARGUMENT', 'before'))
         for sort in ('created', 'activity', 'updated-desc', 'created-oldest', ''):
@@ -550,17 +551,18 @@ class MacroTaskReadTests(WorkflowTestCase):
     def test_filters_match_members_and_cursor_is_bound_to_them(self):
         board, first, second, loose = self.grouped_board()
         self.submit(board, request_id='another-standalone', kind='worktree', title='Other work')
-        page = self.list_(board, group='standalone', limit=1)
+        group = self.list_(board)['groups'][0]['id']
+        page = self.list_(board, group=group, limit=1)
         self.assertEqual(len(page['groups'][0]['macroTasks']), 1)
         self.assertTrue(page['groups'][0]['nextCursor'])
-        rest = self.list_(board, group='standalone', limit=1, before=page['groups'][0]['nextCursor'])
+        rest = self.list_(board, group=group, limit=1, before=page['groups'][0]['nextCursor'])
         self.assertEqual(len(rest['groups'][0]['macroTasks']), 1)
         self.assertEqual(rest['totals'], page['totals'])
         self.assertNotEqual(rest['groups'][0]['macroTasks'][0]['macroTaskId'], page['groups'][0]['macroTasks'][0]['macroTaskId'])
-        self.assertIsNone(rest['groups'][0]['nextCursor'])
+        self.assertTrue(rest['groups'][0]['nextCursor'])
         self.assertFalse(rest['changed'])
         with self.assertRaises(BoardError) as error:
-            self.list_(board, group='standalone', limit=1, before=page['groups'][0]['nextCursor'], query='Frontend')
+            self.list_(board, group=group, limit=1, before=page['groups'][0]['nextCursor'], query='Frontend')
         self.assertEqual(error.exception.code, 'INVALID_ARGUMENT')
         for bad in ({'before': 'not a cursor'}, {'filter': 'mine'}, {'limit': 101}, {'unknown': 1}):
             with self.assertRaises(BoardError):
@@ -574,10 +576,11 @@ class MacroTaskReadTests(WorkflowTestCase):
     def test_changed_signals_activity_after_the_first_page(self):
         board, first, second, loose = self.grouped_board()
         self.submit(board, request_id='another-standalone', kind='worktree')
-        page = self.list_(board, group='standalone', limit=1)
+        group = self.list_(board)['groups'][0]['id']
+        page = self.list_(board, group=group, limit=1)
         self.register(board)
         self.finish_turn(board, self.claim(board, run_id=first['runId']))
-        rest = self.list_(board, group='standalone', limit=1, before=page['groups'][0]['nextCursor'])
+        rest = self.list_(board, group=group, limit=1, before=page['groups'][0]['nextCursor'])
         self.assertTrue(rest['changed'])
 
     def test_timeline_rows_spans_markers_and_unknown_stop(self):

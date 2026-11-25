@@ -164,7 +164,6 @@ describe("desktop console", () => {
     const f = fixture([record]);
     const user = userEvent.setup();
     render(<App suppliedApi={f.api} />);
-    await user.click(await screen.findByRole("button", { name: /独立微任务/ }));
     await user.click(await screen.findByRole("button", { name: /目标 one/ }));
     await waitFor(() => expect(window.location.hash).toBe("#tasks/run%3Aone"));
     await waitFor(() => expect(document.querySelector('[data-key="row:one"]')).toBeTruthy());

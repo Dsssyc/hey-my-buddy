@@ -56,18 +56,18 @@ describe("grouped macro task list hook", () => {
     expect(view.result.current.groups).toBe(groups);
   });
 
-  it("pages one project using its own cursor and keeps the other projects and standalone group", async () => {
+  it("pages one project using its own cursor and keeps standalone entries in their project", async () => {
     const f = harness(); await startRead();
     const first = summary("first", 9), second = summary("second", 8, { project: project("p2") });
-    const standalone = summary("loose", 7, { kind: "standalone", project: null });
+    const standalone = summary("run:loose", 7, { kind: "standalone" });
     const listing = page([first, second, standalone], "older");
     listing.groups[1]!.total = 2;
     await act(async () => f.requests[0]!.resolve(listing));
-    expect(f.result.current.groups.map(group => group.id)).toEqual(["project:p1", "project:p2", "standalone"]);
+    expect(f.result.current.groups.map(group => group.id)).toEqual(["project:p1", "project:p2"]);
     act(() => f.result.current.more("project:p2"));
     expect(f.requests[1]!.query).toMatchObject({ group: "project:p2", before: "older", limit: 20 });
     await act(async () => f.requests[1]!.resolve(page([summary("third", 3, { project: project("p2") })], null, false, 2)));
-    expect(f.result.current.groups.map(group => group.macroTasks.map(row => row.macroTaskId))).toEqual([["first"], ["second", "third"], ["loose"]]);
+    expect(f.result.current.groups.map(group => group.macroTasks.map(row => row.macroTaskId))).toEqual([["first", "run:loose"], ["second", "third"]]);
     expect(f.result.current.groups[1]!.total).toBe(2);
     expect(f.result.current.groups[1]!.nextCursor).toBeNull();
     expect(f.result.current.groups[0]!.nextCursor).toBe("older");
@@ -136,43 +136,43 @@ describe("grouped macro task list hook", () => {
     expect(f.result.current.groups[0]!.total).toBe(7);
   });
 
-  it("persists independent orders for projects and standalone and uses each order for more", async () => {
+  it("persists independent project orders and uses each order for more", async () => {
     const setup = harness(undefined, false);
     act(() => {
       setup.result.current.changeSort("project:p1", "created-asc");
       setup.result.current.changeSort("project:p2", "activity-asc");
-      setup.result.current.changeSort("standalone", "created-desc");
+      setup.result.current.changeSort("project:p3", "created-desc");
     });
     expect(setup.result.current.sortFor("project:p1")).toBe("created-asc");
     expect(setup.result.current.sortFor("project:p2")).toBe("activity-asc");
-    expect(setup.result.current.sortFor("standalone")).toBe("created-desc");
+    expect(setup.result.current.sortFor("project:p3")).toBe("created-desc");
     expect(localStorage.getItem(VIEW_PREFERENCE_PREFIX + "macro-task-sort:project:p1")).toBe("created-asc");
     setup.unmount();
 
     const f = harness(); await startRead();
     expect(f.result.current.sortFor("project:p1")).toBe("created-asc");
     expect(f.result.current.sortFor("project:p2")).toBe("activity-asc");
-    expect(f.result.current.sortFor("standalone")).toBe("created-desc");
-    expect(f.result.current.sortFor("project:p3")).toBe("activity-desc");
+    expect(f.result.current.sortFor("project:p3")).toBe("created-desc");
+    expect(f.result.current.sortFor("project:p4")).toBe("activity-desc");
     expect(f.requests[0]!.query).not.toHaveProperty("group");
     const p1 = summary("one", 3), p2 = summary("two", 2, { project: project("p2") });
-    const loose = summary("loose", 1, { kind: "standalone", project: null });
+    const loose = summary("run:loose", 1, { kind: "standalone", project: project("p3") });
     await act(async () => f.requests[0]!.resolve(page([p1, p2, loose], "older")));
     expect(f.requests.slice(1, 4).map(request => request.query)).toEqual([
       expect.objectContaining({ group: "project:p1", sort: "created-asc", limit: 5 }),
       expect.objectContaining({ group: "project:p2", sort: "activity-asc", limit: 5 }),
-      expect.objectContaining({ group: "standalone", sort: "created-desc", limit: 5 }),
+      expect.objectContaining({ group: "project:p3", sort: "created-desc", limit: 5 }),
     ]);
     await act(async () => {
       f.requests[1]!.resolve(page([p1], null));
       f.requests[2]!.resolve(page([p2], "older", false, 2));
       f.requests[3]!.resolve(page([loose], null));
     });
-    expect(ids(f)).toEqual(["one", "two", "loose"]);
+    expect(ids(f)).toEqual(["one", "two", "run:loose"]);
     act(() => f.result.current.more("project:p2"));
     expect(f.requests[4]!.query).toMatchObject({ group: "project:p2", sort: "activity-asc", before: "older", limit: 20 });
     await act(async () => f.requests[4]!.resolve(page([summary("three", 0, { project: project("p2") })], null, false, 2)));
-    expect(f.result.current.groups.map(group => group.macroTasks.map(row => row.macroTaskId))).toEqual([["one"], ["two", "three"], ["loose"]]);
+    expect(f.result.current.groups.map(group => group.macroTasks.map(row => row.macroTaskId))).toEqual([["one"], ["two", "three"], ["run:loose"]]);
   });
 
   it("keeps an open view's cursor bound to its sort when another window saves a different order", async () => {

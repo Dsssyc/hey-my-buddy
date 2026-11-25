@@ -47,7 +47,7 @@ MEMBER_COLUMNS = (
     "created_at", "accepted_at", "revision", "updated_at", "micro_task_run_id",
     "run_state", "delegated_parent_run_id", "decision_id",
     "route_run_id", "root_run_id", "root_lead_run_id", "project_path", "project_id",
-    "project_repository_path", "review_ready",
+    "project_kind", "project_repository_path", "review_ready",
 )
 
 

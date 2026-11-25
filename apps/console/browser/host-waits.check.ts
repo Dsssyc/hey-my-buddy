@@ -43,7 +43,7 @@ for (const { locale, width, theme } of [
     const filter = list.getByRole("tab", { name: new RegExp(`^${zh ? "等待 Host" : "Waiting for Host"} `) });
     await filter.click();
     await expect(filter).toHaveAttribute("aria-selected", "true");
-    await expect(list.getByRole("button", { name: zh ? /独立微任务/ : /Standalone micro tasks/ })).toHaveCount(0);
+    await expect(list.locator('[data-kind="standalone"]')).toHaveCount(0);
     await expect(entry).toBeVisible();
     await entry.click();
 

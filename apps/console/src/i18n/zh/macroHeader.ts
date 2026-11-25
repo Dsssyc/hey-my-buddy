@@ -37,7 +37,7 @@ export default {
     running: "运行中 · 计至读取时刻",
   },
   stale: "数据截至 {{time}}",
-  standalone: "历史独立微任务",
+  standalone: "独立微任务",
   identifier: "ID",
   goalHint: "查看目标说明",
   goalTitle: "目标说明",

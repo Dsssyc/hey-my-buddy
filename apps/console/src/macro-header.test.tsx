@@ -1,8 +1,9 @@
+import i18n from "i18next";
 import { cleanup, render as baseRender, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MacroTaskOverview } from "./MacroTaskOverview";
-import { emptyMacroTaskTimelineFixture, macroTaskTimelineFixture } from "./macro-task-fixtures";
+import { emptyMacroTaskTimelineFixture, listFixture, macroTaskTimelineFixture } from "./macro-task-fixtures";
 import { TooltipProvider } from "./components/ui/tooltip";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -32,6 +33,28 @@ describe("the macro task header", () => {
     const details = screen.getByRole("dialog", { name: "时间统计" });
     expect(details.textContent).not.toContain(timeline.macroTask.goal!.body);
     expect(details.textContent).toContain("开始至最近活动");
+  });
+
+  it.each([
+    ["zh", "独立微任务", "时间统计"],
+    ["en", "Standalone micro task", "Time statistics"],
+  ])("shows a standalone micro task once in the %s header", async (language, label, stats) => {
+    const previous = i18n.language;
+    await i18n.changeLanguage(language);
+    try {
+      const summary = listFixture().find(row => row.kind === "standalone")!;
+      render(<MacroTaskOverview readGoals={vi.fn()} summary={summary} timeline={null} loading={false}
+        stale={false} onBackToList={() => {}} />);
+      const fact = document.querySelector('[data-slot="macro-overview-standalone"]');
+      expect(fact?.textContent).toBe(label);
+      expect(fact?.previousElementSibling?.querySelector("dd")?.textContent).toBe(summary.project?.label);
+      await userEvent.click(screen.getByRole("button", { name: stats }));
+      const dialog = screen.getByRole("dialog", { name: stats });
+      expect(within(dialog).queryByText(label)).toBeNull();
+    } finally {
+      cleanup();
+      await i18n.changeLanguage(previous);
+    }
   });
 
   it("uses the complete fallback title without a hover tooltip", async () => {

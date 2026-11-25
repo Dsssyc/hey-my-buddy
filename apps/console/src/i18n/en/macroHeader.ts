@@ -39,7 +39,7 @@ export default {
     running: "Running · counted through the read time",
   },
   stale: "Data as of {{time}}",
-  standalone: "Historical standalone micro task",
+  standalone: "Standalone micro task",
   identifier: "ID",
   goalHint: "View goal description",
   goalTitle: "Goal description",

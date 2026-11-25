@@ -26,7 +26,7 @@ export const tasks = {
   resizeList: "调整宏任务列表宽度",
   macro: "宏任务", list: "宏任务列表", entries: "宏任务条目", collapse: "收起宏任务列表", expand: "展开宏任务列表",
   search: "搜索标题、项目或 ID", all: "全部", active: "进行中", host: "等待 Host", review: "等待验收", accepted: "已验收", ended: "已结束",
-  filterHost: "等待 Host", filterReview: "等待验收", standalone: "独立微任务", unnamed: "未命名", update: "有新的活动，更新排序", showMore: "显示更多", loading: "读取中", retry: "重试连接",
+  filterHost: "等待 Host", filterReview: "等待验收", unnamed: "未命名", update: "有新的活动，更新排序", showMore: "显示更多", loading: "读取中", retry: "重试连接",
   offline: "连接中断", lastRead: "显示 {{time}} 读取的内容", noMatch: "没有匹配的宏任务", noTasks: "没有宏任务", emptyTitle: "暂无宏任务", emptyBody: "Host 会话委派的微任务显示在这里。", choose: "选择一个宏任务", harnesses: "可用的 harness {{n}}", buddies: "启用的 buddy {{n}}", buddy: "Buddy", stop: "停止", more: "更多", detail: "宏任务详情", unknown: "未记录", readonly: "当前会话只读", stopping: "正在停止",
   turn: "回合 {{n}}", kind: { execution: "执行", routing: "路由", queue: "排队" },
   microTasks: "微任务",
