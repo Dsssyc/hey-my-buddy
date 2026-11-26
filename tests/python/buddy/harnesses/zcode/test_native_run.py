@@ -276,6 +276,8 @@ class FastSeamTests(NativeRunCase):
         self.assertEqual(result.end.reason_code, "native-turn-failed")
         self.assertEqual(result.provider_rejection.value["code"], "quota-exceeded")
         self.assertEqual(result.usage.value["completeness"], "partial")
+        self.assertEqual(result.usage.value["cacheReadTokens"], 4000)
+        self.assertEqual(result.usage.value["cacheWriteTokens"], 100)
         self.assertEqual(result.stop_evidence.native.group_state, "gone")
 
     def test_router_quota_phase_uses_current_root_output_tokens(self):

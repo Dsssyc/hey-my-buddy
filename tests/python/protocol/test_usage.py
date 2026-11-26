@@ -58,6 +58,8 @@ class TokenUsageTests(unittest.TestCase):
         self.assertEqual(normalized["scope"], "attempt")
         self.assertEqual(normalized["nativeRecords"], 2)
         self.assertEqual(normalized["source"], "dsh/session-assistant-usage")
+        self.assertEqual(normalized["cacheReadTokens"], dsh_usage_record()["cacheReadTokens"])
+        self.assertNotIn("cacheWriteTokens", normalized)
 
     def test_codex_native_counters_never_add_cache_again(self):
         normalized = usage.normalize_token_usage(codex_usage_record())
@@ -67,6 +69,7 @@ class TokenUsageTests(unittest.TestCase):
         self.assertEqual(normalized["cachedInputTokens"], expected["cachedInputTokens"])
         self.assertEqual(normalized["outputTokens"], expected["outputTokens"])
         self.assertEqual(normalized["reasoningOutputTokens"], expected["reasoningOutputTokens"])
+        self.assertNotIn("cacheWriteTokens", normalized)
 
     def test_normalization_is_idempotent_and_never_accumulates_on_replay(self):
         for record in (dsh_usage_record(), codex_usage_record()):
@@ -116,6 +119,43 @@ class TokenUsageTests(unittest.TestCase):
         normalized = usage.normalize_token_usage({"inputTokens": 10, "cachedInputTokens": 2, "outputTokens": 1,
                                                   "source": "fixture", "completeness": "partial"})
         self.assertEqual(normalized["completeness"], "partial")
+
+    def test_native_cache_split_survives_normalization_including_reported_zero(self):
+        for basis, raw_input in (("excludes-cached", 2), ("includes-cached", 9)):
+            with self.subTest(basis=basis):
+                normalized = usage.normalize_token_usage({
+                    "inputBasis": basis, "inputTokens": raw_input, "outputTokens": 1,
+                    "cacheReadTokens": 7, "cacheWriteTokens": 0,
+                })
+                self.assertEqual(normalized["inputTokens"], 9)
+                self.assertEqual(normalized["cachedInputTokens"], 7)
+                self.assertEqual(normalized["cacheReadTokens"], 7)
+                self.assertEqual(normalized["cacheWriteTokens"], 0)
+                self.assertEqual(usage.normalize_token_usage(normalized), normalized)
+
+    def test_write_only_does_not_invent_the_missing_read_or_cached_total(self):
+        normalized = usage.normalize_token_usage({
+            "inputBasis": "includes-cached", "inputTokens": 12, "cacheWriteTokens": 3,
+        })
+        self.assertEqual(normalized["cacheWriteTokens"], 3)
+        self.assertNotIn("cacheReadTokens", normalized)
+        self.assertIsNone(normalized["cachedInputTokens"])
+        self.assertEqual(usage.normalize_token_usage(normalized), normalized)
+
+    def test_contradictory_cache_counters_are_refused(self):
+        for counters in (
+            {"cacheReadTokens": 11},
+            {"cacheWriteTokens": 11},
+            {"cacheReadTokens": 7, "cacheWriteTokens": 4},
+            {"cachedInputTokens": 4, "cacheReadTokens": 5},
+            {"cachedInputTokens": 4, "cacheWriteTokens": 5},
+            {"cachedInputTokens": 7, "cacheReadTokens": 2, "cacheWriteTokens": 3},
+            {"cachedInputTokens": 7, "cacheReadTokens": 4, "cacheWriteTokens": 4},
+        ):
+            with self.subTest(counters=counters):
+                self.assertIsNone(usage.normalize_token_usage({
+                    "inputBasis": "includes-cached", "inputTokens": 10, "outputTokens": 1, **counters,
+                }))
 
 
 class ProviderRejectionTests(unittest.TestCase):

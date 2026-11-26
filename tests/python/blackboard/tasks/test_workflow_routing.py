@@ -468,7 +468,7 @@ class TestWorkflowRouting(WorkflowTestCase):
 
         query = SnapshotQuery(frozen_input(board, head))
         pages = []
-        offset = 0
+        offset = len(preview)
         while offset is not None:
             page, _ = query.call("query_task", {"offset": offset, "limit": 1024})
             self.assertEqual(page["offset"], offset)
@@ -479,8 +479,8 @@ class TestWorkflowRouting(WorkflowTestCase):
                 self.assertEqual(page["nextOffset"], offset + len(page["text"]))
                 self.assertGreater(page["nextOffset"], offset)
             offset = page["nextOffset"]
-        self.assertGreater(len(pages), 1)
-        self.assertEqual("".join(pages), task)
+        self.assertTrue(pages)
+        self.assertEqual(preview + "".join(pages), task)
 
     def test_large_micro_task_is_reconstructed_from_router_snapshot(self):
         board = self.board()

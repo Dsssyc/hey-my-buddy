@@ -155,8 +155,8 @@ def normalize_token_usage(value: Any) -> dict | None:
     ``reasoningOutputTokens``
         The native reasoning-output count when the harness reports one.
     ``cacheReadTokens`` / ``cacheWriteTokens``
-        Native DSH cache counters, used to derive ``cachedInputTokens`` when the
-        native record did not report it directly.
+        Optional native cache counters, preserved when observed. Together they
+        can supply ``cachedInputTokens`` when it is otherwise unknown.
     ``inputBasis``
         ``"excludes-cached"`` (DSH: add cache once) or ``"includes-cached"``
         (Codex and every canonical record: never add cache again). When absent,
@@ -192,14 +192,16 @@ def normalize_token_usage(value: Any) -> dict | None:
     if input_tokens is None and output_tokens is None:
         return None
     cached = value.get("cachedInputTokens")
+    read = value.get("cacheReadTokens")
+    write = value.get("cacheWriteTokens")
+    split_cached = sum(count for count in (read, write) if count is not None)
+    has_both_cache_counters = read is not None and write is not None
     if cached is None:
-        read = value.get("cacheReadTokens")
-        write = value.get("cacheWriteTokens")
         total = value.get("totalTokens")
         if _is_count(total) and input_tokens is not None and output_tokens is not None and total >= input_tokens + output_tokens:
             cached = total - input_tokens - output_tokens
-        elif read is not None and write is not None:
-            cached = read + write
+        elif has_both_cache_counters:
+            cached = split_cached
     if cached is not None and not _is_count(cached):
         return None
     basis = value.get("inputBasis")
@@ -219,6 +221,10 @@ def normalize_token_usage(value: Any) -> dict | None:
         input_tokens = unified
     if input_tokens is not None and cached is not None and cached > input_tokens:
         # An internally inconsistent record is not a fact this module may repair.
+        return None
+    if input_tokens is not None and split_cached > input_tokens:
+        return None
+    if cached is not None and (split_cached > cached or (has_both_cache_counters and split_cached != cached)):
         return None
     source = _bounded_string(value.get("source"), maximum=MAX_SOURCE) or "unknown"
     completeness = value.get("completeness")
@@ -244,6 +250,10 @@ def normalize_token_usage(value: Any) -> dict | None:
         "completeness": completeness,
         "nativeRecords": records,
     }
+    if read is not None:
+        normalized["cacheReadTokens"] = read
+    if write is not None:
+        normalized["cacheWriteTokens"] = write
     coverage = value.get("coverage")
     if coverage in ("native-root-session", "native-root-thread", "native-attempt"):
         normalized["coverage"] = coverage

@@ -747,6 +747,8 @@ class WorkerCarrierTests(NativeRunCase):
         # total adds the cache back instead of undercounting it.
         self.assertEqual(usage["inputTokens"], 88000)
         self.assertEqual(usage["cachedInputTokens"], 73000)
+        self.assertEqual(usage["cacheReadTokens"], 71000)
+        self.assertEqual(usage["cacheWriteTokens"], 2000)
         self.assertEqual(usage["outputTokens"], 350)
         self.assertEqual(usage["reasoningOutputTokens"], 25)
         self.assertEqual(result.last_assistant_message.value["sourceId"], "msg-fixture-0002")

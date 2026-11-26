@@ -24,6 +24,7 @@ from hey_my_buddy.buddy.harnesses.zcode.protocol import (
     NativeRpcError,
     RootTurnEvidence,
     ZcodeAttemptUsage,
+    combined_usage,
     decode_native_failure,
     verify_inquiry_receipt,
     verify_receipt,
@@ -639,13 +640,30 @@ class OptionalNativeMetadataTests(unittest.TestCase):
             self.assertIs(caught.exception, error)
             self.assertEqual(connection.deadline, original)
 
+    def test_delta_cache_counters_are_summed_only_across_observed_rounds(self):
+        first = ZcodeAttemptUsage("root", resumed=False)
+        second = ZcodeAttemptUsage("root", resumed=False)
+        for reading, read, write in ((first, 6, 2), (second, 9, 0)):
+            usage_delta = {"kind": "usage.delta", "version": 1, "sessionId": "root", "turnId": "turn",
+                           "eventId": "step", "inputTokens": 10, "outputTokens": 2, "totalTokens": 12,
+                           "reasoningTokens": 0, "cacheReadTokens": read, "cacheWriteTokens": write}
+            reading.observe({"method": "v4/telemetry/event", "params": usage_delta}, "turn")
+
+        totals = combined_usage([first, second])
+        self.assertEqual(totals["cacheReadTokens"], 15)
+        self.assertEqual(totals["cacheWriteTokens"], 2)
+        subtotal = combined_usage([first, ZcodeAttemptUsage("root", resumed=False)])
+        self.assertEqual(subtotal["cachedInputTokens"], 8)
+        self.assertNotIn("cacheReadTokens", subtotal)
+        self.assertNotIn("cacheWriteTokens", subtotal)
+
     def test_message_reads_follow_every_cursor_page(self):
         def message(index, *, assistant=False):
             info = {"sessionId": "root", "messageId": f"m-{index}"}
             if assistant:
                 info.update(role="assistant", parentMessageId="parent",
-                            tokens={"input": 1, "output": 2, "reasoning": 0,
-                                    "cache": {"read": 0, "write": 0}})
+                            tokens={"input": 5, "output": 2, "reasoning": 0,
+                                    "cache": {"read": 2, "write": 1}})
             return {"info": info, "parts": []}
 
         class Connection:
@@ -669,6 +687,8 @@ class OptionalNativeMetadataTests(unittest.TestCase):
         usage.capture_final(connection)
         self.assertEqual(usage.message_usage()["nativeRecords"], 70)
         self.assertEqual(usage.message_usage()["completeness"], "complete")
+        self.assertEqual(usage.message_usage()["cacheReadTokens"], 140)
+        self.assertEqual(usage.message_usage()["cacheWriteTokens"], 70)
         self.assertEqual(connection.cursors, [None, "m-63", "m-69", "m-69", "m-133", "m-139"])
 
     def test_short_message_page_does_not_end_the_read(self):

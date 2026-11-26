@@ -17,6 +17,7 @@ from hey_my_buddy.buddy.roles import prompts, router, run_execution, turn_io
 from hey_my_buddy.buddy.roles.worker_services import ATTENTION_REFUSAL, FINISH_DESCRIPTION, micro_task_prompt
 from hey_my_buddy.install.runtime import resource_path
 from hey_my_buddy.json_codec import canonical_json
+from hey_my_buddy.protocol.input_limit import measure_prompt, measure_text
 from hey_my_buddy.protocol.workspace_manifest import manifest_ref
 from hey_my_buddy.protocol.requests import ROLE_REQUESTS
 
@@ -206,6 +207,41 @@ class RolePromptTests(unittest.TestCase):
                     self.assertNotIn("taskTruncated", turn["context"])
                     self.assertNotIn("Do not create another micro task.", request.input_text)
 
+    def test_native_resume_projects_only_new_context_into_the_prompt(self):
+        task = "Original task body with Unicode steps 界. " * 120
+        for mode, interrupted in (("initial", False), ("native-session", False),
+                                  ("native-session", True), ("reconstructed-new-session", False)):
+            with self.subTest(mode=mode, interrupted=interrupted):
+                turn = real_turn_input()
+                turn["resumeMode"] = mode
+                turn["context"].update({
+                    "lastAssistantMessage": {"text": "Prior assistant evidence"},
+                    "previousEvidenceNotice": "Evidence requires review",
+                    "continuation": {"input": "Host continuation 界", "note": "Host note"},
+                })
+                if interrupted:
+                    turn["context"]["interruptedTurn"] = {"turnId": "interrupted-turn"}
+                before = canonical_json(turn)
+                prompt = prompts.worker_prompt(task, turn, delivery=("Completion channel instructions",))
+                prompt = prompt.appended("format", "\nReturn the supplied format.")
+                native = mode == "native-session"
+                self.assertEqual(task in prompt.parts.task, not native)
+                self.assertEqual("Prior assistant evidence" in prompt.parts.context, not native)
+                self.assertEqual("Evidence requires review" in prompt.parts.context, not native or interrupted)
+                self.assertEqual("interrupted-turn" in prompt.parts.context, interrupted)
+                if native:
+                    self.assertEqual(prompt.parts.task.strip(),
+                                     "Continue the same micro task in this existing native session; "
+                                     "follow the original task from earlier turns together with the updated scope and continuation input below.")
+                self.assertIn("Host continuation 界", prompt.parts.host_input)
+                self.assertIn("Host note", prompt.parts.host_input)
+                self.assertNotIn("Host continuation", prompt.parts.context)
+                self.assertIn("ROLE: Worker buddy", prompt.parts.role)
+                self.assertIn("Completion channel instructions", prompt.parts.delivery)
+                self.assertIn("Return the supplied format", prompt.parts.format)
+                self.assertEqual(measure_prompt(prompt.parts).total, measure_text(prompt))
+                self.assertEqual(canonical_json(turn), before)
+
     def test_delegation_restriction_belongs_to_worker_role_and_lead_overrides_it(self):
         restriction = "Do not create micro tasks or hand work to other buddies"
         worker = resource_path("roles.worker").read_text(encoding="utf-8")
@@ -321,6 +357,18 @@ class RolePromptTests(unittest.TestCase):
                         if mode == "maintain":
                             self.assertIn(router.MAINTENANCE_INSTRUCTIONS + "\n\n" + canonical_json(document["request"]), prompt)
                             self.assertNotIn('timeout_seconds', vars(preparation.request))
+
+    def test_router_prompt_guides_follow_up_queries(self):
+        prompt = resource_path("roles.router").read_text(encoding="utf-8")
+        for instruction in (
+            "Call query_task only when taskTruncated is true",
+            "starting at the inline task preview's length in Unicode code points and following nextOffset",
+            "omit limit or use 1..32",
+            "passing taskType requires domainNodeId",
+            "query_details with buddyIds and include",
+            "only when repository evidence can help distinguish candidates",
+        ):
+            self.assertIn(instruction, prompt)
 
     def test_maintenance_prompt_names_tool_fields_and_the_paging_plan(self):
         prompt = " ".join(router.MAINTENANCE_INSTRUCTIONS.split())

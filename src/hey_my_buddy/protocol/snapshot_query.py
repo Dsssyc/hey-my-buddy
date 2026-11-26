@@ -30,6 +30,7 @@ MAINTENANCE_SECTIONS = (
 )
 _KIND_DETAILS = ("unreadRunIds", "citationRunIds", "summary", "statistics")
 _PAGED = (
+    f"Use a limit in 1..{_MAX_PAGE_ITEMS} or omit it to default to {_MAX_PAGE_ITEMS}. "
     "Return items and nextCursor. Repeat the same filters and pass nextCursor until it is null. "
     "An oversized item has a fragment instead of its full fields. Join its fragment.text in offset order "
     "and parse the joined JSON to recover the complete item."
@@ -76,14 +77,16 @@ _ROUTING_TOOLS = {
         _tool("query_domains", "Browse the children of a domain, or search domain names and definitions. "
               "Omit both filters for top-level domains.", _DOMAIN_FILTERS),
         _tool("query_compare", "Compare legal candidates using frozen load, preferences, profile positioning and statistics. "
-              "A domain selects its aggregate; a domain and task type select a cell.",
+              "A domain selects its aggregate and a domain with a task type selects a cell. "
+              "Passing taskType requires domainNodeId.",
               {"domainNodeId": _string(nullable=True), "taskType": {"type": "string", "enum": list(TASK_TYPES)}}),
         _tool("query_explore", "List same-kind candidate groups in ascending sample count at the selected "
               "domain's first-level ancestor. Omit the domain for overall samples.",
               {"domainNodeId": _string(nullable=True)}),
-        _tool("query_details", "Read full candidate details. Omit include for all fields.",
+        _tool("query_details", "Read details for a batch of buddyIds. Select fields with include or omit it for all fields.",
               {"buddyIds": _array(_string()), "include": _fields(_DETAILS)}, required=("buddyIds",)),
-        _tool("query_task", "Read the complete task text by Unicode code point. "
+        _tool("query_task", "Read beyond the inline task preview only when taskTruncated is true. "
+              "Set offset to the preview's length in Unicode code points. taskCharacters is the full text length. "
               "Pass nextOffset as offset until nextOffset is null.",
               {"offset": _integer(0), "limit": _integer(1, _TEXT_LIMIT)}, paged=False),
     )
@@ -107,35 +110,55 @@ _MAINTENANCE_TOOLS = {
 _TOOL_SETS = {"routing": _ROUTING_TOOLS, "maintenance": _MAINTENANCE_TOOLS}
 
 
-def _valid(value, schema):
+def _validate_value(value, schema, field):
+    prefix = f"Invalid value for {field}"
     if "enum" in schema:
-        return value in schema["enum"]
+        if value not in schema["enum"]:
+            raise QueryError(f"{prefix}: expected one of {', '.join(schema['enum'])}.")
+        return
     match schema["type"]:
         case "integer":
-            return (type(value) is int and value >= schema["minimum"]
-                    and ("maximum" not in schema or value <= schema["maximum"]))
+            minimum, maximum = schema["minimum"], schema.get("maximum")
+            if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
+                bounds = f">= {minimum}" if maximum is None else f"between {minimum} and {maximum}"
+                raise QueryError(f"{prefix}: expected an integer {bounds}.")
         case "boolean":
-            return type(value) is bool
+            if type(value) is not bool:
+                raise QueryError(f"{prefix}: expected a boolean (true or false).")
         case "array":
-            return (isinstance(value, list) and schema["minItems"] <= len(value) <= schema["maxItems"]
-                    and all(_valid(item, schema["items"]) for item in value)
-                    and len(set(value)) == len(value))
+            minimum, maximum = schema["minItems"], schema["maxItems"]
+            if not isinstance(value, list) or not minimum <= len(value) <= maximum:
+                raise QueryError(f"{prefix}: expected an array with {minimum} to {maximum} items.")
+            for index, item in enumerate(value):
+                _validate_value(item, schema["items"], f"{field}[{index}]")
+            if len(set(value)) != len(value):
+                raise QueryError(f"{prefix}: duplicate items are not allowed.")
         case kind:
-            if kind == ["string", "null"] and value is None:
-                return True
-            return (isinstance(value, str) and schema["minLength"] <= len(value) <= schema["maxLength"]
-                    and not any("\ud800" <= char <= "\udfff" for char in value))
+            nullable = kind == ["string", "null"]
+            if nullable and value is None:
+                return
+            minimum, maximum = schema["minLength"], schema["maxLength"]
+            if (not isinstance(value, str) or not minimum <= len(value) <= maximum
+                    or any("\ud800" <= char <= "\udfff" for char in value)):
+                null_option = " or null" if nullable else ""
+                raise QueryError(f"{prefix}: expected a Unicode string with {minimum} to {maximum} characters"
+                                 f"{null_option}.")
 
 
 def _validate(args, schema):
     if not isinstance(args, dict):
         raise QueryError("Tool arguments must be an object.")
     properties = schema["properties"]
-    if args.keys() - properties.keys() or set(schema["required"]) - args.keys():
-        raise QueryError("Tool arguments contain an unknown field or omit a required field.")
+    errors = []
+    if unknown := args.keys() - properties.keys():
+        errors.append(f"Unknown tool argument fields: {', '.join(sorted(map(repr, unknown)))}. "
+                      f"Allowed fields: {', '.join(properties)}.")
+    if missing := set(schema["required"]) - args.keys():
+        errors.append(f"Missing required tool argument fields: {', '.join(sorted(missing))}.")
+    if errors:
+        raise QueryError(" ".join(errors))
     for key, value in args.items():
-        if not _valid(value, properties[key]):
-            raise QueryError(f"Invalid value for {key}.")
+        _validate_value(value, properties[key], key)
 
 
 def _fits(result, _coverage=None):
@@ -369,7 +392,7 @@ class SnapshotQuery:
             _require_ids(self._domains, [domain], "domainNodeId")
         task_type = args.get("taskType")
         if task_type is not None and domain is None:
-            raise QueryError("A task type requires domainNodeId.")
+            raise QueryError("Passing taskType requires domainNodeId.")
         for buddy_id, buddy in self._buddies.items():
             preference = self._preferences.get(buddy_id)
             if preference is not None:

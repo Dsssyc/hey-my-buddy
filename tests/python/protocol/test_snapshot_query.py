@@ -181,6 +181,45 @@ class SnapshotQueryTests(unittest.TestCase):
         self.assertEqual(result, {"items": [], "nextCursor": None})
         self.assertEqual(event["ranges"], [])
 
+    def test_query_errors_name_fields_and_how_to_correct_them(self):
+        routing = SnapshotQuery(routing_packet())
+        maintenance = SnapshotQuery(maintenance_packet(), plane="maintenance")
+        for query, tool, args, expected in (
+            (routing, "query_compare", {"limit": 100}, ("Invalid value for limit", "integer between 1 and 32")),
+            (routing, "query_compare", {"limit": True}, ("Invalid value for limit", "integer between 1 and 32")),
+            (routing, "query_task", {"offset": -1}, ("Invalid value for offset", "integer >= 0")),
+            (routing, "query_details", {"buddyId": "one"}, ("Unknown", "buddyId", "Allowed", "buddyIds",
+                                                          "include", "Missing required")),
+            (routing, "query_details", {}, ("Missing required", "buddyIds")),
+            (routing, "query_compare", {"taskType": "test"}, ("taskType", "create, change, debug",
+                                                             "verify, review, research, write")),
+            (routing, "query_compare", {"taskType": "debug"}, ("Passing taskType requires domainNodeId.",)),
+            (routing, "query_details", {"buddyIds": []}, ("buddyIds", "array with 1 to 16 items")),
+            (routing, "query_details", {"buddyIds": ["one", "one"]}, ("buddyIds", "duplicate items")),
+            (routing, "query_details", {"buddyIds": ["one"], "include": ["other"]},
+             ("include[0]", "expected one of", "summary", "preference")),
+            (routing, "query_domains", {"search": None}, ("search", "string with 1 to 512 characters")),
+            (routing, "query_domains", {"parentId": ""}, ("parentId", "1 to 1024 characters or null")),
+            (maintenance, "query_domains", {"includeMerged": 1}, ("includeMerged", "boolean (true or false)")),
+        ):
+            with self.subTest(tool=tool, args=args):
+                with self.assertRaises(QueryError) as error:
+                    query.call(tool, args)
+                for phrase in expected:
+                    self.assertIn(phrase, str(error.exception))
+
+    def test_query_descriptions_explain_paging_and_filter_dependencies(self):
+        routing = SnapshotQuery(routing_packet())
+        maintenance = SnapshotQuery(maintenance_packet(), plane="maintenance")
+        routing_tools = {tool["name"]: tool["description"] for tool in routing.tools()}
+        self.assertIn("Passing taskType requires domainNodeId.", routing_tools["query_compare"])
+        self.assertIn("only when taskTruncated is true", routing_tools["query_task"])
+        self.assertIn("offset to the preview's length in Unicode code points", routing_tools["query_task"])
+        self.assertIn("taskCharacters is the full text length", routing_tools["query_task"])
+        for tool in routing.tools() + maintenance.tools():
+            if "cursor" in tool["inputSchema"]["properties"]:
+                self.assertIn("limit in 1..32 or omit it to default to 32", tool["description"])
+
     def test_maintenance_exposes_index_merged_target_and_comparison_kind(self):
         snapshot = maintenance_packet()
         query = SnapshotQuery(snapshot, plane="maintenance")

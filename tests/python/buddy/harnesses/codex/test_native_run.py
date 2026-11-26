@@ -487,6 +487,7 @@ class FastSeamTests(SeamCase):
                 self.assertEqual(receipt["tokenUsage"]["completeness"], completeness)
                 self.assertEqual(receipt["tokenUsage"]["cachedInputTokens"], cached_tokens)
                 self.assertEqual(receipt["tokenUsage"]["outputTokens"], output_tokens)
+                self.assertNotIn("cacheWriteTokens", receipt["tokenUsage"])
                 self.assertNotIn("totalTokens", receipt["tokenUsage"])
 
     def test_user_config_layers_mcp_and_native_home_are_preserved(self):
