@@ -127,8 +127,8 @@ class HarnessDeclaration:
     model_start_unseen: ModelStartUnseen | None
     inquiry_delivery: DeliveryMode
     #: The environment variable that names the harness's own configuration
-    #: directory, which every child-environment builder passes through.
-    config_dir_env_var: str
+    #: directory, when the harness has one.
+    config_dir_env_var: str | None
     #: Whether a prior native session can resume at all.
     native_resume: bool
     #: Whether a proven-interrupted prior native session can resume.
@@ -150,6 +150,7 @@ class HarnessDeclaration:
     #: tools on the turn.
     web_allows_mcp: bool
     session_tool_carrier: SessionToolCarrier
+    mcp_tool_separator: Literal["__", "_"] = "__"
 
 
 #: The one declaration of each name in ``HARNESS_NAMES``, in that order.

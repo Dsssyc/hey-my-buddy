@@ -164,8 +164,20 @@ def refusal_shaped(raw: object) -> bool:
     return _refusal_payload(raw) is not None
 
 
+def _matches_native_tool(native_tool: str, bare_tool: str, *, separator: str) -> bool:
+    if separator == "__":
+        return native_tool.rsplit("__", 1)[-1] == bare_tool and native_tool.endswith("__" + bare_tool)
+    if separator == "_":
+        suffix = "_" + bare_tool
+        return (native_tool.startswith("mcp_") and not native_tool.startswith("mcp__")
+                and native_tool.endswith(suffix) and not native_tool.endswith("__" + bare_tool)
+                and len(native_tool) > len("mcp_") + len(suffix))
+    raise ValueError(f"Unsupported MCP tool separator: {separator!r}")
+
+
 def verify_tool_refusal(raw: object, configuration: dict, native_tool: str | None,
-                        mounted_tools: tuple[str, ...] | list[str]) -> dict:
+                        mounted_tools: tuple[str, ...] | list[str],
+                        *, separator: str = "__") -> dict:
     """Verify one signed tool-refusal envelope against this attempt, input and tool.
 
     The session tools mint these for expected argument, attention and inquiry
@@ -179,9 +191,10 @@ def verify_tool_refusal(raw: object, configuration: dict, native_tool: str | Non
     refusal only ever means "correct the call and retry in this same native
     turn"; it can never carry an outcome or mutate state.
     """
-    tool = native_tool.rsplit("__", 1)[-1] if isinstance(native_tool, str) else None
+    if separator not in ("__", "_"):
+        raise ValueError(f"Unsupported MCP tool separator: {separator!r}")
     envelope = _refusal_payload(raw)
-    if envelope is None or tool is None:
+    if envelope is None or not isinstance(native_tool, str) or not native_tool:
         raise ReceiptError("invalid-tool-refusal", "the session tool returned no bounded JSON refusal envelope")
     try:
         if set(envelope) != {"version", "kind", "identity", "inputSha256",
@@ -195,7 +208,7 @@ def verify_tool_refusal(raw: object, configuration: dict, native_tool: str | Non
                 or envelope["inputSha256"] != configuration["inputSha256"]):
             raise ReceiptError("invalid-tool-refusal", "the tool refusal envelope failed its attempt-identity binding")
         if (not isinstance(envelope["tool"], str) or envelope["tool"] not in tuple(mounted_tools)
-                or envelope["tool"] != tool or not native_tool.endswith("__" + envelope["tool"])):
+                or not _matches_native_tool(native_tool, envelope["tool"], separator=separator)):
             raise ReceiptError("invalid-tool-refusal", "the tool refusal envelope was signed for a different session tool")
         detail_usable = (isinstance(envelope["detail"], str) and bool(envelope["detail"].strip())
                          and len(envelope["detail"].encode()) <= MAX_TOOL_REFUSAL_DETAIL_BYTES

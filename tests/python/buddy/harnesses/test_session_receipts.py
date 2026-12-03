@@ -221,6 +221,24 @@ class ToolRefusalEnvelopeTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, "invalid-tool-refusal")
                 self.assertIn("different session tool", str(error.exception))
 
+    def test_single_underscore_separator_verifies_only_single_underscore_tool_names(self):
+        raw = self.refusal()
+        single_native = "mcp_hey_my_buddy_s_hey_my_buddy_finish_turn"
+        envelope = verify_tool_refusal(raw, self.bridge, single_native, MOUNTED_TOOLS, separator="_")
+        self.assertEqual(envelope["tool"], "hey_my_buddy_finish_turn")
+        for wrong in (
+            self.names["hey_my_buddy_finish_turn"],
+            "mcp_hey_my_buddy_s_hey_my_buddy_answer_inquiry",
+            "hey_my_buddy_finish_turn",
+            "mcp__hey_my_buddy_finish_turn",
+        ):
+            with self.subTest(wrong=wrong):
+                with self.assertRaises(ReceiptError) as error:
+                    verify_tool_refusal(raw, self.bridge, wrong, MOUNTED_TOOLS, separator="_")
+                self.assertEqual(error.exception.code, "invalid-tool-refusal")
+        with self.assertRaises(ReceiptError):
+            verify_tool_refusal(raw, self.bridge, single_native, MOUNTED_TOOLS, separator="__")
+
     def test_the_native_wrapper_error_header_is_tolerated_but_only_bounded(self):
         # The installed wrapper delivers an MCP isError text as a successful
         # result prefixed with one plain header line. Dispatch tolerates exactly

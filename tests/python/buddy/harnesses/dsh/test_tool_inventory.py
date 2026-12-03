@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from hey_my_buddy.buddy.harnesses.dsh import tool_inventory
-from hey_my_buddy.buddy.harnesses.dsh.acp.launch import LaunchOwnershipError
+from hey_my_buddy.buddy.harnesses.acp.launch import LaunchOwnershipError
 from hey_my_buddy.buddy.harnesses.dsh.protocol import NativeError
 
 from hey_my_buddy.buddy.harnesses.dsh.tool_inventory import tool_rows

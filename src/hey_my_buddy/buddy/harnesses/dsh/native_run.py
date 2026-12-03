@@ -96,12 +96,12 @@ from ..runtime_selection import launch_for
 from ..session_record import SessionRecord
 from .session_content import DshSessionProjector
 from .tool_inventory import read_tool_rows, UNREADABLE, UNRECOGNIZED
-from .acp import AcpClient
-from .acp.client import PermissionPolicy
-from .acp.connection import (
+from ..acp import AcpClient
+from ..acp.client import PermissionPolicy
+from ..acp.connection import (
     AcpConnectionClosed, AcpRequestError, AcpTimeout, content_meta, stop_evidence,
 )
-from .acp.launch import LaunchOwnershipError
+from ..acp.launch import LaunchOwnershipError
 from .protocol import (
     UPDATE_KINDS,
     DshActivity,

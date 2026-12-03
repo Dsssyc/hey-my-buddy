@@ -6,10 +6,10 @@ import io
 import threading
 import time
 
-from hey_my_buddy.buddy.harnesses.dsh.acp.client import PermissionPolicy
-from hey_my_buddy.buddy.harnesses.dsh.acp.connection import (AcpConnectionClosed,
-                                                             AcpRequestError, AcpTimeout,
-                                                             _WriteJob)
+from hey_my_buddy.buddy.harnesses.acp.client import PermissionPolicy
+from hey_my_buddy.buddy.harnesses.acp.connection import (
+    AcpConnectionClosed, AcpRequestError, AcpTimeout, _WriteJob, permission_operation,
+)
 
 from .support import AcpTestCase
 
@@ -41,7 +41,17 @@ class CorrelationTest(AcpTestCase):
         late.initialize(timeout=15)
         with self.assertRaises(AcpTimeout):
             late.connection.request("session/list", {}, 0.2)
+        self.assertEqual(0, late.facts()["pendingRequestCount"])
         self.assertTrue(self.wait_for(lambda: late.facts()["unclaimedReplyCount"] == 1))
+
+    def test_late_reply_cannot_claim_a_request_before_await(self):
+        client = self.start_client("--delay", "session/list:1")
+        client.initialize(timeout=15)
+        pending = client.connection.start_request("session/list", {}, 0.5)
+        self.assertTrue(self.wait_for(lambda: client.facts()["unclaimedReplyCount"] == 1))
+        with self.assertRaises(AcpTimeout):
+            client.connection.await_request(pending)
+        self.assertEqual(0, client.facts()["pendingRequestCount"])
 
     def test_duplicate_reply_only_increases_counter(self):
         duplicate = self.start_client("--duplicate-on", "session/list")
@@ -87,22 +97,14 @@ class EnvelopeTest(AcpTestCase):
         self.assertEqual("oversized-line", fault["kind"])
         self.assertEqual(len(huge), fault["bytes"])
 
-    def test_response_resolution_is_atomic(self):
-        client = self.start_client()
+    def test_received_response_survives_eof_before_await(self):
+        client = self.start_client("--respond-then-exit", "session/prompt", "--prompt-mode", "final")
         client.initialize(timeout=15)
-        connection = client.connection
-        with connection._pending_lock:
-            connection._next_id += 1
-            request_id = connection._next_id
-            waiter = {"event": threading.Event(), "message": None, "resolved": False}
-            connection._pending[request_id] = waiter
-        dispatch = threading.Thread(target=lambda: connection._handle_response(
-            {"jsonrpc": "2.0", "id": request_id, "result": {"ok": True}}))
-        dispatch.start()
-        self.assertTrue(waiter["event"].wait(5))
-        self.assertTrue(waiter["resolved"])
-        self.assertEqual({"ok": True}, waiter["message"]["result"])
-        dispatch.join(timeout=5)
+        session_id = client.new_session(str(self.root), timeout=15)["sessionId"]
+        pending = client.start_prompt(session_id, "work", timeout=15)
+        self.assertTrue(client.connection.eof.wait(15))
+        self.assertEqual(0, client.facts()["pendingRequestCount"])
+        self.assertEqual("end_turn", client.await_prompt(pending)["stopReason"])
 
     def test_outbound_frame_larger_than_two_mib_reaches_peer_byte_for_byte(self):
         capture = self.test_dir / "outbound-frame.ndjson"
@@ -233,8 +235,10 @@ class WriterTest(AcpTestCase):
         writer = client.connection._writer_thread
         for _ in range(3):
             started = time.monotonic()
+            pending = client.connection.start_request(
+                "session/set_config_option", {"value": "x" * (300 * 1024)}, 0.4)
             with self.assertRaises(AcpTimeout):
-                client.set_config_option("fake-session-1", "model", "x" * (300 * 1024), timeout=0.4)
+                client.connection.await_request(pending)
             self.assertLess(time.monotonic() - started, 2)
         self.assertTrue(writer.is_alive())
         self.assertEqual(0, client.facts()["pendingRequestCount"])
@@ -290,9 +294,23 @@ class EofTest(AcpTestCase):
     def test_eof_while_request_pending_is_not_accepted_as_a_reply(self):
         client = self.start_client("--die-before-answer", "session/list")
         client.initialize(timeout=15)
+        pending = client.connection.start_request("session/list", {}, 15)
+        self.assertTrue(client.connection.eof.wait(15))
+        self.assertEqual(0, client.facts()["pendingRequestCount"])
         with self.assertRaises(AcpConnectionClosed):
-            client.connection.request("session/list", {}, 15)
+            client.connection.await_request(pending)
         evidence = client.shutdown(drain_seconds=10, settle_seconds=2)
         self.assertTrue(evidence["leaderExited"])
         self.assertEqual("gone", evidence["groupObserved"])
         self.assertTrue(evidence["shutdownConfirmed"])
+
+
+class PermissionOperationTest(AcpTestCase):
+    def test_permission_operation_extracts_native_input_in_priority_order(self):
+        inputs = {"command": "printf text", "path": "old.txt",
+                  "CommandLine": "echo text", "Path": "new.txt"}
+        params = {"toolCall": {"title": "Request", "rawInput": inputs}}
+        for field, value in tuple(inputs.items()):
+            with self.subTest(field=field):
+                self.assertEqual(f"Request: {field}={value}", permission_operation(params))
+                del inputs[field]

@@ -24,6 +24,10 @@ class InquiryServices:
     configuration: dict
     server_name: str
     config_path: str
+    separator: str = "__"
+
+    def _qualified(self, name: str) -> str:
+        return f"mcp{self.separator}{self.server_name}{self.separator}{name}"
 
     @property
     def has_inquiry(self) -> bool:
@@ -38,11 +42,11 @@ class InquiryServices:
     def prior_session_tools(self) -> tuple[str, ...]:
         if not self.configuration.get("priorSessions"):
             return ()
-        return tuple(f"mcp__{self.server_name}__{name}" for name in PRIOR_SESSION_TOOL_NAMES)
+        return tuple(self._qualified(name) for name in PRIOR_SESSION_TOOL_NAMES)
 
     @property
     def answer_tool(self) -> str | None:
-        return f"mcp__{self.server_name}__{INQUIRY_TOOLS[1]}" if self.has_inquiry else None
+        return self._qualified(INQUIRY_TOOLS[1]) if self.has_inquiry else None
 
     @property
     def mcp_server(self) -> dict:
@@ -52,11 +56,12 @@ class InquiryServices:
 
     def accept_tool_result(self, bridge, tool_name: str, raw_text: str, call_id: str) -> None:
         """Verify a result whose successful native root tool binding the driver proved."""
-        qualified = {f"mcp__{self.server_name}__{name}": name for name in INQUIRY_TOOLS}
+        qualified = {self._qualified(name): name for name in INQUIRY_TOOLS}
         if tool_name not in qualified:
             raise ReceiptError("invalid-inquiry-evidence", "the inquiry tool belongs to another session service")
         if refusal_shaped(raw_text):
-            verify_tool_refusal(raw_text, self.configuration, tool_name, INQUIRY_TOOLS)
+            verify_tool_refusal(raw_text, self.configuration, tool_name, INQUIRY_TOOLS,
+                                separator=self.separator)
             return
         kind = "inquiry-answer" if qualified[tool_name] == INQUIRY_TOOLS[1] else "inquiry-checkpoint"
         receipt = verify_inquiry_receipt(raw_text, self.configuration, kind)
@@ -69,7 +74,8 @@ class InquiryServices:
 def prepare_inquiry_services(*, invocation_root: Path, identity: dict, input_sha256: str,
                              attention_path: Path, inquiry: dict | None = None,
                              answer_schema: dict | None = None,
-                             prior_sessions: list[dict] | None = None) -> InquiryServices:
+                             prior_sessions: list[dict] | None = None,
+                             separator: str = "__") -> InquiryServices:
     root = ensure_private_dir(invocation_root)
     server_name = "hey_my_buddy_" + hashlib.sha256(identity["attemptId"].encode()).hexdigest()[:16]
     configuration = {"identity": dict(identity), "inputSha256": input_sha256,
@@ -79,7 +85,8 @@ def prepare_inquiry_services(*, invocation_root: Path, identity: dict, input_sha
     if prior_sessions:
         configuration["priorSessions"] = prior_sessions
     config_path = root / "inquiry-bridge.json"
-    services = InquiryServices(configuration=configuration, server_name=server_name, config_path=str(config_path))
+    services = InquiryServices(configuration=configuration, server_name=server_name,
+                               config_path=str(config_path), separator=separator)
     configuration["toolNames"] = list(services.tool_names)
     private_json(config_path, configuration, exclusive=True)
     return services

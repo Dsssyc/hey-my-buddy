@@ -140,7 +140,7 @@ class DshUsageContractTests(DshRoleCase):
             source = (
                 "import json, os, sys\nfrom pathlib import Path\nimport zstandard\n"
                 f"sys.path.insert(0, {str(Path(__file__).parents[2])!r})\n"
-                "from buddy.harnesses.dsh.acp import fake_agent\n"
+                "from buddy.harnesses.acp import fake_agent\n"
                 "from hey_my_buddy.paths import native_path\n"
                 "original = fake_agent.FakeAgent.write_session_record\n"
                 "def record(self, session_id, prompt):\n"

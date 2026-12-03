@@ -26,7 +26,7 @@ from support import BoardTestCase, enable_fixture_buddy, native_write_bytes
 from private_acl import assert_private_path
 from hey_my_buddy.cli.checks import prepare_test_home
 from protocol.fixtures import native_turn
-from buddy.harnesses.dsh.acp.support import FAKE_AGENT
+from buddy.harnesses.acp.support import FAKE_AGENT
 
 from hey_my_buddy.blackboard.tasks import workspace
 from hey_my_buddy.buddy.harnesses.base import ExecutionContext

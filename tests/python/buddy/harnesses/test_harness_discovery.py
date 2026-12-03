@@ -10,6 +10,7 @@ import signal
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -645,6 +646,13 @@ class HarnessDiscoveryTests(unittest.TestCase):
             path = discovery.native_environment({"PATH": ""}, command=[str(cli)])["PATH"]
             self.assertEqual(path, str(cli.parent))
 
+    def test_native_environment_omits_an_absent_config_variable(self):
+        declaration = replace(discovery.HARNESS_DECLARATIONS["dsh"], config_dir_env_var=None)
+        with patch.dict(discovery.HARNESS_DECLARATIONS, {"dsh": declaration}):
+            result = discovery.native_environment({None: "not an environment name", "HOME": "/private/home"})
+        self.assertEqual(result["HOME"], "/private/home")
+        self.assertNotIn(None, result)
+
     def test_plain_powershell_file_is_not_a_discovery_candidate(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -723,7 +731,7 @@ class WindowsEntryBoundaryTests(unittest.TestCase):
         with patch.object(harness_locations, 'os', SimpleNamespace(name='nt')):
             self.assertEqual(harness_locations._common_dirs(home, env), [
                 Path('/different/Roaming/npm'), Path('/different/Local/Programs/nodejs'),
-                Path('/programs/nodejs'), home / '.local/bin'])
+                Path('/different/Local/agy/bin'), Path('/programs/nodejs'), home / '.local/bin'])
             self.assertEqual(harness_locations._common_dirs(home, {}), [home / '.local/bin'])
 
     def test_windows_node_and_manual_scripts_require_native_exe(self):

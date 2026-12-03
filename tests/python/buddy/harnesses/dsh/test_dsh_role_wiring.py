@@ -32,7 +32,7 @@ from hey_my_buddy.buddy.harnesses.run_contract import (
     RunResult)
 from hey_my_buddy.buddy.roles.controller import worker_executor, worker_stop
 
-from buddy.harnesses.dsh.acp.support import FAKE_AGENT
+from buddy.harnesses.acp.support import FAKE_AGENT
 from buddy.harnesses.fixture_selection import mock_role_workspace
 
 CKROOT = Path(__file__).resolve().parents[5]

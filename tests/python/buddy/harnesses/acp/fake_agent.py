@@ -699,7 +699,7 @@ class FakeAgent:
         if self.emit_unknown_update:
             self.notify_client("session/update", {"sessionId": frame_id,
                                                   "update": {"sessionUpdate": "hey_my_buddy_probe_unknown"}})
-        sys.path.insert(0, str(Path(__file__).resolve().parents[6] / "src"))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[5] / "src"))
         if self.stop_reason_unread:
             self.send({"jsonrpc": "2.0", "id": request_id, "result": {}})
             return

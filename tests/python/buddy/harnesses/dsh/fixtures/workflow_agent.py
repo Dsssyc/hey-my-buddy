@@ -1,6 +1,6 @@
 """Offline micro task DSH agent for the real blackboard Worker workflow tests.
 
-A thin extension of the shared fake ACP agent (``../acp/fake_agent.py``): the
+A thin extension of the shared fake ACP agent (``../../acp/fake_agent.py``): the
 wire behavior, the micro task carrier and the private-home tripwire are the shared
 agent's own; this module adds only the test-specific facts the two blackboard
 workflow modules need from a native harness - the workspace edits, one offline
@@ -42,7 +42,7 @@ from pathlib import Path
 from hey_my_buddy.paths import native_path
 
 _SPEC = importlib.util.spec_from_file_location(
-    "dsh_fake_agent_base", Path(__file__).resolve().parent.parent / "acp" / "fake_agent.py")
+    "dsh_fake_agent_base", Path(__file__).resolve().parents[2] / "acp" / "fake_agent.py")
 fake_agent = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(fake_agent)
 

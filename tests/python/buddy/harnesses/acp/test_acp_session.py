@@ -9,12 +9,11 @@ from __future__ import annotations
 
 import json
 import sys
-import threading
 import time
 import unittest
 
-from hey_my_buddy.buddy.harnesses.dsh.acp import AcpClient
-from hey_my_buddy.buddy.harnesses.dsh.acp.connection import AcpConnectionClosed, AcpRequestError
+from hey_my_buddy.buddy.harnesses.acp import AcpClient
+from hey_my_buddy.buddy.harnesses.acp.connection import AcpConnectionClosed, AcpRequestError
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import remove_tree
 
@@ -175,28 +174,50 @@ class ListResumeCloseTest(AcpTestCase):
 
 class CancelTest(AcpTestCase):
     def test_cancel_is_a_notification_and_never_a_stop_proof(self):
-        client = self.start_client()
+        client = self.start_client("--hang-prompt")
         client.initialize(timeout=15.0)
-        session = client.new_session(str(self.root), timeout=15.0)
-        prompt_result: list = []
-
-        def run_prompt():
-            prompt_result.append(client.prompt(session["sessionId"], "work", timeout=30.0))
-
-        thread = threading.Thread(target=run_prompt)
-        thread.start()
-        self.wait_for(lambda: any(entry.get("event") == "permission-answer-1"
-                                  for entry in self.agent_log()))
-        client.cancel(session["sessionId"])
-        thread.join(timeout=30)
-        self.assertEqual("end_turn", prompt_result[0]["stopReason"])
+        session_id = client.new_session(str(self.root), timeout=15.0)["sessionId"]
+        pending = client.start_prompt(session_id, "work", timeout=30.0)
+        self.assertTrue(self.wait_for(lambda: any(entry.get("event") == "hanging-prompt"
+                                                   for entry in self.agent_log())))
+        self.assertEqual(1, client.facts()["pendingRequestCount"])
+        client.cancel(session_id)
+        self.assertEqual("cancelled", client.await_prompt(pending)["stopReason"])
+        self.assertEqual(0, client.facts()["pendingRequestCount"])
         self.assertTrue(self.wait_for(
             lambda: any(entry.get("event") == "cancel-received" for entry in self.agent_log())),
             "the agent must record the cancel notification")
         # The cancel notification is transport only: the agent still runs.
         self.assertTrue(client.handle.session_alive())
         self.assertFalse(client.handle.shutdown_confirmed())
-        client.close_session(session["sessionId"], timeout=15.0)
+        client.close_session(session_id, timeout=15.0)
+
+
+class PromptTest(AcpTestCase):
+    def test_second_prompt_is_sent_before_first_reply(self):
+        peer = """
+import json
+import sys
+
+first, second = (json.loads(sys.stdin.readline()) for _ in range(2))
+for request in (first, second):
+    assert request["method"] == "session/prompt"
+    assert request["params"]["sessionId"] == "same-session"
+    text = request["params"]["prompt"][0]["text"]
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"text": text}}), flush=True)
+"""
+        client = AcpClient.start([sys.executable, "-c", peer], private_root=self.root)
+        self.addCleanup(self._shutdown_client, client)
+        sent = []
+        first = client.start_prompt("same-session", "original", timeout=15,
+                                    on_sent=lambda: sent.append("original"))
+        second = client.start_prompt("same-session", "follow-up", timeout=15,
+                                     on_sent=lambda: sent.append("follow-up"))
+        self.assertEqual({"text": "original"}, client.await_prompt(first))
+        self.assertEqual({"text": "follow-up"}, client.await_prompt(second))
+        self.assertEqual(["original", "follow-up"], sent)
+        self.assertEqual(0, client.facts()["pendingRequestCount"])
+        self.assertEqual(0, client.facts()["unclaimedReplyCount"])
 
 
 class StopStateTest(AcpTestCase):
@@ -205,7 +226,7 @@ class StopStateTest(AcpTestCase):
         client.initialize(timeout=15.0)
         with self.assertRaises(AcpConnectionClosed):
             client.connection.request("session/list", {}, 15.0)
-        from hey_my_buddy.buddy.harnesses.dsh.acp.connection import stop_evidence
+        from hey_my_buddy.buddy.harnesses.acp.connection import stop_evidence
         before = stop_evidence(client.handle)
         self.assertEqual("alive", before["groupObserved"])
         self.assertFalse(before["shutdownConfirmed"])

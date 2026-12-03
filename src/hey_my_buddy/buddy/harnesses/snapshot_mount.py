@@ -73,9 +73,9 @@ def mounted_micro_task_coverage(mount: SnapshotQueryMount) -> list[dict]:
     return SnapshotService.issued_micro_task_coverage(Path(mount.config_path).parent)
 
 
-def stdio_tool_names(mount: SnapshotQueryMount) -> tuple[str, ...]:
+def stdio_tool_names(mount: SnapshotQueryMount, *, separator: str = "__") -> tuple[str, ...]:
     """The qualified names a stdio MCP harness sees for the mounted tools."""
-    return tuple(f"mcp__{SNAPSHOT_MCP_SERVER_NAME}__{name}" for name in mount.tool_names)
+    return tuple(f"mcp{separator}{SNAPSHOT_MCP_SERVER_NAME}{separator}{name}" for name in mount.tool_names)
 
 
 def stdio_mcp_entry(mount: SnapshotQueryMount) -> dict:
@@ -146,7 +146,7 @@ class ObservedSnapshotCalls:
 
 
 def verify_mounted_calls(mount: SnapshotQueryMount, observed: ObservedSnapshotCalls,
-                         native_roots) -> tuple[frozenset[tuple[str, str]], list[dict] | None]:
+                         native_roots, *, separator: str = "__") -> tuple[frozenset[tuple[str, str]], list[dict] | None]:
     """Verify the ledger against the native root calls, or verify nothing.
 
     A receipt mismatch is a publication fact, never a driver crash: an
@@ -154,7 +154,8 @@ def verify_mounted_calls(mount: SnapshotQueryMount, observed: ObservedSnapshotCa
     ``judge_tool_evidence`` forbids the run instead of the driver guessing.
     """
     try:
-        return mounted_snapshot(mount).verify_calls(observed.calls(), list(native_roots))
+        return mounted_snapshot(mount).verify_calls(
+            observed.calls(), list(native_roots), mcp_prefix=f"mcp{separator}{SNAPSHOT_MCP_SERVER_NAME}{separator}")
     except ReceiptError:
         return frozenset(), None
 

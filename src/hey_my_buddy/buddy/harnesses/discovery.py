@@ -43,7 +43,8 @@ def native_environment(environment: dict, *, command: tuple[str, ...] | list[str
     allowed = ("HOME", "USER", "LOGNAME", "USERNAME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
                "XDG_RUNTIME_DIR",
-               *(declaration.config_dir_env_var for declaration in HARNESS_DECLARATIONS.values()),
+               *(declaration.config_dir_env_var for declaration in HARNESS_DECLARATIONS.values()
+                 if declaration.config_dir_env_var is not None),
                "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE",
                "LC_NUMERIC", "LC_TIME", "LC_MONETARY", "LC_PAPER", "LC_NAME",
                "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION",
@@ -247,7 +248,7 @@ def _probe_dsh_version(command: list[str], environment: dict, deadline: float, *
     Keep the caller's HOME, DSH_HOME and native environment unchanged, and
     retain the directory if the owned group cannot be confirmed stopped.
     """
-    from .dsh.acp.launch import LaunchOwnershipError, LaunchRejected, launch
+    from .acp.launch import LaunchOwnershipError, LaunchRejected, launch
     from ...protocol.owned_process import WindowsCommandLineTooLong, WorkingDirectoryRejected
 
     start = time.monotonic()

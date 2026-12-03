@@ -7,11 +7,11 @@ import threading
 import time
 from pathlib import Path
 
-from .....errors import BoardError
-from .....protocol.owned_process import owned_popen
-from .....protocol.process_handle import ProcessHandle
-from ... import discovery
-from ...native_support import halt_owned_session
+from ....errors import BoardError
+from ....protocol.owned_process import owned_popen
+from ....protocol.process_handle import ProcessHandle
+from .. import discovery
+from ..native_support import halt_owned_session
 from .connection import stop_evidence
 
 

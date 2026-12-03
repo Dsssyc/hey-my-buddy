@@ -244,7 +244,8 @@ def _common_dirs(home: Path, environment: dict | None = None) -> list[Path]:
     if os.name == "nt":
         env = os.environ if environment is None else environment
         return [Path(env[key]) / suffix for key, suffix in (
-            ("APPDATA", "npm"), ("LOCALAPPDATA", "Programs/nodejs"), ("ProgramFiles", "nodejs"))
+            ("APPDATA", "npm"), ("LOCALAPPDATA", "Programs/nodejs"), ("LOCALAPPDATA", "agy/bin"),
+            ("ProgramFiles", "nodejs"))
             if env.get(key)] + [home / ".local/bin"]
     return [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin"), home / ".local/bin",
             home / ".npm-global/bin", home / ".volta/bin"]

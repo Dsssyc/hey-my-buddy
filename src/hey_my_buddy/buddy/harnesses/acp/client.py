@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import threading
 
-from .connection import AcpConnection, stop_evidence
+from .connection import AcpConnection, PendingRequest, stop_evidence
 from .launch import launch, stop_after_spawn_failure
 
 PROTOCOL_VERSION = 1
@@ -108,7 +108,7 @@ class AcpClient:
     def close_session(self, session_id: str, timeout: float = CLOSE_TIMEOUT) -> dict:
         return self.connection.request("session/close", {"sessionId": str(session_id)}, timeout)
 
-    # -- native prompt operations, for a later driver ---------------------------
+    # -- native prompt operations -----------------------------------------------
 
     def prompt(self, session_id: str, text: str, timeout: float = PROMPT_TIMEOUT,
                *, on_sent=None) -> dict:
@@ -118,6 +118,17 @@ class AcpClient:
         return self.connection.request("session/prompt", {"sessionId": str(session_id),
                                                           "prompt": blocks}, timeout,
                                        on_sent=on_sent)
+
+    def start_prompt(self, session_id: str, text: str, timeout: float = PROMPT_TIMEOUT,
+                     *, on_sent=None) -> PendingRequest:
+        """Queue one text prompt on the ACP connection."""
+        blocks = [{"type": "text", "text": str(text)}]
+        return self.connection.start_request("session/prompt", {"sessionId": str(session_id),
+                                                                "prompt": blocks}, timeout,
+                                             on_sent=on_sent)
+
+    def await_prompt(self, pending: PendingRequest) -> dict:
+        return self.connection.await_request(pending)
 
     def cancel(self, session_id: str, timeout: float = 10.0) -> None:
         """Send the cancel notification through the bounded writer within its
