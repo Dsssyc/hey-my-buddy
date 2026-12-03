@@ -1,5 +1,5 @@
 import i18n from "i18next";
-import { ApiError } from "../api";
+import { ApiError, HARNESS_ORDER } from "../api";
 
 export const INPUT_PARTS = ["role", "task", "hostInput", "context", "delivery", "format"] as const;
 export type InputParts = Record<(typeof INPUT_PARTS)[number], number>;
@@ -7,7 +7,7 @@ export type InputUnit = "unicode-scalars" | "utf-8-bytes";
 type Declaration = { form: string; scope: string; source: string };
 type InputFailureFacts = {
   stage: "preflight" | "native-admission";
-  harness: { name: "codex" | "claude" | "zcode" | "dsh"; form: string; version: string | null };
+  harness: { name: (typeof HARNESS_ORDER)[number]; form: string; version: string | null };
   limit: Declaration & ({ state: "known"; value: number; unit: InputUnit; versions: string[] } | { state: "unknown"; note: string });
   measurement: { unit: InputUnit; total: number; parts: InputParts; utf8Bytes?: number; utf8Parts?: InputParts };
   nativeRequestSent: boolean | null;
@@ -49,7 +49,7 @@ export function parseInputFailure(value: unknown, what: string): InputFailure | 
   if (!["preflight", "native-admission"].includes(failure.stage as string)) fail();
   const harness = record(failure.harness), limit = record(failure.limit), measured = record(failure.measurement);
   keys(harness, ["name", "form", "version"]);
-  if (!["codex", "claude", "zcode", "dsh"].includes(harness.name as string) || !text(harness.form, 80)
+  if (!HARNESS_ORDER.some(name => name === harness.name) || !text(harness.form, 80)
     || !(harness.version === null || typeof harness.version === "string" && [...harness.version].length <= 80)) fail();
   const known = limit.state === "known";
   keys(limit, ["state", "form", "scope", "source", ...(known ? ["value", "unit", "versions"] : ["note"])]);

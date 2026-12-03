@@ -85,6 +85,12 @@ describe("which models are listed", () => {
     expect(names({ query: "claude code", showUnavailable: true })).toEqual(["claude / anthropic / opus"]);
     expect(names({ query: "nothing-like-this" })).toEqual([]);
   });
+
+  it("finds Antigravity models by harness without matching other Gemini services", () => {
+    const list = [buddy("antigravity", "antigravity", "gemini", "high"), buddy("codex", "other", "gemini", "high")];
+    expect(listedModels(list, { query: "  Antigravity ", enabledOnly: false, showUnavailable: false }).map(modelIdentity))
+      .toEqual(["antigravity / antigravity / gemini"]);
+  });
 });
 
 describe("the table's blocks", () => {

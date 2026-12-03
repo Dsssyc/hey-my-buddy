@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
+import antigravityMark from "@lobehub/icons-static-svg/icons/antigravity-color.svg";
 import { HARNESS_ORDER } from "../api";
 import { harnessName } from "../buddy-display";
 import { HarnessLogo } from "./HarnessLogo";
@@ -45,9 +46,19 @@ describe("the harness mark of every registered harness", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector("span")).toBeTruthy();
   });
+
+  it("renders the Antigravity color asset as an image", () => {
+    const { img, masked } = markOf("antigravity");
+    expect(img?.getAttribute("src")).toBe(antigravityMark);
+    expect(masked).toBeNull();
+  });
 });
 
 describe("the display name of every registered harness", () => {
+  it("names Antigravity with its product capitalization", () => {
+    expect(harnessName("antigravity")).toBe("Antigravity");
+  });
+
   it("names every ordered harness distinctly, never the unmapped id", () => {
     const names = HARNESS_ORDER.map(harnessName);
     expect(new Set(names).size).toBe(names.length);
