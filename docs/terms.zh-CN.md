@@ -36,3 +36,4 @@ hey-my-buddy 在你的电脑上，用你自己的登录运行你安装的编程 
 | Codex | [Authentication](https://learn.chatgpt.com/docs/auth)；OpenAI 的 [Terms of Use](https://openai.com/policies/terms-of-use/) |
 | ZCode | Z.ai 的 [GLM Coding Plan Usage Policy](https://docs.z.ai/devpack/usage-policy) |
 | DeepSeek Harness | DeepSeek 的 [Open Platform Terms of Service](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html) |
+| Google Antigravity | Google Antigravity 的 [Terms of Service](https://antigravity.google/terms)、[FAQ](https://antigravity.google/docs/faq) 与 [Plans](https://antigravity.google/docs/plans) |

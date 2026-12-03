@@ -36,3 +36,4 @@ The vendors' own pages are authoritative and change over time. They apply to a h
 | Codex | [Authentication](https://learn.chatgpt.com/docs/auth); OpenAI's [Terms of Use](https://openai.com/policies/terms-of-use/) |
 | ZCode | Z.ai's [GLM Coding Plan Usage Policy](https://docs.z.ai/devpack/usage-policy) |
 | DeepSeek Harness | DeepSeek's [Open Platform Terms of Service](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html) |
+| Google Antigravity | Google Antigravity [Terms of Service](https://antigravity.google/terms), [FAQ](https://antigravity.google/docs/faq) and [Plans](https://antigravity.google/docs/plans) |

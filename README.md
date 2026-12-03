@@ -27,7 +27,7 @@
 hey-my-buddy lets the coding agent you already work with hand parts of its work to other coding agents on your machine, and check each result before it lands.
 
 - **Your agent stays in charge.** The coding agent you work with is the *Host buddy*: it splits the work, hands bounded parts to other agents and decides what is accepted. Any agent that can run the hey-my-buddy command can be the Host.
-- **Other agents do the parts.** A *Worker buddy* is a coding agent in the CLI of DeepSeek Harness, ZCode, Codex or Claude Code, with the models and efforts you enabled. hey-my-buddy picks one for each part, or the Host names it.
+- **Other agents do the parts.** A *Worker buddy* is a coding agent in the CLI of DeepSeek Harness, ZCode, Codex, Claude Code or Antigravity, with the models and efforts you enabled. hey-my-buddy picks one for each part, or the Host names it.
 - **Nothing is accepted unchecked.** In a Git repository each Worker works in its own checkout, and the Host reviews the result and runs the checks before anything reaches your branch. A Worker can also work directly in a folder you name, which suits an answer or a document; what it writes there is not sealed, so the Host checks the folder itself.
 - **Work outlives your session.** A closed terminal, a lost connection or a service restart never cancels work; pick it up again by its id.
 - **See who is doing what.** A private local console shows each piece of work as a timeline, every buddy's load and your settings.
@@ -69,7 +69,7 @@ To install from a checkout of this repository instead, build the wheel and insta
 
 ```sh
 uv build --wheel --out-dir dist
-uvx --from "$PWD/dist/hey_my_buddy-0.78.7-py3-none-any.whl" hey-my-buddy install
+uvx --from "$PWD/dist/hey_my_buddy-0.79.0-py3-none-any.whl" hey-my-buddy install
 ```
 
 <details>
@@ -109,7 +109,7 @@ In the console, enable the buddies you want to work with and set how many may ru
 
 - **0.x.** While the version is 0.x the contract can change between middle versions; such an upgrade converts your board in one explicit, backed-up step.
 - **Platforms.** macOS, Linux and Windows 11 (x64 and ARM64).
-- **Harnesses.** Workers run in the CLI of DeepSeek Harness, ZCode, Codex or Claude Code. What each supports, and how far it is verified on each platform, is in [harnesses](docs/reference/harnesses.md).
+- **Harnesses.** Workers run in the CLI of DeepSeek Harness, ZCode, Codex, Claude Code or Antigravity. What each supports, and how far it is verified on each platform, is in [harnesses](docs/reference/harnesses.md).
 - **Accounts and terms.** hey-my-buddy works with your own harness accounts and plans. What it does with them, where your task text goes and which terms apply are in [accounts and terms](docs/terms.md).
 
 ## Documentation

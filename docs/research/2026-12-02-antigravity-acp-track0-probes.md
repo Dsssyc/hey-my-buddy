@@ -27,7 +27,7 @@
 
 **流式事件、推理块、用量与回合开始信号（实测）**
 
-- `session/update` 实时推送 `tool_call`（`in_progress`）与 `tool_call_update`（`completed`/`failed`），携带精确工具名（`read_file`、`write_file`、`run_command`、`mcp_<server>_<tool>`）、`kind`、`toolCallId`、`rawInput`、`rawOutput` 及文件 `diff`；文本回复通过 `agent_message_chunk` 流式推送；`thought_level=high` 时实时推送 `agent_thought_chunk`（`low` 档下仍计入 `thoughtTokens` 但可能不发 `agent_thought_chunk`）。
+- `session/update` 实时推送 `tool_call`（`in_progress`）与 `tool_call_update`（`pending`/`in_progress`/`completed`/`failed`），2026-12-03 复核原始线帧确认：规范工具名位于 `name`（`read_file`、`write_file`、`edit_file`、`run_command`、`mcp_<server>_<tool>`），`title` 为人类可读摘要（如 `File hello.txt`、`echo hi`、`Run mcp_<server>_<tool>`）；`session/request_permission` 的 `params.toolCall` 携带相同 `name` 与 `title`；`rawInput` 对文件与命令工具使用大驼峰 `Path` 与 `CommandLine`，而 `locations[*].path` 使用小写 `path`；`models.availableModels` 条目的键名为 `modelId` 与 `name`（无 `id` 键）。文本回复通过 `agent_message_chunk` 流式推送；`thought_level=high` 时实时推送 `agent_thought_chunk`（`low` 档下仍计入 `thoughtTokens` 但可能不发 `agent_thought_chunk`）。此外 2026-12-03 实测确认，每次零提示词 `session/new` 即在用户会话库落盘一条约 416 KB 的 `(untitled)` 会话，且 `session/close` 不会删除它，因此目录发现与临时 Router 回合在确认退出后需调用 `agy conversations clean --yes <id>` 清理。
 - **必须规避的假开始信号**：`session/prompt` 刚发出就会收到 `usage_update`（`used: 0`）与 `session_info_update`；判定模型已真正开始输出时，必须忽略 `used == 0` 的 `usage_update` 与 `session_info_update`，仅认真实内容块、工具事件或正数用量。
 - `session/prompt` 的最终响应直接在线协议上返回精确的本回合 token 用量：`usage: {inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, thoughtTokens, totalTokens}`。对照本地 `transcript.jsonl` 核实：`inputTokens + cachedReadTokens + outputTokens == totalTokens`，即 `inputBasis` 为 `excludes-cached`，且缓存读写分开给出，无需再从用户会话库反读用量。
 - 在 `run_command` 中注入自定义环境变量（如 `HMB_PROBE_TEST`）可原样透传给子命令，满足未来凭据文件环境变量透传前提。
