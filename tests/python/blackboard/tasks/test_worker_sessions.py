@@ -54,7 +54,7 @@ class WorkerDeletionInventoryTests(unittest.TestCase):
         self.assertTrue(all(row["storageOwner"] == "harness-user-store" for row in selected))
         listing = handle(self.store, {})
         self.assertEqual(listing["count"], 4)
-        self.assertEqual(listing["harnesses"], ["codex"])
+        self.assertEqual(listing["harnesses"], ["antigravity", "codex"])
         self.assertEqual(set(listing), {"harnesses", "sessions", "count"})
         self.assertEqual(deletable_sessions(self.store, set()), [])
 
@@ -105,6 +105,21 @@ class WorkerDeletionInventoryTests(unittest.TestCase):
                      for row in deletable_sessions(self.store, {'selected'})}
         self.assertEqual(deletable, {('codex', 'owned'): ['codex-created'], ('codex', 'codex-only'): ['codex-only'],
                                      ('zcode', 'owned'): ['zcode-continuation', 'zcode-created']})
-        self.assertEqual(handle(self.store, {})['harnesses'], ['codex', 'zcode'])
+        self.assertEqual(handle(self.store, {})['harnesses'], ['antigravity', 'codex', 'zcode'])
         references = session_references(self.connection, {('codex', 'owned'), ('zcode', 'codex-only')})
         self.assertEqual({row['attemptId'] for row in references}, {'codex-created', 'zcode-reused'})
+
+    def test_the_real_antigravity_declaration_keeps_its_user_store_sessions_in_their_own_namespace(self):
+        # No patched declaration: `antigravity` itself stores sessions in the user's own store.
+        self.assertEqual(HARNESS_DECLARATIONS['antigravity'].session_storage_owner, 'harness-user-store')
+        self.add(attempt='antigravity-created', adapter='antigravity', session='agy-owned')
+        self.add(attempt='antigravity-continuation', adapter='antigravity', session='agy-owned', mode='native-session')
+        self.add(attempt='antigravity-resumes-codex', adapter='antigravity', session='owned', mode='native-session')
+        self.add(attempt='antigravity-mismatched', adapter='antigravity', native_harness='codex', session='mismatched')
+        self.add(attempt='antigravity-no-checkpoint', adapter='antigravity', session='unbound', checkpoint=False)
+        deletable = {(row['harness'], row['sessionId']): row['attemptIds']
+                     for row in deletable_sessions(self.store, {'selected'})}
+        self.assertEqual(deletable, {('antigravity', 'agy-owned'): ['antigravity-continuation', 'antigravity-created']})
+        self.assertEqual(handle(self.store, {})['harnesses'], ['antigravity', 'codex'])
+        references = session_references(self.connection, {('antigravity', 'agy-owned')})
+        self.assertEqual({row['attemptId'] for row in references}, {'antigravity-created', 'antigravity-continuation'})

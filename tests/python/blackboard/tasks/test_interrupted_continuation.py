@@ -150,6 +150,94 @@ class InterruptedContinuationTests(WorkflowTestCase):
         resumed = self.claim(board, claim_request_id="c2")["claim"]["turn"]["input"]
         self.assertEqual(resumed["resumeMode"], "reconstructed-new-session")
 
+    def antigravity_records(self, submitted, document, *, status="interrupted", binding=True):
+        """The checkpoint and the micro task binding a stopped Antigravity attempt leaves.
+
+        ``binding`` writes the matching record, ``False`` writes none and a dict is
+        written in place of the matching record.
+        """
+        attempt_id = document["attemptId"]
+        session_id = "terminal-agy-conversation"
+        checkpoint = {"version": 1,
+                      **{key: document[key] for key in ("taskId", "attemptId", "generation", "turnId")},
+                      "inputSha256": input_hash(document), "sessionId": session_id,
+                      "nativeTurnStarted": True, "nativeTurnStatus": status, "eventSeq": 3,
+                      "bindingSaved": True}
+        root = attempt_root(self.directory, "antigravity", submitted["runId"], attempt_id)
+        native_path(root).mkdir(parents=True)
+        native_path(root / "native-checkpoint.json").write_text(json.dumps(checkpoint), encoding="utf-8", newline="\n")
+        if binding is not False:
+            binding_root = native_root(self.directory, "antigravity", submitted["runId"])
+            native_path(binding_root).mkdir(parents=True)
+            record = {"taskId": submitted["runId"], "sessionId": session_id,
+                      "cwd": turn_manifest(self.directory, document)["path"],
+                      "buddy": {key: document["context"]["buddy"][key]
+                                for key in ("provider", "model", "effort")}}
+            if binding is not True:
+                record.update(binding)
+            native_path(binding_root / (hashlib.sha256(session_id.encode()).hexdigest() + ".json")).write_text(
+                json.dumps(record), encoding="utf-8", newline="\n")
+        return session_id, checkpoint
+
+    def test_antigravity_terminal_checkpoint_and_binding_select_native(self):
+        self.executors["antigravity"].native_resume = True
+        board = self.board()
+        submitted = self.submit(board, harness="antigravity", provider="antigravity", model="fixture-model", effort="low")
+        first = self.claim(board)
+        document = first["claim"]["turn"]["input"]
+        session_id, checkpoint = self.antigravity_records(submitted, document)
+        native = board.store.workflow.interrupted_native_facts(document["attemptId"])
+        # An ACP session checkpoint names no native turn; the session is the whole identity.
+        self.assertEqual(native, {"nativeCheckpoint": checkpoint, "sessionId": session_id,
+                                  "processState": {"shutdownConfirmed": True},
+                                  "nativeSession": {"harness": "antigravity", "sessionId": session_id,
+                                                    "storageOwner": "harness-user-store", "resumable": True}})
+        self.interrupted(board, first)
+        failed = board.call("workflow_get", {"runId": submitted["runId"]})
+        with board.store.db.read() as connection:
+            result = json.loads(board.store._attempt_row(connection, document["attemptId"])["result_json"])["result"]
+        self.assertEqual(result["nativeCheckpoint"], checkpoint)
+        self.assertEqual(result["nativeSession"]["resumable"], True)
+        self.continue_run(board, failed)
+        resumed = self.claim(board, claim_request_id="c2")["claim"]["turn"]["input"]
+        self.assertEqual(resumed["resumeMode"], "native-session")
+        self.assertEqual(resumed["previousSessionId"], session_id)
+        self.assertNotIn("nativeResume", resumed["context"])
+
+    def assert_antigravity_reconstructs(self, **changes):
+        self.executors["antigravity"].native_resume = True
+        board = self.board()
+        submitted = self.submit(board, harness="antigravity", provider="antigravity", model="fixture-model", effort="low")
+        first = self.claim(board)
+        document = first["claim"]["turn"]["input"]
+        self.antigravity_records(submitted, document, **changes)
+        self.assertEqual(board.store.workflow.interrupted_native_facts(document["attemptId"]), {})
+        self.interrupted(board, first)
+        failed = board.call("workflow_get", {"runId": submitted["runId"]})
+        self.continue_run(board, failed)
+        resumed = self.claim(board, claim_request_id="c2")["claim"]["turn"]["input"]
+        self.assertEqual(resumed["resumeMode"], "reconstructed-new-session")
+        self.assertIsNone(resumed["previousSessionId"])
+
+    def test_incomplete_antigravity_checkpoint_reconstructs(self):
+        self.assert_antigravity_reconstructs(status="incomplete")
+
+    def test_failed_antigravity_turn_is_not_resumed_natively(self):
+        self.assert_antigravity_reconstructs(status="failed")
+
+    def test_unbound_antigravity_record_reconstructs(self):
+        self.assert_antigravity_reconstructs(binding=False)
+
+    def test_binding_of_another_buddy_reconstructs(self):
+        self.assert_antigravity_reconstructs(binding={"buddy": {"provider": "antigravity", "model": "another-model",
+                                                               "effort": "low"}})
+
+    def test_binding_of_another_workspace_reconstructs(self):
+        self.assert_antigravity_reconstructs(binding={"cwd": str(self.directory / "another-checkout")})
+
+    def test_antigravity_without_records_reconstructs(self):
+        self.assert_interrupted_reconstructs("antigravity")
+
     def test_dsh_terminal_record_and_binding_select_native(self):
         self.executors["dsh"].native_resume = True
         board = self.board()

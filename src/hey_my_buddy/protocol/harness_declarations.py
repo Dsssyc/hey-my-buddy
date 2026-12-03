@@ -263,6 +263,42 @@ HARNESS_DECLARATIONS: dict[str, HarnessDeclaration] = {
         web_allows_mcp=True,
         session_tool_carrier="stdio-mcp",
     ),
+    "antigravity": HarnessDeclaration(
+        name="antigravity",
+        capabilities=("antigravity", "inquiry", "workspace", "cancel", "artifacts", "deadline", "native-session"),
+        # `agy acp` exposes no native allowlist that switches the local file and
+        # command tools off while keeping network tools on, so `web` is not
+        # declared. `read_file` inside the workspace passes unasked in the
+        # `default` mode, so `none` stays a convention; `write` cannot be
+        # enforced because `write_file` passes unasked in the `auto` mode
+        # outside the workspace (ADR-037 decision 5, probes note 2026-12-02).
+        permission_levels={"none": "convention", "read": "enforced", "write": "convention",
+                           "full": "enforced"},
+        permissions_verified_version="1.5.22",
+        router_snapshot_query=True,
+        input_limit=InputLimit.unknown(
+            form="cli-acp", scope="session-prompt-text", source="antigravity-cli-docs"),
+        # Antigravity CLI 1.5.22 (CLI form, ACP channel) streams text, reasoning
+        # and tool events as the model produces them. The turn's opening
+        # `usage_update` (`used: 0`) and `session_info_update` are not a model
+        # start; the driver reads the start only from a content chunk, a tool
+        # event or a positive usage count.
+        model_start_unseen=None,
+        inquiry_delivery="realtime",
+        # `agy` reads only HOME; it has no configuration-directory variable.
+        config_dir_env_var=None,
+        native_resume=True,
+        interrupted_resume=True,
+        native_resume_permission_change=True,
+        same_session_corrections=True,
+        model_discovery=True,
+        session_storage_owner="harness-user-store",
+        storage_mismatch_resume_reason="native-storage-changed",
+        web_allows_mcp=False,
+        session_tool_carrier="stdio-mcp",
+        # `agy acp` presents a mounted stdio MCP tool as `mcp_<server>_<tool>`.
+        mcp_tool_separator="_",
+    ),
 }
 
 

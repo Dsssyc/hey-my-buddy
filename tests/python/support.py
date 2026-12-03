@@ -405,6 +405,7 @@ def _child_environment(directory: Path, overrides: dict | None = None) -> dict:
         HMB_CONSOLE_PORT="0",
         HMB_CLAUDE_CLI=str(PYTHON_ROOT.parent / "tests/python/fixtures/claude-not-installed"),
         HMB_CODEX_CLI=str(PYTHON_ROOT.parent / "tests/python/fixtures/codex-not-installed"),
+        HMB_ANTIGRAVITY_CLI=str(PYTHON_ROOT.parent / "tests/python/fixtures/antigravity-not-installed"),
     )
     environment.update(overrides or {})
     if environment.get("HMB_HARNESS_RECORD_FILE"):
@@ -552,7 +553,7 @@ class InProcessBoard:
         # These store/transport unit fixtures model healthy native harnesses.
         # Dedicated discovery/service tests start with empty real health records.
         with self.store.db.write() as db:
-            for name in ('dsh', 'zcode', 'codex', 'claude'):
+            for name in ('antigravity', 'claude', 'codex', 'dsh', 'zcode'):
                 db.execute("INSERT OR IGNORE INTO harness_health(harness,status,record_json) VALUES(?,'ready',?)",
                            (name, json.dumps({"reason": None})))
         self.control: dict = {"contract_version": CONTRACT_VERSION,

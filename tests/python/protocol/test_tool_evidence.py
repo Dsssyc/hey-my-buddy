@@ -39,6 +39,14 @@ CLASSIFICATION = {
         "Read": "read", "Glob": "search", "Grep": "search", "Bash": "execute",
         "Write": "edit", "Edit": "edit", "WebFetch": "fetch",
     },
+    "antigravity": {
+        "read_file": "read", "list_dir": "read", "view_file": "read", "view_file_outline": "read",
+        "view_code_item": "read", "grep_search": "search", "find_by_name": "search",
+        "write_file": "edit", "edit_file": "edit", "multi_edit_file": "edit", "write_to_file": "edit",
+        "replace_file_content": "edit", "multi_replace_file_content": "edit",
+        "run_command": "execute", "send_command_input": "execute",
+        "search_web": "fetch", "read_url": "fetch", "read_url_content": "fetch",
+    },
 }
 
 
@@ -84,6 +92,9 @@ class NormalizeToolEventTests(unittest.TestCase):
             "claude": ("read", "bash", "mcp__server__tool", "Task", "WebSearch".lower()),
             "codex": ("Read", "read", "mcp__server__tool", "apply_patch"),
             "zcode": ("LS", "MultiEdit", "WebSearch", "mcp__server__tool", "dispatch_agent"),
+            # A mounted MCP tool and a subagent keep the single-underscore spelling
+            # `agy acp` presents, and neither is a native tool category.
+            "antigravity": ("Bash", "Read", "Write", "Grep", "mcp_hey_my_buddy_x_tool", "browser_subagent"),
         }
         for harness, tools in unregistered.items():
             for tool in tools:

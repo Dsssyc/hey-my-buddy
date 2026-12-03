@@ -168,16 +168,19 @@ def record(evaluation, discovered, sequence=None, *, health_generation=None):
                 continue
             db.execute('UPDATE catalog_current SET read_at=?,account_status=? WHERE harness=?',
                        (now, result['accountStatus'], name))
+            native = [p for p in discovered['providers'] if p['harness'] == name]
+            # Each provider's billing label is the one its entry carried (a native fact the
+            # reading established); ZCode's is derived from the access type of its entry.
+            billing = {p['provider']: p['billing'] for p in native if 'billing' in p}
             if name == 'zcode':
                 from ...protocol.billing import zcode_access
-                health_row = db.execute("SELECT record_json FROM harness_health WHERE harness='zcode'").fetchone()
+                billing.update({p['provider']: zcode_access(p.get('accessType'), now) for p in native})
+            if name == 'zcode' or billing:
+                health_row = db.execute('SELECT record_json FROM harness_health WHERE harness=?', (name,)).fetchone()
                 if health_row:
                     health_record = json.loads(health_row['record_json'])
-                    health_record['billingByProvider'] = {
-                        p['provider']: zcode_access(p.get('accessType'), now)
-                        for p in discovered['providers'] if p['harness'] == name}
-                    db.execute("UPDATE harness_health SET record_json=? WHERE harness='zcode'", (canonical_json(health_record),))
-            native = [p for p in discovered['providers'] if p['harness'] == name]
+                    health_record['billingByProvider'] = billing
+                    db.execute('UPDATE harness_health SET record_json=? WHERE harness=?', (canonical_json(health_record), name))
             listed = {(p['provider'], m['id']): m for p in native for m in p['models']}
             existing = db.execute('SELECT * FROM model_services WHERE harness=?', (name,)).fetchall()
             for old in existing:

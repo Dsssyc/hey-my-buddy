@@ -70,7 +70,8 @@ class WorkerSessionTests(unittest.TestCase):
         self.assertNotIn('nativeAccess', result)
         self.assertNotIn('codexAction', result)
         self.assertEqual(result['count'], 1)
-        self.assertEqual(result['harnesses'], ['codex'])
+        # Every harness whose sessions live in the user's store is listed; the rows name the one found.
+        self.assertEqual(result['harnesses'], ['antigravity', 'codex'])
         self.assertEqual(result['sessions'][0]['harness'], 'codex')
 
     def test_codex_list_accepts_actual_stopped_adapter_fixture(self):

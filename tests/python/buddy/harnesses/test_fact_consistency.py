@@ -1,4 +1,4 @@
-"""Compare shared run facts from the four fake-native subprocesses."""
+"""Compare shared run facts from the five fake-native subprocesses."""
 import os
 import sys
 import tempfile
@@ -12,6 +12,7 @@ from buddy.harnesses.fixture_selection import select_command
 from hey_my_buddy.blackboard.evaluation.native_observations import persist
 from hey_my_buddy.blackboard.store.db import Database, utc_now
 from hey_my_buddy.buddy.harnesses import run_contract
+from hey_my_buddy.buddy.harnesses.antigravity import native_run as antigravity
 from hey_my_buddy.buddy.harnesses.claude import native_run as claude
 from hey_my_buddy.buddy.harnesses.codex import native_run as codex
 from hey_my_buddy.buddy.harnesses.dsh import native_run as dsh
@@ -26,6 +27,7 @@ from hey_my_buddy.protocol.turn_output import validate_outcome
 
 HERE = Path(__file__).parent
 FIXTURES = {
+    "antigravity": (antigravity, "fake_agy.py", None, ("antigravity", "gemini-4-pro", "high")),
     "claude": (claude, "fake_claude.py", "HMB_CLAUDE_FIXTURE_CASE",
                ("anthropic", "claude-opus-5-5[1m]", "high")),
     "codex": (codex, "no_tool_codex.py", "HMB_CODEX_FIXTURE_CASE",
@@ -69,6 +71,13 @@ class NativeFactConsistencyTests(unittest.TestCase):
         if harness == "dsh":
             command.extend(("--log", str(root / "agent.jsonl"), "--fixture-root", str(root),
                             "--prompt-mode", "final", *DSH_CASE_ARGS[case]))
+        elif harness == "antigravity":
+            # The fake reads the synthetic user store of a logged-in account under its HOME.
+            store = home / ".gemini" / "antigravity-cli"
+            store.mkdir(parents=True)
+            (store / "login.json").write_text("{}\n", encoding="utf-8")
+            command.extend(("--log", str(root / "agent.jsonl"), "--fixture-root", str(root),
+                            "--prompt-mode", "final", *(() if case == "ok" else ("--fact-case", case))))
         else:
             environment[case_variable] = case
         select_command(environment, root, harness, command)
@@ -108,6 +117,7 @@ class NativeFactConsistencyTests(unittest.TestCase):
 
     def test_unsupported_reverse_requests_are_retained_without_permission_denials(self):
         for harness, case, method in (
+            ("antigravity", "unsupported-request", "unknown/method"),
             ("claude", "unsupported-request", "future_callback"),
             ("codex", "unsupported-request", "unknown/method"),
             ("dsh", "unsupported-request", "unknown/method"),
@@ -126,8 +136,9 @@ class NativeFactConsistencyTests(unittest.TestCase):
                 self.assertEqual(facts["unsupportedNativeRequestMethods"], list(requests.unsupported_methods))
 
     def test_permission_refusals_do_not_project_unsupported_requests(self):
-        for harness, case in (("claude", "permission"), ("codex", "request"),
-                              ("dsh", "permission-denial"), ("zcode", "permission-denial")):
+        for harness, case in (("antigravity", "permission-denial"), ("claude", "permission"),
+                              ("codex", "request"), ("dsh", "permission-denial"),
+                              ("zcode", "permission-denial")):
             with self.subTest(harness=harness):
                 result = self.run_case(harness, case)
                 requests = result.native_requests
@@ -140,6 +151,7 @@ class NativeFactConsistencyTests(unittest.TestCase):
 
     def test_unconfirmed_readbacks_are_separate_from_unknown_events(self):
         for harness, case, fact in (
+            ("antigravity", "model-readback-unread", "model-readback"),
             ("claude", "permission-mode-missing", "permission-mode-readback"),
             ("codex", "config-unreadable", "settings-readback"),
             ("dsh", "missing-model", "model-readback"),
@@ -164,7 +176,8 @@ class NativeFactConsistencyTests(unittest.TestCase):
                 self.assertNotIn("unknownEvents", facts)
 
     def test_unknown_native_events_are_projected_from_an_otherwise_confirmed_run(self):
-        for harness, case in (("claude", "unknown-event"), ("codex", "unknown"),
+        for harness, case in (("antigravity", "unknown-event"), ("claude", "unknown-event"),
+                              ("codex", "unknown"),
                               ("dsh", "unknown-event"), ("zcode", "unknown-event")):
             with self.subTest(harness=harness):
                 result = self.run_case(harness, case)
@@ -194,8 +207,8 @@ class NativeFactConsistencyTests(unittest.TestCase):
                     self.assertEqual(facts["sessionModel"], buddy.session_model)
                     self.assertEqual(facts["observedModels"], list(buddy.observed_models))
 
-        for harness, case in (("codex", "missing-model"), ("dsh", "missing-model"),
-                              ("zcode", "config-unrecognized")):
+        for harness, case in (("antigravity", "model-readback-unread"), ("codex", "missing-model"),
+                              ("dsh", "missing-model"), ("zcode", "config-unrecognized")):
             with self.subTest(harness=harness, case=case):
                 result = self.run_case(harness, case)
                 self.assertEqual(result.end.status, "ok", result.end)

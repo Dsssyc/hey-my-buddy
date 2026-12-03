@@ -364,7 +364,10 @@ def _worker_reports(result, payload: dict) -> bool:
                 continue
             if key is not None:
                 payload[key] = report
-                if key == "nativeCheckpoint" and result.native_identity is not None:
+                if key == "nativeCheckpoint" and result.native_identity is not None \
+                        and result.native_identity.turn_id is not None:
+                    # Only a carrier whose native turn has an identity names it; an ACP
+                    # prompt turn has none, and none is claimed for it.
                     payload["nativeTurnId"] = result.native_identity.turn_id
             elif kind == "native-observations":
                 if "totalCostUsd" in report:
@@ -378,6 +381,19 @@ def _worker_reports(result, payload: dict) -> bool:
                     "resultDenials": report["permissionDenials"],
                 }
     return invalid
+
+
+def _turn_checkpoint(result, payload: dict, turn_input: dict) -> dict | None:
+    """Read the receipt's checkpoint by the rule of the harness that wrote it.
+
+    A Codex turn checkpoint names its native turn id; an ACP session checkpoint
+    carries none. The run seam of the writing harness names its own reader, and the
+    Codex-shaped reader stays the rule for every seam that names none.
+    """
+    from ..harnesses.registry import run_seam
+
+    validator = getattr(run_seam(result.harness), "validate_checkpoint", None)
+    return (validator or validated_checkpoint)(payload, turn_input)
 
 
 def _worker_result(result, control: dict, turn_input: dict, prompt: str) -> dict:
@@ -874,7 +890,7 @@ class WorkerRunExecutor:
         if verdict is not None:
             payload["wrapUpDelivered"] = verdict["wrapUpDelivered"]
             payload["graceExpired"] = verdict["graceExpired"]
-        checkpoint = validated_checkpoint(payload, context.turn_input) if shutdown else None
+        checkpoint = _turn_checkpoint(result, payload, context.turn_input) if shutdown else None
         if checkpoint is None:
             payload.pop("nativeCheckpoint", None)
             if any(ref.kind == "native-checkpoint" for ref in result.evidence_refs):

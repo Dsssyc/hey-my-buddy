@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ...errors import BoardError
+from ...protocol.billing import checked_fact
 from ...protocol.reasons import REGISTERED_REASON_PARAMETERS, reason
 
 MAX_TEXT = 2000
@@ -51,6 +52,8 @@ _DISCOVERY_REASONS = frozenset({
     "config-options-shape-unreadable", "config-shape-unreadable",
     "model-list-shape-unreadable", "model-cursor-shape-unreadable",
     "catalog.model-shape-unreadable", "native-metadata-wait-expired",
+    # The single handshake that reads the Antigravity catalog is also its login check.
+    "harness.login-required",
 })
 _WARNING_REASONS = frozenset({
     "catalog.model-identity-omitted", "catalog.model-identity-or-effort-omitted",
@@ -262,11 +265,18 @@ def canonical_payload(value: dict) -> dict:
                 "unavailableReason": None if available else native_reason,
                 "unavailableContent": None if available else native_content,
             })
+        # The billing label the native reading established for this provider (the
+        # Antigravity session's subscription tier) stays beside the identity it belongs
+        # to, like ZCode's access type; a fact of any other shape is refused.
+        billing = checked_fact(entry["billing"]) if "billing" in entry else None
+        if "billing" in entry and billing is None:
+            raise BoardError("CATALOG_INVALID", f"provider.billing must be a billing fact for {harness}/{provider}")
         providers.append({
             "harness": harness, "provider": provider,
             "displayName": _text(entry.get("displayName"), 200) or provider,
             **({"accessType": entry["accessType"]} if harness == "zcode" and
                entry.get("accessType") in ("api-key", "zhipu-coding-plan-api-key") else {}),
+            **({"billing": billing} if billing is not None else {}),
             "efforts": list(dict.fromkeys(effort for model in models for effort in model["efforts"])),
             "models": models,
         })

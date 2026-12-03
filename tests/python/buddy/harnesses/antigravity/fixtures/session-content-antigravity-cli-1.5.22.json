@@ -1,0 +1,193 @@
+{
+  "recordedFrom": "Antigravity CLI 1.5.22 (agy acp, CLI form); the update kinds and field names are the ones the Track 0 probes note of 2026-12-02 records and the raw frames observed on 2026-12-03 confirm (docs/research/2026-12-02-antigravity-acp-track0-probes.md); tests/probes/antigravity_acp_probe.py re-records it on purpose",
+  "note": "Not a raw frame capture. The update kinds and the field names each carries are the ones observed on the installed agent; the session id, call ids, paths, texts, diff bodies and usage counters are synthetic placeholders. The turn opens with the two signals the note names before the model runs (usage_update with used 0, session_info_update); a tool frame carries the canonical tool name in name and a human summary of different text in title (the file name for a file tool), its raw input names the target as the PascalCase Path and its locations repeat it as the lowercase path; tool_call is in_progress and tool_call_update is completed or failed, carrying rawInput, rawOutput and a file diff; agent_thought_chunk streamed at thought_level high. No plan notification appeared in the recorded turns.",
+  "nativeSessionId": "fixture-session",
+  "acpNotifications": [
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "fixture-session",
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 0,
+          "size": 1000000
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "fixture-session",
+        "update": {
+          "sessionUpdate": "session_info_update",
+          "title": "Fixture turn"
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "fixture-session",
+        "update": {
+          "sessionUpdate": "agent_thought_chunk",
+          "content": {
+            "type": "text",
+            "text": "Reasoning stage 0. "
+          }
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "fixture-session",
+        "update": {
+          "sessionUpdate": "agent_thought_chunk",
+          "content": {
+            "type": "text",
+            "text": "Reasoning stage 1. "
+          }
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "fixture-session",
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "Before first tool. "
+          }
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "fixture-session",
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call_probe_0",
+          "kind": "read",
+          "name": "read_file",
+          "title": "File probe.txt",
+          "status": "in_progress",
+          "rawInput": {
+            "Path": "probe.txt"
+          },
+          "locations": [
+            {
+              "path": "probe.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "fixture-session",
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "call_probe_0",
+          "name": "read_file",
+          "title": "File probe.txt",
+          "status": "completed",
+          "rawOutput": "probe text",
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "probe text"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "fixture-session",
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "Between the tools. "
+          }
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "fixture-session",
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call_probe_1",
+          "kind": "edit",
+          "name": "write_file",
+          "title": "File src/app.py",
+          "status": "in_progress",
+          "rawInput": {
+            "Content": "after",
+            "Path": "src/app.py"
+          },
+          "locations": [
+            {
+              "path": "src/app.py"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "fixture-session",
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "call_probe_1",
+          "name": "write_file",
+          "title": "File src/app.py",
+          "status": "completed",
+          "content": [
+            {
+              "type": "diff",
+              "path": "src/app.py",
+              "oldText": "before",
+              "newText": "after"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "fixture-session",
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "The fixture answer."
+          }
+        }
+      }
+    }
+  ]
+}

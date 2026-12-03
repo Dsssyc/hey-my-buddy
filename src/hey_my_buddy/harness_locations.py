@@ -62,6 +62,17 @@ DISCOVERY_SPECS: dict[str, DiscoverySpec] = {
             "linux": None,
         },
     ),
+    # Antigravity.app (macOS 2.37.0) ships no `agy` CLI, so no platform has an
+    # app entry; the official Windows installer is covered by the common
+    # `%LOCALAPPDATA%\agy\bin` scan directory (ADR-037 decision 1).
+    "antigravity": DiscoverySpec(
+        command="agy",
+        apps={
+            "darwin": None,
+            "win32": None,
+            "linux": None,
+        },
+    ),
 }
 
 

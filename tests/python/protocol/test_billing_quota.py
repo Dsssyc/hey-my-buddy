@@ -8,7 +8,9 @@ from pathlib import Path
 import sys
 from unittest.mock import patch
 
-from hey_my_buddy.protocol.billing import claude_status, codex_account, dsh_provider, native_provider, zcode_access
+from hey_my_buddy.protocol.billing import (
+    antigravity_tier, checked_fact, claude_status, codex_account, dsh_provider, native_provider, zcode_access,
+)
 from hey_my_buddy.blackboard.service.harness_health import HarnessHealth
 from support import BoardTestCase
 
@@ -39,6 +41,32 @@ class BillingTests(BoardTestCase):
         for provider in ("deepseek-flash", "custom-gateway", "", None):
             self.assertEqual(dsh_provider(provider, stamp())["kind"], "unknown")
         self.assertEqual(dsh_provider("deepseek-official", stamp())["source"], "dsh/provider-identity")
+        # The tier is read only from the session's own `_meta.antigravity.tier`; anything
+        # short of a non-empty object naming itself by `id` or `name` stays unknown.
+        tier = antigravity_tier({"antigravity": {"tier": {"name": "Google AI Ultra", "id": "g1-ultra-tier"}}}, stamp())
+        self.assertEqual(tier["kind"], "subscription")
+        self.assertEqual(tier["source"], "antigravity/acp-session-meta")
+        self.assertEqual(antigravity_tier({"antigravity": {"tier": {"name": "Team"}}}, stamp())["kind"], "subscription")
+        for meta in (None, {}, {"antigravity": None}, {"antigravity": {}}, {"antigravity": {"tier": None}},
+                     {"antigravity": {"tier": {}}}, {"antigravity": {"tier": {"id": " ", "name": ""}}},
+                     {"antigravity": {"tier": "g1-ultra-tier"}}, {"tier": {"id": "g1-ultra-tier"}}):
+            with self.subTest(meta=meta):
+                self.assertEqual(antigravity_tier(meta, stamp())["kind"], "unknown")
+
+    def test_a_billing_fact_is_read_exactly_or_not_at_all(self):
+        """The catalog boundary keeps a native fact only in the one shape ``fact`` writes."""
+        now = stamp()
+        fact = {"kind": "subscription", "source": "antigravity/acp-session-meta", "observedAt": now}
+        self.assertEqual(checked_fact(fact), fact)
+        self.assertEqual(checked_fact({"kind": "unknown", "source": "unverified", "observedAt": now})["kind"], "unknown")
+        metered = {"kind": "metered", "source": "zcode/provider-access", "observedAt": now}
+        self.assertEqual(checked_fact(metered), metered)
+        for value in (None, "subscription", [], {**fact, "kind": "enterprise"}, {**fact, "kind": True},
+                      {**fact, "provider": "antigravity"}, {key: value for key, value in fact.items() if key != "observedAt"},
+                      {**fact, "source": " "}, {**fact, "source": 7}, {**fact, "source": "s" * 201},
+                      {**fact, "observedAt": ""}, {**fact, "observedAt": 7}, {**fact, "observedAt": "o" * 65}):
+            with self.subTest(value=value):
+                self.assertIsNone(checked_fact(value))
 
     def test_native_provider_spelling_and_unknown_gateway_funding_are_preserved(self):
         for provider in ("bedrock", "vertex", "foundry", "custom-gateway", "firstParty"):

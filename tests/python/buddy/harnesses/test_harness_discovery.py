@@ -397,6 +397,27 @@ class HarnessDiscoveryTests(unittest.TestCase):
             self.assertEqual(result["status"], "ready")
             self.assertEqual(result["executable"], str(dsh))
 
+    def test_native_agy_cli_is_found_by_its_own_version_probe(self):
+        # `antigravity` declares no configuration-directory variable and no app bundle,
+        # so the shared CLI path decides it: one `agy --version` probe, no login check,
+        # no model call, and nothing else is asked of the command.
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            agy = self.plain_file(home / "agy", 'import sys\nprint("1.5.22" if sys.argv[1:] == ["--version"] else "unexpected")\n')
+            with patch.object(harness_locations, "_home", return_value=home), patch.object(
+                    harness_locations, "_common_dirs", return_value=[]
+            ), patch.object(harness_locations, "_app_paths", return_value=[]):
+                result = discovery.discover("antigravity", manual_path=str(agy), environment={"PATH": ""}, state_dir=Path(os.environ["HMB_STATE_DIR"]))
+                missing = discovery.discover("antigravity", environment={"PATH": ""}, state_dir=Path(os.environ["HMB_STATE_DIR"]))
+            self.assertEqual(result["status"], "ready")
+            self.assertTrue(result["available"])
+            self.assertEqual(result["executable"], str(agy))
+            self.assertEqual(result["version"], "1.5.22")
+            self.assertEqual(result["command"], [sys.executable, str(agy)])
+            self.assertEqual(missing["status"], "missing")
+            self.assertFalse(missing["available"])
+            self.assertIsNone(discovery.HARNESS_DECLARATIONS["antigravity"].config_dir_env_var)
+
     def test_dsh_version_probe_preserves_the_users_native_home_and_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

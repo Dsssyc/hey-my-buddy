@@ -198,6 +198,8 @@ def test_environment(root: Path) -> dict:
     # launch the user's CLI; Claude fixtures override this sentinel explicitly.
     values["HMB_CLAUDE_CLI"] = str(root / "tests/python/fixtures/claude-not-installed")
     values["HMB_CODEX_CLI"] = str(root / "tests/python/fixtures/codex-not-installed")
+    # The same rule for the installed agy: only a fixture that selects its own command runs.
+    values["HMB_ANTIGRAVITY_CLI"] = str(root / "tests/python/fixtures/antigravity-not-installed")
     # The console backend's fixed default port belongs to the daily service; a private
     # test environment lets the operating system assign its own console ports.
     values["HMB_CONSOLE_PORT"] = "0"
