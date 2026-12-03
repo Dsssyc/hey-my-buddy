@@ -421,7 +421,7 @@ def worker_delivery(result, *, delegation_authority: bool = False) -> tuple[dict
     return outcome, provenance
 
 
-def worker_request(control: dict, module):
+def worker_request(control: dict, module, *, wrap_up: bool = False):
     """Project one micro task control file into the frozen request and services."""
     invocation_root = Path(control["privateRoot"])
     turn_input = decode_strict_json(read_bytes(Path(control["inputFile"])))
@@ -466,14 +466,15 @@ def worker_request(control: dict, module):
         prompt = worker_services.micro_task_prompt(
             task_text, prompt_input, binding.completion_tool,
             checkpoint_tool=binding.checkpoint_tool, answer_tool=binding.answer_tool,
-            credential_file=credential_file, prior_session_tools=binding.prior_session_tools if mount_prior else ())
+            credential_file=credential_file, prior_session_tools=binding.prior_session_tools if mount_prior else (),
+            wrap_up=wrap_up)
         services, descriptions = binding.services, (binding.description,)
         mount = services.mount
         schema = next(tool["inputSchema"] for tool in mount.tool_contracts
                       if f"mcp__{mount.server_name}__{tool['name']}" == binding.completion_tool)
     else:
         format = format.for_turn(turn_input)
-        prompt, schema = format.prompt(task_text, prompt_input, credential_file=credential_file), format.schema
+        prompt, schema = format.prompt(task_text, prompt_input, credential_file=credential_file, wrap_up=wrap_up), format.schema
         inquiry_services = None
         dynamic_tools = declaration.session_tool_carrier == "dynamic-tools"
         carry_codex_prior = dynamic_tools and mode == "native-session" and bool(prior_sessions)

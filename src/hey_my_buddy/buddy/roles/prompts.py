@@ -92,9 +92,9 @@ def _prompt_turn_input(turn_input: dict) -> dict:
 
 
 def worker_prompt(task_text: str, turn_input: dict, *, delivery: tuple[str, ...],
-                  credential_file: str | None = None) -> PromptText:
+                  credential_file: str | None = None, wrap_up: bool = False) -> PromptText:
     """Shared Worker assembly; delivery describes its native completion channel."""
-    if turn_input.get("resumeMode") == "native-session":
+    if not wrap_up and turn_input.get("resumeMode") == "native-session":
         task_text = ("Continue the same micro task in this existing native session; "
                      "follow the original task from earlier turns together with the updated scope and continuation input below.")
     lead = ()

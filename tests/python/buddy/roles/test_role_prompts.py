@@ -242,6 +242,49 @@ class RolePromptTests(unittest.TestCase):
                 self.assertEqual(measure_prompt(prompt.parts).total, measure_text(prompt))
                 self.assertEqual(canonical_json(turn), before)
 
+    def test_wrap_up_preserves_summary_prompt_when_resuming_native_session(self):
+        summary_task = prompts.wrap_up_prompt()
+        mount = SimpleNamespace(server_name="test", tool_contracts=[
+            {"name": "hey_my_buddy_finish_turn", "inputSchema": {"type": "object"}}])
+        binding = SimpleNamespace(
+            completion_tool="mcp__test__hey_my_buddy_finish_turn",
+            checkpoint_tool="hey_my_buddy_checkpoint",
+            answer_tool="hey_my_buddy_answer_inquiry",
+            prior_session_tools=(),
+            services=SimpleNamespace(mount=mount),
+            description=SessionService(tool_names=("hey_my_buddy_finish_turn", "hey_my_buddy_checkpoint", "hey_my_buddy_answer_inquiry")),
+        )
+        module = SimpleNamespace(prepare_services=mock.Mock(return_value=binding))
+        for harness in ("codex", "dsh"):
+            for interrupted in (False, True):
+                with self.subTest(harness=harness, interrupted=interrupted), \
+                     tempfile.TemporaryDirectory(prefix="hey-my-buddy-wrap-up-prompt-") as temporary, \
+                     mock.patch.object(run_execution, "_native_services", return_value={}):
+                    root = Path(temporary)
+                    turn = real_turn_input()
+                    turn["resumeMode"] = "native-session"
+                    turn["previousSessionId"] = "prior-session-1"
+                    turn["context"]["lastAssistantMessage"] = {"text": "Prior assistant evidence"}
+                    if interrupted:
+                        turn["context"]["interruptedTurn"] = {"turnId": "interrupted-turn"}
+                    frozen_turn = freeze_turn_input(root, turn)
+                    turn_io.private_json(root / "input.json", frozen_turn)
+                    (root / "summary-task.txt").write_text(summary_task, encoding="utf-8", newline="\n")
+                    control = {
+                        "harness": harness, "privateRoot": str(root), "nativeRoot": str(root / "native"),
+                        "stateDir": str(root), "sessionRecordPath": str(root / "session.jsonl"),
+                        "directory": str(root), "cwd": str(root), "invocationId": "invocation",
+                        "inputFile": str(root / "input.json"), "taskFile": str(root / "summary-task.txt"),
+                        "spec": {"provider": "fixture", "model": "fixture", "effort": "low"},
+                        "timeoutSeconds": 60,
+                    }
+                    request, _, _, error, parts = run_execution.worker_request(control, module, wrap_up=True)
+                    self.assertIsNone(error)
+                    self.assertIn(summary_task, parts.task)
+                    self.assertNotIn("Continue the same micro task in this existing native session", parts.task)
+                    self.assertIn(summary_task, request.input_text)
+                    self.assertNotIn("Prior assistant evidence", parts.context)
+
     def test_delegation_restriction_belongs_to_worker_role_and_lead_overrides_it(self):
         restriction = "Do not create micro tasks or hand work to other buddies"
         worker = resource_path("roles.worker").read_text(encoding="utf-8")

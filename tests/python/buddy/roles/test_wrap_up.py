@@ -225,7 +225,9 @@ class RoleStopTests(unittest.TestCase):
             return result_for(native_request, status=summary_status, session=summary_session,
                               native_gone=summary_native_gone, usage=summary_usage).model_copy(
                                   update={"session_record_failure": summary_session_failure or native_request.session_record_failure})
-        def prepare(candidate, _module):
+        prepare_flags = []
+        def prepare(candidate, _module, *, wrap_up=False):
+            prepare_flags.append(wrap_up)
             if force_during_setup and candidate["privateRoot"] != str(self.invocation):
                 handle.force_cancelled.set()
             return request_for(candidate), None, lambda _fact: rc.FEEDBACK_CONTINUE, None, PromptText((("task", "worker prompt"),)).parts
@@ -248,6 +250,7 @@ class RoleStopTests(unittest.TestCase):
         self.last_active_control = handle.role_run_active_control
         self.last_turn_record = handle.turn_record
         self.last_publication = publication.call_args_list
+        self.last_prepare_flags = prepare_flags
         return result, code, calls
 
     def test_pause_runs_only_the_interrupted_native_turn(self):
@@ -383,6 +386,7 @@ class RoleStopTests(unittest.TestCase):
         self.assertNotEqual(second.private_state.invocation_root, first.private_state.invocation_root)
         self.assertFalse(calls[1][1], "the first interrupt must not cancel the summary run")
         self.assertEqual(result.identity, second.identity)
+        self.assertEqual(self.last_prepare_flags, [False, True])
         self.assertTrue((self.invocation / "stop-summary").is_dir())
 
     def test_wrap_up_does_not_check_a_second_initial_input(self):

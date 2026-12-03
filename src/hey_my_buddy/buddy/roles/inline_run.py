@@ -304,7 +304,7 @@ def _summary_run(control, request, result, module, deadline, handle):
     next_control = {**control, "privateRoot": str(root), "taskFile": str(task_path),
                     "invocationId": uuid.uuid4().hex,
                     "timeoutSeconds": min(86400, math.ceil(remaining))}
-    next_request, services, observer, _, _parts = run_execution.worker_request(next_control, module)
+    next_request, services, observer, _, _parts = run_execution.worker_request(next_control, module, wrap_up=True)
     next_request = next_request.model_copy(update={
         "continuation": RunContinuation(mode="native-session", previous_session_id=identity.session_id,
                                         checkpoint=checkpoint),
