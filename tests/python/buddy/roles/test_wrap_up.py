@@ -225,7 +225,9 @@ class RoleStopTests(unittest.TestCase):
             return result_for(native_request, status=summary_status, session=summary_session,
                               native_gone=summary_native_gone, usage=summary_usage).model_copy(
                                   update={"session_record_failure": summary_session_failure or native_request.session_record_failure})
-        def prepare(candidate, _module):
+        prepare_flags = []
+        def prepare(candidate, _module, *, wrap_up=False):
+            prepare_flags.append(wrap_up)
             if force_during_setup and candidate["privateRoot"] != str(self.invocation):
                 handle.force_cancelled.set()
             return request_for(candidate), None, lambda _fact: rc.FEEDBACK_CONTINUE, None, PromptText((("task", "worker prompt"),)).parts
@@ -248,6 +250,7 @@ class RoleStopTests(unittest.TestCase):
         self.last_active_control = handle.role_run_active_control
         self.last_turn_record = handle.turn_record
         self.last_publication = publication.call_args_list
+        self.last_prepare_flags = prepare_flags
         return result, code, calls
 
     def test_pause_runs_only_the_interrupted_native_turn(self):
@@ -280,20 +283,27 @@ class RoleStopTests(unittest.TestCase):
 
     def test_wrap_up_usage_includes_both_native_turn_increments(self):
         first = {"inputTokens": 1000, "cachedInputTokens": 400, "outputTokens": 500,
+                 "inputBasis": "includes-cached",
+                 "cacheReadTokens": 250, "cacheWriteTokens": 150,
                  "reasoningOutputTokens": 200, "nativeRecords": 3, "completeness": "complete"}
         summary = {"inputTokens": 80, "cachedInputTokens": 10, "outputTokens": 221,
+                   "inputBasis": "includes-cached",
+                   "cacheReadTokens": 0, "cacheWriteTokens": 10,
                    "reasoningOutputTokens": 40, "nativeRecords": 2, "completeness": "complete"}
         result, code, calls = self._execute(first_usage=first, summary_usage=summary)
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 2)
         self.assertEqual(result.usage.value, {
             "version": 1, "inputTokens": 1080, "cachedInputTokens": 410, "outputTokens": 721,
+            "cacheReadTokens": 250, "cacheWriteTokens": 160,
             "reasoningOutputTokens": 240, "nativeRecords": 5, "completeness": "complete",
             "inputBasis": "includes-cached", "scope": "attempt", "source": "worker/wrap-up-native-turns"})
         self.assertEqual(run_execution._worker_facts(result)["tokenUsage"], result.usage.value)
 
     def test_one_unknown_native_turn_usage_keeps_known_subtotal_as_partial(self):
         known = {"inputTokens": 1000, "cachedInputTokens": 400, "outputTokens": 500,
+                 "inputBasis": "includes-cached",
+                 "cacheReadTokens": 250, "cacheWriteTokens": 150,
                  "nativeRecords": 3, "completeness": "complete"}
         for first, summary in ((known, None), (None, known)):
             with self.subTest(first_known=first is not None):
@@ -305,18 +315,24 @@ class RoleStopTests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(result.usage.value["inputTokens"], 1000)
                 self.assertEqual(result.usage.value["cachedInputTokens"], 400)
+                self.assertNotIn("cacheReadTokens", result.usage.value)
+                self.assertNotIn("cacheWriteTokens", result.usage.value)
                 self.assertEqual(result.usage.value["outputTokens"], 500)
                 self.assertEqual(result.usage.value["nativeRecords"], 3)
                 self.assertEqual(result.usage.value["completeness"], "partial")
 
     def test_partial_native_usage_stays_partial_after_adding_summary(self):
         first = {"inputTokens": 1000, "cachedInputTokens": 400, "outputTokens": 500,
+                 "inputBasis": "includes-cached", "cacheReadTokens": 250,
                  "completeness": "partial"}
         summary = {"inputTokens": 80, "cachedInputTokens": 10, "outputTokens": 221,
+                   "inputBasis": "includes-cached", "cacheReadTokens": 7, "cacheWriteTokens": 3,
                    "completeness": "complete"}
         result, _code, _calls = self._execute(first_usage=first, summary_usage=summary)
         self.assertEqual(result.usage.value["inputTokens"], 1080)
         self.assertEqual(result.usage.value["outputTokens"], 721)
+        self.assertEqual(result.usage.value["cacheReadTokens"], 257)
+        self.assertNotIn("cacheWriteTokens", result.usage.value)
         self.assertEqual(result.usage.value["completeness"], "partial")
 
     def test_both_unknown_native_turns_report_no_usage(self):
@@ -370,6 +386,7 @@ class RoleStopTests(unittest.TestCase):
         self.assertNotEqual(second.private_state.invocation_root, first.private_state.invocation_root)
         self.assertFalse(calls[1][1], "the first interrupt must not cancel the summary run")
         self.assertEqual(result.identity, second.identity)
+        self.assertEqual(self.last_prepare_flags, [False, True])
         self.assertTrue((self.invocation / "stop-summary").is_dir())
 
     def test_wrap_up_does_not_check_a_second_initial_input(self):

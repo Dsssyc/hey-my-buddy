@@ -353,6 +353,8 @@ class FastSeamTests(NativeRunCase):
         self.assertEqual(usage["inputTokens"], 3150)
         self.assertEqual(usage["outputTokens"], 300)
         self.assertEqual(usage["cachedInputTokens"], 150)
+        self.assertEqual(usage["cacheReadTokens"], 150)
+        self.assertNotIn("cacheWriteTokens", usage)
         self.assertEqual(usage["reasoningOutputTokens"], 30)
         message = result.last_assistant_message.value
         self.assertEqual(message["text"], "the final answer")

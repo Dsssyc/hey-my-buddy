@@ -21,6 +21,7 @@ from hey_my_buddy.buddy.harnesses.run_contract import MAX_UNKNOWN_EVENT_TYPES, U
 from hey_my_buddy.protocol.usage import (
     classify_claude_rate_limit_event,
     classify_claude_result_rejection,
+    normalize_token_usage,
 )
 
 
@@ -305,6 +306,22 @@ class TurnEvidenceTests(unittest.TestCase):
                               "message": {"id": f"msg-{index}", "usage": {"input_tokens": 1}}})
         self.assertEqual(len(evidence.assistant_usage), 257)
         self.assertEqual(evidence.assistant_usage["msg-256"], {"input_tokens": 1})
+
+    def test_assistant_usage_keeps_cache_read_when_one_message_lacks_cache_write(self):
+        evidence = TurnEvidence("session-1", "/tmp/checkout-a")
+        for index, counts in enumerate((
+            {"cache_read_input_tokens": 9, "cache_creation_input_tokens": 1},
+            {"cache_read_input_tokens": 4},
+        )):
+            evidence.observe({"type": "assistant", "session_id": "session-1",
+                              "message": {"id": f"msg-{index}",
+                                          "usage": {"input_tokens": 2, "output_tokens": 3, **counts}}})
+        usage = normalize_token_usage(evidence.token_usage())
+        self.assertEqual(usage["cacheReadTokens"], 13)
+        self.assertNotIn("cacheWriteTokens", usage)
+        self.assertIsNone(usage["cachedInputTokens"])
+        self.assertIsNone(usage["inputTokens"])
+        self.assertEqual(usage["outputTokens"], 6)
 
 
 class ConnectionTests(unittest.TestCase):

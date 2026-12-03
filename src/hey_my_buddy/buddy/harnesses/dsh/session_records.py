@@ -172,7 +172,7 @@ class RecordAccumulator:
         projected: dict = {"source": "dsh/session-record", "inputBasis": "excludes-cached",
                            "nativeRecords": self.records,
                            "completeness": "complete" if complete else "partial"}
-        for field in ("inputTokens", "outputTokens"):
+        for field in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"):
             if self.complete_field(field):
                 projected[field] = self.sums[field]
         cached = self.cached_input()

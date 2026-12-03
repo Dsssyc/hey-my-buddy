@@ -79,6 +79,7 @@ class ProfileRuntimeTests(unittest.TestCase):
                 native_identity=rc.NativeIdentity(**{"session_id": identity["sessionId"]}),
                 value=rc.RunValue(schema_status="invalid", raw=raw),
                 usage=rc.FrozenJson({"version": 1, "inputTokens": 10, "cachedInputTokens": 2,
+                                    "cacheReadTokens": 1, "cacheWriteTokens": 1,
                                     "outputTokens": 3, "inputBasis": "excludes-cached",
                                     "scope": "attempt", "source": "fixture", "completeness": "complete", "nativeRecords": 1}),
                 tool_evidence=rc.FrozenJson(evidence.finish([identity], True)),
@@ -142,6 +143,8 @@ class ProfileRuntimeTests(unittest.TestCase):
         self.assertTrue(verdict['nativeRequestSent'])
         self.assertEqual(verdict['tokenUsage']['inputTokens'], 36)
         self.assertEqual(verdict['tokenUsage']['cachedInputTokens'], 6)
+        self.assertEqual(verdict['tokenUsage']['cacheReadTokens'], 3)
+        self.assertEqual(verdict['tokenUsage']['cacheWriteTokens'], 3)
         self.assertEqual(verdict['tokenUsage']['outputTokens'], 9)
 
     def test_correction_rounds_preserve_and_sum_each_call_outcome(self):

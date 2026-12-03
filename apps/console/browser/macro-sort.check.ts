@@ -5,6 +5,7 @@ import type { MacroTaskPage, MacroTaskSort } from "../src/macro-task-types";
 const A = "macro-11111111-1111-4111-8111-111111111111";
 const B = "macro-22222222-2222-4222-8222-222222222222";
 const alpha = "project:synthetic-preview-alpha", beta = "project:synthetic-preview-beta";
+const folder = "project:synthetic-preview-folder";
 const group = (page: Page, id: string) => page.locator(`[data-slot=macro-group][data-group-id="${id}"]`);
 const rows = (target: Locator) => target.locator("[data-macro-task-id]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-macro-task-id")));
 
@@ -17,7 +18,7 @@ for (const locale of ["zh-CN", "en-US"] as const) for (const theme of ["dark", "
       await open(page, `#tasks/${A}?sort=created-asc`);
       await expect(page).not.toHaveURL(/sort=/);
       const projects = page.locator("[data-slot=macro-group]");
-      await expect(projects).toHaveCount(4);
+      await expect(projects).toHaveCount(3);
       const initialOrder = await projects.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-group-id")));
       const originalBeta = await rows(group(page, beta));
       const historyLength = await page.evaluate(() => history.length);
@@ -61,16 +62,16 @@ for (const locale of ["zh-CN", "en-US"] as const) for (const theme of ["dark", "
       const tail = await more.json() as MacroTaskPage;
       await expect.poll(() => rows(group(page, alpha))).toEqual([...ascending.macroTasks, ...tail.groups[0].macroTasks].map(row => row.macroTaskId));
       await choose(beta, zh ? "升序" : "Ascending", "activity-asc");
-      await choose("standalone", zh ? "创建时间" : "Created", "created-desc");
+      await choose(folder, zh ? "创建时间" : "Created", "created-desc");
       expect(await page.evaluate(() => history.length)).toBe(historyLength);
       expect(await page.evaluate(() => Object.fromEntries(Object.entries(localStorage).filter(([key]) => key.startsWith("hey-my-buddy.console.view.macro-task-sort:"))))).toEqual({
         [`hey-my-buddy.console.view.macro-task-sort:${alpha}`]: "created-asc",
         [`hey-my-buddy.console.view.macro-task-sort:${beta}`]: "activity-asc",
-        "hey-my-buddy.console.view.macro-task-sort:standalone": "created-desc",
+        [`hey-my-buddy.console.view.macro-task-sort:${folder}`]: "created-desc",
       });
       await page.reload();
       await expect.poll(() => rows(group(page, alpha))).toEqual(ascending.macroTasks.map(row => row.macroTaskId));
-      for (const [id, choices] of [[alpha, [zh ? "创建时间" : "Created", zh ? "升序" : "Ascending"]], [beta, [zh ? "最近活动" : "Last activity", zh ? "升序" : "Ascending"]], ["standalone", [zh ? "创建时间" : "Created", zh ? "降序" : "Descending"]]] as const) {
+      for (const [id, choices] of [[alpha, [zh ? "创建时间" : "Created", zh ? "升序" : "Ascending"]], [beta, [zh ? "最近活动" : "Last activity", zh ? "升序" : "Ascending"]], [folder, [zh ? "创建时间" : "Created", zh ? "降序" : "Descending"]]] as const) {
         const trigger = group(page, id).locator("[data-slot=macro-sort-button]");
         await trigger.focus(); await trigger.press("ArrowDown");
         for (const name of choices) await expect(page.getByRole("menuitemradio", { name, exact: true })).toHaveAttribute("aria-checked", "true");

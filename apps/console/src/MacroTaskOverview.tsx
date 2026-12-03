@@ -69,6 +69,7 @@ export function MacroTaskOverview({ summary, timeline, loading, stale, active = 
       </div>
         <dl data-slot="macro-overview-facts" className="mt-1.5 flex flex-wrap items-baseline @min-[761px]:col-span-2 @min-[761px]:row-start-2 @min-[761px]:mt-0 gap-x-5 gap-y-0.5 text-xs leading-5 tabular-nums">
           <div className="flex min-w-0 gap-1.5"><dt className="shrink-0 text-ink3">{t(shown.project ? shown.project.kind === "git" ? "repositoryLabel" : "folderLabel" : "project")}</dt><dd className="min-w-0 wrap-anywhere text-ink">{shown.project?.label ?? t("unrecorded")}</dd></div>
+          {shown.kind === "standalone" && <div data-slot="macro-overview-standalone" className="text-ink3">{t("standalone")}</div>}
           {shown.counts.roots === 0 ? <div data-slot="macro-overview-members">{t("members", { n: formatNumber(0) })}</div> : <div className="flex gap-1.5"><dt className="shrink-0 text-ink3">{t("elapsed")}</dt><dd><Popover key={shown.macroTaskId} open={active && statsOpen} onOpenChange={setStatsOpen}>
             <PopoverTrigger asChild><button type="button" className="inline-flex items-center text-left text-ink underline decoration-ink3 decoration-dotted underline-offset-[3px] transition-colors duration-150 hover:text-ink hover:decoration-ink focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:transition-none" aria-label={t("statsTitle")}>{elapsed}</button></PopoverTrigger>
             <PopoverContent ref={statsContent} align="start" aria-label={t("statsTitle")} className="w-[34rem] max-w-[calc(100vw-2rem)]"
@@ -78,7 +79,6 @@ export function MacroTaskOverview({ summary, timeline, loading, stale, active = 
                   <div className="flex gap-1.5"><dt className="text-ink3">{t("started")}</dt><dd>{created === null ? t("unrecorded") : <time dateTime={shown.createdAt!}>{formatDateTime(created)}</time>}</dd></div>
                   <div className="flex gap-1.5"><dt className="text-ink3">{t("lastActivity")}</dt><dd>{lastActivity === null ? t("unrecorded") : <time dateTime={shown.lastActivityAt!}>{formatDateTime(lastActivity)}</time>}</dd></div>
                 </dl>
-                {shown.kind === "standalone" && <p>{t("standalone")}</p>}
                 <h3 className="font-semibold">{t("statsTitle")}</h3>
                 {!timeline
                   ? <p className="text-xs text-ink2">{loading ? t("statsLoading") : t("statsMissing")}</p>

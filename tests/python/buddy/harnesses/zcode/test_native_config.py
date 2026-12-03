@@ -285,6 +285,8 @@ class FinalMessageUsageTests(NativeRunCase):
                 self.assertEqual(result.usage.value["inputTokens"], 12 * rounds)
                 self.assertEqual(result.usage.value["outputTokens"], 3 * rounds)
                 self.assertEqual(result.usage.value["cachedInputTokens"], 3 * rounds)
+                self.assertEqual(result.usage.value["cacheReadTokens"], 2 * rounds)
+                self.assertEqual(result.usage.value["cacheWriteTokens"], rounds)
                 self.assertEqual(result.usage.value["completeness"], "complete")
 
     def test_canonical_provider_refusal_keeps_failure_quota_and_usage(self):

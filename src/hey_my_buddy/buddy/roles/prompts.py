@@ -84,12 +84,19 @@ def _prompt_turn_input(turn_input: dict) -> dict:
     workspace = {key: value for key, value in turn_input["executionWorkspace"].items()
                  if key != "snapshot"}
     context = {key: value for key, value in turn_input["context"].items() if key != "sharedStash"}
+    if turn_input.get("resumeMode") == "native-session":
+        context.pop("lastAssistantMessage", None)
+        if "interruptedTurn" not in context:
+            context.pop("previousEvidenceNotice", None)
     return {**turn_input, "executionWorkspace": workspace, "context": context}
 
 
 def worker_prompt(task_text: str, turn_input: dict, *, delivery: tuple[str, ...],
-                  credential_file: str | None = None) -> PromptText:
+                  credential_file: str | None = None, wrap_up: bool = False) -> PromptText:
     """Shared Worker assembly; delivery describes its native completion channel."""
+    if not wrap_up and turn_input.get("resumeMode") == "native-session":
+        task_text = ("Continue the same micro task in this existing native session; "
+                     "follow the original task from earlier turns together with the updated scope and continuation input below.")
     lead = ()
     if turn_input.get("context", {}).get("delegationAuthority") is True:
         lead = ((("role", resource_path("roles.lead").read_text(encoding="utf-8")),),)

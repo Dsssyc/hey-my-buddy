@@ -223,8 +223,12 @@ class MacroTaskReadCacheIntegrationTests(unittest.TestCase):
             writer.execute("UPDATE workflow_runs SET standalone_project_id=(SELECT project_id FROM macro_tasks WHERE macro_task_id=workflow_runs.macro_task_id),macro_task_id=NULL WHERE run_id=?",(root,))
         changed=self.read(etag=first.entry.identity_etag,params={"query":"fictional-cache-needle","limit":1})
         self.assertFalse(changed.not_modified)
-        self.assertEqual(macro_summaries(json.loads(first.entry.body))[0]["macroTaskId"],group)
-        self.assertEqual(macro_summaries(json.loads(changed.entry.body))[0]["macroTaskId"],"run:"+root)
+        initial_group, = json.loads(first.entry.body)["groups"]
+        changed_group, = json.loads(changed.entry.body)["groups"]
+        self.assertEqual(initial_group["macroTasks"][0]["macroTaskId"], group)
+        self.assertEqual(changed_group["macroTasks"][0]["macroTaskId"], "run:" + root)
+        self.assertEqual(changed_group["id"], initial_group["id"])
+        self.assertEqual(changed_group["id"], "project:" + changed_group["project"]["id"])
 
 
 if __name__ == "__main__":

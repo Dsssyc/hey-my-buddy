@@ -43,11 +43,11 @@ function FilterTab({ value, label, full, count, tone, busy }: { value: MacroTask
 export function ListFold({ label, onClick }: { label: string; onClick: () => void }) {
   return <Button data-slot="macro-fold" variant="ghost" size="icon-sm" aria-label={label} onClick={onClick}><PanelLeft aria-hidden="true"/></Button>;
 }
-function GroupHeading({ label, count, open, standalone, sort, onSortChange }: { label: string; count: number; open: boolean; standalone: boolean; sort: MacroTaskSort; onSortChange: (sort: MacroTaskSort) => void }) {
+function GroupHeading({ label, count, open, sort, onSortChange }: { label: string; count: number; open: boolean; sort: MacroTaskSort; onSortChange: (sort: MacroTaskSort) => void }) {
   const Icon = open ? FolderOpen : Folder;
   return <div className="group/project relative">
     <CollapsibleTrigger asChild><button type="button" data-slot="macro-group-heading" className="disclosure-trigger grid h-8 w-full grid-cols-[16px_minmax(0,1fr)_24px] items-center gap-x-2 pr-4 pl-3 text-left text-sm motion-reduce:transition-none">
-      <Icon aria-hidden="true" className="size-4 text-ink2" strokeWidth={1.75} strokeDasharray={standalone ? "3 2.4" : undefined}/>
+      <Icon aria-hidden="true" className="size-4 text-ink2" strokeWidth={1.75}/>
       <ScrollingTitle text={label} className="font-semibold"/>
       <span data-slot="macro-group-count" className="text-right text-xs text-ink3 tabular-nums transition-opacity duration-150 motion-reduce:transition-none group-hover/project:opacity-0 group-focus-within/project:opacity-0 group-has-[[data-slot=macro-sort-button][data-state=open]]/project:opacity-0">{formatNumber(count)}</span>
     </button></CollapsibleTrigger>
@@ -64,10 +64,15 @@ const Entry = memo(function Entry({ row, selected, onSelect, actions }: { row: M
   const mark = paused ? "paused" : row.counts.host > 0 ? "hand" : row.counts.review > 0 ? "review" : row.counts.active > 0 ? "live" : row.counts.failed > 0 ? "fail" : null;
   const status: "host" | "review" | "active" | "failed" | "accepted" | "ended" | null = row.counts.roots === 0 ? null : waiting ? row.counts.host > 0 ? "host" : "review" : row.counts.active > 0 ? "active" : row.counts.failed > 0 ? "failed" : row.counts.roots > 0 && row.counts.accepted === row.counts.roots ? "accepted" : "ended";
   const statusText = paused ? t(row.paused!.shutdownConfirmed ? "macroWork.paused" : "macroWork.pausing", { ns: "shell" }) : status === null ? null : t(status);
-  return <li data-macro-task-id={row.macroTaskId} data-selected={selected} className="group/entry relative">
+  return <li data-macro-task-id={row.macroTaskId} data-kind={row.kind} data-selected={selected} className="group/entry relative">
     <button type="button" data-slot="macro-entry" className={cn("grid min-h-7 w-full grid-cols-[16px_minmax(0,1fr)] items-center gap-x-2 pr-12 pl-3 text-left text-[13px] text-ink2 hover:text-ink aria-pressed:text-ink hover:bg-selected-row aria-pressed:hover:bg-selection transition-colors duration-150 motion-reduce:transition-none outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50", selected ? "bg-selection" : "bg-transparent")} aria-pressed={selected} onClick={() => onSelect(row.macroTaskId)}>
       <span className="flex items-center justify-center">{mark && <span className="flex"><StateMark kind={mark} breathing={mark === "live" || mark === "paused" && !row.paused!.shutdownConfirmed} className="size-2.5"/></span>}</span>
-      <span data-slot="macro-entry-title" className="min-w-0"><ScrollingTitle text={text}/></span>{statusText && <span className="sr-only">{statusText}</span>}
+      <span data-slot="macro-entry-title" className="flex min-w-0 items-center gap-1.5">
+        <ScrollingTitle text={text} className="min-w-0 flex-1"/>
+        {row.kind === "standalone" && <svg data-slot="standalone-mark" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" className="shrink-0 text-ink3">
+          <rect x="2" y="2" width="8" height="8" fill="none" stroke="currentColor" strokeWidth="1.25" strokeDasharray="2 1.5"/>
+        </svg>}
+      </span>{statusText && <span className="sr-only">{statusText}</span>}
     </button>
   <div className="absolute top-0.5 right-4 opacity-0 pointer-events-none transition-opacity duration-150 motion-reduce:transition-none group-hover/entry:opacity-100 group-hover/entry:pointer-events-auto group-focus-within/entry:opacity-100 group-focus-within/entry:pointer-events-auto has-[[data-state=open]]:opacity-100 has-[[data-state=open]]:pointer-events-auto">{actions?.(row)}</div></li>;
 });
@@ -102,7 +107,7 @@ export function MacroTaskList(props: MacroTaskListProps) {
   const selection = useRef(props.onSelect);
   selection.current = props.onSelect;
   const onSelect = useCallback((id: string) => selection.current(id), []);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["standalone"]));
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const scroll = useRef<HTMLDivElement>(null), pointer = useRef(false), applying = useRef(false);
   const visible = props.visible ?? props.active !== false;
   if (!props.reorder) applying.current = false;
@@ -138,7 +143,7 @@ export function MacroTaskList(props: MacroTaskListProps) {
     <ScrollArea ref={scroll} className="min-h-0 flex-1" viewportProps={{ "aria-label": t("entries"), tabIndex: 0 }} onScrollCapture={idle}>
       <div className="pt-1.5 pb-4">
       {groups.map(group => <Collapsible key={group.id} data-slot="macro-group" data-group-id={group.id} className="[&+&]:mt-5" open={!collapsed.has(group.id)} onOpenChange={open => setCollapsed(old => { const next = new Set(old); if (open) next.delete(group.id); else next.add(group.id); return next; })}>
-        <GroupHeading label={group.project?.label ?? t("standalone")} count={group.total} open={!collapsed.has(group.id)} standalone={group.id === "standalone"} sort={props.sortFor(group.id)} onSortChange={sort => props.onSortChange(group.id, sort)}/>
+        <GroupHeading label={group.project?.label ?? t("unnamed")} count={group.total} open={!collapsed.has(group.id)} sort={props.sortFor(group.id)} onSortChange={sort => props.onSortChange(group.id, sort)}/>
         <CollapsibleContent>
           <GroupEntries key={`${props.sortFor(group.id)}:${props.filter}:${props.query}`} rows={group.macroTasks} selected={props.selected} onSelect={onSelect} actions={props.actions}/>
           {group.nextCursor && <button type="button" data-slot="macro-group-more" className="grid h-[26px] w-full grid-cols-[16px_minmax(0,1fr)] items-center gap-x-2 pr-4 pl-3 text-left text-[12.5px] text-ink3 transition-colors duration-150 hover:text-foreground motion-reduce:transition-none outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-busy={props.loading} disabled={props.loading} onClick={() => props.onMore(group.id)}><span className="flex justify-center"><ChevronDown aria-hidden="true" className="size-3 text-ink3"/></span><span>{t("showMore")}</span></button>}

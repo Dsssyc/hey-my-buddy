@@ -235,14 +235,26 @@ def macro_task_goal_history(store, params: dict) -> dict:
                       for row in rows]}
 
 
-def project(connection, macro_task_id: str) -> dict:
-    """Use the macro task's durable source project, even before any run exists."""
-    row = connection.execute(
-        "SELECT project_id,project_kind,project_cwd,repository_path FROM macro_tasks WHERE macro_task_id=?",
-        (macro_task_id,),
-    ).fetchone()
-    return {"id": row["project_id"], "kind": row["project_kind"], "path": row["project_cwd"],
-            "label": project_records.label(row["project_cwd"], row["repository_path"])}
+def _project_from_row(row) -> dict:
+    path = row["project_path"] or None
+    return {"id": row["project_id"], "kind": row["project_kind"], "path": path,
+            "label": project_records.label(path, row["project_repository_path"])}
+
+
+def project(connection, group_id: str) -> dict:
+    """Read the source project of a macro task or a standalone root."""
+    if group_id.startswith("run:"):
+        row = connection.execute(
+            "SELECT project_id,project_kind,project_path,project_repository_path"
+            f" FROM ({micro_task.TASK_HISTORY_SQL}) WHERE task_id=?",
+            (group_id[4:],),
+        ).fetchone()
+    else:
+        row = connection.execute(
+            "SELECT project_id,project_kind,project_cwd AS project_path,repository_path AS project_repository_path"
+            " FROM macro_tasks WHERE macro_task_id=?", (group_id,),
+        ).fetchone()
+    return _project_from_row(row)
 
 
 def paused(connection, group_id: str) -> dict | None:
@@ -502,11 +514,11 @@ def _state(row) -> str:
 def macro_task_list(store, params: dict) -> dict:
     """All matching project groups with bounded summaries in each group."""
     schemas.reject_unknown(params, LIST_PARAMETERS, "macro_task.list")
-    group = schemas.optional_string(params, "group", max_length=micro_task.PROJECT_ID_MAX_LENGTH + 8)
-    if group is not None and group != "standalone" and not group.startswith("project:"):
-        raise BoardError("INVALID_ARGUMENT", "group must be project:<projectId> or standalone", field="group")
-    if group == "project:":
-        raise BoardError("INVALID_ARGUMENT", "group must name a project", field="group")
+    group = params.get("group")
+    if group is not None and (not isinstance(group, str) or not group.startswith("project:")
+                              or not group[8:].strip() or "\0" in group
+                              or len(group) > micro_task.PROJECT_ID_MAX_LENGTH + 8):
+        raise BoardError("INVALID_ARGUMENT", "group must be project:<projectId>", field="group")
     limit = schemas.optional_int(params, "limit", LIST_GROUP_LIMIT if group else LIST_FIRST_LIMIT, 1, LIST_MAX_LIMIT)
     sort = schemas.optional_string(params, "sort", max_length=32) or "activity-desc"
     if sort not in LIST_SORTS:
@@ -563,7 +575,7 @@ def macro_task_list(store, params: dict) -> dict:
         result_groups = []
         for project_id, project_row in projects.items():
             identifiers = pages[project_id]
-            group_project = None if project_id == "standalone" else (
+            group_project = (
                 summaries[identifiers[0]]["project"] if identifiers else project(connection, project_row["first_group_id"])
             )
             next_cursor = None
@@ -605,7 +617,7 @@ def _list_groups_statement(applied: dict, sort: str, limit: int, before: tuple |
         candidates = ""
         history = memo.THIN_HISTORY_SQL
         standalone = """
-    SELECT standalone_match.group_id,root.activity_seq,root.created_at,'standalone',
+    SELECT standalone_match.group_id,root.activity_seq,root.created_at,'project:' || root.standalone_project_id,
            standalone_match.all_match,standalone_match.active_match,standalone_match.host_match,standalone_match.review_match
       FROM matched standalone_match JOIN workflow_runs root ON root.run_id=substr(standalone_match.group_id,5)
      WHERE substr(standalone_match.group_id,1,4)='run:'
@@ -623,7 +635,7 @@ candidate_tasks(task_id) AS (
 """
         history = memo.LIST_CANDIDATE_HISTORY_SQL
         standalone = """
-    SELECT 'run:' || root.run_id,root.activity_seq,root.created_at,'standalone',
+    SELECT 'run:' || root.run_id,root.activity_seq,root.created_at,'project:' || root.standalone_project_id,
            1,COALESCE(m.active_match,0),COALESCE(m.host_match,0),COALESCE(m.review_match,0)
       FROM workflow_runs root
       LEFT JOIN matched m ON m.group_id=CAST('run:' || root.run_id AS TEXT)
@@ -710,8 +722,7 @@ SELECT stats.*,latest.latest,projects.project_group,projects.project_total,
        page.group_id AS page_group_id,page.activity_seq,page.created_at AS page_created_at
   FROM stats CROSS JOIN latest LEFT JOIN projects ON 1=1
   LEFT JOIN page ON page.project_group=projects.project_group
- ORDER BY CASE WHEN projects.project_group='standalone' THEN 1 ELSE 0 END,
-          projects.first_key {direction.upper()},projects.first_group_id {direction.upper()},
+ ORDER BY projects.first_key {direction.upper()},projects.first_group_id {direction.upper()},
           page.{order_column} {direction.upper()},page.group_id {direction.upper()}
 """
     return statement, [*common_values, *([macro_pattern] * 6 if macro_pattern is not None else []),
@@ -832,8 +843,7 @@ def _summary(connection, group_id: str, inputs: dict) -> dict:
         root_id = group_id[len("run:"):]
         root = next((row for row in members if row["task_id"] == root_id), None)
         title, title_source = _run_title(connection, root_id)
-        metadata = micro_task.metadata_from_row(connection, root) if root is not None else {"project": None}
-        group_project = metadata["project"]
+        group_project = _project_from_row(root) if root is not None else None
         created_at = root["created_at"] if root is not None else None
         run = connection.execute("SELECT activity_seq, activity_at FROM workflow_runs WHERE run_id=?", (root_id,)).fetchone()
         activity_seq, activity_at = (run["activity_seq"], run["activity_at"]) if run is not None else (0, None)

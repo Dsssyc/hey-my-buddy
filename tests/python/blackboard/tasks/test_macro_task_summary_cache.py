@@ -571,6 +571,27 @@ class MacroTaskSummaryCacheTests(unittest.TestCase):
             self.assertEqual(self.rows()[group]["project"]["label"], "corrected-standalone")
             self.assert_recomputed(counter, [group])
 
+    def test_standalone_project_reassignment_invalidates_its_summary(self):
+        root = self.root_for(self.fixture.macros[1])
+        self.sql(
+            "UPDATE workflow_runs SET standalone_project_id=(SELECT project_id FROM macro_tasks"
+            " WHERE macro_task_id=workflow_runs.macro_task_id),macro_task_id=NULL WHERE run_id=?", (root,),
+        )
+        group = "run:" + root
+        old = "project:" + self.rows()[group]["project"]["id"]
+        self.sql("INSERT INTO projects(project_id,kind,path) VALUES('relocated','git','/fictional/relocated')")
+        with patch.object(macro_tasks, "_summary", wraps=macro_tasks._summary) as counter:
+            self.sql("UPDATE workflow_runs SET standalone_project_id='relocated' WHERE run_id=?", (root,))
+            self.sql("UPDATE tasks SET spec_json=json_set(spec_json,'$.cwd','/fictional/relocated') WHERE task_id=?",
+                     (root,))
+            moved = self.read(group="project:relocated")["groups"][0]
+            self.assertEqual(moved["total"], 1)
+            self.assertEqual(moved["project"], moved["macroTasks"][0]["project"])
+            self.assertEqual((moved["project"]["id"], moved["project"]["path"]),
+                             ("relocated", "/fictional/relocated"))
+            self.assert_recomputed(counter, [group])
+            self.assertNotIn(group, self.rows(group=old))
+
     def test_route_move_only_recomputes_old_and_new_groups(self):
         old, new = self.fixture.macros[:2]
         self.read()

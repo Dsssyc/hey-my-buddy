@@ -529,7 +529,9 @@ class TurnEvidence:
         else:
             document["inputTokens"] = counters["input"]
             document["cachedInputTokens"] = cached
+        if read is not None:
             document["cacheReadTokens"] = read
+        if write is not None:
             document["cacheWriteTokens"] = write
         if counters["reasoning"] is not None and counters["output"] is not None:
             document["reasoningOutputTokens"] = counters["reasoning"]

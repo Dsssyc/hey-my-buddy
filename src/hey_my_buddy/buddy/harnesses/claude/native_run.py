@@ -1267,10 +1267,13 @@ def _aggregate_usage(results: list[RunResult]):
     if not records:
         return None
     combined = dict(records[0])
-    for key in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens"):
+    for key in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens",
+                "cacheReadTokens", "cacheWriteTokens"):
         counts = [record.get(key) for record in records]
-        combined[key] = sum(counts) if len(records) == len(results) and all(
-            count is not None for count in counts) else None
+        if len(records) == len(results) and all(count is not None for count in counts):
+            combined[key] = sum(counts)
+        else:
+            combined.pop(key, None)
     combined["nativeRecords"] = sum(record["nativeRecords"] for record in records)
     if len(records) != len(results) or any(record["completeness"] != "complete" for record in records):
         combined["completeness"] = "partial"

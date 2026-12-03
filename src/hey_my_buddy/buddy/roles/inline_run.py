@@ -202,9 +202,11 @@ def _profile_execute(control, handle, module, started):
                   "completeness": "complete" if all(reading is not None and reading["completeness"] == "complete"
                                                        for reading in usage_readings) else "partial",
                   "nativeRecords": sum((reading or {}).get("nativeRecords", 0) for reading in usage_readings) or 1}
-        for field in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens"):
+        for field in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens",
+                      "cacheReadTokens", "cacheWriteTokens"):
             values = [(reading or {}).get(field) for reading in usage_readings]
-            totals[field] = sum(values) if all(value is not None for value in values) else None
+            if all(value is not None for value in values):
+                totals[field] = sum(values)
         token_usage = usage.normalize_token_usage(totals)
     aggregate_evidence = None
     if len(evidences) == 1:
@@ -302,7 +304,7 @@ def _summary_run(control, request, result, module, deadline, handle):
     next_control = {**control, "privateRoot": str(root), "taskFile": str(task_path),
                     "invocationId": uuid.uuid4().hex,
                     "timeoutSeconds": min(86400, math.ceil(remaining))}
-    next_request, services, observer, _, _parts = run_execution.worker_request(next_control, module)
+    next_request, services, observer, _, _parts = run_execution.worker_request(next_control, module, wrap_up=True)
     next_request = next_request.model_copy(update={
         "continuation": RunContinuation(mode="native-session", previous_session_id=identity.session_id,
                                         checkpoint=checkpoint),
@@ -352,6 +354,11 @@ def _wrap_up_usage(first: RunResult, summary: RunResult) -> FrozenJson | None:
         counts = [reading.get(field) for reading in known]
         if field != "reasoningOutputTokens" or all(count is not None for count in counts):
             combined[field] = sum(counts) if all(count is not None for count in counts) else None
+    if len(known) == 2:
+        for field in ("cacheReadTokens", "cacheWriteTokens"):
+            counts = [reading.get(field) for reading in known]
+            if all(count is not None for count in counts):
+                combined[field] = sum(counts)
     return FrozenJson(combined)
 
 

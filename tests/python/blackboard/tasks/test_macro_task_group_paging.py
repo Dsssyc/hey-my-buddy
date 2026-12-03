@@ -70,9 +70,47 @@ class MacroTaskGroupPagingTests(unittest.TestCase):
                     with self.subTest(request=request), self.assertRaises(BoardError):
                         board.call("macro_task_list", request)
 
-                empty = board.call("macro_task_list", {"group": "standalone"})["groups"]
-                self.assertEqual(empty, [{"id": "standalone", "project": None, "total": 0,
-                                          "macroTasks": [], "nextCursor": None}])
+                for invalid in ("standalone", "project:", "unknown"):
+                    with self.subTest(group=invalid), self.assertRaises(BoardError) as error:
+                        board.call("macro_task_list", {"group": invalid})
+                    self.assertEqual(error.exception.code, "INVALID_ARGUMENT")
+                    self.assertEqual(error.exception.details["field"], "group")
+                    self.assertEqual(str(error.exception), "group must be project:<projectId>")
+
+    def test_empty_tail_keeps_a_standalone_projects_facts(self):
+        with private_state_dir("macro-task-standalone-project-") as root:
+            with fixture_module.SyntheticBoard(root / "state", root / "runtime", SOURCE,
+                                              recipe=fixture_module.Recipe.smoke()) as fixture:
+                board = fixture.board
+                older = fixture._submit("older-standalone")["runId"]
+                newer = fixture._submit("newer-standalone")["runId"]
+                with board.store.db.write() as connection:
+                    connection.execute(
+                        "INSERT INTO projects(project_id,kind,path) VALUES('separate','git','/fictional/separate')"
+                    )
+                    connection.execute(
+                        "UPDATE workflow_runs SET standalone_project_id='separate' WHERE run_id IN (?,?)",
+                        (older, newer),
+                    )
+                initial = board.call("macro_task_list", {"limit": 1})["groups"][0]
+                self.assertEqual(initial["id"], "project:separate")
+                self.assertEqual(initial["total"], 2)
+                self.assertEqual(initial["macroTasks"][0]["macroTaskId"], "run:" + newer)
+                self.assertEqual(initial["project"]["id"], "separate")
+                # The older root moves ahead of the first page, leaving nothing after its cursor.
+                with board.store.db.write() as connection:
+                    connection.execute(
+                        "UPDATE workflow_runs SET activity_seq=activity_seq+10000 WHERE run_id=?", (older,),
+                    )
+                request = {"group": initial["id"]}
+                head = board.call("macro_task_list", request)["groups"][0]
+                self.assertEqual(head["macroTasks"][0]["macroTaskId"], "run:" + older)
+                expected_project = head["macroTasks"][0]["project"]
+                tail = board.call("macro_task_list", {**request, "before": initial["nextCursor"]})
+                self.assertEqual(tail["groups"], [
+                    {"id": initial["id"], "project": expected_project, "total": 2,
+                     "macroTasks": [], "nextCursor": None},
+                ])
 
     def test_list_group_plan_uses_indexed_matches_for_search_and_polling(self):
         with private_state_dir("macro-task-list-plan-") as root:
@@ -183,8 +221,10 @@ class MacroTaskGroupPagingTests(unittest.TestCase):
                             assert_same_page(fast, general, request)
                             fast_group = fast["groups"][0]
                         self.assertEqual(len(ids), group["total"])
-                    self.assertEqual(seen["standalone"], {"run:" + run for run in expected})
                     all_seen = set.union(*seen.values())
+                    self.assertEqual({item for item in all_seen if item.startswith("run:")},
+                                     {"run:" + run for run in expected})
+                    self.assertEqual(len(seen), 1)
                     self.assertEqual(empty["macroTaskId"] in all_seen, filter_name == "all")
                     for view, child_filter in zip(macro_leads, ("active", "review")):
                         self.assertEqual(view["macroTaskId"] in all_seen, filter_name in ("all", child_filter))

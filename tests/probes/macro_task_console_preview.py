@@ -2467,8 +2467,8 @@ def macro_task_page(params: dict, state: PreviewState | None = None) -> dict:
     group_id = params.get("group")
     if "before" in params and group_id is None:
         raise PreviewError("INVALID_ARGUMENT", "before requires group")
-    if group_id is not None and group_id not in {"standalone", *(f"project:{project['id']}" for project in PROJECTS.values())}:
-        raise PreviewError("INVALID_ARGUMENT", "unknown group")
+    if group_id is not None and not (group_id.startswith("project:") and group_id[8:].strip()):
+        raise PreviewError("INVALID_ARGUMENT", "group must be project:<projectId>")
     limit = parse_limit(params, LIST_GROUP_LIMIT if group_id is not None else LIST_FIRST_LIMIT, 100)
     applied = applied_filters(params)
     sort = params.get("sort", "activity-desc")
@@ -2486,8 +2486,8 @@ def macro_task_page(params: dict, state: PreviewState | None = None) -> dict:
                   reverse=sort.endswith("desc"))
     grouped: dict[str, dict] = {}
     for row in rows:
-        identity = "standalone" if row["kind"] == "standalone" else f"project:{row['project']['id']}"
-        grouped.setdefault(identity, {"id": identity, "project": None if identity == "standalone" else row["project"],
+        identity = f"project:{row['project']['id']}"
+        grouped.setdefault(identity, {"id": identity, "project": row["project"],
                                       "total": 0, "macroTasks": [], "nextCursor": None})
         grouped[identity]["macroTasks"].append(row)
         grouped[identity]["total"] += 1
@@ -2500,8 +2500,7 @@ def macro_task_page(params: dict, state: PreviewState | None = None) -> dict:
         return {"groups": [{"id": group_id, "project": None, "total": 0, "macroTasks": [], "nextCursor": None}],
                 "totals": totals, "cursor": state.cursor if state is not None else FIXTURES["head"], "changed": False,
                 "defaults": {"firstLimit": LIST_FIRST_LIMIT, "groupLimit": LIST_GROUP_LIMIT}}
-    selected = [grouped[group_id]] if group_id is not None else sorted(
-        grouped.values(), key=lambda group: (group["id"] == "standalone", rows.index(group["macroTasks"][0])))
+    selected = [grouped[group_id]] if group_id is not None else list(grouped.values())
     for group in selected:
         full = group["macroTasks"]
         group["macroTasks"] = full[offset:offset + limit]
@@ -4465,12 +4464,10 @@ def smoke(assets: Path, scenario: str) -> int:
         # scenario's own fixtures decide the shape, not one scenario's numbers.
         expected_totals: dict[str, int] = {}
         for row in preview_list_rows({}, None):
-            identity = "standalone" if row["kind"] == "standalone" else f"project:{row['project']['id']}"
+            identity = f"project:{row['project']['id']}"
             expected_totals[identity] = expected_totals.get(identity, 0) + 1
         served_totals = {group["id"]: group["total"] for group in page.get("groups", [])}
         check("GET /api/macro-tasks", status == 200 and served_totals == expected_totals
-              and ("standalone" not in expected_totals
-                   or bool(page.get("groups")) and page["groups"][-1]["id"] == "standalone")
               and page["cursor"] == FIXTURES["head"] and page["changed"] is False,
               f"status={status} served={served_totals} expected={expected_totals}")
         status, timeline, _headers = call("GET", f"/api/macro-tasks/{MACRO_A}/timeline")

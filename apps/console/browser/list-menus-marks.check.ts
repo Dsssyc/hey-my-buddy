@@ -37,7 +37,8 @@ for (const [locale, theme] of [["zh-CN", "dark"], ["zh-CN", "light"], ["en-US", 
       await expect.poll(() => opacity(selectedButton)).toBe("1");
       await page.mouse.move(1400, 900);
       await expect.poll(() => opacity(selectedButton)).toBe("0");
-      const other = page.locator('[data-slot=macro-list] [data-macro-task-id][data-selected=false]').first();
+      const other = entry(page, "run:preview-run-c1");
+      await expect(other).toHaveAttribute("data-kind", "standalone");
       const otherButton = other.locator("[data-slot=macro-menu-button]"), title = other.locator("[data-slot=macro-entry-title]");
       await expect.poll(() => opacity(otherButton)).toBe("0");
       const before = await title.boundingBox();
@@ -114,10 +115,9 @@ for (const [locale, theme] of [["zh-CN", "dark"], ["zh-CN", "light"], ["en-US", 
       await expect(page.locator('[data-slot=detail-status] path')).toHaveCSS("fill", "none");
       await page.keyboard.press("Escape");
       await page.locator('[data-slot=macro-filter-tabs]').getByRole("tab", { name: locale === "zh-CN" ? /等待验收/ : /Awaiting acceptance/ }).click();
-      const standalone = page.locator('[data-group-id=standalone] [data-slot=macro-group-heading]');
-      await expect(standalone).toBeVisible();
-      if (await standalone.getAttribute("aria-expanded") === "false") await standalone.click();
-      await expect(page.locator('[data-slot=macro-entry] [data-slot=state-mark][data-kind=review]').first()).toBeVisible();
+      const standalone = page.locator('[data-group-id="project:synthetic-preview-beta"] [data-kind=standalone]');
+      await expect(standalone.locator('[data-slot=standalone-mark]')).toBeVisible();
+      await expect(standalone.locator('[data-slot=state-mark][data-kind=review]')).toBeVisible();
     });
 
     test("flips both list menus above their buttons when the bottom has no room", async ({ page }) => {

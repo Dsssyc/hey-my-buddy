@@ -505,6 +505,7 @@ class ZcodeAttemptUsage:
                 "inputBasis": "includes-cached",
                 "inputTokens": totals["inputTokens"], "outputTokens": totals["outputTokens"],
                 "cachedInputTokens": totals["cacheReadTokens"] + totals["cacheWriteTokens"],
+                "cacheReadTokens": totals["cacheReadTokens"], "cacheWriteTokens": totals["cacheWriteTokens"],
                 "reasoningOutputTokens": totals["reasoningTokens"],
                 "nativeRecords": len(self.delta_records), "completeness": "partial"}
 
@@ -571,6 +572,7 @@ class ZcodeAttemptUsage:
                 "inputBasis": "includes-cached",
                 "inputTokens": totals["input"], "outputTokens": totals["output"],
                 "cachedInputTokens": totals["read"] + totals["write"],
+                "cacheReadTokens": totals["read"], "cacheWriteTokens": totals["write"],
                 "reasoningOutputTokens": totals["reasoning"],
                 "nativeRecords": self.message_records,
                 "completeness": "complete" if self.message_complete else "partial"}
@@ -594,6 +596,10 @@ def combined_usage(rounds: list[ZcodeAttemptUsage]) -> dict | None:
               and all(reading["completeness"] == "complete" for reading in known) else "partial"}
     for key in ("inputTokens", "outputTokens", "cachedInputTokens", "reasoningOutputTokens", "nativeRecords"):
         result[key] = sum(reading[key] for reading in known)
+    for key in ("cacheReadTokens", "cacheWriteTokens"):
+        counts = [reading.get(key) for reading in known]
+        if len(known) == len(readings) and all(count is not None for count in counts):
+            result[key] = sum(counts)
     return result
 
 

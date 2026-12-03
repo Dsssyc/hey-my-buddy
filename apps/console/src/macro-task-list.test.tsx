@@ -31,34 +31,23 @@ describe("macro task list", () => {
     expect(select).toHaveBeenCalledWith("macro-1");
   });
 
-  it("shows project folders and the standalone group with authoritative totals", async () => {
+  it("shows standalone micro tasks inside their expanded projects with an entry mark", async () => {
     const p = props();
     p.groups[0] = { ...p.groups[0]!, total: 17 };
     render(<MacroTaskList {...p}/>);
     const headings = [...document.querySelectorAll<HTMLButtonElement>('[data-slot="macro-group-heading"]')];
-    expect(headings.map(heading => heading.textContent)).toEqual(expect.arrayContaining([expect.stringContaining("hey-my-buddy17"), expect.stringContaining("dsh-harness")]));
-    expect(headings.at(-1)?.textContent).toContain("独立微任务");
-    expect(headings.at(-1)?.getAttribute("aria-expanded")).toBe("false");
+    expect(headings.map(heading => heading.textContent)).toEqual(["hey-my-buddy17", "dsh-harness1"]);
+    expect(headings.map(heading => heading.getAttribute("aria-expanded"))).toEqual(["true", "true"]);
     expect(headings[0]?.querySelector("svg")).toBeTruthy();
-    expect(document.querySelector('[data-macro-task-id="run:3f0e"]')).toBeNull();
-    await userEvent.click(headings.at(-1)!);
-    expect(document.querySelector('[data-macro-task-id="run:3f0e"]')).toBeTruthy();
+    const standalone = document.querySelector('[data-group-id="project:p1"] [data-macro-task-id="run:3f0e"]');
+    expect(standalone?.getAttribute("data-kind")).toBe("standalone");
+    expect(standalone?.querySelector('[data-slot="macro-entry-title"] [data-slot="standalone-mark"]')?.getAttribute("aria-hidden")).toBe("true");
+    expect(document.querySelector('[data-kind="macro-task"] [data-slot="standalone-mark"]')).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "全部折叠" }));
     expect(document.querySelectorAll("[data-macro-task-id]")).toHaveLength(0);
     await userEvent.click(headings[0]!);
     expect(headings[0]?.getAttribute("aria-expanded")).toBe("true");
-  });
-
-  it("keeps a real project whose id is standalone distinct from the standalone group", () => {
-    const p = props();
-    const projectRow = { ...row(p), project: { kind: "git" as const, id: "standalone", label: "独立项目", path: null } };
-    const standaloneRow = row(p, "run:3f0e");
-    p.groups = macroTaskGroups([projectRow, standaloneRow]);
-    render(<MacroTaskList {...p}/>);
-    expect(p.groups.map(group => group.id)).toEqual(["project:standalone", "standalone"]);
-    expect(screen.getByRole("button", { name: /独立项目/ }).getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByRole("button", { name: /独立微任务/ }).getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByRole("button", { name: /宏任务时间轴：设计、接口与实现/ })).toBeTruthy();
+    expect(document.querySelector('[data-macro-task-id="run:3f0e"]')).toBeTruthy();
   });
 
   it("routes a project sort choice to that project's id", async () => {
@@ -148,12 +137,12 @@ describe("macro task list", () => {
     expect(sorted.classList.contains("bg-selection")).toBe(true);
   });
 
-  it("handles unnamed and nullable standalone facts", async () => {
+  it("handles unnamed and nullable standalone facts", () => {
     const p = props();
     p.groups = macroTaskGroups([{ ...row(p), kind: "standalone", titleSource: "none", title: null, project: null, createdAt: null, lastActivityAt: null }]);
     render(<MacroTaskList {...p}/>);
-    await userEvent.click(screen.getByRole("button", { name: /独立微任务/ }));
-    expect(screen.getByText("未命名")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "未命名1" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getAllByText("未命名")).toHaveLength(2);
     expect(document.querySelector('[data-slot="macro-entry"]')?.getAttribute("aria-description")).toBeNull();
   });
 

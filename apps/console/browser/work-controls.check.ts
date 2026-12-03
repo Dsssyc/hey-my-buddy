@@ -144,7 +144,8 @@ for (const locale of ["zh-CN", "en-US"] as const) {
         await route.fulfill({ response, json: data });
       });
       await open(page, "#tasks");
-      await page.locator('[data-slot=macro-group][data-group-id="standalone"] [data-slot=macro-group-heading]').click();
+      const standalone = page.locator('[data-group-id="project:synthetic-preview-beta"]').locator('[data-kind=standalone]');
+      await expect(standalone).toHaveAttribute("data-macro-task-id", STANDALONE);
       await openMenu(page, STANDALONE);
       await expect(page.getByRole("menuitem", { name: zh ? "暂停" : "Pause", exact: true })).toBeVisible();
       await expect(page.getByRole("menuitem", { name: zh ? "结束" : "End", exact: true })).toBeVisible();
