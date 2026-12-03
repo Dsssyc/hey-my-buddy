@@ -312,7 +312,7 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
             )
         board.store.db.close()
 
-        self.assertEqual(upgrade_state(self.directory), {"sourceSchema": 42, "targetSchema": 43})
+        self.assertEqual(upgrade_state(self.directory), {"sourceSchema": 42, "targetSchema": 44})
 
         reopened = self._board()
         after = reopened.call("workflow_get", {"runId": run_id, "includeAudit": True})

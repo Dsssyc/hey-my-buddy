@@ -87,8 +87,6 @@
 
 **仅在 shell 导出的提供方变量无法传给 Worker。** harness 启动环境仍经白名单过滤；只靠 shell 提供 Claude Code CLI 的 API key、没有写入其配置的用户，可能在 Worker 中用不了原有登录方式。需核对[条款调研](../research/2026-10-13-harness-terms-and-orchestration.md)里“不得限制自带的登录方式”与现有边界的关系，再决定是否调整变量传递；经用户 shell 启动的方案不在当前约定内。
 
-**`harness_health` 存储表的 CHECK 约束仍写死四个 harness 名字。** 0.75.0 已将所有静态 harness 声明收拢到 `protocol/harness_declarations.py`（派生能力、实时问询、适配器声明、环境变量白名单、中断恢复资格、会话存储归属与动态工具承载方式），并把控制台名字与标志核对迁入真实 Vitest 渲染测试（`apps/console/src/buddies/harnesses.test.tsx`）；剩余仅 `blackboard/store/db.py` 的 `harness_health` 表 CHECK 约束把四个名字写进存储形式，留待下一存储迁移批次改为边界校验，异构原生协议边界（如 Codex 账户探针、ZCode 接入类型、中断终止记录解析）按各自协议保留。
-
 **黑板与 buddy 两侧仍有 17 处行为边界引用。** 0.74.1 已将双方共用的格式、位置扫描、选择绑定与能力辅助收拢到 `protocol/` 与根包（`protocol/` 与根包共享模块对两侧均为 0 引用），并由 `tests/python/cli/test_repository_hygiene.py` 的纯 AST 检查按精确集合与计数守住剩余 17 处跨侧引用（`blackboard -> buddy` 12 处：适配器/发现/账户探针/会话记录调用；`buddy -> blackboard` 5 处：`workspace` 模块调用），同时拒绝新增或动态导入；[ADR-025 清点](../acceptance/adr025/step5-cross-imports.tsv) 仅作历史基线留存。剩余 17 处牵涉服务与执行进程的行为归属与工作区边界，待后续架构批次单独处理。
 
 **Claude Code CLI 模型发现的历史停止超时还缺当前复测。** 2.1.284 上曾出现约半数发现因无法确认进程组消失而作废的现象，原因未查明。当前已采用会话与后代的停止证据，旧失败率不能代表现在；若再次出现发现不可用，先记录剩余进程的完整身份、原生版本与停止证据，再判断原因，不直接放宽停止条件。

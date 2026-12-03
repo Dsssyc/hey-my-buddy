@@ -235,8 +235,8 @@ def _storage_in_use(store, connection, scope):
             "SELECT holder_task_id,workspace_id,checkout_root FROM workspace_reservations WHERE state='held'"):
         if row['workspace_id'] in workspace_ids or row['checkout_root'] in checkouts:
             retain('checkout',row['holder_task_id'])
-    session_ids = {row['sessionId'] for row in scope.sessions}
-    for row in worker_sessions.session_references(connection,session_ids):
+    session_keys = {(row['harness'], row['sessionId']) for row in scope.sessions}
+    for row in worker_sessions.session_references(connection, session_keys):
         retain('native-session',row['taskId'])
     return [{'objectKind':kind,'holderRunIds':sorted(ids)} for kind,ids in sorted(holders.items())]
 

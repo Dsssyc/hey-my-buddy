@@ -286,6 +286,8 @@ class HarnessConformanceTests(unittest.TestCase):
                                     f"{name} has no callable {operation} entry point")
 
     def test_the_health_entry_point_and_stored_form_admit_every_harness(self):
+        from hey_my_buddy.blackboard.service import harness_health
+
         self.assertEqual(set(HEALTH_HARNESSES), set(HARNESS_NAMES))
         connection = sqlite3.connect(":memory:")
         negative = _unregistered_name()
@@ -293,10 +295,14 @@ class HarnessConformanceTests(unittest.TestCase):
             connection.executescript(HARNESS_SCHEMA)
             for name in HARNESS_NAMES:
                 with self.subTest(harness=name):
+                    self.assertEqual(harness_health._name(name), name)
                     connection.execute("INSERT INTO harness_health(harness) VALUES (?)", (name,))
             with self.subTest(harness=negative):
-                with self.assertRaises(sqlite3.IntegrityError):
-                    connection.execute("INSERT INTO harness_health(harness) VALUES (?);", (negative,))
+                with self.assertRaises(BoardError) as caught:
+                    harness_health._name(negative)
+                self.assertEqual(caught.exception.code, 'UNSUPPORTED_HARNESS')
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'CHECK constraint failed'):
+                connection.execute("UPDATE harness_health SET status='invalid' WHERE harness=?", (HARNESS_NAMES[0],))
         finally:
             connection.close()
 
