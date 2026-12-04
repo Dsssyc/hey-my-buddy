@@ -55,7 +55,9 @@ TIER = {"name": "Google AI Ultra", "id": "g1-ultra-tier", "upgradeUri": ""}
 SCENARIOS = ("completed", "permissions", "steer", "cancel", "no-finish", "finish-fail-then-retry",
              "finish-then-hold")
 FACT_CASES = ("unsupported-request", "permission-denial", "unknown-event", "model-readback-unread",
-               "model-readback-mismatch", "mode-readback-mismatch", "catalog-unreadable")
+               "model-readback-mismatch", "mode-readback-mismatch", "catalog-unreadable",
+              "mode-readback-unread", "effort-readback-unread", "close-refused",
+              "steering-refused", "steering-without-usage")
 
 #: One ordinary prompt's usage: ``inputTokens + cachedReadTokens + outputTokens == totalTokens``.
 ORDINARY_USAGE = {"inputTokens": 1200, "cachedReadTokens": 800, "cachedWriteTokens": 64,
@@ -338,8 +340,10 @@ class FakeAgy(fake_agent.FakeAgent):
             record.update(config)
             self.save_conversation(session_id, record)
             options = self.config_options(config)
-            if self.fact_case == "model-readback-unread" and config_id == "model":
-                options[0].pop("currentValue")
+            if ((self.fact_case, config_id) in {("model-readback-unread", "model"),
+                                               ("mode-readback-unread", "mode"),
+                                               ("effort-readback-unread", "thought_level")}):
+                next(option for option in options if option["id"] == config_id).pop("currentValue")
             if self.fact_case == "model-readback-mismatch" and config_id == "model":
                 # The session kept its own model and its readback says so.
                 config["model"] = "gemini-4-hydrogen"
@@ -371,6 +375,8 @@ class FakeAgy(fake_agent.FakeAgent):
             self.close_stubs()
             self.servers.clear()
             log(self.log_path, {"event": "session-closed", "sessionId": params.get("sessionId")})
+            if self.fact_case == "close-refused":
+                return {"error": {"code": -32602, "message": "Could not close the session"}}
             return {"result": {}}
         return {"error": {"code": -32601, "message": f"Method not found: {method}"}}
 
@@ -637,10 +643,17 @@ class FakeAgy(fake_agent.FakeAgent):
         deadline = time.monotonic() + 5
         while "first_id" not in state and time.monotonic() < deadline:
             time.sleep(0.01)
+        if self.fact_case == "steering-refused":
+            state["steered"].set()
+            self.send({"jsonrpc": "2.0", "id": message["id"],
+                       "error": {"code": -32602, "message": "Steering refused"}})
+            return
         # The installed agent ends the superseded prompt's RPC in the same millisecond with
         # ``end_turn`` and the usage so far, and keeps the running command going.
-        self.send({"jsonrpc": "2.0", "id": state["first_id"],
-                   "result": {"stopReason": "end_turn", "usage": with_total(SUPERSEDED_USAGE)}})
+        prior_result = {"stopReason": "end_turn"}
+        if self.fact_case != "steering-without-usage":
+            prior_result["usage"] = with_total(SUPERSEDED_USAGE)
+        self.send({"jsonrpc": "2.0", "id": state["first_id"], "result": prior_result})
         state["steered"].set()
         log(self.log_path, {"event": "steering-accepted", "sessionId": session_id,
                             "supersededId": state["first_id"], "steeringId": message["id"]})
@@ -691,11 +704,12 @@ def conversations_clean(store: Path, argv: list[str], log_path: Path | None, *,
     the driver must settle either way, so the fixture offers both: it deletes what it finds
     and names the rest (the default), or it names every absent id and deletes nothing.
     """
-    if not argv or argv[0] != "--yes" or len(argv) == 1:
+    ids = argv[2:] if argv[:2] == ["--yes", "--"] else argv[1:]
+    if not argv or argv[0] != "--yes" or not ids:
         print("Usage: agy conversations clean --yes <conversation-id>...", flush=True)
         return 2
-    present = [session_id for session_id in argv[1:] if native_path(store / "conversations" / f"{session_id}.json").is_file()]
-    missing = [session_id for session_id in argv[1:] if session_id not in present]
+    present = [session_id for session_id in ids if native_path(store / "conversations" / f"{session_id}.json").is_file()]
+    missing = [session_id for session_id in ids if session_id not in present]
     if validate_first and missing:
         present = []
     removed = []

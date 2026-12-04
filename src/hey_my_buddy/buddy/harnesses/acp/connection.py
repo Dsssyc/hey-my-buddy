@@ -79,6 +79,10 @@ class AcpTimeout(TimeoutError):
     write it."""
 
 
+class AcpCancelled(Exception):
+    """The caller cancelled its wait for an ACP request."""
+
+
 class AcpConnectionClosed(RuntimeError):
     """The child's stdout reached EOF (or the connection was shut down) while a
     request was still pending; EOF is a transport fact, never a stop proof."""
@@ -135,6 +139,19 @@ def _wait_seconds(remaining: float) -> float | None:
     translation is a wait with no timeout, never an immediate expiry.
     """
     return remaining if 0 <= remaining < float("inf") else None if remaining > 0 else 0.0
+
+
+def _wait(event: threading.Event, deadline: float, label: str,
+          cancel: Callable[[], bool] | None) -> bool:
+    if cancel is None:
+        return event.wait(_wait_seconds(deadline - time.monotonic()))
+    while not cancel():
+        remaining = max(0.0, deadline - time.monotonic())
+        if event.wait(min(0.05, remaining)):
+            return True
+        if remaining == 0:
+            return False
+    raise AcpCancelled(f"{label} was cancelled")
 
 
 class AcpConnection:
@@ -277,9 +294,15 @@ class AcpConnection:
                 raise AcpConnectionClosed(f"writing the child's stdin failed: {error}") from error
         return len(encoded)
 
-    def _await_write(self, job: _WriteJob, label: str, timeout: float) -> None:
-        remaining = job.deadline - time.monotonic()
-        if not job.done.wait(_wait_seconds(remaining)):
+    def _await_write(self, job: _WriteJob, label: str, timeout: float, *,
+                     cancel: Callable[[], bool] | None = None) -> None:
+        try:
+            written = _wait(job.done, job.deadline, label, cancel)
+        except AcpCancelled:
+            with self._write_queue_lock:
+                job.cancelled = True
+            raise
+        if not written:
             with self._write_queue_lock:
                 if job.outcome is None and not job.started:
                     job.cancelled = True
@@ -294,11 +317,15 @@ class AcpConnection:
 
     # -- requests and notifications ---------------------------------------------
 
-    def request(self, method: str, params: dict, timeout: float, *, on_sent=None) -> dict:
+    def request(self, method: str, params: dict, timeout: float, *, on_sent=None,
+                cancel: Callable[[], bool] | None = None) -> dict:
         """Send one request and wait for its response within one budget that
         covers queuing, writing and waiting; errors raise, late answers arrive
         as facts, and every failure path releases the pending entry."""
-        return self.await_request(self.start_request(method, params, timeout, on_sent=on_sent))
+        if cancel is not None and cancel():
+            raise AcpCancelled(f"{method} was cancelled")
+        pending = self.start_request(method, params, timeout, on_sent=on_sent)
+        return self.await_request(pending, cancel=cancel)
 
     def start_request(self, method: str, params: dict, timeout: float, *, on_sent=None) -> PendingRequest:
         """Queue a request without waiting for the write or the response."""
@@ -315,14 +342,15 @@ class AcpConnection:
             self._pending[request_id] = pending
             return pending
 
-    def await_request(self, pending: PendingRequest) -> dict:
+    def await_request(self, pending: PendingRequest, *,
+                      cancel: Callable[[], bool] | None = None) -> dict:
         """Collect the response once, delivering on_sent on the waiting thread."""
         method, timeout = pending.method, pending.timeout
         try:
-            self._await_write(pending.write, method, timeout)
+            self._await_write(pending.write, method, timeout, cancel=cancel)
             if pending.on_sent is not None:
                 pending.on_sent()
-            pending.event.wait(_wait_seconds(pending.write.deadline - time.monotonic()))
+            _wait(pending.event, pending.write.deadline, method, cancel)
         finally:
             with self._pending_lock:
                 self._pending.pop(pending.request_id, None)

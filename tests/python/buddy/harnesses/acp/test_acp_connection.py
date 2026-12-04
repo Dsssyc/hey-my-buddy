@@ -6,6 +6,7 @@ import io
 import threading
 import time
 
+from hey_my_buddy.buddy.harnesses.acp import AcpCancelled
 from hey_my_buddy.buddy.harnesses.acp.client import PermissionPolicy
 from hey_my_buddy.buddy.harnesses.acp.connection import (
     AcpConnectionClosed, AcpRequestError, AcpTimeout, _WriteJob, permission_operation,
@@ -52,6 +53,17 @@ class CorrelationTest(AcpTestCase):
         with self.assertRaises(AcpTimeout):
             client.connection.await_request(pending)
         self.assertEqual(0, client.facts()["pendingRequestCount"])
+
+    def test_cancelled_response_wait_releases_the_request_before_the_reply(self):
+        client = self.start_client("--delay", "session/list:2")
+        client.initialize(timeout=15)
+        cancelled = threading.Event()
+        timer = threading.Timer(0.1, cancelled.set)
+        self.addCleanup(timer.cancel)
+        with self.assertRaises(AcpCancelled):
+            client.connection.request("session/list", {}, 10, on_sent=timer.start, cancel=cancelled.is_set)
+        self.assertEqual(client.facts()["pendingRequestCount"], 0)
+        self.assertTrue(self.wait_for(lambda: client.facts()["unclaimedReplyCount"] == 1))
 
     def test_duplicate_reply_only_increases_counter(self):
         duplicate = self.start_client("--duplicate-on", "session/list")
@@ -244,6 +256,27 @@ class WriterTest(AcpTestCase):
         self.assertEqual(0, client.facts()["pendingRequestCount"])
         client.handle.terminate(grace_seconds=3)
         client.handle.wait(10)
+
+    def test_cancelling_a_queued_request_releases_it_without_writing(self):
+        client = self.start_client()
+        connection = client.connection
+        cancelled = threading.Event()
+        timer = threading.Timer(0.1, cancelled.set)
+        self.addCleanup(timer.cancel)
+        with connection._stdin_lock:
+            # This frame owns the writer while the target request stays queued.
+            writing = connection._enqueue_write(
+                {"jsonrpc": "2.0", "method": "session/list", "params": {}},
+                deadline=time.monotonic() + 10)
+            self.assertTrue(self.wait_for(lambda: writing.started))
+            pending = connection.start_request("initialize", {}, 10)
+            timer.start()
+            with self.assertRaises(AcpCancelled):
+                connection.await_request(pending, cancel=cancelled.is_set)
+            self.assertEqual(client.facts()["pendingRequestCount"], 0)
+        self.assertTrue(pending.write.done.wait(5))
+        self.assertFalse(pending.write.started)
+        self.assertEqual(pending.write.outcome, ("expired",))
 
     def test_shutdown_releases_queued_frames_behind_a_blocked_writer(self):
         client = self.start_client("--freeze-stdin-on", "session/new")

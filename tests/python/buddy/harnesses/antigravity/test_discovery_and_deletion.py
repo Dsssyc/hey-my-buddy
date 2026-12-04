@@ -16,6 +16,7 @@ from hey_my_buddy.buddy.harnesses.antigravity import native_run
 from hey_my_buddy.buddy.harnesses.antigravity.protocol import NativeError
 from hey_my_buddy.blackboard.catalog.catalog import canonical_payload
 from hey_my_buddy.paths import native_path
+from hey_my_buddy.protocol.owned_process import check_windows_command_line
 
 LEVELS = ["low", "medium", "high", "xhigh"]
 
@@ -30,8 +31,14 @@ def probing(code, output: bytes, stopped: bool):
 
 
 class DiscoveryTests(AntigravityRunCase):
+    def setUp(self):
+        super().setUp()
+        self.discovery_runs = 0
+
     def discover(self):
-        return native_run.run_discovery(cwd=str(self.cwd), invocation_root=self.base / "discovery",
+        self.discovery_runs += 1
+        invocation_root = self.base / f"discovery-{self.discovery_runs}"
+        return native_run.run_discovery(cwd=str(self.cwd), invocation_root=invocation_root,
                                         native_root=self.root, timeout_seconds=60, cancelled=lambda: False)
 
     def test_discovery_is_one_model_free_handshake_over_the_sessions_own_answer(self):
@@ -115,6 +122,63 @@ class DiscoveryTests(AntigravityRunCase):
         admitted = canonical_payload(catalog)["discoveries"][0]
         self.assertEqual((admitted["status"], admitted["reason"]["code"]), ("unknown", "harness.login-required"))
 
+    def test_unmatched_available_model_rows_keep_catalog_unknown(self):
+        for options in ([], [{"id": "model", "options": [{"value": "unlisted"}]}]):
+            with self.subTest(options=options):
+                snapshot = {"configOptions": options, "models": {"availableModels": [{"modelId": "listed"}]}}
+                catalog = native_run._catalog(snapshot, "1.5.22")
+                self.assertEqual(catalog["providers"], [])
+                self.assertEqual(catalog["discoveries"][0]["status"], "unknown")
+
+    def test_close_failure_still_removes_the_discovery_conversation(self):
+        self.login()
+        self.extra_agent_args = ["--fact-case", "close-refused"]
+        with self.assertRaises(NativeError) as caught:
+            self.discover()
+        self.assertEqual(caught.exception.code, "session-close-unconfirmed")
+        self.assertIs(caught.exception.discovery_shutdown_confirmed, True)
+        cleanup = self.agent_events("conversations-clean")[0]["argv"]
+        self.assertEqual(cleanup, ["--yes", "--", self.agent_events("session-new", run=0)[0]["sessionId"]])
+        self.assertEqual(list((self.store / "conversations").iterdir()), [])
+
+    def test_discovery_requires_confirmed_cleanup_stop_but_can_keep_a_valid_read(self):
+        self.login()
+        real_probe = discovery.probe
+
+        def patch_cleanup(code, stopped):
+            cleanup = probing(code, b"", stopped)
+
+            def probe(command, environment, **kwargs):
+                if command[-5:-1] == ["conversations", "clean", "--yes", "--"]:
+                    return cleanup(command, environment, **kwargs)
+                return real_probe(command, environment, **kwargs)
+
+            return mock.patch.object(discovery, "probe", side_effect=probe)
+
+        with patch_cleanup("exit-1", True):
+            self.assertEqual(self.discover()["discoveries"][0]["status"], "complete")
+        for fact_case, reason in (([], "native-shutdown-failed"),
+                                  (["--fact-case", "close-refused"], "session-close-unconfirmed")):
+            with self.subTest(reason=reason):
+                self.extra_agent_args = fact_case
+                with patch_cleanup("shutdown-unverified", False):
+                    with self.assertRaises(NativeError) as caught:
+                        self.discover()
+                self.assertEqual(caught.exception.code, reason)
+                self.assertIs(caught.exception.discovery_shutdown_confirmed, False)
+
+    def test_discovery_leaves_stdout_to_the_connection_shutdown(self):
+        client = mock.Mock()
+        client.initialize.return_value = {}
+        client.new_session.return_value = {"sessionId": "conversation"}
+        client.shutdown.return_value = {"shutdownConfirmed": True}
+        client.process.returncode = 0
+        with mock.patch.object(native_run, "_launch_agent", return_value=client), \
+                mock.patch.object(native_run, "_clean_ephemeral_session", return_value=True):
+            self.discover()
+        client.shutdown.assert_called_once()
+        client.process.stdout.close.assert_not_called()
+
     def test_a_missing_command_refuses_before_any_handshake(self):
         self.login()
         with mock.patch.object(native_run, "launch_for", side_effect=discovery.EntryUnavailable("not-found")):
@@ -138,10 +202,10 @@ class SessionDeletionTests(AntigravityRunCase):
         return [row["argv"] for row in self.agent_events("conversations-clean")]
 
     def test_every_id_goes_into_one_invocation_with_yes_before_them_all(self):
-        self.conversations("conv-a", "conv-b", "conv-c")
-        self.assertEqual(self.delete(["conv-a", "conv-b", "conv-c"]),
-                         {"conv-a": "deleted", "conv-b": "deleted", "conv-c": "deleted"})
-        self.assertEqual(self.cleans(), [["--yes", "conv-a", "conv-b", "conv-c"]])
+        self.conversations("conv-a", "conv-b", "-conv-c")
+        self.assertEqual(self.delete(["conv-a", "conv-b", "-conv-c"]),
+                         {"conv-a": "deleted", "conv-b": "deleted", "-conv-c": "deleted"})
+        self.assertEqual(self.cleans(), [["--yes", "--", "conv-a", "conv-b", "-conv-c"]])
         self.assertEqual(sorted(path.name for path in (self.store / "conversations").iterdir()), [])
         # The command prefix is the selected one; the driver appends the subcommand after it.
         self.assertEqual(len(self.launches), 1)
@@ -156,21 +220,44 @@ class SessionDeletionTests(AntigravityRunCase):
         self.extra_agent_args = ["--clean-validate-first"]
         self.assertEqual(self.delete(["conv-kept", "conv-gone"]),
                          {"conv-kept": "deleted", "conv-gone": "already-gone"})
-        self.assertEqual(self.cleans(), [["--yes", "conv-kept", "conv-gone"], ["--yes", "conv-kept"]])
+        self.assertEqual(self.cleans(), [["--yes", "--", "conv-kept", "conv-gone"], ["--yes", "--", "conv-kept"]])
         self.assertEqual(sorted(path.name for path in (self.store / "conversations").iterdir()), [])
         self.conversations("conv-kept")
         self.extra_agent_args = []
         self.assertEqual(self.delete(["conv-kept", "conv-gone"]),
                          {"conv-kept": "already-gone", "conv-gone": "already-gone"})
-        self.assertEqual(self.cleans(), [["--yes", "conv-kept", "conv-gone"], ["--yes", "conv-kept"]])
+        self.assertEqual(self.cleans(), [["--yes", "--", "conv-kept", "conv-gone"], ["--yes", "--", "conv-kept"]])
         self.assertEqual(sorted(path.name for path in (self.store / "conversations").iterdir()), [])
+
+    def test_utf16_argv_batches_keep_a_partial_miss_local_to_its_batch(self):
+        ids = ["-missing", *[f"{index}-" + "💡" * 225 for index in range(75)]]
+        runs = []
+
+        def clean(argv, _environment, *, deadline, cwd, owned):
+            check_windows_command_line(argv, windows=True)
+            start = argv.index("conversations")
+            self.assertEqual(argv[start:start + 4], ["conversations", "clean", "--yes", "--"])
+            targets = argv[start + 4:]
+            runs.append(targets)
+            owned[:] = [{"shutdown": True}]
+            if "-missing" in targets:
+                return 1, b'Error: conversation "-missing" not found'
+            return None, b""
+
+        with mock.patch.object(discovery, "probe", side_effect=clean):
+            result = self.delete(ids)
+        self.assertEqual(result, {**dict.fromkeys(ids[1:], "deleted"), "-missing": "already-gone"})
+        first, rest = runs[0], runs[-1]
+        self.assertGreater(len(rest), 1)
+        self.assertEqual(first + rest, ids)
+        self.assertEqual(runs[1:-1], [[session_id] for session_id in first[1:]])
 
     def test_nothing_is_launched_for_an_empty_list_and_an_id_is_listed_once(self):
         self.assertEqual(self.delete([]), {})
         self.assertEqual(self.launches, [])
         self.conversations("conv-x")
         self.assertEqual(self.delete(["conv-x", "conv-x"]), {"conv-x": "deleted"})
-        self.assertEqual(self.cleans(), [["--yes", "conv-x"]])
+        self.assertEqual(self.cleans(), [["--yes", "--", "conv-x"]])
 
     def test_an_unconfirmed_stop_fails_the_deletion_with_its_evidence(self):
         self.conversations("conv-x")

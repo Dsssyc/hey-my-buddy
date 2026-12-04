@@ -65,7 +65,7 @@ def validated_acp_checkpoint(payload: dict, turn_input: dict) -> dict | None:
         return None
     process = payload.get("processState")
     if (not isinstance(process, dict) or process.get("shutdownConfirmed") is not True
-            or value.get("nativeTurnStarted") is not True
+            or type(value.get("nativeTurnStarted")) is not bool
             or value.get("nativeTurnStatus") not in ("completed", "failed", "interrupted", "incomplete")
             or type(value.get("bindingSaved")) is not bool
             or type(value.get("eventSeq")) is not int or value["eventSeq"] < 0):
@@ -77,7 +77,8 @@ def validated_acp_checkpoint(payload: dict, turn_input: dict) -> dict | None:
 
 def checkpoint_resumable(payload: dict, checkpoint: dict) -> bool:
     process = payload.get("processState")
-    return (checkpoint.get("bindingSaved") is True and isinstance(process, dict)
+    return (checkpoint.get("bindingSaved") is True and checkpoint.get("nativeTurnStarted") is True
+            and isinstance(process, dict)
             and process.get("shutdownConfirmed") is True
             and (checkpoint.get("nativeTurnStatus") == "interrupted" or
                  checkpoint.get("nativeTurnStatus") == "completed"

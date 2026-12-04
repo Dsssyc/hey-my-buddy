@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable
 import threading
 
 from .connection import AcpConnection, PendingRequest, stop_evidence
@@ -76,37 +77,48 @@ class AcpClient:
 
     # -- session path ----------------------------------------------------------
 
-    def initialize(self, timeout: float = INITIALIZE_TIMEOUT) -> object:
+    def _control(self, method: str, params: dict, timeout: float,
+                 cancel: Callable[[], bool] | None) -> dict:
+        if cancel is None:
+            return self.connection.request(method, params, timeout)
+        return self.connection.request(method, params, timeout, cancel=cancel)
+
+    def initialize(self, timeout: float = INITIALIZE_TIMEOUT, *,
+                   cancel: Callable[[], bool] | None = None) -> object:
         """Negotiate the protocol; returns the agent's raw initialize result."""
-        result = self.connection.request("initialize", {
+        result = self._control("initialize", {
             "protocolVersion": PROTOCOL_VERSION,
             "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
                                    "terminal": False},
-        }, timeout)
+        }, timeout, cancel)
         return result
 
     def new_session(self, cwd: str, mcp_servers: list | None = None,
-                    timeout: float = SESSION_TIMEOUT) -> dict:
+                    timeout: float = SESSION_TIMEOUT, *,
+                    cancel: Callable[[], bool] | None = None) -> dict:
         """Create a session; ``mcpServers`` is always present on the wire."""
         servers = list(mcp_servers or [])
-        return self.connection.request("session/new", {"cwd": str(cwd), "mcpServers": servers}, timeout)
+        return self._control("session/new", {"cwd": str(cwd), "mcpServers": servers}, timeout, cancel)
 
     def resume_session(self, session_id: str, cwd: str, mcp_servers: list | None = None,
-                       timeout: float = SESSION_TIMEOUT) -> dict:
+                       timeout: float = SESSION_TIMEOUT, *,
+                       cancel: Callable[[], bool] | None = None) -> dict:
         """Resume a persisted session; the response carries no session id."""
         servers = list(mcp_servers or [])
-        return self.connection.request("session/resume", {"sessionId": str(session_id),
-                                                          "cwd": str(cwd),
-                                                          "mcpServers": servers}, timeout)
+        return self._control("session/resume", {
+            "sessionId": str(session_id), "cwd": str(cwd), "mcpServers": servers}, timeout, cancel)
 
-    def set_config_option(self, session_id: str, config_id: str, value, timeout: float = CONFIG_TIMEOUT) -> dict:
+    def set_config_option(self, session_id: str, config_id: str, value,
+                          timeout: float = CONFIG_TIMEOUT, *,
+                          cancel: Callable[[], bool] | None = None) -> dict:
         """Set one session configuration option; the response carries the whole
         option group and never a notification."""
-        return self.connection.request("session/set_config_option", {
-            "sessionId": str(session_id), "configId": str(config_id), "value": value}, timeout)
+        return self._control("session/set_config_option", {
+            "sessionId": str(session_id), "configId": str(config_id), "value": value}, timeout, cancel)
 
-    def close_session(self, session_id: str, timeout: float = CLOSE_TIMEOUT) -> dict:
-        return self.connection.request("session/close", {"sessionId": str(session_id)}, timeout)
+    def close_session(self, session_id: str, timeout: float = CLOSE_TIMEOUT, *,
+                      cancel: Callable[[], bool] | None = None) -> dict:
+        return self._control("session/close", {"sessionId": str(session_id)}, timeout, cancel)
 
     # -- native prompt operations -----------------------------------------------
 

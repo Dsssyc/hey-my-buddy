@@ -12,8 +12,10 @@ import json
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from buddy.harnesses.antigravity.support import AntigravityRunCase
+from hey_my_buddy.buddy.harnesses.acp import AcpClient
 from hey_my_buddy.buddy.harnesses.antigravity import native_run
 from hey_my_buddy.buddy.harnesses.run_contract import RunContinuation
 from hey_my_buddy.paths import native_path
@@ -125,6 +127,37 @@ class NativeResumeTests(AntigravityRunCase):
                   "provenance": provenance}
         self.assertIsNone(native_run.validate_turn_provenance(record))
         self.assertIsNotNone(native_run.validate_turn_provenance({**record, "resumeMode": "initial"}))
+
+    def test_resume_rejects_present_invalid_session_ids(self):
+        _request, first = self.cancel()
+        session_id = first.native_identity.session_id
+        resume = AcpClient.resume_session
+
+        for echoed in (None, "", 7, "another-session"):
+            with self.subTest(echoed=echoed):
+                request, bound, _mount = self.resume(session_id, timeout=None)
+
+                def reply(client, *args, **kwargs):
+                    self.assertEqual(kwargs["timeout"], native_run.SESSION_TIMEOUT)
+                    self.assertFalse(kwargs["cancel"]())
+                    return {**resume(client, *args, **kwargs), "sessionId": echoed}
+
+                with mock.patch.object(AcpClient, "resume_session", reply):
+                    result = native_run.run(request, observer=worker_observer, services=bound.services,
+                                            cancelled=lambda: False)
+                self.assertEqual(result.end.reason_code, "wrong-native-session")
+                self.assertEqual(self.methods(), ["initialize", "session/resume"])
+
+    def test_resumed_auto_session_needs_mode_readback_before_a_read_prompt(self):
+        _request, first = self.cancel()
+        request, bound, _mount = self.resume(first.native_identity.session_id, level="read")
+        self.extra_agent_args = ["--fact-case", "mode-readback-unread"]
+        result = native_run.run(request, observer=worker_observer, services=bound.services,
+                                cancelled=lambda: False)
+        self.assertEqual(self.agent_events("session-resume")[0]["config"]["mode"], "auto")
+        self.assertEqual(result.end.reason_code, "configuration-mismatch")
+        self.assertNotIn("session/prompt", self.methods())
+        self.assertFalse(result.continuation.resumable)
 
     def test_a_deleted_session_ends_native_resume_unavailable_without_a_new_session(self):
         _request, first = self.cancel()

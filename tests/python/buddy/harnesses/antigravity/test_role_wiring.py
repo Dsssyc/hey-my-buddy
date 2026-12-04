@@ -22,7 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 from hey_my_buddy.protocol.live import InquiryPayload, LiveReply, LiveRequest
-from hey_my_buddy.protocol.turn_checkpoint import input_hash
+from hey_my_buddy.protocol.turn_checkpoint import checkpoint_resumable, input_hash
 from hey_my_buddy.buddy.roles import structured_call
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.buddy.harnesses.base import Adapter, ExecutionContext, NoToolStructuredRequest
@@ -219,6 +219,19 @@ class WorkerRegisteredRunTests(AntigravityRoleCase):
         self.assertEqual(outcome.result["tokenUsage"]["completeness"], "complete")
         self.assertEqual(handle.pid, os.getpid())
         self.assertEqual(result.stop_evidence.native.group_state, "gone")
+
+    def test_pre_prompt_failure_collects_the_session_for_deletion_without_resume(self):
+        _handle, outcome = self.execute(self.context(), "--fact-case", "mode-readback-unread")
+        self.assertEqual(outcome.result["code"], "configuration-mismatch")
+        native = outcome.result["nativeSession"]
+        checkpoint = outcome.result["nativeCheckpoint"]
+        self.assertTrue(native["captured"])
+        self.assertEqual(native["resumeMode"], "initial")
+        self.assertFalse(native["resumable"])
+        self.assertEqual(checkpoint["sessionId"], native["sessionId"])
+        self.assertIs(checkpoint["nativeTurnStarted"], False)
+        self.assertIs(checkpoint["bindingSaved"], True)
+        self.assertFalse(checkpoint_resumable(outcome.result, {**checkpoint, "nativeTurnStatus": "interrupted"}))
 
     def test_an_answered_host_question_flows_through_the_live_endpoint_into_the_turn(self):
         context = self.context()
@@ -439,7 +452,7 @@ class FastAndNativeOperationTests(AntigravityRoleCase):
         self.assertEqual(deleted, {"conv-x": "deleted"})
         cleans = [row["argv"] for row in self.agent_log() if row.get("event") == "conversations-clean"]
         self.assertEqual(len(cleans), 2)
-        self.assertEqual(cleans[-1], ["--yes", "conv-x"])
+        self.assertEqual(cleans[-1], ["--yes", "--", "conv-x"])
         self.assertEqual(sorted(path.name for path in (self.store / "conversations").iterdir()), [])
 
 

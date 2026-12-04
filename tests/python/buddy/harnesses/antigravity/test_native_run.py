@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from buddy.harnesses.antigravity.support import AntigravityRunCase
 from buddy.harnesses.snapshot_support import mount_snapshot
 from hey_my_buddy.buddy.harnesses import run_contract
+from hey_my_buddy.buddy.harnesses.acp import AcpCancelled, AcpClient, AcpConnectionClosed, AcpTimeout
+from hey_my_buddy.buddy.harnesses.acp.connection import AcpConnection
 from hey_my_buddy.buddy.harnesses.antigravity import native_run
 from hey_my_buddy.buddy.harnesses.antigravity.native_run import CHECKPOINT_NAME, validate_checkpoint, validate_turn_provenance
 from hey_my_buddy.buddy.roles import run_execution
@@ -130,8 +134,8 @@ class WorkerTurnTests(AntigravityRunCase):
             "taskId": "task", "sessionId": session_id, "cwd": str(self.cwd),
             "buddy": {"provider": "antigravity", "model": "gemini-4-pro", "effort": "high"}})
         reference, checkpoint = evidence(result, "native-checkpoint")
-        self.assertTrue(reference.location.endswith(f"/attempts/{request.identity.attempt_id}/{CHECKPOINT_NAME}"),
-                        reference.location)
+        self.assertEqual(Path(reference.location).parts[-3:],
+                         ("attempts", request.identity.attempt_id, CHECKPOINT_NAME))
         self.assertEqual(checkpoint, {
             "version": 1, "taskId": "task", "attemptId": request.identity.attempt_id, "generation": 1,
             "turnId": "turn-1", "inputSha256": request.identity.input_sha256, "sessionId": session_id,
@@ -233,6 +237,80 @@ class WorkerTurnTests(AntigravityRunCase):
         self.assertIs(result.buddy.checked.model, None)
         self.assertIs(result.continuation.resumable, False)
         self.assertEqual(result.stop_evidence.native.group_state, "gone")
+
+    def test_missing_effort_readback_leaves_the_checked_effort_unset(self):
+        self.login()
+        self.extra_agent_args = ["--fact-case", "effort-readback-unread"]
+        request, bound, _mount = self.worker_request()
+        result = native_run.run(request, observer=worker_observer, services=bound.services,
+                                cancelled=lambda: False)
+        self.assertEqual(result.end.status, "ok", result.end.message)
+        self.assertIsNone(result.buddy.checked.effort)
+        self.assertEqual(result.buddy.requested.effort, "high")
+
+    def test_closed_connection_at_prompt_start_returns_transport_error(self):
+        self.login()
+        request, bound, _mount = self.worker_request()
+        with mock.patch.object(AcpClient, "start_prompt", side_effect=AcpConnectionClosed("EOF")):
+            result = native_run.run(request, observer=worker_observer, services=bound.services,
+                                    cancelled=lambda: False)
+        self.assertEqual(result.end.reason_code, "transport-error")
+        self.assertIs(result.native_request_sent, False)
+        self.assertEqual(result.stop_evidence.native.group_state, "gone")
+
+    def test_unbounded_worker_budget_still_bounds_and_wires_control_requests(self):
+        self.login()
+        request, bound, _mount = self.worker_request(timeout=None)
+        control_requests = {}
+        send = AcpConnection.request
+
+        def observe(connection, method, params, timeout, **kwargs):
+            control_requests[method] = (timeout, kwargs["cancel"]())
+            return send(connection, method, params, timeout, **kwargs)
+
+        with mock.patch.object(AcpConnection, "request", observe):
+            result = native_run.run(request, observer=worker_observer, services=bound.services,
+                                    cancelled=lambda: False)
+        self.assertEqual(result.end.status, "ok", result.end.message)
+        self.assertEqual(control_requests, {
+            "initialize": (native_run.INITIALIZE_TIMEOUT, False),
+            "session/new": (native_run.SESSION_TIMEOUT, False),
+            "session/set_config_option": (native_run.CONFIG_TIMEOUT, False),
+            "session/close": (native_run.CLOSE_TIMEOUT, False),
+        })
+
+    def test_worker_can_cancel_while_initialize_waits_without_an_execution_deadline(self):
+        self.extra_agent_args = ["--delay", "initialize:2"]
+        request, bound, _mount = self.worker_request(timeout=None)
+        cancelled = threading.Event()
+        results = []
+        thread = threading.Thread(target=lambda: results.append(native_run.run(
+            request, observer=worker_observer, services=bound.services, cancelled=cancelled.is_set)))
+        thread.start()
+        try:
+            self.assertTrue(self.wait_for(lambda: "initialize" in self.methods()))
+        finally:
+            cancelled.set()
+            thread.join(timeout=30)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results[0].end.reason_code, "cancelled")
+        self.assertNotIn("session/new", self.methods())
+        self.assertEqual(results[0].stop_evidence.native.group_state, "gone")
+
+    def test_control_timeout_is_distinct_from_the_overall_deadline_and_cancel(self):
+        for failure, deadline, expected in (
+                (AcpTimeout, float("inf"), "harness-unavailable"),
+                (AcpTimeout, 0, "deadline"),
+                (AcpCancelled, float("inf"), "cancelled")):
+            with self.subTest(expected=expected):
+                request, bound, _mount = self.worker_request(timeout=None)
+                with mock.patch.object(AcpClient, "initialize", side_effect=failure), \
+                        mock.patch.object(native_run, "execution_deadline", return_value=deadline):
+                    result = native_run.run(request, observer=worker_observer, services=bound.services,
+                                            cancelled=lambda: False)
+                self.assertEqual(result.end.reason_code, expected)
+                self.assertNotIn("session/prompt", self.methods())
+                self.assertEqual(result.stop_evidence.native.group_state, "gone")
 
     def test_a_turn_without_an_accepted_finish_fails_and_names_the_reason(self):
         self.login()
@@ -367,6 +445,29 @@ class FinalMessageCarrierTests(AntigravityRunCase):
         starts = self.agent_events("turn-start", run=0)
         self.assertEqual([(row["sessionId"], row["ordinal"]) for row in starts],
                          [(starts[0]["sessionId"], 1), (starts[0]["sessionId"], 2)])
+
+    def test_a_protocol_fault_makes_settled_router_tool_evidence_incomplete(self):
+        self.extra_agent_args = ["--garbage-on", "session/prompt"]
+        request = self.fast_request("Choose a buddy")
+        result = native_run.run(request, observer=lambda _: run_contract.FEEDBACK_CONTINUE, services=None,
+                                cancelled=lambda: False)
+        self.assertEqual(result.end.status, "ok", result.end.message)
+        self.assertIs(result.tool_evidence.value["streamComplete"], False)
+
+    def test_shutdown_without_observed_eof_makes_router_tool_evidence_incomplete(self):
+        request = self.fast_request("Choose a buddy")
+        shutdown = AcpClient.shutdown
+
+        def stop_without_eof(client, **kwargs):
+            stop = shutdown(client, **kwargs)
+            client.connection.eof.clear()
+            return stop
+
+        with mock.patch.object(AcpClient, "shutdown", stop_without_eof):
+            result = native_run.run(request, observer=lambda _: run_contract.FEEDBACK_CONTINUE, services=None,
+                                    cancelled=lambda: False)
+        self.assertEqual(result.end.status, "ok", result.end.message)
+        self.assertIs(result.tool_evidence.value["streamComplete"], False)
 
     def test_a_review_run_reads_and_queries_the_frozen_data_under_the_default_mode(self):
         self.scenario = "permissions"

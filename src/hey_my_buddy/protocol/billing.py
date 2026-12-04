@@ -82,10 +82,12 @@ def antigravity_tier(meta: object, observed_at: str) -> dict:
     ``_meta.antigravity.tier``, observed as ``{"name": "Google AI Ultra", "id":
     "g1-ultra-tier", "upgradeUri": ""}``: every model the account exposes,
     Gemini, Orchestrator and Claude alike, draws on that one subscription. A
-    tier that names no identity establishes no funding, and nothing is read
+    tier outside the consumer subscription tiers establishes no funding. Nothing is read
     from the user's own credential or settings files."""
     tier = meta.get("antigravity") if isinstance(meta, dict) else None
     tier = tier.get("tier") if isinstance(tier, dict) else None
-    named = isinstance(tier, dict) and any(
-        isinstance(tier.get(key), str) and tier[key].strip() for key in ("id", "name"))
-    return fact("subscription" if named else UNKNOWN, "antigravity/acp-session-meta", observed_at)
+    tier_id = tier.get("id") if isinstance(tier, dict) else None
+    name = tier.get("name") if isinstance(tier, dict) else None
+    consumer = ((isinstance(tier_id, str) and tier_id in {"free-tier", "g1-pro-tier", "g1-ultra-tier"})
+                or (isinstance(name, str) and name.casefold() in {"free", "google ai pro", "google ai ultra"}))
+    return fact("subscription" if consumer else UNKNOWN, "antigravity/acp-session-meta", observed_at)

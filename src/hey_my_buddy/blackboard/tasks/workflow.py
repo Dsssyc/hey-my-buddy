@@ -4875,7 +4875,8 @@ class WorkflowCoordinator:
                            "lastAttemptId": attempt_id, "lastInputSha256": validated["inputSha256"]}:
                 return {}
             return {**payload, "nativeSession": {"harness": "codex", "sessionId": session_id,
-                                                  "storageOwner": "harness-user-store", "resumable": True}}
+                                                  "storageOwner": "harness-user-store", "resumable": True,
+                                                  "captured": True, "resumeMode": turn_input.get("resumeMode")}}
 
         if row["adapter"] == "antigravity":
             # An ACP session checkpoint names no native turn; the attempt it belongs
@@ -4888,13 +4889,15 @@ class WorkflowCoordinator:
                        "processState": {"shutdownConfirmed": True}}
             validated = validated_acp_checkpoint(payload, turn_input)
             if (validated is None or validated.get("bindingSaved") is not True
+                    or validated.get("nativeTurnStarted") is not True
                     or validated.get("nativeTurnStatus") not in ("completed", "interrupted")):
                 return {}
             binding = private_record(session_root / (hashlib.sha256(session_id.encode()).hexdigest() + ".json"))
             if binding != {"taskId": task_id, "sessionId": session_id, "cwd": cwd, "buddy": expected_buddy}:
                 return {}
             return {**payload, "nativeSession": {"harness": "antigravity", "sessionId": session_id,
-                                                  "storageOwner": "harness-user-store", "resumable": True}}
+                                                  "storageOwner": "harness-user-store", "resumable": True,
+                                                  "captured": True, "resumeMode": turn_input.get("resumeMode")}}
 
         record = private_record(attempt_dir / "dsh-session-record.json")
         if record is None or record.get("truncated") or record.get("turnEndSeen") is not True:

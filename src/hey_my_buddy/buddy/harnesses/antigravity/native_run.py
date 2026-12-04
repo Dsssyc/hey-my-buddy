@@ -28,6 +28,7 @@ import hashlib
 import os
 import queue
 import secrets
+import subprocess
 import sys
 import threading
 import time
@@ -39,7 +40,9 @@ from ....json_codec import canonical_json, decode_strict_json
 from ....protocol.billing import antigravity_tier
 from ....protocol.input_failure import is_input_too_large
 from ....protocol.internal_models import OptionalFrozenJsonAt
-from ....protocol.owned_process import WindowsCommandLineTooLong, WorkingDirectoryRejected
+from ....protocol.owned_process import (
+    WINDOWS_COMMAND_LINE_LIMIT, WindowsCommandLineTooLong, WorkingDirectoryRejected,
+)
 from ....protocol.reasons import reason as make_reason
 from ....protocol.session_reader import PRIOR_SESSION_TOOL_NAMES
 from ....protocol.turn_checkpoint import validated_acp_checkpoint
@@ -49,7 +52,8 @@ from ....private_files import open_read, read_bytes
 from ...roles.attention import AttentionRecorder
 from ...roles.turn_io import private_json
 from .. import discovery
-from ..acp import AcpClient
+from ..acp import AcpCancelled, AcpClient
+from ..acp.client import CLOSE_TIMEOUT, CONFIG_TIMEOUT, INITIALIZE_TIMEOUT, SESSION_TIMEOUT
 from ..acp.connection import AcpConnectionClosed, AcpRequestError, AcpTimeout, content_meta, stop_evidence
 from ..acp.launch import LaunchOwnershipError
 from ..base import BoundSessionServices
@@ -141,7 +145,6 @@ USAGE_SOURCE = "antigravity/acp-session-prompt"
 CATALOG_SOURCE = "antigravity-acp-session-new"
 CHECKPOINT_NAME = "native-checkpoint.json"
 
-_CLOSE_TIMEOUT = 30.0
 _SETTLE_SECONDS = 5.0
 _DRAIN_SECONDS = 10.0
 _MAX_ANSWER_BYTES = 65536
@@ -561,6 +564,8 @@ class _RunState:
     stop: dict = dataclasses.field(default_factory=dict)
     #: Every settled ``session/prompt`` response's usage, in settlement order.
     usages: list[dict] = dataclasses.field(default_factory=list)
+    settled_prompts: int = 0
+    missing_usage_prompts: int = 0
     steered_prompts: int = 0
     #: Prompts a later prompt superseded that settled with an error or never settled;
     #: their usage is unknown, so the attempt's usage is not complete.
@@ -739,16 +744,20 @@ def _launch_agent(*, argv: list[str], cwd: str, invocation_root: Path,
         raise NativeError("harness-unavailable", "The selected agy executable could not start") from None
 
 
-def _native_call(call, *, code: str, message: str):
-    """One native request: refusals stay stage-specific, expiry is the run deadline."""
+def _native_call(call, *, code: str, message: str, deadline: float):
+    """Keep refusals and request timeouts stage-specific within the run budget."""
     try:
         return call()
     except AcpRequestError as error:
         failure = NativeError(code, f"{message}: the native agent refused {error.method}")
         failure.native_error = admission_error(error.method, error.error)
         raise failure from None
+    except AcpCancelled:
+        raise NativeError("cancelled", f"{message}: the execution was cancelled") from None
     except AcpTimeout:
-        raise NativeError("deadline", f"{message}: the run's overall deadline expired") from None
+        if _remaining(deadline) <= 0:
+            raise NativeError("deadline", f"{message}: the run's overall deadline expired") from None
+        raise NativeError(code, f"{message}: the ACP request timed out") from None
     except AcpConnectionClosed:
         raise NativeError("transport-error",
                           f"{message}: the native agent connection ended before the answer") from None
@@ -761,10 +770,11 @@ def _note_native_shape(facts: dict, label: str, value: object) -> None:
                     "shape": type(value).__name__, "contentMeta": content_meta(value)}
 
 
-def _initialize(client: AcpClient, facts: dict, deadline: float) -> str | None:
+def _initialize(client: AcpClient, facts: dict, deadline: float, cancel: CancelFlag) -> str | None:
     """The protocol handshake; the version text is optional metadata."""
-    result = _native_call(lambda: client.initialize(timeout=_remaining(deadline)),
-                          code="harness-unavailable", message="the ACP initialize failed")
+    result = _native_call(lambda: client.initialize(timeout=min(INITIALIZE_TIMEOUT, _remaining(deadline)),
+                                                    cancel=cancel.is_set),
+                          code="harness-unavailable", message="the ACP initialize failed", deadline=deadline)
     if not isinstance(result, dict):
         _note_native_shape(facts, "initialize", result)
         return None
@@ -814,11 +824,12 @@ def _session_options(snapshot: dict) -> list:
 
 
 def _select(client: AcpClient, session_id: str, option_id: str, value: str, *, code: str,
-            message: str, deadline: float, facts: dict, label: str) -> str | None:
+            message: str, deadline: float, cancel: CancelFlag, facts: dict, label: str) -> str | None:
     """Set one selector and return the response's own readback of it."""
     echoed = _native_call(lambda: client.set_config_option(session_id, option_id, value,
-                                                           timeout=_remaining(deadline)),
-                          code=code, message=message)
+                                                           timeout=min(CONFIG_TIMEOUT, _remaining(deadline)),
+                                                           cancel=cancel.is_set),
+                          code=code, message=message, deadline=deadline)
     readback = _readback(echoed.get("configOptions") if isinstance(echoed, dict) else None, option_id)
     if readback is None:
         _note_native_shape(facts, label, echoed)
@@ -826,7 +837,7 @@ def _select(client: AcpClient, session_id: str, option_id: str, value: str, *, c
 
 
 def _configure(client: AcpClient, session_id: str, snapshot: dict, buddy: RunBuddy,
-               facts: dict, deadline: float) -> dict:
+               facts: dict, deadline: float, cancel: CancelFlag) -> dict:
     """The one model and thought-level selection site: declared values in, readback out.
 
     The requested model must be one the session itself declares, or the run refuses
@@ -848,7 +859,7 @@ def _configure(client: AcpClient, session_id: str, snapshot: dict, buddy: RunBud
                           "the requested model is not declared by this Antigravity session")
     model_readback = _select(client, session_id, MODEL_OPTION, buddy.model,
                              code="buddy-unavailable", message="the native model selection failed",
-                             deadline=deadline, facts=facts, label="modelReadback")
+                             deadline=deadline, cancel=cancel, facts=facts, label="modelReadback")
     if model_readback is not None and model_readback != buddy.model:
         raise NativeError("buddy-mismatch", "the native session did not retain the requested model")
     if buddy.effort == DEFAULT_EFFORT:
@@ -860,23 +871,19 @@ def _configure(client: AcpClient, session_id: str, snapshot: dict, buddy: RunBud
                               "the requested thought level is not a declared native option")
         effort = _select(client, session_id, THOUGHT_LEVEL_OPTION, buddy.effort,
                          code="invalid-buddy", message="the native thought-level selection failed",
-                         deadline=deadline, facts=facts, label="effortReadback")
+                         deadline=deadline, cancel=cancel, facts=facts, label="effortReadback")
         if effort is not None and effort != buddy.effort:
             raise NativeError("buddy-mismatch", "the native session did not retain the requested thought level")
     return {"model": buddy.model if model_readback is not None else None, "effort": effort}
 
 
-def _set_mode(client: AcpClient, session_id: str, mode: str, facts: dict, deadline: float) -> None:
-    """Switch the session's permission mode and confirm it from the response.
-
-    An unreadable readback stays an unconfirmed fact; a readback that names another
-    mode fails the run, because the level's enforcement depends on the mode the
-    session actually runs.
-    """
+def _set_mode(client: AcpClient, session_id: str, mode: str, facts: dict,
+              deadline: float, cancel: CancelFlag) -> None:
+    """Confirm the mode before allowing a prompt under its permission policy."""
     readback = _select(client, session_id, MODE_OPTION, mode,
                        code="harness-unavailable", message="the native mode selection failed",
-                       deadline=deadline, facts=facts, label="modeReadback")
-    if readback is not None and readback != mode:
+                       deadline=deadline, cancel=cancel, facts=facts, label="modeReadback")
+    if readback != mode:
         raise NativeError("configuration-mismatch",
                           "the native session did not retain the requested permission mode")
 
@@ -981,8 +988,11 @@ class _Prompt:
         self.role = role
         self.inquiry = inquiry
         self.written = False
-        self.pending = client.start_prompt(session_id, text, timeout,
-                                           on_sent=lambda: self._accept(accepted))
+        try:
+            self.pending = client.start_prompt(session_id, text, timeout,
+                                               on_sent=lambda: self._accept(accepted))
+        except AcpConnectionClosed:
+            raise NativeError("transport-error", "the native connection closed before the prompt was queued") from None
         self.result: dict = {}
         self.thread = threading.Thread(target=self._collect, args=(client,), daemon=True,
                                        name="antigravity-acp-prompt")
@@ -1035,29 +1045,58 @@ def _prompt_turn(*, client: AcpClient, pump: _Pump, session_id: str, input_text:
     prompts: list[_Prompt] = []
     attempted: dict[str, _Prompt] = {}
 
+    recorded_usage: set[_Prompt] = set()
+    delivered: set[str] = set()
+
     def accepted(prompt: _Prompt) -> None:
-        # Called on the collector thread once the frame was written to the agent.
-        if prompt.role == "steer":
-            if inquiry_bridge is not None and prompt.inquiry is not None:
-                try:
-                    inquiry_bridge.deliver_native(prompt.inquiry["inquiryId"], {
-                        "sessionId": session_id, "method": "session/prompt",
-                        "requestId": prompt.pending.request_id})
-                except (BoardError, KeyError):
-                    # The bridge keeps its own journal error; the loop reads it and ends
-                    # the turn rather than letting a question look undelivered.
-                    pass
-        elif prompt.role == "correction":
+        # The collector reports the write, which alone does not prove native takeover.
+        if prompt.role == "correction":
             state.correction_count += 1
-        elif initial:
+        elif prompt.role == "root":
             state.native_request_sent = True
 
     def start(text: str, role: str, inquiry: dict | None = None) -> _Prompt:
         prompt = _Prompt(client, session_id, text, timeout=_remaining(deadline), role=role,
                          inquiry=inquiry, accepted=accepted)
-        prompt.thread.start()
         prompts.append(prompt)
+        prompt.thread.start()
         return prompt
+
+    def record_usage() -> None:
+        for prompt in prompts:
+            if prompt in recorded_usage:
+                continue
+            settled = prompt.settled
+            response = prompt.pending.message
+            if response is None and not settled:
+                continue
+            recorded_usage.add(prompt)
+            state.settled_prompts += 1
+            value = response.get("result") if response is not None else None
+            usage = value.get("usage") if isinstance(value, dict) else None
+            if isinstance(usage, dict):
+                state.usages.append(usage)
+            else:
+                state.missing_usage_prompts += 1
+
+    def deliver(prompt: _Prompt) -> None:
+        inquiry_id = prompt.inquiry["inquiryId"]
+        if inquiry_id not in delivered:
+            inquiry_bridge.deliver_native(inquiry_id, {
+                "sessionId": session_id, "method": "session/prompt",
+                "requestId": prompt.pending.request_id})
+            if inquiry_bridge.error and inquiry_bridge.error.startswith("journal-unavailable"):
+                raise NativeError("inquiry-journal-unavailable", inquiry_bridge.error)
+            delivered.add(inquiry_id)
+
+    def record_answer(receipt: dict, call_id: str) -> None:
+        prompt = attempted.get(receipt["inquiryId"])
+        if prompt is not None:
+            deliver(prompt)
+        inquiry_bridge.record_answer(receipt, call_id)
+
+    if inquiry_bridge is not None and evidence is not None:
+        evidence.on_answer = record_answer
 
     activity.note_prompt()
     # A correction is the role's next prompt on the same session, after the first.
@@ -1067,72 +1106,77 @@ def _prompt_turn(*, client: AcpClient, pump: _Pump, session_id: str, input_text:
     newest_settled_at: float | None = None
     denied_seen = -1
 
-    while True:
-        if inquiry_bridge is not None and inquiry_bridge.error \
-                and inquiry_bridge.error.startswith("journal-unavailable"):
-            raise NativeError("inquiry-journal-unavailable", inquiry_bridge.error)
-        running = [prompt for prompt in prompts if not prompt.settled]
-        if not running:
-            if pump.empty():
-                break
-        else:
-            if not interrupted and (cancel.is_set() or _remaining(deadline) <= 0):
+    try:
+        while True:
+            running = any(not prompt.settled for prompt in prompts)
+            record_usage()
+            if inquiry_bridge is not None and inquiry_bridge.error \
+                    and inquiry_bridge.error.startswith("journal-unavailable"):
+                raise NativeError("inquiry-journal-unavailable", inquiry_bridge.error)
+            for prior, prompt in zip(prompts, prompts[1:]):
+                if not prompt.written or prompt.inquiry["inquiryId"] in delivered:
+                    continue
+                # A refusal can be on the reader before the collector reports it.
+                response = prompt.pending.message
+                prior_response = prior.pending.message
+                if (response is not None and "result" in response) or (
+                        response is None and not prompt.pending.event.is_set() and not prompt.settled
+                        and prior_response is not None and "result" in prior_response):
+                    deliver(prompt)
+            if not running:
+                if pump.empty():
+                    break
+            elif not interrupted and (cancel.is_set() or _remaining(deadline) <= 0):
                 if _remaining(deadline) <= 0:
                     state.deadline_hit = True
                 if any(prompt.written for prompt in prompts):
                     send_cancel(session_id)
                     interrupted, interrupted_at = True, time.monotonic()
-            elif interrupted and time.monotonic() - interrupted_at > _ABANDON_SECONDS:
-                # The agent never answered the interrupt: abandon the prompt and let the
-                # stop collection end the owned group; no result may come of it.
-                raise NativeError("cancelled" if cancel.is_set() else "deadline",
-                                  "the native prompt did not answer after the interrupt")
+            elif interrupted:
+                if time.monotonic() - interrupted_at > _ABANDON_SECONDS:
+                    raise NativeError("cancelled" if cancel.is_set() else "deadline",
+                                      "the native prompt did not answer after the interrupt")
             elif prompts[-1].settled:
-                # A prompt a later one superseded may outlive the newest only briefly.
                 if newest_settled_at is None:
                     newest_settled_at = time.monotonic()
                 elif time.monotonic() - newest_settled_at > _SUPERSEDED_GRACE_SECONDS:
                     break
             else:
                 newest_settled_at = None
-                if (inquiry_bridge is not None and evidence is not None and not evidence.finishing
-                        and answer_tool is not None):
-                    # The turn is live and its finish is not scheduled: a Host question
-                    # that arrived is steered in. Once the turn ended or was cancelled
-                    # nothing is sent: an idle or finished agent is never woken.
+                if inquiry_bridge is not None and evidence is not None and answer_tool is not None:
                     for entry in inquiry_bridge.pending_inquiries():
-                        if evidence.finishing:
-                            break
-                        if entry["inquiryId"] in attempted:
+                        inquiry_id = entry["inquiryId"]
+                        if inquiry_id in attempted:
                             continue
-                        attempted[entry["inquiryId"]] = start(_steering_text(entry, answer_tool), "steer", entry)
+                        text = _steering_text(entry, answer_tool)
+                        if (evidence.finishing or cancel.is_set() or _remaining(deadline) <= 0
+                                or prompts[-1].pending.event.is_set()):
+                            break
+                        prompt = start(text, "steer", entry)
+                        attempted[inquiry_id] = prompt
                         state.steered_prompts += 1
-        try:
-            message = pump.get(timeout=0.05)
-        except queue.Empty:
-            message = None
-        if message is not None and fold(message) or denied() != denied_seen:
-            denied_seen = denied()
-            notify()
-    for prompt in prompts:
-        prompt.thread.join(timeout=5.0)
+                        if session is not None:
+                            session.record.project(session.start_prompt, session_id, text,
+                                                   str(prompt.pending.request_id))
+            try:
+                message = pump.get(timeout=0.05)
+            except queue.Empty:
+                message = None
+            if (message is not None and fold(message)) or denied() != denied_seen:
+                denied_seen = denied()
+                notify()
+    finally:
+        record_usage()
+        for prompt in prompts[:-1]:
+            if not prompt.settled or "error" in prompt.result:
+                state.superseded_unsettled += 1
+                facts.note_unknown("superseded-prompt-unsettled")
     root, newest = prompts[0], prompts[-1]
     if not newest.settled:
         raise NativeError("cancelled" if cancel.is_set() else "deadline" if state.deadline_hit
                           else "invalid-protocol", "the native prompt did not settle")
     if initial and not root.written:
         state.native_request_sent = False
-    for prompt in prompts:
-        if not prompt.settled or "error" in prompt.result:
-            if prompt is not newest:
-                # A superseded prompt whose response never arrived: its usage is
-                # unknown, a retained fact rather than a guess.
-                state.superseded_unsettled += 1
-                facts.note_unknown("superseded-prompt-unsettled")
-            continue
-        usage = prompt.result["value"].get("usage") if isinstance(prompt.result["value"], dict) else None
-        if isinstance(usage, dict):
-            state.usages.append(usage)
     error = newest.result.get("error")
     if error is not None:
         if isinstance(error, AcpRequestError):
@@ -1176,11 +1220,13 @@ def _settle_stop_reason(state: _RunState, stop_reason: object) -> str | None:
     return _END_REASONS.get(stop_reason, "native-stop")
 
 
-def _close_session(client: AcpClient, session_id: str, *, deadline: float) -> None:
-    """Await the required close fact under the same execution deadline."""
-    _native_call(lambda: client.close_session(session_id, timeout=_remaining(deadline)),
+def _close_session(client: AcpClient, session_id: str, *, deadline: float,
+                   cancel: Callable[[], bool] | None = None) -> None:
+    """Await the required close fact under the supplied deadline."""
+    _native_call(lambda: client.close_session(session_id, timeout=min(CLOSE_TIMEOUT, _remaining(deadline)),
+                                               cancel=cancel),
                  code="session-close-unconfirmed",
-                 message="the native session close was not acknowledged")
+                 message="the native session close was not acknowledged", deadline=deadline)
 
 
 def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedback],
@@ -1292,7 +1338,7 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
                 _admit_resume(request, previous)
             client = _launch_agent(argv=_launch_flags(request), cwd=request.cwd,
                                    invocation_root=invocation_root, permission_policy=policy)
-            state.harness_version = _initialize(client, state.native_facts, deadline)
+            state.harness_version = _initialize(client, state.native_facts, deadline, cancel)
             pump = _Pump(client.connection)
             common = dict(client=client, pump=pump, request=request, deadline=deadline, cancel=cancel,
                           state=state, facts=facts, tools=tools, activity=activity, sessions=sessions,
@@ -1413,7 +1459,8 @@ def _admit_session(snapshot: object, state: _RunState, tools: AntigravityToolFac
     """
     echoed = snapshot.get("sessionId") if isinstance(snapshot, dict) else None
     if expected is not None:
-        if isinstance(echoed, str) and echoed and echoed != expected:
+        if isinstance(snapshot, dict) and "sessionId" in snapshot and (
+                not isinstance(echoed, str) or echoed != expected):
             raise NativeError("wrong-native-session",
                               "the resumed native session identity differs from the requested session")
         session_id = expected
@@ -1431,17 +1478,19 @@ def _admit_session(snapshot: object, state: _RunState, tools: AntigravityToolFac
 
 def _open_session(*, client: AcpClient, request: RunRequest, servers: list,
                   state: _RunState, tools: AntigravityToolFacts, activity: AntigravityActivity,
-                  sessions: list, deadline: float) -> tuple[str, dict]:
+                  sessions: list, deadline: float, cancel: CancelFlag) -> tuple[str, dict]:
     """The one session-open site: a fresh root session with this run's mounts."""
     snapshot = _native_call(lambda: client.new_session(request.cwd, mcp_servers=servers,
-                                                       timeout=_remaining(deadline)),
-                            code="session-open-failed", message="the native session could not be created")
+                                                       timeout=min(SESSION_TIMEOUT, _remaining(deadline)),
+                                                       cancel=cancel.is_set),
+                            code="session-open-failed", message="the native session could not be created",
+                            deadline=deadline)
     return _admit_session(snapshot, state, tools, activity, sessions)
 
 
 def _resume_session(*, client: AcpClient, request: RunRequest, servers: list,
                     state: _RunState, tools: AntigravityToolFacts, activity: AntigravityActivity,
-                    sessions: list, previous: str, deadline: float) -> tuple[str, dict]:
+                    sessions: list, previous: str, deadline: float, cancel: CancelFlag) -> tuple[str, dict]:
     """The one session-resume site: the exact previous root session, remounted.
 
     A refusal means the session is gone from the user's store or cannot be loaded, and
@@ -1450,34 +1499,26 @@ def _resume_session(*, client: AcpClient, request: RunRequest, servers: list,
     never the previous attempt's.
     """
     _validate_root_session_id(previous)
-    try:
-        snapshot = client.resume_session(previous, request.cwd, mcp_servers=servers,
-                                         timeout=_remaining(deadline))
-    except AcpRequestError as error:
-        failure = NativeError("native-resume-unavailable",
-                              "the previous Antigravity session could not be resumed")
-        failure.native_error = admission_error(error.method, error.error)
-        raise failure from None
-    except AcpTimeout:
-        raise NativeError("deadline", "the native session resume exceeded the run's deadline") from None
-    except AcpConnectionClosed:
-        raise NativeError("transport-error",
-                          "the native agent connection ended before the session was resumed") from None
+    snapshot = _native_call(
+        lambda: client.resume_session(previous, request.cwd, mcp_servers=servers,
+                                      timeout=min(SESSION_TIMEOUT, _remaining(deadline)), cancel=cancel.is_set),
+        code="native-resume-unavailable", message="the previous Antigravity session could not be resumed",
+        deadline=deadline)
     return _admit_session(snapshot, state, tools, activity, sessions, expected=previous)
 
 
 def _prepare_turn(*, client: AcpClient, request: RunRequest, session_id: str, snapshot: dict,
-                  state: _RunState, policy: AntigravityPermissionPolicy, deadline: float) -> None:
+                  state: _RunState, policy: AntigravityPermissionPolicy, deadline: float, cancel: CancelFlag) -> None:
     """Select the model and thought level, then the permission level's mode."""
     state.configured = True
     # The model selection refuses an unread selector list before any mode is set, so the
     # modes read here come from the same declared list that admitted the model.
-    state.checked = _configure(client, session_id, snapshot, request.buddy, state.native_facts, deadline)
+    state.checked = _configure(client, session_id, snapshot, request.buddy, state.native_facts, deadline, cancel)
     mode_values = _option_values(_session_options(snapshot), MODE_OPTION)
     _arm(policy, request, tools=state.mounted_tools, mode_values=mode_values)
     state.policy_requested = _policy_fact(request, mode_values)
     if request.permission != "full":
-        _set_mode(client, session_id, state.policy_requested["mode"], state.native_facts, deadline)
+        _set_mode(client, session_id, state.policy_requested["mode"], state.native_facts, deadline, cancel)
 
 
 def _final_message_rounds(*, client: AcpClient, pump: _Pump, request: RunRequest,
@@ -1501,9 +1542,9 @@ def _final_message_rounds(*, client: AcpClient, pump: _Pump, request: RunRequest
     servers = [stdio_mcp_entry(request.snapshot_query)] if request.snapshot_query is not None else []
     session_id, snapshot = _open_session(client=client, request=request, servers=servers,
                                          state=state, tools=tools, activity=activity,
-                                         sessions=sessions, deadline=deadline)
+                                         sessions=sessions, deadline=deadline, cancel=cancel)
     _prepare_turn(client=client, request=request, session_id=session_id, snapshot=snapshot,
-                  state=state, policy=policy, deadline=deadline)
+                  state=state, policy=policy, deadline=deadline, cancel=cancel)
     input_text = request.input_text
     while True:
         assistant.reset()
@@ -1518,7 +1559,7 @@ def _final_message_rounds(*, client: AcpClient, pump: _Pump, request: RunRequest
             # still drains, but no answer of an unreadable turn is ever published as
             # settled.
             tools.close_root(session_id)
-            _close_session(client, session_id, deadline=deadline)
+            _close_session(client, session_id, deadline=deadline, cancel=cancel.is_set)
             return None
         if failure is not None:
             raise NativeError(failure, f"the native turn stopped with reason {state.prompt_stop_reason!r}")
@@ -1528,7 +1569,7 @@ def _final_message_rounds(*, client: AcpClient, pump: _Pump, request: RunRequest
             input_text = feedback.input_text
             continue
         tools.close_root(session_id)
-        _close_session(client, session_id, deadline=deadline)
+        _close_session(client, session_id, deadline=deadline, cancel=cancel.is_set)
         return raw
 
 
@@ -1559,7 +1600,7 @@ def _micro_task_round(*, client: AcpClient, pump: _Pump, request: RunRequest,
         session_id, snapshot = _resume_session(client=client, request=request,
                                                servers=list(mount.mcp_servers), state=state,
                                                tools=tools, activity=activity, sessions=sessions,
-                                               previous=previous, deadline=deadline)
+                                               previous=previous, deadline=deadline, cancel=cancel)
         # The ordering boundary of the public protocol: every notification the agent
         # sent before its resume answer is replayed history, already enqueued by the
         # reader thread in order; draining it here keeps the old turns' facts out of
@@ -1569,7 +1610,7 @@ def _micro_task_round(*, client: AcpClient, pump: _Pump, request: RunRequest,
         session_id, snapshot = _open_session(client=client, request=request,
                                              servers=list(mount.mcp_servers),
                                              state=state, tools=tools, activity=activity,
-                                             sessions=sessions, deadline=deadline)
+                                             sessions=sessions, deadline=deadline, cancel=cancel)
     _bind_session(request, state, session_id)
 
     def accept_finish_receipt(receipt: dict) -> None:
@@ -1582,15 +1623,13 @@ def _micro_task_round(*, client: AcpClient, pump: _Pump, request: RunRequest,
     evidence = RootTurnEvidence(
         session_id, mount.finish_tool, mount.bridge,
         answer_name=mount.answer_tool,
-        on_answer=(lambda receipt, call_id: inquiry_bridge.record_answer(receipt, call_id))
-        if inquiry_bridge is not None else None,
         validate_outcome=services.validate_outcome, mounted_tools=mount.bare_tools,
         on_finish_receipt=accept_finish_receipt)
     state.round_evidence = evidence
     if inquiry_bridge is not None:
         inquiry_bridge.activate(session_id)
     _prepare_turn(client=client, request=request, session_id=session_id, snapshot=snapshot,
-                  state=state, policy=policy, deadline=deadline)
+                  state=state, policy=policy, deadline=deadline, cancel=cancel)
     publisher = ActivityPublisher(services.live.publish_activity if services.live else None)
 
     def micro_task_fold(message: object) -> bool:
@@ -1610,7 +1649,9 @@ def _micro_task_round(*, client: AcpClient, pump: _Pump, request: RunRequest,
         state.prompt_stop_reason = "cancelled"
         state.turn_status = "failed"
         if state.interrupt_requested:
-            _close_session(client, session_id, deadline=time.monotonic() + _CLOSE_TIMEOUT)
+            # The interrupt was acknowledged. Persist the stopped session with its own
+            # bounded close so it can be resumed by a later attempt.
+            _close_session(client, session_id, deadline=time.monotonic() + CLOSE_TIMEOUT)
             state.interrupted_turn_closed = True
             state.turn_status = "interrupted"
         raise NativeError("native-cancelled", "the native root turn stopped cancelled")
@@ -1620,7 +1661,7 @@ def _micro_task_round(*, client: AcpClient, pump: _Pump, request: RunRequest,
         # never settled, so no receipt becomes a turn, no provenance is written and no
         # resumable binding is established.
         state.turn_status = "failed"
-        _close_session(client, session_id, deadline=deadline)
+        _close_session(client, session_id, deadline=deadline, cancel=cancel.is_set)
         return
     if failure is not None:
         raise NativeError(failure, f"the native turn stopped with reason {state.prompt_stop_reason!r}")
@@ -1631,7 +1672,7 @@ def _micro_task_round(*, client: AcpClient, pump: _Pump, request: RunRequest,
         inquiry_bridge.close()
     activity.phase = "finishing"
     publisher.publish(activity.payload())
-    _close_session(client, session_id, deadline=deadline)
+    _close_session(client, session_id, deadline=deadline, cancel=cancel.is_set)
     # The close was acknowledged: the accepted finish's ordered native evidence is
     # complete and is retained for the role's turn record.
     state.provenance = evidence.provenance(close_ordinal=state.event_count,
@@ -1648,10 +1689,8 @@ def _collect(*, client: AcpClient | None, pump: _Pump | None, state: _RunState,
              fold, notify) -> bool | None:
     """Stop the owned group and read every late frame; unknown stays unknown.
 
-    The EOF drain keeps every stopped-stream frame: each late fact reaches the role
-    observer, and only the observer's stop — never the driver's scope reading — marks the
-    stream incomplete. The owned handle supplies the stop sequence; an unconfirmed stop
-    retains the actual group observation.
+    Each late fact reaches the role observer. Completeness also requires a clean EOF
+    and no dropped protocol frames. The owned handle supplies the stop sequence.
     """
     if client is None:
         return None
@@ -1676,7 +1715,7 @@ def _collect(*, client: AcpClient | None, pump: _Pump | None, state: _RunState,
         state.error_text = "the native ACP reader failed before the stream was complete"
         state.provenance = None
         return False
-    return drained_complete
+    return drained_complete and client.connection.eof.is_set() and client.connection.protocol_fault_count == 0
 
 
 def _drain_late(pump: _Pump | None, state: _RunState, fold, notify) -> bool:
@@ -1821,7 +1860,7 @@ def _build_result(request: RunRequest, *, state: _RunState, tools: AntigravityTo
             model=CheckedValue(value=checked["model"]) if checked["model"] is not None else None,
             effort=CheckedValue(value=checked["effort"],
                                 basis="catalog-validated" if checked["effort"] == DEFAULT_EFFORT
-                                else "native-readback"))
+                                else "native-readback") if checked["effort"] is not None else None)
     # The stream is complete on its own evidence: EOF read to the end without a dropped
     # frame or an observer cut, and the opened root turn reached its native end. The
     # business verdict and the group stop are separate facts and never stand in for
@@ -1882,8 +1921,8 @@ def _build_result(request: RunRequest, *, state: _RunState, tools: AntigravityTo
         tool_evidence=_tool_package(tool_package),
         effective_policy=policy,
         usage=_usage_package(_usage(
-            state.usages, completeness="complete" if state.status == "ok" and not state.superseded_unsettled
-            else "partial")),
+            state.usages, completeness="complete" if state.status == "ok" and not state.missing_usage_prompts
+            and not state.superseded_unsettled else "partial")),
         last_assistant_message=(_message_package({"text": truncate_utf8(assistant, _MAX_ANSWER_BYTES)})
                                 if assistant else None),
         activity=(_activity_package(activity.payload())
@@ -1964,31 +2003,23 @@ def _evidence_refs(client: AcpClient | None, invocation_root: Path, state: _RunS
 # -- discovery and session deletion -------------------------------------------------
 
 
-def _stop(client: AcpClient) -> dict:
-    """Use the owned stop sequence and retain the observed stop facts."""
-    shutdown = client.shutdown(drain_seconds=_DRAIN_SECONDS, settle_seconds=_SETTLE_SECONDS)
-    try:
-        client.process.stdout.close()
-    except OSError:
-        pass
-    return shutdown
-
-
-def _discovery_session(client: AcpClient, cwd: str, deadline: float) -> dict | None:
+def _discovery_session(client: AcpClient, cwd: str, deadline: float, cancel: CancelFlag) -> dict | None:
     """One bare session; ``None`` when the agent refused it for a missing login."""
-    try:
-        snapshot = client.new_session(cwd, mcp_servers=[], timeout=_remaining(deadline))
-    except AcpRequestError as error:
-        if error.error.get("code") == AUTHENTICATION_REQUIRED_CODE:
-            return None
-        failure = NativeError("session-open-failed", "the discovery session could not be created")
-        failure.native_error = admission_error(error.method, error.error)
-        raise failure from None
-    except AcpTimeout:
-        raise NativeError("deadline", "the discovery session exceeded its budget") from None
-    except AcpConnectionClosed:
-        raise NativeError("transport-error",
-                          "the native agent connection ended before the session was created") from None
+    login_required = object()
+
+    def open_session():
+        try:
+            return client.new_session(cwd, mcp_servers=[], timeout=min(SESSION_TIMEOUT, _remaining(deadline)),
+                                      cancel=cancel.is_set)
+        except AcpRequestError as error:
+            if error.error.get("code") == AUTHENTICATION_REQUIRED_CODE:
+                return login_required
+            raise
+
+    snapshot = _native_call(open_session, code="session-open-failed",
+                            message="the discovery session could not be created", deadline=deadline)
+    if snapshot is login_required:
+        return None
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("sessionId"), str) or not snapshot["sessionId"]:
         raise NativeError("catalog-unavailable", "the native agent did not open a discovery session")
     return snapshot
@@ -2008,9 +2039,11 @@ def run_discovery(*, cwd: str, invocation_root: Path, native_root: Path,
     stopped conservatively either way.
     """
     deadline = execution_deadline(timeout_seconds)
+    cancel = CancelFlag(cancelled)
     invocation_root = ensure_private_dir(Path(invocation_root))
     ensure_private_dir(Path(native_root))
     client: AcpClient | None = None
+    snapshot: dict | None = None
     catalog_value: dict | None = None
     native_facts: dict = {}
     error: NativeError | None = None
@@ -2018,8 +2051,8 @@ def run_discovery(*, cwd: str, invocation_root: Path, native_root: Path,
     try:
         client = _launch_agent(argv=[], cwd=cwd, invocation_root=invocation_root,
                                permission_policy=AntigravityPermissionPolicy())
-        version = _initialize(client, native_facts, deadline) or "unknown"
-        snapshot = _discovery_session(client, cwd, deadline)
+        version = _initialize(client, native_facts, deadline, cancel) or "unknown"
+        snapshot = _discovery_session(client, cwd, deadline, cancel)
         catalog_value = (_catalog(snapshot, version) if snapshot is not None
                          else _login_required_catalog(version))
         if native_facts:
@@ -2027,7 +2060,7 @@ def run_discovery(*, cwd: str, invocation_root: Path, native_root: Path,
                 "reason": make_reason("catalog.acp-initialize-unreadable"),
                 "diagnostic": native_facts})
         if snapshot is not None:
-            _close_session(client, snapshot["sessionId"], deadline=deadline)
+            _close_session(client, snapshot["sessionId"], deadline=deadline, cancel=cancel.is_set)
     except NativeError as caught:
         error = caught
     except BoardError as caught:
@@ -2035,25 +2068,25 @@ def run_discovery(*, cwd: str, invocation_root: Path, native_root: Path,
     finally:
         # The owned process is stopped conservatively whatever the read ended with.
         if client is not None:
-            shutdown = _stop(client)
+            shutdown = client.shutdown(drain_seconds=_DRAIN_SECONDS, settle_seconds=_SETTLE_SECONDS)
+    agent_stopped = shutdown.get("shutdownConfirmed") is True
+    cleanup_stopped = (agent_stopped and
+                       (snapshot is None or _clean_ephemeral_session(snapshot["sessionId"], cwd=cwd)))
     if error is not None:
         # The one stop fact this operation owns: the stopped agent's own collection, or
         # the launch wrapper's evidence when a child existed but never became a client. A
         # failure before any child exists needs no stop. Anything but True is unconfirmed.
         spawn = getattr(error, "spawn_evidence", None)
         error.discovery_shutdown_confirmed = (
-            shutdown.get("shutdownConfirmed") is True if client is not None
+            cleanup_stopped if client is not None
             else True if spawn is None else spawn.get("shutdownConfirmed") is True)
         raise error
-    if not shutdown.get("shutdownConfirmed") or client.process.returncode != 0:
-        failed = NativeError("native-shutdown-failed",
-                             "the native agent did not exit normally with confirmed session shutdown")
-        failed.discovery_shutdown_confirmed = shutdown.get("shutdownConfirmed") is True
-        raise failed
-    if snapshot is not None and not _clean_ephemeral_session(snapshot["sessionId"], cwd=cwd):
-        failed = NativeError("native-shutdown-failed",
-                             "the agy conversations clean process stop is unconfirmed")
-        failed.discovery_shutdown_confirmed = False
+    if not cleanup_stopped or client.process.returncode != 0:
+        message = ("the agy conversations clean process stop is unconfirmed"
+                   if agent_stopped and not cleanup_stopped
+                   else "the native agent did not exit normally with confirmed session shutdown")
+        failed = NativeError("native-shutdown-failed", message)
+        failed.discovery_shutdown_confirmed = cleanup_stopped
         raise failed
     return catalog_value
 
@@ -2067,9 +2100,9 @@ def _clean_ephemeral_session(session_id: str, *, cwd: str) -> bool:
     child_environment = discovery.native_environment(dict(os.environ), command=command)
     child_environment.update(launch_environment)
     owned: list = []
-    discovery.probe([*command, "conversations", "clean", "--yes", session_id],
+    discovery.probe([*command, "conversations", "clean", "--yes", "--", session_id],
                     child_environment, deadline=time.monotonic() + 10.0, cwd=cwd, owned=owned)
-    return not owned or owned[0]["shutdown"] is True
+    return owned[0]["shutdown"] is True
 
 
 def _catalog(snapshot: dict, version: str) -> dict:
@@ -2112,6 +2145,8 @@ def _catalog(snapshot: dict, version: str) -> dict:
             "id": base, "name": name if isinstance(name, str) and name else base,
             "efforts": efforts, "contextWindow": None, "inputModalities": [],
             "available": True, "unavailableReason": None})
+    if listed and not models:
+        return _unread_catalog(version, "options")
     observed_at = utc_now()
     return {
         "source": CATALOG_SOURCE, "harness": HARNESS, "harnessVersion": version,
@@ -2174,17 +2209,39 @@ def _not_found(output: bytes, ids: list[str]) -> list[str] | None:
     return found or None
 
 
+def _clean_batches(command: list[str], ids: list[str]):
+    """Leave headroom in the Windows UTF-16 command line, including its NUL."""
+    budget = WINDOWS_COMMAND_LINE_LIMIT - 1024
+
+    def units(argv: list[str]) -> int:
+        return len(subprocess.list2cmdline(argv).encode("utf-16-le", errors="surrogatepass")) // 2
+
+    base = units(command) + 1
+    size = base
+    batch: list[str] = []
+    for session_id in ids:
+        extra = 1 + units([session_id])
+        if base + extra > budget:
+            raise NativeError("harness.command-line-too-long",
+                              "the Antigravity cleanup command cannot fit a conversation ID")
+        if size + extra > budget:
+            yield batch
+            batch = []
+            size = base
+        batch.append(session_id)
+        size += extra
+    if batch:
+        yield batch
+
+
 def run_delete_sessions(*, session_ids: list[str], cwd: str, invocation_root: Path,
                         native_root: Path, timeout_seconds: int,
                         cancelled: Callable[[], bool]) -> dict[str, str]:
     """Delete each exact conversation once, without a session start or model turn.
 
-    ``agy conversations clean --yes <id...>`` takes every id in one invocation, and its
-    flag parser stops at the first id, so ``--yes`` must precede them all. An exit of
-    ``0`` deleted every named conversation. A nonzero exit names each id the store no
-    longer has; those are ``already-gone``, and the rest are settled one by one so no
-    receipt claims a deletion the command did not make. Every process runs through the
-    shared bounded probe with its own stop evidence.
+    ``agy conversations clean --yes -- <id...>`` takes a batch of conversation IDs.
+    An exit of ``0`` settles the batch. A nonzero exit can identify absent conversations,
+    leaving the other IDs in that batch to be settled individually.
     """
     ids = list(dict.fromkeys(session_ids))
     if not ids:
@@ -2194,6 +2251,7 @@ def run_delete_sessions(*, session_ids: list[str], cwd: str, invocation_root: Pa
     command, launch_environment = _command()
     child_environment = discovery.native_environment(dict(os.environ), command=command)
     child_environment.update(launch_environment)
+    clean_command = [*command, "conversations", "clean", "--yes", "--"]
     sessions: dict[str, str] = {}
     stopped = True  # No child exists until the first probe creates one.
     try:
@@ -2202,7 +2260,7 @@ def run_delete_sessions(*, session_ids: list[str], cwd: str, invocation_root: Pa
             if cancelled():
                 raise NativeError("cancelled", "the native session deletion was cancelled")
             owned: list = []
-            code, output = discovery.probe([*command, "conversations", "clean", "--yes", *targets],
+            code, output = discovery.probe([*clean_command, *targets],
                                            child_environment, deadline=deadline, cwd=cwd, owned=owned)
             stopped = owned[0]["shutdown"]
             if not stopped:
@@ -2217,21 +2275,23 @@ def run_delete_sessions(*, session_ids: list[str], cwd: str, invocation_root: Pa
             return NativeError("native-rpc-error",
                                f"the Antigravity conversations could not be cleaned ({detail})")
 
-        code, output = clean(*ids)
-        if code is None:
-            return dict.fromkeys(ids, "deleted")
-        gone = _not_found(output, ids)
-        if gone is None:
-            raise failed(code)
-        sessions.update(dict.fromkeys(gone, "already-gone"))
-        for session_id in (session_id for session_id in ids if session_id not in gone):
-            code, output = clean(session_id)
+        for batch in _clean_batches(clean_command, ids):
+            code, output = clean(*batch)
             if code is None:
-                sessions[session_id] = "deleted"
-            elif _not_found(output, [session_id]):
-                sessions[session_id] = "already-gone"
-            else:
+                sessions.update(dict.fromkeys(batch, "deleted"))
+                continue
+            gone = _not_found(output, batch)
+            if gone is None:
                 raise failed(code)
+            sessions.update(dict.fromkeys(gone, "already-gone"))
+            for session_id in (session_id for session_id in batch if session_id not in gone):
+                code, output = clean(session_id)
+                if code is None:
+                    sessions[session_id] = "deleted"
+                elif _not_found(output, [session_id]):
+                    sessions[session_id] = "already-gone"
+                else:
+                    raise failed(code)
         return sessions
     except NativeError as error:
         error.discovery_shutdown_confirmed = stopped

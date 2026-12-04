@@ -10,6 +10,7 @@ from blackboard.tasks.test_workflow import NONCE, WorkflowTestCase
 from hey_my_buddy.blackboard.tasks import interruption
 from hey_my_buddy.buddy.harnesses.dsh.session_records import session_record_facts
 from hey_my_buddy.protocol.turn_checkpoint import input_hash
+from hey_my_buddy.blackboard.tasks.worker_sessions import deletable_sessions
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import attempt_root, native_root
 from hey_my_buddy.protocol.execution import RECEIPT, fsync_json
@@ -123,6 +124,8 @@ class InterruptedContinuationTests(WorkflowTestCase):
         with board.store.db.read() as connection:
             result = json.loads(board.store._attempt_row(connection, attempt_id)["result_json"])["result"]
         self.assertEqual(result["nativeCheckpoint"], checkpoint)
+        self.assertEqual([row["sessionId"] for row in deletable_sessions(board.store, {submitted["runId"]})],
+                         [session_id])
         self.continue_run(board, failed)
         resumed = self.claim(board, claim_request_id="c2")["claim"]["turn"]["input"]
         self.assertEqual(resumed["resumeMode"], "native-session")
@@ -150,7 +153,7 @@ class InterruptedContinuationTests(WorkflowTestCase):
         resumed = self.claim(board, claim_request_id="c2")["claim"]["turn"]["input"]
         self.assertEqual(resumed["resumeMode"], "reconstructed-new-session")
 
-    def antigravity_records(self, submitted, document, *, status="interrupted", binding=True):
+    def antigravity_records(self, submitted, document, *, status="interrupted", binding=True, started=True):
         """The checkpoint and the micro task binding a stopped Antigravity attempt leaves.
 
         ``binding`` writes the matching record, ``False`` writes none and a dict is
@@ -161,7 +164,7 @@ class InterruptedContinuationTests(WorkflowTestCase):
         checkpoint = {"version": 1,
                       **{key: document[key] for key in ("taskId", "attemptId", "generation", "turnId")},
                       "inputSha256": input_hash(document), "sessionId": session_id,
-                      "nativeTurnStarted": True, "nativeTurnStatus": status, "eventSeq": 3,
+                      "nativeTurnStarted": started, "nativeTurnStatus": status, "eventSeq": 3,
                       "bindingSaved": True}
         root = attempt_root(self.directory, "antigravity", submitted["runId"], attempt_id)
         native_path(root).mkdir(parents=True)
@@ -191,13 +194,16 @@ class InterruptedContinuationTests(WorkflowTestCase):
         self.assertEqual(native, {"nativeCheckpoint": checkpoint, "sessionId": session_id,
                                   "processState": {"shutdownConfirmed": True},
                                   "nativeSession": {"harness": "antigravity", "sessionId": session_id,
-                                                    "storageOwner": "harness-user-store", "resumable": True}})
+                                                    "storageOwner": "harness-user-store", "resumable": True,
+                                                    "captured": True, "resumeMode": "initial"}})
         self.interrupted(board, first)
         failed = board.call("workflow_get", {"runId": submitted["runId"]})
         with board.store.db.read() as connection:
             result = json.loads(board.store._attempt_row(connection, document["attemptId"])["result_json"])["result"]
         self.assertEqual(result["nativeCheckpoint"], checkpoint)
         self.assertEqual(result["nativeSession"]["resumable"], True)
+        self.assertEqual([row["sessionId"] for row in deletable_sessions(board.store, {submitted["runId"]})],
+                         [session_id])
         self.continue_run(board, failed)
         resumed = self.claim(board, claim_request_id="c2")["claim"]["turn"]["input"]
         self.assertEqual(resumed["resumeMode"], "native-session")
@@ -218,6 +224,9 @@ class InterruptedContinuationTests(WorkflowTestCase):
         resumed = self.claim(board, claim_request_id="c2")["claim"]["turn"]["input"]
         self.assertEqual(resumed["resumeMode"], "reconstructed-new-session")
         self.assertIsNone(resumed["previousSessionId"])
+
+    def test_antigravity_checkpoint_without_prompt_start_never_resumes(self):
+        self.assert_antigravity_reconstructs(started=False)
 
     def test_incomplete_antigravity_checkpoint_reconstructs(self):
         self.assert_antigravity_reconstructs(status="incomplete")

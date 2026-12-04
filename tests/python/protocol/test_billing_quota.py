@@ -46,7 +46,13 @@ class BillingTests(BoardTestCase):
         tier = antigravity_tier({"antigravity": {"tier": {"name": "Google AI Ultra", "id": "g1-ultra-tier"}}}, stamp())
         self.assertEqual(tier["kind"], "subscription")
         self.assertEqual(tier["source"], "antigravity/acp-session-meta")
-        self.assertEqual(antigravity_tier({"antigravity": {"tier": {"name": "Team"}}}, stamp())["kind"], "subscription")
+        for recognized in ({"id": "free-tier"}, {"id": "g1-pro-tier"}, {"id": "g1-ultra-tier"},
+                           {"name": "FREE"}, {"name": "Google AI Pro"}, {"name": "google ai ultra"}):
+            with self.subTest(tier=recognized):
+                self.assertEqual(antigravity_tier({"antigravity": {"tier": recognized}}, stamp())["kind"],
+                                 "subscription")
+        for name in ("Team", "Enterprise"):
+            self.assertEqual(antigravity_tier({"antigravity": {"tier": {"name": name}}}, stamp())["kind"], "unknown")
         for meta in (None, {}, {"antigravity": None}, {"antigravity": {}}, {"antigravity": {"tier": None}},
                      {"antigravity": {"tier": {}}}, {"antigravity": {"tier": {"id": " ", "name": ""}}},
                      {"antigravity": {"tier": "g1-ultra-tier"}}, {"tier": {"id": "g1-ultra-tier"}}):

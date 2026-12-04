@@ -9,6 +9,7 @@ lowercase ``path`` of each location.
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 import uuid
@@ -127,7 +128,9 @@ class StartGuardTests(unittest.TestCase):
 
 class PermissionPolicyTests(unittest.TestCase):
     def setUp(self):
-        self.workspace = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir()
         (self.workspace / "inside.txt").write_text("before", encoding="utf-8")
         self.policy = AntigravityPermissionPolicy()
 
@@ -211,6 +214,8 @@ class PermissionPolicyTests(unittest.TestCase):
                 ("edit_file", {"Path": sibling}, [{"path": sibling}]),
                 # The target is named twice, each time as a non-empty string.
                 ("write_file", {}, [{"path": "inside.txt"}]),
+                ("write_file", {}, [{"path": "inside.txt"}, {"path": "nested/new.txt"}]),
+                ("write_file", {"Path": "inside.txt"}, [{"path": "inside.txt"}, None]),
                 ("write_file", {"Path": "inside.txt"}, None),
                 ("write_file", {"Path": "inside.txt"}, []),
                 ("write_file", {"Path": "inside.txt"}, [{}]),
@@ -224,12 +229,17 @@ class PermissionPolicyTests(unittest.TestCase):
             with self.subTest(name=name, raw=raw, locations=locations):
                 outcome = self.policy.decide(permission(name, raw=raw, locations=locations), operation="test")[0]
                 self.assertTrue(refused(outcome), (name, raw, locations, outcome))
-        self.assertEqual((self.policy.allowances, self.policy.refusals), (6, 15))
+        self.assertEqual((self.policy.allowances, self.policy.refusals), (6, 17))
 
     def test_a_symlink_that_leaves_the_workspace_is_outside(self):
-        target = self.workspace.parent / "linked-target.txt"
+        target = self.root / "linked-target.txt"
         target.write_text("target", encoding="utf-8")
-        (self.workspace / "link.txt").symlink_to(target)
+        try:
+            (self.workspace / "link.txt").symlink_to(target)
+        except OSError as error:
+            if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+                self.skipTest("Windows requires symlink privilege")
+            raise
         self.policy.arm(tools=(), commands=True, writes=True, cwd=str(self.workspace))
         self.assertTrue(refused(self.policy.decide(permission(
             "write_file", raw={"Path": "link.txt"}, locations=[{"path": "link.txt"}]), operation="test")[0]))

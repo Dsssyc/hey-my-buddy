@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from itertools import islice
 
 from ..evaluation import user_policy
@@ -110,7 +111,12 @@ def _content(db):
         'SELECT harness,provider,model,description,context_window,input_modalities_json,unavailable_code,'
         'unavailable_params_json,unavailable_content,pending_since,confirmed_absent_at '
         'FROM model_services ORDER BY harness,provider,model')]
-    return buddies, models
+    health = {}
+    for row in db.execute('SELECT harness,status,record_json FROM harness_health'):
+        billing = json.loads(row['record_json']).get('billingByProvider', {})
+        health[row['harness']] = (row['status'], {provider: (fact['kind'], fact['source'])
+                                                 for provider, fact in billing.items()})
+    return buddies, models, health
 
 
 def _response(db, *, applied, stale):
@@ -138,7 +144,7 @@ def record(evaluation, discovered, sequence=None, *, health_generation=None):
         sequence = begin(evaluation)['sequence']
     from .catalog import CONFIRMATION_SECONDS, TRUSTED_ACCOUNT_STATUSES, _parse_time
     from ..evaluation.models import ensure_model_service
-    from ..service.harness_health import read_health
+    from ..service.harness_health import SCAN_SECONDS, read_health
     with evaluation.db.write() as db:
         if (evaluation.board.directory / 'upgrade.json').exists():
             raise BoardError('UPGRADE_IN_PROGRESS', 'Catalog publication is fenced until upgrade verification finishes')
@@ -165,6 +171,19 @@ def record(evaluation, discovered, sequence=None, *, health_generation=None):
                         result.get('content'), now, name))
             applied.append(name)
             if not trusted:
+                if stored_reason['code'] == 'harness.login-required':
+                    health_row = db.execute(
+                        "SELECT record_json FROM harness_health WHERE harness=? AND status='ready'", (name,)
+                    ).fetchone()
+                    if health_row is not None:
+                        health_record = json.loads(health_row['record_json'])
+                        health_record['reason'] = stored_reason
+                        health_record.pop('billingByProvider', None)
+                        expiry = (_parse_time(now) + timedelta(seconds=SCAN_SECONDS)).isoformat(
+                            timespec='milliseconds').replace('+00:00', 'Z')
+                        db.execute("UPDATE harness_health SET status='login-required',record_json=?,"
+                                   "checked_at=?,expires_at=? WHERE harness=?",
+                                   (canonical_json(health_record), now, expiry, name))
                 continue
             db.execute('UPDATE catalog_current SET read_at=?,account_status=? WHERE harness=?',
                        (now, result['accountStatus'], name))

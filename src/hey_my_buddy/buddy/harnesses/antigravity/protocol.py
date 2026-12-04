@@ -646,11 +646,14 @@ class AntigravityPermissionPolicy(PermissionPolicy):
         raw = tool.get("rawInput") if isinstance(tool, dict) else None
         path = raw.get("Path") if isinstance(raw, dict) else None
         locations = tool.get("locations") if isinstance(tool, dict) else None
-        targets = [path] if isinstance(path, str) and path else []
-        targets += [location.get("path") for location in locations if isinstance(location, dict)] \
-            if isinstance(locations, list) else []
-        if len(targets) < 2 or not all(isinstance(target, str) and target for target in targets):
-            return False  # an unreadable target is never assumed to be inside
+        if not isinstance(path, str) or not path or not isinstance(locations, list) or not locations:
+            return False
+        targets = [path]
+        for location in locations:
+            target = location.get("path") if isinstance(location, dict) else None
+            if not isinstance(target, str) or not target:
+                return False
+            targets.append(target)
         try:
             for target in targets:
                 path = Path(target).expanduser()
