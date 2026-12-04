@@ -128,7 +128,7 @@ An occasional routing choice of the buddy kind with the fewest samples for the m
 ### Where buddies run
 
 **harness**:
-A native agent product in which a buddy runs, such as DSH, ZCode, Codex or Claude Code. One harness can run buddies in any role.
+A native agent product in which a buddy runs, such as DSH, ZCode, Codex, Claude Code or Antigravity. One harness can run buddies in any role.
 
 **形态 / form**:
 The way a harness is run: as a CLI in a terminal, or as an app (a desktop app or an IDE extension), such as the Claude Code CLI or the Codex app. One harness can behave differently in its forms, so a statement about a harness names its form unless it holds for every form.
