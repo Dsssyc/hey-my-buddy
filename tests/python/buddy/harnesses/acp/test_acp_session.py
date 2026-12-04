@@ -16,9 +16,33 @@ from hey_my_buddy.buddy.harnesses.acp import AcpClient
 from hey_my_buddy.buddy.harnesses.acp.connection import AcpConnectionClosed, AcpRequestError
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import remove_tree
+from hey_my_buddy.protocol.contracts import CONTRACT_VERSION
 
 from .fake_agent import RECORD_WORK_DIR
 from .support import AcpTestCase, MCP_STUB
+
+
+class InitializeTest(AcpTestCase):
+    def test_initialize_declares_client_info(self):
+        peer = """
+import json
+import sys
+
+request = json.loads(sys.stdin.readline())
+assert request["method"] == "initialize"
+print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {
+    "protocolVersion": 1,
+    "received": request["params"],
+}}), flush=True)
+"""
+        client = AcpClient.start([sys.executable, "-c", peer], private_root=self.root)
+        self.addCleanup(self._shutdown_client, client)
+        result = client.initialize(timeout=15.0)
+        self.assertEqual(1, result["received"]["protocolVersion"])
+        self.assertEqual(
+            {"name": "hey-my-buddy", "title": "Hey My Buddy", "version": CONTRACT_VERSION},
+            result["received"]["clientInfo"],
+        )
 
 
 class NewSessionTest(AcpTestCase):

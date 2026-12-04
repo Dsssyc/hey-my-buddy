@@ -6,7 +6,7 @@ hey-my-buddy runs the coding harnesses you installed, on your machine, with your
 
 ## What hey-my-buddy does
 
-- It starts the command-line program of the harness you installed (for Codex, the App Server that comes with the Codex CLI) without modifying it, and leaves the harness's sign-in, settings, providers and extensions as you configured them.
+- It starts the command-line program of the harness you installed (for Codex, the App Server that comes with the Codex CLI) without modifying it, and leaves the harness's sign-in, settings (including any data-collection, telemetry or credit-overage switches), providers and extensions as you configured them.
 - Each harness signs in with what it stores itself. hey-my-buddy does not keep, copy or forward the credentials you sign in with. Provider keys that exist only as environment variables in your shell are not passed to Workers.
 - To show whether a buddy is paid by subscription or metered, it reads only the provider and the access type from the harness's own status reply or configuration file. Keys stored in the same file are not copied or kept.
 - When work can run in parallel, it runs several Workers at once, within the limits you set in the console. All usage is made with your accounts and counts against your plans and keys; hey-my-buddy does not track money or set spending limits.
@@ -36,4 +36,4 @@ The vendors' own pages are authoritative and change over time. They apply to a h
 | Codex | [Authentication](https://learn.chatgpt.com/docs/auth); OpenAI's [Terms of Use](https://openai.com/policies/terms-of-use/) |
 | ZCode | Z.ai's [GLM Coding Plan Usage Policy](https://docs.z.ai/devpack/usage-policy) |
 | DeepSeek Harness | DeepSeek's [Open Platform Terms of Service](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html) |
-| Google Antigravity | Google Antigravity [Terms of Service](https://antigravity.google/terms), [FAQ](https://antigravity.google/docs/faq) and [Plans](https://antigravity.google/docs/plans) |
+| Google Antigravity | Google Antigravity [Terms of Service](https://antigravity.google/terms) (including third-party model terms under §8, such as Anthropic's [Commercial Terms](https://www.anthropic.com/legal/commercial-terms) when selecting Claude models), [FAQ](https://antigravity.google/docs/faq) and [Plans](https://antigravity.google/docs/plans) |

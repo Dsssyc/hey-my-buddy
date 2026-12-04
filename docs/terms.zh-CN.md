@@ -6,7 +6,7 @@ hey-my-buddy 在你的电脑上，用你自己的登录运行你安装的编程 
 
 ## hey-my-buddy 做什么
 
-- 启动你安装的 harness 的命令行程序（Codex 是 Codex CLI 自带的 App Server），不修改它；harness 的登录、设置、提供方和扩展都保持你配置的样子。
+- 启动你安装的 harness 的命令行程序（Codex 是 Codex CLI 自带的 App Server），不修改它；harness 的登录、设置（含各家自身的数据收集、遥测与超额抵扣开关）、提供方和扩展都保持你配置的样子。
 - 每个 harness 用它自己保存的信息登录。hey-my-buddy 不保存、不复制、不转交你登录用的凭据。只存在于 shell 环境变量里的提供方密钥不会传给 Worker。
 - 为了显示一个 buddy 按订阅还是按量付费，它只从 harness 自己的状态回复或配置文件里读取提供方和接入类型；同一文件里的密钥不复制、不保存。
 - 有可以并行的工作时，它会在你于控制台设定的上限之内同时运行几个 Worker。所有用量都经你的账户产生，计入你的套餐和密钥；hey-my-buddy 不记录金额，也不设花费上限。
@@ -36,4 +36,4 @@ hey-my-buddy 在你的电脑上，用你自己的登录运行你安装的编程 
 | Codex | [Authentication](https://learn.chatgpt.com/docs/auth)；OpenAI 的 [Terms of Use](https://openai.com/policies/terms-of-use/) |
 | ZCode | Z.ai 的 [GLM Coding Plan Usage Policy](https://docs.z.ai/devpack/usage-policy) |
 | DeepSeek Harness | DeepSeek 的 [Open Platform Terms of Service](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html) |
-| Google Antigravity | Google Antigravity 的 [Terms of Service](https://antigravity.google/terms)、[FAQ](https://antigravity.google/docs/faq) 与 [Plans](https://antigravity.google/docs/plans) |
+| Google Antigravity | Google Antigravity 的 [Terms of Service](https://antigravity.google/terms)（含第 8 条引用的第三方模型条款，如选用 Claude 模型时适用 Anthropic 的 [Commercial Terms](https://www.anthropic.com/legal/commercial-terms)）、[FAQ](https://antigravity.google/docs/faq) 与 [Plans](https://antigravity.google/docs/plans) |

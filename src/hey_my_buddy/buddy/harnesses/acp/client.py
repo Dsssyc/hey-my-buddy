@@ -5,10 +5,12 @@ from pathlib import Path
 from typing import Callable
 import threading
 
+from ....protocol.contracts import CONTRACT_VERSION
 from .connection import AcpConnection, PendingRequest, stop_evidence
 from .launch import launch, stop_after_spawn_failure
 
 PROTOCOL_VERSION = 1
+CLIENT_INFO = {"name": "hey-my-buddy", "title": "Hey My Buddy", "version": CONTRACT_VERSION}
 
 INITIALIZE_TIMEOUT = 30.0
 SESSION_TIMEOUT = 60.0
@@ -90,6 +92,7 @@ class AcpClient:
             "protocolVersion": PROTOCOL_VERSION,
             "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
                                    "terminal": False},
+            "clientInfo": dict(CLIENT_INFO),
         }, timeout, cancel)
         return result
 
