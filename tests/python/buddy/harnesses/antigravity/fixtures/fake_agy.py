@@ -512,7 +512,7 @@ class FakeAgy(fake_agent.FakeAgent):
 
     def read_file(self, session_id: str) -> None:
         cwd = self.session_cwd.get(session_id)
-        self.native_tool(session_id, "call_read_1", "read_file", file_input(f"{cwd}/probe.txt"), kind="read",
+        self.native_tool(session_id, "call_read_1", "read_file", file_input(str(Path(cwd) / "probe.txt")), kind="read",
                          output="fixture file text",
                          content=[{"type": "content", "content": {"type": "text", "text": "fixture file text"}}])
 
@@ -525,7 +525,7 @@ class FakeAgy(fake_agent.FakeAgent):
     def permission_script(self, session_id: str) -> None:
         """The calls a write-scoped turn makes: inside write, a command, an outside write."""
         cwd = self.session_cwd.get(session_id)
-        self.write_file(session_id, "call_write_in_1", f"{cwd}/inside.txt")
+        self.write_file(session_id, "call_write_in_1", str(Path(cwd) / "inside.txt"))
         self.native_tool(session_id, "call_cmd_1", "run_command", command_input("echo inside"),
                          output="inside")
         self.write_file(session_id, "call_write_out_1", self.permission_path)
