@@ -8,13 +8,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from hey_my_buddy.blackboard.catalog import catalog
+from hey_my_buddy.blackboard.catalog import buddy_state, catalog, catalog_store
 from hey_my_buddy.buddy.harnesses.registry import capability_report
 from hey_my_buddy.protocol.capabilities import require_permission
 from hey_my_buddy.protocol.capabilities import PERMISSION_LEVELS
 from hey_my_buddy.protocol import schemas
 from hey_my_buddy.errors import BoardError
-from support import FIXTURE_CATALOG
+from support import BoardTestCase, FakeClock, FIXTURE_CATALOG
 
 
 class CatalogTests(unittest.TestCase):
@@ -359,3 +359,117 @@ class CatalogTests(unittest.TestCase):
                 with self.assertRaises(BoardError):
                     catalog.validate_buddy({"model": "deepseek-flash"}, directory=directory)
             self.assertEqual(sorted(item.name for item in directory.iterdir()), ["catalog.json"])
+
+
+class CatalogBillingTests(BoardTestCase):
+    """A provider's billing fact travels from the native receipt into the harness health record."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock = FakeClock()
+        self.board = self.board(clock=self.clock)
+        self.evaluation = self.board.evaluation
+
+    def receipt(self, tier):
+        """The Antigravity seam's own receipt for a session that answered with this tier."""
+        from hey_my_buddy.buddy.harnesses.antigravity.native_run import _catalog
+        return _catalog({"configOptions": [
+            {"id": "model", "options": [{"value": "gemini-4-pro", "name": "Gemini 4 Pro"}]},
+            {"id": "thought_level", "options": [{"value": "high"}]}],
+            "models": {"availableModels": [{"modelId": "gemini-4-pro-high", "name": "Gemini 4 Pro (High)"}]},
+            "_meta": {"antigravity": {"tier": tier}}}, "1.5.22")
+
+    def labels(self):
+        from hey_my_buddy.blackboard.catalog import accounts
+        from hey_my_buddy.blackboard.service.harness_health import for_provider
+        with self.evaluation.db.read() as db:
+            return (for_provider(db, "antigravity", "antigravity"), for_provider(db, "antigravity", "another"),
+                    accounts.view(db, "antigravity"))
+
+    def test_the_antigravity_tier_reaches_the_health_record_and_the_account_view(self):
+        native = self.receipt({"name": "Google AI Ultra", "id": "g1-ultra-tier", "upgradeUri": ""})
+        payload = catalog.discovery_payload(native, harness="antigravity")
+        self.assertEqual(payload["providers"][0]["billing"], native["providers"][0]["billing"])
+        self.evaluation.record_catalog(payload)
+        label, other, account = self.labels()
+        self.assertEqual((label["kind"], label["source"]), ("subscription", "antigravity/acp-session-meta"))
+        # A provider the reading never named has no label, and the account view reads the one kind.
+        self.assertEqual((other["kind"], other["source"]), ("unknown", "unverified"))
+        self.assertEqual((account["accountType"], account["status"]), ("subscription", "ready"))
+
+    def test_logout_demotes_ready_health_and_immediately_hides_enabled_buddies(self):
+        from hey_my_buddy.blackboard.service.harness_health import SCAN_SECONDS, read_health
+        from hey_my_buddy.buddy.harnesses.antigravity.native_run import _login_required_catalog
+
+        ready = catalog.discovery_payload(self.receipt({"id": "g1-ultra-tier"}), harness="antigravity")
+        self.evaluation.record_catalog(ready)
+        with self.evaluation.db.write() as db:
+            db.execute("UPDATE buddies SET enabled=1 WHERE harness='antigravity'")
+            health = read_health(db, "antigravity")
+            self.assertEqual(health["status"], "ready")
+            self.assertEqual(buddy_state.rows(db, harness="antigravity")[0]["available"], 1)
+        generation = health["revision"]
+        observation = catalog_store.begin(self.evaluation, harnesses=[health])
+        logout = catalog.discovery_payload(_login_required_catalog("1.5.22"), harness="antigravity")
+
+        stale = catalog_store.record(self.evaluation, logout, observation["sequence"],
+                                     health_generation=("antigravity", generation - 1))
+        self.assertEqual(stale["staleHarnesses"], ["antigravity"])
+        self.assertEqual(self.labels()[2]["status"], "ready")
+
+        now = self.clock.advance(12)
+        with patch.object(self.board.store, "_notify") as notify:
+            catalog_store.record(self.evaluation, logout, observation["sequence"],
+                                 health_generation=("antigravity", generation))
+            with self.evaluation.db.read() as db:
+                applied = read_health(db, "antigravity")
+                buddy = buddy_state.rows(db, harness="antigravity")[0]
+                event = db.execute("SELECT seq,kind FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+            notify.assert_called_once_with(event["seq"])
+        self.assertEqual(event["kind"], "evaluation.catalog_discovered")
+        self.assertEqual(applied["status"], "login-required")
+        self.assertEqual(applied["reason"], logout["discoveries"][0]["reason"])
+        self.assertEqual(applied["billingByProvider"], {})
+        self.assertEqual(applied["checkedAt"], now)
+        self.assertEqual(applied["expiresAt"], self.clock.advance(SCAN_SECONDS))
+        self.assertEqual((buddy["available"], buddy["enabled"], buddy["unavailable_code"]),
+                         (0, 1, "harness.login-required"))
+        self.assertEqual(self.labels()[2]["status"], "logged-out")
+
+    def test_billing_only_changes_publish_but_fresh_observation_times_do_not(self):
+        def record(tier, observed_at):
+            native = self.receipt(tier)
+            native["providers"][0]["billing"]["observedAt"] = observed_at
+            self.evaluation.record_catalog(catalog.discovery_payload(native, harness="antigravity"))
+
+        record({"name": "Free"}, self.clock.value)
+        with patch.object(self.board.store, "_notify") as notify:
+            record({"name": "Free"}, self.clock.advance(1))
+            notify.assert_not_called()
+            record({"name": "Team"}, self.clock.advance(1))
+            with self.evaluation.db.read() as db:
+                event = db.execute("SELECT seq,kind FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+            notify.assert_called_once_with(event["seq"])
+        self.assertEqual(event["kind"], "evaluation.catalog_discovered")
+        self.assertEqual(self.labels()[0]["kind"], "unknown")
+
+    def test_an_untrusted_reading_establishes_no_label(self):
+        native = self.receipt({"name": "Google AI Ultra", "id": "g1-ultra-tier", "upgradeUri": ""})
+        native["discoveries"][0]["accountStatus"] = "unknown"
+        self.evaluation.record_catalog(catalog.discovery_payload(native, harness="antigravity"))
+        label, _other, account = self.labels()
+        self.assertEqual((label["kind"], label["source"]), ("unknown", "unverified"))
+        self.assertIsNone(account["accountType"])
+
+    def test_a_tier_without_identity_stays_unknown_and_a_fact_of_another_shape_is_refused(self):
+        self.evaluation.record_catalog(catalog.discovery_payload(self.receipt({}), harness="antigravity"))
+        label, _other, account = self.labels()
+        self.assertEqual((label["kind"], label["source"]), ("unknown", "antigravity/acp-session-meta"))
+        self.assertIsNone(account["accountType"])
+        for change in ({"kind": "enterprise"}, {"provider": "antigravity"}, {"observedAt": ""}):
+            with self.subTest(change=change):
+                native = self.receipt({"name": "Google AI Ultra", "id": "g1-ultra-tier", "upgradeUri": ""})
+                native["providers"][0]["billing"].update(change)
+                with self.assertRaises(BoardError) as caught:
+                    catalog.discovery_payload(native, harness="antigravity")
+                self.assertEqual(caught.exception.code, "CATALOG_INVALID")

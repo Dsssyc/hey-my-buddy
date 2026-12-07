@@ -26,7 +26,7 @@ ROUTER_SETTINGS_DDL = """CREATE TABLE router_settings (
 , exploration_every INTEGER DEFAULT 5 CHECK (exploration_every IS NULL OR exploration_every >= 2)
 , profile_buddy_id TEXT REFERENCES buddies(buddy_id) ON DELETE RESTRICT);"""
 
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 DB_FILE = "board.sqlite3"
 SECRET_KEY = "capability_secret"
 AGENT_TOKEN_VERSION = 1
@@ -1107,7 +1107,7 @@ CREATE TABLE IF NOT EXISTS harness_account_reads (
     checked_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS harness_health (
-    harness TEXT PRIMARY KEY CHECK (harness IN ('dsh','zcode','codex','claude')),
+    harness TEXT PRIMARY KEY,
     manual_path TEXT,
     revision INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'unknown'

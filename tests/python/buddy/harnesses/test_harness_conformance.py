@@ -157,8 +157,11 @@ class HarnessConformanceTests(unittest.TestCase):
             with self.subTest(harness=name):
                 declaration = HARNESS_DECLARATIONS[name]
                 self.assertIn(declaration.inquiry_delivery, DELIVERY_MODES)
-                self.assertTrue(declaration.config_dir_env_var,
-                                f"{name} declares no configuration-directory variable")
+                self.assertTrue(declaration.config_dir_env_var is None
+                                or (isinstance(declaration.config_dir_env_var, str)
+                                    and bool(declaration.config_dir_env_var)),
+                                f"{name} declares an invalid configuration-directory variable")
+                self.assertIn(declaration.mcp_tool_separator, ("__", "_"))
                 self.assertIn(declaration.session_storage_owner, STORAGE_OWNERS)
                 self.assertIn(declaration.session_tool_carrier, SESSION_TOOL_CARRIERS)
                 self.assertLessEqual(set(declaration.permission_levels), set(PERMISSIONS))
@@ -286,6 +289,8 @@ class HarnessConformanceTests(unittest.TestCase):
                                     f"{name} has no callable {operation} entry point")
 
     def test_the_health_entry_point_and_stored_form_admit_every_harness(self):
+        from hey_my_buddy.blackboard.service import harness_health
+
         self.assertEqual(set(HEALTH_HARNESSES), set(HARNESS_NAMES))
         connection = sqlite3.connect(":memory:")
         negative = _unregistered_name()
@@ -293,10 +298,14 @@ class HarnessConformanceTests(unittest.TestCase):
             connection.executescript(HARNESS_SCHEMA)
             for name in HARNESS_NAMES:
                 with self.subTest(harness=name):
+                    self.assertEqual(harness_health._name(name), name)
                     connection.execute("INSERT INTO harness_health(harness) VALUES (?)", (name,))
             with self.subTest(harness=negative):
-                with self.assertRaises(sqlite3.IntegrityError):
-                    connection.execute("INSERT INTO harness_health(harness) VALUES (?);", (negative,))
+                with self.assertRaises(BoardError) as caught:
+                    harness_health._name(negative)
+                self.assertEqual(caught.exception.code, 'UNSUPPORTED_HARNESS')
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'CHECK constraint failed'):
+                connection.execute("UPDATE harness_health SET status='invalid' WHERE harness=?", (HARNESS_NAMES[0],))
         finally:
             connection.close()
 
@@ -340,7 +349,8 @@ class HarnessConformanceTests(unittest.TestCase):
 
     def test_every_harness_configuration_variable_reaches_every_child_environment(self):
         """A harness's own configuration directory travels through every environment builder."""
-        variables = [declaration.config_dir_env_var for declaration in HARNESS_DECLARATIONS.values()]
+        variables = [declaration.config_dir_env_var for declaration in HARNESS_DECLARATIONS.values()
+                     if declaration.config_dir_env_var is not None]
         self.assertEqual(len(variables), len(set(variables)),
                          "two harnesses declare the same configuration-directory variable")
         parent = {**{variable: "/fixture/daily" for variable in variables},
@@ -366,6 +376,9 @@ class HarnessConformanceTests(unittest.TestCase):
             from hey_my_buddy.cli.checks import child_environment
             values = child_environment(Path(directory) / "root", Path(directory) / "private",
                                        home_root=Path(directory) / "home")
+            self.assertTrue(Path(values["HOME"]).resolve()
+                            .is_relative_to((Path(directory) / "home").resolve()),
+                            "the check runner does not give HOME a private directory")
             for variable in variables:
                 with self.subTest(boundary="check runner", variable=variable):
                     self.assertTrue(Path(values[variable]).resolve()
@@ -376,6 +389,9 @@ class HarnessConformanceTests(unittest.TestCase):
             fixture_root = Path(directory) / "fixture"
             fixture_root.mkdir(parents=True)
             fixture = support._child_environment(fixture_root)
+            self.assertTrue(Path(fixture["HOME"]).resolve()
+                            .is_relative_to(fixture_root.resolve()),
+                            "the fixture environment does not isolate HOME privately")
             for variable in variables:
                 with self.subTest(boundary="test fixture", variable=variable):
                     self.assertTrue(Path(fixture[variable]).resolve()

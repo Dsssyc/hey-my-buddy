@@ -7,9 +7,9 @@ import sys
 from unittest import mock
 
 from hey_my_buddy.buddy.harnesses.discovery import native_environment
-from hey_my_buddy.buddy.harnesses.dsh.acp.client import AcpClient
-from hey_my_buddy.buddy.harnesses.dsh.acp.connection import stop_evidence
-from hey_my_buddy.buddy.harnesses.dsh.acp.launch import (LaunchOwnershipError, LaunchRejected,
+from hey_my_buddy.buddy.harnesses.acp.client import AcpClient
+from hey_my_buddy.buddy.harnesses.acp.connection import stop_evidence
+from hey_my_buddy.buddy.harnesses.acp.launch import (LaunchOwnershipError, LaunchRejected,
                                                         child_environment, launch)
 from hey_my_buddy.protocol.process_handle import ProcessHandle
 
@@ -72,7 +72,7 @@ class LaunchTest(AcpTestCase):
             self.assertIsNotNone(error.process.wait(timeout=5))
 
     def test_connection_construction_failure_stops_child_and_retains_evidence(self):
-        with mock.patch("hey_my_buddy.buddy.harnesses.dsh.acp.client.AcpConnection",
+        with mock.patch("hey_my_buddy.buddy.harnesses.acp.client.AcpConnection",
                         side_effect=RuntimeError("connection failed")):
             with self.assertRaises(LaunchOwnershipError) as caught:
                 AcpClient.start(self.agent_argv(), private_root=self.root)

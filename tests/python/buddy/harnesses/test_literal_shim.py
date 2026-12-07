@@ -15,7 +15,7 @@ from unittest import mock
 from fake_executable import make_fake_executable
 from hey_my_buddy import harness_locations, harness_selection
 from hey_my_buddy.buddy.harnesses import discovery, runtime_selection
-from hey_my_buddy.buddy.harnesses.dsh.acp import launch
+from hey_my_buddy.buddy.harnesses.acp import launch
 from hey_my_buddy.buddy.harnesses.dsh import native_run
 from hey_my_buddy.buddy.harnesses.claude import config as claude
 from hey_my_buddy.buddy.harnesses.codex import config as codex

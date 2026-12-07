@@ -70,6 +70,16 @@ class SnapshotServiceTests(unittest.TestCase):
         _, coverage = self.service.verify_calls([self.event(reply, "valid", {}, direct=False)], [self.native])
         self.assertEqual(len(coverage), 1)
 
+    def test_explicit_mcp_prefix_keeps_direct_calls_bound_to_their_native_id(self):
+        reply = self.service.direct_call("query_task", {}, native_identity=self.native, call_id="direct")
+        event = self.event(reply, "direct", {})
+        prefix = f"mcp_{SNAPSHOT_MCP_SERVER_NAME}_"
+        keys, _ = self.service.verify_calls([event], [self.native], mcp_prefix=prefix)
+        self.assertEqual(keys, {(canonical_json(self.native), "direct")})
+        for tool in (prefix + "query_task", f"mcp__{SNAPSHOT_MCP_SERVER_NAME}__query_task"):
+            with self.subTest(tool=tool), self.assertRaises(ReceiptError):
+                self.service.verify_calls([{**event, "toolName": tool}], [self.native], mcp_prefix=prefix)
+
     def test_failed_call_is_attributed_without_coverage_and_masquerade_is_rejected(self):
         good = self.service.direct_call("query_task", {}, native_identity=self.native, call_id="ok")
         args = {"offset": len(self.document["task"]) + 1}

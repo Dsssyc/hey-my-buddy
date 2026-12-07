@@ -44,7 +44,7 @@ class CapabilityReportInputLimitTests(unittest.TestCase):
 
     def test_the_other_harnesses_publish_unknown_and_adapters_without_a_channel_none(self):
         report = self.report()
-        for name in ("claude", "dsh", "zcode"):
+        for name in ("antigravity", "claude", "dsh", "zcode"):
             with self.subTest(harness=name):
                 self.assertEqual(report[name]["inputLimit"]["state"], "unknown")
                 self.assertNotIn("value", report[name]["inputLimit"])
@@ -59,6 +59,7 @@ class CapabilityReportInputLimitTests(unittest.TestCase):
     def test_permission_verification_version_is_separate_from_installed_version(self):
         report = self.report()
         self.assertEqual(report["dsh"]["permissionsVerifiedVersion"], "0.2.2-rc.1")
+        self.assertEqual(report["antigravity"]["permissionsVerifiedVersion"], "1.5.22")
         for name in ("codex", "claude", "zcode"):
             self.assertIsNone(report[name]["permissionsVerifiedVersion"])
 

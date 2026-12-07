@@ -40,7 +40,7 @@ from hey_my_buddy.buddy.harnesses.run_contract import (
     SessionService,
 )
 from hey_my_buddy.buddy.harnesses.dsh import native_run
-from hey_my_buddy.buddy.harnesses.dsh.acp.connection import AcpConnection
+from hey_my_buddy.buddy.harnesses.acp.connection import AcpConnection
 from hey_my_buddy.buddy.harnesses.dsh.native_run import SessionServices, prepare_session_service, run
 from hey_my_buddy.protocol import tool_evidence
 from hey_my_buddy.buddy.roles import worker_services
@@ -51,7 +51,7 @@ from hey_my_buddy.protocol.turn_output import validate_outcome
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
 
-from buddy.harnesses.dsh.acp.support import FAKE_AGENT
+from buddy.harnesses.acp.support import FAKE_AGENT
 
 #: The shared stdio MCP session carrier the Host consolidated into the roles
 #: package: the mount names this exact module in the child command, and these
@@ -59,7 +59,7 @@ from buddy.harnesses.dsh.acp.support import FAKE_AGENT
 #: through the same ``worker_services`` the real carrier frames.
 CARRIER_MODULE = "hey_my_buddy.buddy.roles.session_mcp"
 
-from buddy.harnesses.dsh.acp.fake_agent import TOOL_ROWS
+from buddy.harnesses.acp.fake_agent import TOOL_ROWS
 
 #: Every tool row the fake agent's ACP profile dump confirms, executor row
 #: included; the scope tests expect each level to disable all of these except
@@ -685,7 +685,7 @@ class FastSeamTests(NativeRunCase):
         self.extra_agent_args = ["--prompt-mode", "final", "--die-before-answer", "initialize"]
         unconfirmed = {"shutdownConfirmed": False, "groupObserved": "unknown",
                        "leaderExited": True, "leaderExitCode": 0}
-        with mock.patch("hey_my_buddy.buddy.harnesses.dsh.acp.client.stop_evidence", return_value=dict(unconfirmed)), \
+        with mock.patch("hey_my_buddy.buddy.harnesses.acp.client.stop_evidence", return_value=dict(unconfirmed)), \
                 mock.patch.object(native_run, "stop_evidence", return_value=dict(unconfirmed)):
             result = run(self.fast_request("prompt", scope="write"),
                          observer=lambda _facts: FEEDBACK_CONTINUE,
@@ -801,7 +801,7 @@ class FastSeamTests(NativeRunCase):
         # Stop the real agent through its owned input channel, then withhold
         # that observation at the client's evidence boundary. Cleanup itself
         # must still run, including when Windows holds the working directory.
-        with mock.patch("hey_my_buddy.buddy.harnesses.dsh.acp.client.stop_evidence", return_value=dict(unconfirmed)), \
+        with mock.patch("hey_my_buddy.buddy.harnesses.acp.client.stop_evidence", return_value=dict(unconfirmed)), \
                 mock.patch.object(native_run, "stop_evidence", return_value=dict(unconfirmed)):
             result = run(self.fast_request("prompt"), observer=lambda _f: FEEDBACK_CONTINUE,
                          services=None, cancelled=lambda: False)
@@ -1351,7 +1351,7 @@ class ContinuationTests(NativeRunCase):
         self.micro_task_agent_args(mount)
         unconfirmed = {"shutdownConfirmed": False, "groupObserved": "unknown",
                        "leaderExited": True, "leaderExitCode": 0}
-        with mock.patch("hey_my_buddy.buddy.harnesses.dsh.acp.client.stop_evidence", return_value=dict(unconfirmed)), \
+        with mock.patch("hey_my_buddy.buddy.harnesses.acp.client.stop_evidence", return_value=dict(unconfirmed)), \
                 mock.patch.object(native_run, "stop_evidence", return_value=dict(unconfirmed)):
             result = run(request, observer=worker_observer, services=bound.services,
                          cancelled=lambda: False)
@@ -1733,7 +1733,7 @@ class DiscoveryTests(NativeRunCase):
         self.extra_agent_args = ["--prompt-mode", "final", "--die-before-answer", "initialize"]
         unconfirmed = {"shutdownConfirmed": False, "groupObserved": "unknown",
                        "leaderExited": True, "leaderExitCode": 0}
-        with mock.patch("hey_my_buddy.buddy.harnesses.dsh.acp.client.stop_evidence", return_value=dict(unconfirmed)), \
+        with mock.patch("hey_my_buddy.buddy.harnesses.acp.client.stop_evidence", return_value=dict(unconfirmed)), \
                 mock.patch.object(native_run, "stop_evidence", return_value=dict(unconfirmed)):
             with self.assertRaises(native_run.NativeError) as caught:
                 self.discover()

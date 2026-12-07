@@ -8,5 +8,5 @@ class InterruptedResumeCapabilityTests(unittest.TestCase):
     def test_built_in_declarations_match_interrupted_turn_evidence(self):
         available = adapters()
         self.assertEqual({name for name, adapter in available.items() if adapter.interrupted_resume},
-                         {"codex", "dsh"})
-        self.assertTrue(all(available[name].native_resume for name in ("codex", "dsh")))
+                         {"antigravity", "codex", "dsh"})
+        self.assertTrue(all(available[name].native_resume for name in ("antigravity", "codex", "dsh")))

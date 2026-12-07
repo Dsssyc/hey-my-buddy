@@ -12,8 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 from hey_my_buddy.buddy.harnesses.dsh import native_run
-from hey_my_buddy.buddy.harnesses.dsh.acp.client import AcpClient
-from hey_my_buddy.buddy.harnesses.dsh.acp.connection import AcpRequestError
+from hey_my_buddy.buddy.harnesses.acp.client import AcpClient
+from hey_my_buddy.buddy.harnesses.acp.connection import AcpRequestError
 from hey_my_buddy.buddy.harnesses.run_contract import (
     FEEDBACK_CONTINUE,
     MAX_UNKNOWN_EVENT_TYPES,

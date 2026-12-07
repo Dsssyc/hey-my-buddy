@@ -64,7 +64,7 @@ class StateBoundaryTests(unittest.TestCase):
         from hey_my_buddy import home
         from hey_my_buddy.buddy.roles import run_execution
         from hey_my_buddy.buddy.harnesses import discovery
-        from hey_my_buddy.buddy.harnesses.dsh.acp.launch import LaunchRejected
+        from hey_my_buddy.buddy.harnesses.acp.launch import LaunchRejected
 
         def controller(*, prepare, log_paths, stop_channel):
             self.assertEqual(stop_channel, "stdin")
@@ -85,7 +85,7 @@ class StateBoundaryTests(unittest.TestCase):
                     patch.object(home, "default_state_dir", side_effect=AssertionError("internal default state")), \
                     patch.object(run_execution, "launch_controller", side_effect=controller), \
                     patch.object(run_execution, "collect_controller", return_value=collection), \
-                    patch("hey_my_buddy.buddy.harnesses.dsh.acp.launch.launch", side_effect=rejected):
+                    patch("hey_my_buddy.buddy.harnesses.acp.launch.launch", side_effect=rejected):
                 if ambient is None:
                     os.environ.pop("HMB_STATE_DIR", None)
                 else:

@@ -94,6 +94,18 @@ NATIVE_TOOL_CATEGORIES: dict[str, dict[str, str]] = {
         "Write": "edit", "Edit": "edit",
         "WebFetch": "fetch",
     },
+    # Antigravity CLI 1.5.22 (`agy acp`) names its own tools this way; an MCP
+    # tool (`mcp_<server>_<tool>`) and a subagent stay unregistered and
+    # therefore ``other``.
+    "antigravity": {
+        "read_file": "read", "list_dir": "read", "view_file": "read",
+        "view_file_outline": "read", "view_code_item": "read",
+        "grep_search": "search", "find_by_name": "search",
+        "write_file": "edit", "edit_file": "edit", "multi_edit_file": "edit",
+        "write_to_file": "edit", "replace_file_content": "edit", "multi_replace_file_content": "edit",
+        "run_command": "execute", "send_command_input": "execute",
+        "search_web": "fetch", "read_url": "fetch", "read_url_content": "fetch",
+    },
 }
 #: Model reasoning text is not a tool event in any harness.
 NON_TOOL_NAMES = frozenset({"reasoning", "thinking"})

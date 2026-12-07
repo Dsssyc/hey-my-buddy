@@ -16,6 +16,7 @@ from hey_my_buddy.protocol.turn_checkpoint import input_hash
 from hey_my_buddy.buddy.harnesses.claude import native_run
 from hey_my_buddy.buddy.harnesses.registry import RUN_SEAMS, adapter, worker_format
 from hey_my_buddy.protocol.capabilities import PERMISSION_LEVELS
+from hey_my_buddy.protocol.harness_declarations import HARNESS_DECLARATIONS
 from hey_my_buddy.buddy.harnesses.run_contract import RunIdentity
 from hey_my_buddy.buddy.harnesses.run_contract import SessionService
 from hey_my_buddy.buddy.roles import inline_run, run_controller, run_execution
@@ -98,6 +99,8 @@ class CodexSchemaTests(unittest.TestCase):
                     "permission:none", "permission:web", "permission:read", "permission:write", "permission:full"),
             "zcode": ("zcode", "observe", "inquiry", "workspace", "cancel", "artifacts", "deadline", "native-session",
                       "permission:none", "permission:read", "permission:write", "permission:full"),
+            "antigravity": ("antigravity", "inquiry", "workspace", "cancel", "artifacts", "deadline", "native-session",
+                            "permission:none", "permission:read", "permission:write", "permission:full"),
         }
         for harness, capabilities in expected.items():
             with self.subTest(harness=harness):
@@ -105,7 +108,7 @@ class CodexSchemaTests(unittest.TestCase):
 
     def test_capabilities_are_derived_from_the_turn_declaration(self):
         from hey_my_buddy.protocol.capabilities import adapter_capabilities
-        for harness in ("codex", "claude", "dsh", "zcode"):
+        for harness in ("codex", "claude", "dsh", "zcode", "antigravity"):
             self.assertEqual(adapter(harness).capabilities, adapter_capabilities(harness))
             with self.subTest(harness=harness), mock.patch.dict(PERMISSION_LEVELS, {
                     harness: {"read": "enforced"}}):
@@ -119,11 +122,15 @@ class CodexSchemaTests(unittest.TestCase):
             "claude": {"none": "enforced", "web": "enforced", "read": "enforced", "write": "enforced", "full": "enforced"},
             "dsh": {"none": "enforced", "web": "enforced", "read": "enforced", "write": "enforced", "full": "enforced"},
             "zcode": {"none": "enforced", "read": "convention", "write": "convention", "full": "enforced"},
+            # `write` is a convention: under `--sandbox` the `auto` mode lets a host-side
+            # `write_file` reach other VCS repositories without asking, and no OS sandbox
+            # means no `auto` mode at all (Antigravity CLI 1.5.22, macOS).
+            "antigravity": {"none": "convention", "read": "enforced", "write": "convention", "full": "enforced"},
         }
         self.assertEqual(PERMISSION_LEVELS, expected)
 
     def test_every_worker_path_carries_the_frozen_workspace_access(self):
-        for harness in ("codex", "claude", "dsh", "zcode"):
+        for harness in ("codex", "claude", "dsh", "zcode", "antigravity"):
             for access in ("read", "write", "full"):
                 with self.subTest(harness=harness, access=access), tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
@@ -132,11 +139,14 @@ class CodexSchemaTests(unittest.TestCase):
                     turn = freeze_turn_input(root, turn)
                     (root / "input.json").write_text(canonical_json(turn), encoding="utf-8", newline="\n")
                     (root / "task.txt").write_text("Task", encoding="utf-8", newline="\n")
+                    # The mount presents its tools with this harness's own MCP separator.
+                    separator = HARNESS_DECLARATIONS[harness].mcp_tool_separator
+                    finish = f"mcp{separator}test{separator}finish"
                     mount = SimpleNamespace(server_name="test", tool_contracts=[
                         {"name": "finish", "inputSchema": {"type": "object"}}])
                     binding = SimpleNamespace(services=SimpleNamespace(mount=mount),
-                                              description=SessionService(tool_names=("mcp__test__finish",)),
-                                              completion_tool="mcp__test__finish", checkpoint_tool="checkpoint",
+                                              description=SessionService(tool_names=(finish,)),
+                                              completion_tool=finish, checkpoint_tool="checkpoint",
                                               answer_tool="answer")
                     module = SimpleNamespace(prepare_services=lambda **_kwargs: binding, prepare_run_services=None)
                     control = {"harness": harness, "privateRoot": str(root), "directory": str(root),

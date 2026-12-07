@@ -12,11 +12,13 @@ import os
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from .....paths import native_path
-from .....private_dirs import ensure_private_dir
-from ...run_contract import MAX_UNSUPPORTED_METHODS
+from ....paths import native_path
+from ....private_dirs import ensure_private_dir
+from ..run_contract import MAX_UNSUPPORTED_METHODS
 
 #: A single stdout line larger than this is a broken-frame fact, not a message.
 MAX_LINE_BYTES = 1024 * 1024
@@ -41,7 +43,7 @@ def permission_operation(params) -> str:
     inputs = tool.get("rawInput")
     inputs = inputs if isinstance(inputs, dict) else {}
     detail = "input unavailable"
-    for name in ("command", "path"):
+    for name in ("command", "path", "CommandLine", "Path"):
         if isinstance(inputs.get(name), str):
             detail = name + "=" + inputs[name]
             break
@@ -75,6 +77,10 @@ def bounded_id(request_id) -> str:
 class AcpTimeout(TimeoutError):
     """One request or notification exceeded its budget - including the time to
     write it."""
+
+
+class AcpCancelled(Exception):
+    """The caller cancelled its wait for an ACP request."""
 
 
 class AcpConnectionClosed(RuntimeError):
@@ -112,6 +118,19 @@ class _WriteJob:
         self.started = False
 
 
+@dataclass
+class PendingRequest:
+    """A queued ACP request the caller must collect with await_request."""
+
+    request_id: int
+    method: str
+    timeout: float
+    write: _WriteJob
+    on_sent: Callable[[], None] | None
+    event: threading.Event = field(default_factory=threading.Event)
+    message: dict | None = None
+
+
 def _wait_seconds(remaining: float) -> float | None:
     """An event wait budget where an infinite deadline means wait without one.
 
@@ -120,6 +139,19 @@ def _wait_seconds(remaining: float) -> float | None:
     translation is a wait with no timeout, never an immediate expiry.
     """
     return remaining if 0 <= remaining < float("inf") else None if remaining > 0 else 0.0
+
+
+def _wait(event: threading.Event, deadline: float, label: str,
+          cancel: Callable[[], bool] | None) -> bool:
+    if cancel is None:
+        return event.wait(_wait_seconds(deadline - time.monotonic()))
+    while not cancel():
+        remaining = max(0.0, deadline - time.monotonic())
+        if event.wait(min(0.05, remaining)):
+            return True
+        if remaining == 0:
+            return False
+    raise AcpCancelled(f"{label} was cancelled")
 
 
 class AcpConnection:
@@ -135,7 +167,7 @@ class AcpConnection:
         self.facts_path = Path(facts_path)
         self.permission_handler = permission_handler
         self._fact_lock = threading.Lock()
-        self._pending: dict = {}
+        self._pending: dict[int, PendingRequest] = {}
         self._pending_lock = threading.Lock()
         self._stdin_lock = stdin_lock
         self._next_id = 0
@@ -262,9 +294,15 @@ class AcpConnection:
                 raise AcpConnectionClosed(f"writing the child's stdin failed: {error}") from error
         return len(encoded)
 
-    def _await_write(self, job: _WriteJob, label: str, timeout: float) -> None:
-        remaining = job.deadline - time.monotonic()
-        if not job.done.wait(_wait_seconds(remaining)):
+    def _await_write(self, job: _WriteJob, label: str, timeout: float, *,
+                     cancel: Callable[[], bool] | None = None) -> None:
+        try:
+            written = _wait(job.done, job.deadline, label, cancel)
+        except AcpCancelled:
+            with self._write_queue_lock:
+                job.cancelled = True
+            raise
+        if not written:
             with self._write_queue_lock:
                 if job.outcome is None and not job.started:
                     job.cancelled = True
@@ -279,45 +317,48 @@ class AcpConnection:
 
     # -- requests and notifications ---------------------------------------------
 
-    def request(self, method: str, params: dict, timeout: float, *, on_sent=None) -> dict:
+    def request(self, method: str, params: dict, timeout: float, *, on_sent=None,
+                cancel: Callable[[], bool] | None = None) -> dict:
         """Send one request and wait for its response within one budget that
         covers queuing, writing and waiting; errors raise, late answers arrive
         as facts, and every failure path releases the pending entry."""
-        if self.eof.is_set():
-            raise AcpConnectionClosed(f"connection closed before {method} was sent")
+        if cancel is not None and cancel():
+            raise AcpCancelled(f"{method} was cancelled")
+        pending = self.start_request(method, params, timeout, on_sent=on_sent)
+        return self.await_request(pending, cancel=cancel)
+
+    def start_request(self, method: str, params: dict, timeout: float, *, on_sent=None) -> PendingRequest:
+        """Queue a request without waiting for the write or the response."""
         deadline = time.monotonic() + float(timeout)
         with self._pending_lock:
+            if self.eof.is_set():
+                raise AcpConnectionClosed(f"connection closed before {method} was sent")
             self._next_id += 1
             request_id = self._next_id
-            waiter = {"event": threading.Event(), "message": None, "resolved": False}
-            self._pending[request_id] = waiter
-        job = self._enqueue_write(
-            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
-            deadline=deadline)
+            job = self._enqueue_write(
+                {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+                deadline=deadline)
+            pending = PendingRequest(request_id, method, timeout, job, on_sent)
+            self._pending[request_id] = pending
+            return pending
+
+    def await_request(self, pending: PendingRequest, *,
+                      cancel: Callable[[], bool] | None = None) -> dict:
+        """Collect the response once, delivering on_sent on the waiting thread."""
+        method, timeout = pending.method, pending.timeout
         try:
-            self._await_write(job, method, timeout)
-            if on_sent is not None:
-                on_sent()
-        except BaseException:
+            self._await_write(pending.write, method, timeout, cancel=cancel)
+            if pending.on_sent is not None:
+                pending.on_sent()
+            _wait(pending.event, pending.write.deadline, method, cancel)
+        finally:
             with self._pending_lock:
-                resolved = waiter["resolved"]
-                if not resolved:
-                    self._pending.pop(request_id, None)
-            if not resolved:
-                raise
-        remaining = deadline - time.monotonic()
-        if not waiter["event"].wait(_wait_seconds(remaining)):
-            with self._pending_lock:
-                resolved = waiter["resolved"]
-                if not resolved:
-                    self._pending.pop(request_id, None)
-            if not resolved:
-                raise AcpTimeout(f"{method} timed out after {timeout}s")
-        with self._pending_lock:
-            waiter = self._pending.get(request_id) or waiter
-            self._pending.pop(request_id, None)
-        message = waiter["message"]
-        if message is None or message.get("__eof__"):
+                self._pending.pop(pending.request_id, None)
+                settled = pending.event.is_set()
+        if not settled:
+            raise AcpTimeout(f"{method} timed out after {timeout}s")
+        message = pending.message
+        if message is None:
             reason = (f"reader failed: {type(self.reader_error).__name__}: {self.reader_error}"
                       if self.reader_error is not None else "child stdout ended")
             raise AcpConnectionClosed(f"{reason} before {method} was answered")
@@ -348,13 +389,11 @@ class AcpConnection:
         except Exception as error:
             self.reader_error = error
         finally:
-            self.eof.set()
             with self._pending_lock:
-                waiters = [(request_id, waiter) for request_id, waiter in self._pending.items()
-                           if not waiter["resolved"]]
-            for _request_id, waiter in waiters:
-                waiter["message"] = {"__eof__": True}
-                waiter["event"].set()
+                for pending in self._pending.values():
+                    pending.event.set()
+                self._pending.clear()
+                self.eof.set()
             stream = self.process.stdout
             if stream is not None and not stream.closed:
                 try:
@@ -513,16 +552,12 @@ class AcpConnection:
     def _handle_response(self, message: dict) -> None:
         request_id = message["id"]
         with self._pending_lock:
-            waiter = self._pending.get(request_id)
-            if waiter is not None and not waiter["resolved"]:
-                waiter["resolved"] = True
-                waiter["message"] = message
-            else:
-                waiter = None
-        if waiter is None:
-            self.unmatched_count += 1
-            return
-        waiter["event"].set()
+            pending = self._pending.pop(request_id, None)
+            if pending is not None and time.monotonic() <= pending.write.deadline:
+                pending.message = message
+                pending.event.set()
+                return
+        self.unmatched_count += 1
 
     def _handle_notification(self, message: dict) -> None:
         method = message["method"]

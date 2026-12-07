@@ -1,4 +1,5 @@
 """Read-only deletion scope from retained board and current Git facts, offline."""
+from dataclasses import replace
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -7,6 +8,7 @@ from blackboard.tasks import test_workflow as workflow_fixtures, test_workspace 
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.blackboard.tasks import macro_task_deletion as deletion, macro_tasks, worker_sessions, workflow, workspace
 from hey_my_buddy.paths import native_path
+from hey_my_buddy.protocol.harness_declarations import HARNESS_DECLARATIONS
 
 
 class DeletionPreviewTests(workflow_fixtures.WorkflowTestCase):
@@ -172,21 +174,24 @@ class DeletionPreviewTests(workflow_fixtures.WorkflowTestCase):
             self.assertIsNone(deletion._scope_summary(board.store, collected, connection)['gitRefs'])
 
     def test_session_count_uses_distinct_native_identities_without_native_reads(self):
+        zcode = replace(HARNESS_DECLARATIONS['zcode'], session_storage_owner='harness-user-store')
+        self.enterContext(patch.dict(HARNESS_DECLARATIONS, zcode=zcode))
         board = self.board()
         run = self.create(board)
         session_id = '11111111-1111-4111-8111-111111111111'
         now = board.store.now()
         with board.store.db.write() as connection:
-            for generation, mode in ((1, 'initial'), (2, 'native-session')):
+            for generation, harness, mode in ((1, 'codex', 'initial'), (2, 'codex', 'native-session'),
+                                              (3, 'zcode', 'initial')):
                 attempt_id = f'session-attempt-{generation}'
-                receipt = {'result': {'nativeSession': {'harness': 'codex', 'sessionId': session_id,
+                receipt = {'result': {'nativeSession': {'harness': harness, 'sessionId': session_id,
                             'captured': True, 'storageOwner': 'harness-user-store', 'resumeMode': mode},
                             'nativeCheckpoint': {'version': 1, 'sessionId': session_id,
                             'taskId': run['runId'], 'attemptId': attempt_id}}}
                 connection.execute('INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,'
                                    'adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at)'
                                    ' VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                                   (attempt_id, run['runId'], generation, 'fixture', 'finished', 'codex', 1,
+                                   (attempt_id, run['runId'], generation, 'fixture', 'finished', harness, 1,
                                     json.dumps(receipt), 'archived-report-v1', now, now))
         inventory = worker_sessions.deletable_sessions(board.store, {run['runId']})
         # Also repeat a task binding to make the projection's identity rule
@@ -194,7 +199,7 @@ class DeletionPreviewTests(workflow_fixtures.WorkflowTestCase):
         with patch.object(worker_sessions, 'deletable_sessions', return_value=inventory * 2):
             before = self.dump(board)
             scope = deletion.preview(board.store, 'run:' + run['runId'])['scope']
-            self.assertEqual(scope['sessions'], {'count': 1, 'bytes': None})
+            self.assertEqual(scope['sessions'], {'count': 2, 'bytes': None})
             self.assertEqual(self.dump(board), before)
 
     def test_deleted_target_preview_is_not_found_without_writes(self):

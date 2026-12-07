@@ -55,6 +55,8 @@
 
 **探索是否改善了样本悬殊，还缺可重放的效果检验。** 当前 `routing/decision.py` 已按设置发起探索，Host 点名执行的真实结果也纳入统计。剩余问题是适合任务但证据稀薄的同型 buddy 能否积累样本，同时保持交付质量；应比较探索决定的比例、探索运行的一次通过率与同领域样本差距。检验需固定路由输入与任务书；导出样本最多保留 100 个已验收微任务，未必保留原有悬殊，取证方式要先明确，付费原生调用另经开发者批准。
 
+**探索规则的“成本不高于首选”与高 effort 零样本档位及未知计费存在结构冲突。**（2026-12-03，开发者在日常黑板观察到启用的 `gpt-6.2-sol:max` 长期未被路由拉起，Host 只读核查路由记录与 `router.txt` 确认） `buddy/roles/texts/router.txt` 一方面说明更高 effort 通常增加用量与延迟，另一方面把探索改选限定在“成本不高于常规选择”；常规首选落到同模型低一档（`high`）或计费为 `unknown` 的候选时，同模型更高 effort（`max`）与订阅制零样本候选常因无法证明“不更贵”而持续被 `quota-kept` 拦在 0 样本（历史唯一一次破例探索又因停在 `attention` 后经 `conclude` 结束未计入统计）。建议专门重审 [ADR-021](../decisions/021-router-buddy-planes-and-routing-evidence.md) 第 7 条与 `router.txt` 的探索目标划分，把“向下探更省替代”与“给零样本高档位/未知计费候选破零建档”拆清楚，再改提示词与回归测试。
+
 **维护面归纳使用哪种语言尚未决定。** 归纳由模型撰写，控制台另有界面语言设置；要由开发者决定归纳是否跟随界面语言、如何处理已有文字。
 
 **Router 可能选择与任务文字要求冲突的候选。** 黑板只校验路由边界与答案结构，不判断理由；任务原文里的限制若没有成为结构化的能力要求或候选边界，Router 可能明知冲突仍选择它。应先核实目前的 `requiredCapabilities` 与 Host 点名能否表达实际限制，再决定是否需要新的边界；不能沿用“上一条解决后自然消失”的判断。
@@ -86,8 +88,6 @@
 **权限档位还有几项真实环境行为未核实。** 剩余的是各 harness 在只读档位下自带搜索与抓取是否可用、Claude Code CLI 在受管设置禁止跳过权限时的行为、用户级设置里排除沙盒的命令在写检出档位是否仍受原生限制、放开档位启动无头浏览器，以及 Linux 与 Windows 上各档实际放行的范围。核实时按 harness 的形态与版本记录，不沿用旧安装前后的缺口作为当前状态。
 
 **仅在 shell 导出的提供方变量无法传给 Worker。** harness 启动环境仍经白名单过滤；只靠 shell 提供 Claude Code CLI 的 API key、没有写入其配置的用户，可能在 Worker 中用不了原有登录方式。需核对[条款调研](../research/2026-10-13-harness-terms-and-orchestration.md)里“不得限制自带的登录方式”与现有边界的关系，再决定是否调整变量传递；经用户 shell 启动的方案不在当前约定内。
-
-**`harness_health` 存储表的 CHECK 约束仍写死四个 harness 名字。** 0.75.0 已将所有静态 harness 声明收拢到 `protocol/harness_declarations.py`（派生能力、实时问询、适配器声明、环境变量白名单、中断恢复资格、会话存储归属与动态工具承载方式），并把控制台名字与标志核对迁入真实 Vitest 渲染测试（`apps/console/src/buddies/harnesses.test.tsx`）；剩余仅 `blackboard/store/db.py` 的 `harness_health` 表 CHECK 约束把四个名字写进存储形式，留待下一存储迁移批次改为边界校验，异构原生协议边界（如 Codex 账户探针、ZCode 接入类型、中断终止记录解析）按各自协议保留。
 
 **黑板与 buddy 两侧仍有 17 处行为边界引用。** 0.74.1 已将双方共用的格式、位置扫描、选择绑定与能力辅助收拢到 `protocol/` 与根包（`protocol/` 与根包共享模块对两侧均为 0 引用），并由 `tests/python/cli/test_repository_hygiene.py` 的纯 AST 检查按精确集合与计数守住剩余 17 处跨侧引用（`blackboard -> buddy` 12 处：适配器/发现/账户探针/会话记录调用；`buddy -> blackboard` 5 处：`workspace` 模块调用），同时拒绝新增或动态导入；[ADR-025 清点](../acceptance/adr025/step5-cross-imports.tsv) 仅作历史基线留存。剩余 17 处牵涉服务与执行进程的行为归属与工作区边界，待后续架构批次单独处理。
 

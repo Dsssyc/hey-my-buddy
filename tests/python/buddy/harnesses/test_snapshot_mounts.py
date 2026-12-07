@@ -1,6 +1,7 @@
 """Native snapshot contracts exercised through four offline CLI simulators."""
 import json
 import os
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -9,12 +10,44 @@ from buddy.harnesses.codex import test_native_run as codex
 from buddy.harnesses.dsh import test_native_run as dsh
 from buddy.harnesses.zcode import test_native_run as zcode
 from buddy.harnesses.snapshot_support import assert_snapshot_run, mount_snapshot
+from hey_my_buddy.buddy.harnesses.snapshot_mount import (
+    ObservedSnapshotCalls, mounted_snapshot, prepare_snapshot_mount, stdio_tool_names,
+    verify_mounted_calls,
+)
 from hey_my_buddy.buddy.roles.run_observers import (
     FastCorrection, MaintenanceCorrection, ReviewObserver, selection_validator,
 )
 from hey_my_buddy.buddy.roles.structured_call import structured_prompt
 from hey_my_buddy.paths import native_path
+from hey_my_buddy.private_files import publish_snapshot
 from hey_my_buddy.protocol.router_selection import answer_schema
+
+
+class SnapshotToolNamesTests(unittest.TestCase):
+    def test_mounted_calls_require_the_configured_separator(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        reference, _ = publish_snapshot(root, "routing", "fixture", {
+            "task": "Frozen task", "domainNodes": [], "buddies": [], "preferences": [],
+        }, round=1)
+        mount = prepare_snapshot_mount(
+            invocation_root=root / "invocation", state_dir=root, identity={"attemptId": "attempt"},
+            input_sha256="a" * 64,
+            snapshot={"namespace": "routing", "owner": "fixture", "reference": reference, "round": 1})
+        result = mounted_snapshot(mount).mcp_call("query_task", {})
+        native = {"threadId": "thread", "turnId": "turn"}
+        for separator, other in (("_", "__"), ("__", "_")):
+            with self.subTest(separator=separator):
+                tool = f"mcp{separator}hey_my_buddy_snapshot{separator}query_task"
+                names = stdio_tool_names(mount, separator=separator)
+                self.assertIn(tool, names)
+                observed = ObservedSnapshotCalls(frozenset(names))
+                observed.observe(native, "call", tool, arguments={}, result=result,
+                                 started=True, completed=True, ok=True)
+                verified, coverage = verify_mounted_calls(mount, observed, [native], separator=separator)
+                self.assertEqual(len(verified), 1)
+                self.assertEqual(len(coverage), 1)
+                self.assertEqual(verify_mounted_calls(mount, observed, [native], separator=other),
+                                 (frozenset(), None))
 
 
 class ClaudeSnapshotTests(claude.NativeRunCase):

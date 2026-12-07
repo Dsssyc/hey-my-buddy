@@ -8,10 +8,10 @@ Create a macro task, submit a bounded micro task, await it, answer any boundary 
 
 ### 1. Install once
 
-You need [uv](https://docs.astral.sh/uv/) and a working local DSH, ZCode, Codex or Claude Code CLI with its own provider credentials. The runtime uses Python 3.12; uv can install it. The blackboard uses the user's harness configuration and login.
+You need [uv](https://docs.astral.sh/uv/) and a working local DSH, ZCode, Codex, Claude Code or Antigravity CLI with its own provider credentials. The runtime uses Python 3.12; uv can install it. The blackboard uses the user's harness configuration and login.
 
 ```sh
-uvx hey-my-buddy@0.78.3 install
+uvx hey-my-buddy@0.79.0 install
 HMB="$HOME/.agents/skills/hey-my-buddy/scripts/hey-my-buddy"
 ```
 
@@ -25,7 +25,7 @@ Choose `checkout: "worktree"` for an independent Git worktree or `"existing"` fo
 
 With `checkout: "none"`, the Worker works directly in `cwd`, whether it is a Git repository or an ordinary folder. Nothing is copied or sealed; each turn fixes only its returned result by location and digest. Directory changes under `write` or `full` remain unsealed and the Host must inspect them itself. Omit `inputs` and `writeScope`. Use a directory you prepared empty when the Worker should have no task files to read. Deleting the macro task does not delete this directory.
 
-`access` is explicit: `read`, `write` or `full`. Git writes require a nonempty checkout-relative `writeScope`; `read` forbids it. Only `full` takes the required single-line `accessNote`. Permissions govern writes and execution through the harness's own mechanisms; they do not bound what it can read, and a checkout is not an OS isolation boundary. Task text and content sent by a Worker reach its model provider. Keep confidential content out of the brief. Native enforcement and measured platform limits belong in [workers](workers.md), [Codex](codex.md) and [Claude Code](claude-code.md).
+`access` is explicit: `read`, `write` or `full`. Git writes require a nonempty checkout-relative `writeScope`; `read` forbids it. Only `full` takes the required single-line `accessNote`. Permissions govern writes and execution through the harness's own mechanisms; they do not bound what it can read, and a checkout is not an OS isolation boundary. Task text and content sent by a Worker reach its model provider. Keep confidential content out of the brief. Native enforcement and measured platform limits belong in [workers](workers.md), [Codex](codex.md), [Claude Code](claude-code.md) and [Antigravity](antigravity.md).
 
 ### 3. Write a bounded packet
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from dataclasses import replace
 import errno
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ from hey_my_buddy.buddy.harnesses import registry as harness_registry
 from hey_my_buddy.private_dirs import micro_task_root
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
+from hey_my_buddy.protocol.harness_declarations import HARNESS_DECLARATIONS
 
 
 PHYSICAL_STAGES = (
@@ -992,6 +994,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM macro_task_deletions').fetchone()[0],0)
 
     def test_shared_native_turn_without_result_receipt_retains_session(self):
+        zcode = replace(HARNESS_DECLARATIONS['zcode'], session_storage_owner='harness-user-store')
+        self.enterContext(patch.dict(HARNESS_DECLARATIONS, zcode=zcode))
         board = self.board()
         owner = self.closed(board,'turn-native-owner',macro_task='Native owner')
         other = self.closed(board,'turn-native-holder',macro_task='Native holder',project='other-native')
@@ -1002,10 +1006,11 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                     'nativeCheckpoint':{'version':1,'sessionId':session_id,'taskId':owner['runId'],
                                         'attemptId':'created-session'}}}
         with board.store.db.write() as db:
-            for run,attempt_id,result in ((owner,'created-session',json.dumps(receipt)),(other,'interrupted-resume',None)):
+            for run,attempt_id,harness,result in ((owner,'created-session','codex',json.dumps(receipt)),
+                                                 (other,'interrupted-resume','zcode',None)):
                 db.execute('INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,'
                            'adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                           (attempt_id,run['runId'],1,'fixture','finished','codex',1,result,
+                           (attempt_id,run['runId'],1,'fixture','finished',harness,1,result,
                             'archived-report-v1' if result is not None else None,now,now))
             original = db.execute("SELECT workspace_id,input_manifest_sha256 FROM workflow_artifacts"
                                   " WHERE run_id=? AND kind='input' ORDER BY rowid LIMIT 1", (other['runId'],)).fetchone()
@@ -1015,6 +1020,9 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                        ('interrupted-native-turn',other['runId'],'interrupted-resume',1,'native-session',session_id,
                         '{"version":4}',original['workspace_id'],original['input_manifest_sha256'],
                         'write',60,'interrupted',now,now))
+        self.assertEqual(macro_task_deletion.preview(board.store,owner['macroTaskId'])['blockerTotal'],0)
+        with board.store.db.write() as db:
+            db.execute("UPDATE attempts SET adapter='codex' WHERE attempt_id='interrupted-resume'")
         error = self.assert_code('MACRO_TASK_STORAGE_IN_USE',macro_task_deletion.preview,board.store,owner['macroTaskId'])
         self.assertIn({'objectKind':'native-session','holderRunIds':[other['runId']]},error.details['objects'])
         with board.store.db.write() as db:

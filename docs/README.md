@@ -40,13 +40,14 @@ Both READMEs stay concise and avoid internal terminology; details belong in the 
 | [reference/workspace-lifecycle.md](reference/workspace-lifecycle.md) | continuation authorization and site resolution, three-way Git integration or fixed-result acceptance, conclusion and automatic managed-checkout cleanup |
 | [reference/codex.md](reference/codex.md) | Codex Worker execution through the App Server of the Codex CLI: plan discovery, structured results and session bindings |
 | [reference/claude-code.md](reference/claude-code.md) | Claude Code Worker execution through the Claude Code CLI: native configuration and login, structured results, native-probe boundaries and provider rejection classification |
+| [reference/antigravity.md](reference/antigravity.md) | Antigravity CLI (`agy acp`) Worker and Router execution: discovery, `antigravity` subscription billing, permission matrix, realtime steering, resume and conversation cleanup |
 | [reference/cli.md](reference/cli.md) | Host, user operations and role entry points with combinations and examples, model-generated help, action ids and wait envelopes |
 | [reference/operations.md](reference/operations.md) | Installation and upgrade, runtime lifecycle, private state and environment, session privacy, recovery and removal |
 | [reference/evaluation.md](reference/evaluation.md) | Shared buddies, preferences, model profiles and correspondences, buddy aliases, the private console HTTP surface, the four Buddy sections and the 设置 page |
 | [reference/console.md](reference/console.md) | Console access and CLI lifecycle, persistent sessions, buddy sections, deep links and verification |
 | [reference/macro-tasks.md](reference/macro-tasks.md) | independent macro task creation and goals, Git and folder project identity, empty groups, Host collections and console timeline/deletion reads |
 | [reference/decision.md](reference/decision.md) | The harness-neutral Router protocol in both modes: the tool-free fast request and the read-only review request, frozen candidates, answer bounds, the model response wait, input verification and the native capability boundary |
-| [reference/workers.md](reference/workers.md) | The four harness adapters and the model-free `command` adapter, each harness's launch and turn, receipts, bounded activity and stop evidence |
+| [reference/workers.md](reference/workers.md) | The five harness adapters and the model-free `command` adapter, each harness's launch and turn, receipts, bounded activity and stop evidence |
 | [reference/harness-integration.md](reference/harness-integration.md) | Adding a harness: each part to implement, its file and the test that guards it, the conformance check over every harness name and what it cannot verify |
 | [reference/architecture.md](reference/architecture.md) | Implemented topology, persistence, the shared attempt ceiling and model service concurrency, identity, recovery, catalog observation and packaging |
 | [reference/harnesses.md](reference/harnesses.md) | Local harness discovery: health cache, executable selection, environment, capabilities, provider rejections and cooling, and how far each harness is verified |
@@ -96,6 +97,7 @@ Each ADR records the decision at its own point in time, with its dated amendment
 | [034](decisions/034-retire-helpers.md) | Worker attention, Host continuation and workspace resolution, historical session bindings |
 | [035](decisions/035-router-snapshot-queries-and-correction.md) | Router and maintenance frozen-snapshot paged queries, unified correction and skip window |
 | [036](decisions/036-topic-wait-and-retire-buddy-wait.md) | Topic-driven waits on BuddyControl via c-two `@cc.topic`, retiring BuddyWait and WaitAdmission |
+| [037](decisions/037-antigravity-cli-harness-integration.md) | Integrate Google Antigravity CLI (`antigravity`) over `agy acp`, schema 44, shared ACP transport and multi-harness user-store sessions |
 
 ## Acceptance records
 

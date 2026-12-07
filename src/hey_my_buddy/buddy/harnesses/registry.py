@@ -16,28 +16,34 @@ from ..runtime.command import CommandAdapter
 from .claude.adapter import ClaudeAdapter
 from .codex.adapter import CodexAdapter
 from ..roles.router import DecisionAdapter
+from .antigravity.adapter import AntigravityAdapter
 from .dsh.adapter import DshAdapter
 from .zcode.adapter import ZcodeAdapter
 from .zcode import native_run as zcode_run
 from .codex import native_run as codex_run
 from .claude import native_run as claude_run
 from .dsh import native_run as dsh_run
+from .antigravity import native_run as antigravity_run
 from .codex.session_content import CodexSessionProjector
 from .claude.session_content import ClaudeSessionProjector
 from .dsh.session_content import DshSessionProjector
 from .zcode.session_content import ZcodeSessionProjector
+from .antigravity.session_content import AntigravitySessionProjector
 from .codex.session_coverage import COVERAGE as CODEX_SESSION_COVERAGE
 from .claude.session_coverage import COVERAGE as CLAUDE_SESSION_COVERAGE
 from .dsh.session_coverage import COVERAGE as DSH_SESSION_COVERAGE
 from .zcode.session_coverage import COVERAGE as ZCODE_SESSION_COVERAGE
+from .antigravity.session_coverage import COVERAGE as ANTIGRAVITY_SESSION_COVERAGE
 
-BUILT_IN = (DshAdapter, CommandAdapter, DecisionAdapter, ZcodeAdapter, CodexAdapter, ClaudeAdapter)
+BUILT_IN = (DshAdapter, CommandAdapter, DecisionAdapter, ZcodeAdapter, CodexAdapter, ClaudeAdapter,
+            AntigravityAdapter)
 
 SESSION_PROJECTORS = {'codex': CodexSessionProjector, 'dsh': DshSessionProjector, 'zcode': ZcodeSessionProjector,
-                      'claude': ClaudeSessionProjector}
+                      'claude': ClaudeSessionProjector, 'antigravity': AntigravitySessionProjector}
 SESSION_COVERAGE = {
     'codex': CODEX_SESSION_COVERAGE, 'claude': CLAUDE_SESSION_COVERAGE,
     'dsh': DSH_SESSION_COVERAGE, 'zcode': ZCODE_SESSION_COVERAGE,
+    'antigravity': ANTIGRAVITY_SESSION_COVERAGE,
 }
 
 
@@ -53,6 +59,7 @@ RUN_SEAMS: dict[str, HarnessRun] = {
     "codex": codex_run,
     "claude": claude_run,
     "dsh": dsh_run,
+    "antigravity": antigravity_run,
 }
 
 
@@ -170,6 +177,7 @@ __all__ = [
     "Adapter",
     "AdapterOutcome",
     "CommandAdapter",
+    "AntigravityAdapter",
     "ClaudeAdapter",
     "CodexAdapter",
     "DecisionAdapter",

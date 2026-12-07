@@ -350,7 +350,7 @@ class HarnessServiceTests(BoardTestCase):
         with patch.object(self.service.harnesses, "refresh", side_effect=scan) as refresh:
             HarnessHealth.kick(self.service.harnesses)
             self.service.harnesses._thread.join()
-        self.assertEqual(refresh.call_count, 4)
+        self.assertEqual(refresh.call_count, 5)
         issue = self.board.service_issues()[0]
         self.assertEqual((issue["stage"], issue["code"]), ("harness-scan:dsh", "HARNESS_UNAVAILABLE"))
         with patch.object(self.service.harnesses, "refresh", return_value={}):

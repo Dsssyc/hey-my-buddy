@@ -25,7 +25,7 @@ from hey_my_buddy.buddy.harnesses.run_contract import RunResult
 from hey_my_buddy.buddy.roles.controller import FastPreparation, start_router_preparation
 from hey_my_buddy.buddy.roles import structured_call
 
-from buddy.harnesses.dsh.acp.support import FAKE_AGENT
+from buddy.harnesses.acp.support import FAKE_AGENT
 
 SCHEMA = {"type": "object", "properties": {"choice": {"type": "string", "enum": ["a"]}},
           "required": ["choice"], "additionalProperties": False}

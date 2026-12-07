@@ -154,7 +154,8 @@ class SnapshotService:
         return [row["coverage"] for row in rows.values()
                 if row["ok"] is True and row["toolName"] == "query_micro_tasks" and row["coverage"]]
 
-    def verify_calls(self, calls, native_roots) -> tuple[frozenset[tuple[str, str]], list[dict]]:
+    def verify_calls(self, calls, native_roots, *, mcp_prefix: str = _MCP_PREFIX
+                     ) -> tuple[frozenset[tuple[str, str]], list[dict]]:
         """Pair complete mounted-tool calls and ledger rows in both directions.
 
         Each call supplies nativeIdentity, callId, toolName, arguments, result,
@@ -172,7 +173,7 @@ class SnapshotService:
                         or call["started"] is not True or call["completed"] is not True):
                     raise ValueError
                 # No suffix matching against an arbitrary external server.
-                name = tool.removeprefix(_MCP_PREFIX)
+                name = tool.removeprefix(mcp_prefix)
                 if name not in self.tool_names:
                     raise ValueError
                 receipt = verify_snapshot_reply(call["result"], self.configuration, name, ok=call["ok"])
@@ -182,7 +183,7 @@ class SnapshotService:
                         or row["argsDigest"] != receipt["argsDigest"]
                         or row["argsDigest"] != snapshot_digest(call["arguments"])
                         or snapshot_digest(row["coverage"]) != receipt["coverageDigest"]
-                        or row["directCall"] != (None if tool.startswith(_MCP_PREFIX) else list(key))
+                        or row["directCall"] != (list(key) if name == tool else None)
                         or (not row["ok"] and row["coverage"])):
                     raise ValueError
                 keys.add(key)

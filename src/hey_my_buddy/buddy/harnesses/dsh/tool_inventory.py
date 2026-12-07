@@ -10,8 +10,8 @@ from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
 from ....protocol.process_identity import discard_confirmed_native_spawn, native_process_journal_active
 from ..native_support import halt_owned_session
-from .acp.connection import stop_evidence
-from .acp.launch import LaunchOwnershipError, LaunchRejected, launch
+from ..acp.connection import stop_evidence
+from ..acp.launch import LaunchOwnershipError, LaunchRejected, launch
 from .protocol import NativeError
 
 UNREADABLE = "dsh-tool-inventory-unreadable"

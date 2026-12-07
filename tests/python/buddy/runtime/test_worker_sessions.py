@@ -20,8 +20,8 @@ class FakeDB:
         yield self
 
     def execute(self, _query, args=()):
-        harness = args[0] if args else 'codex'
-        return mock.Mock(fetchall=lambda: [row for row in self.rows if row['harness'] == harness])
+        harnesses = json.loads(args[0])
+        return mock.Mock(fetchall=lambda: [row for row in self.rows if row['adapter'] in harnesses])
 
 
 class FakeStore:
@@ -37,7 +37,7 @@ def dsh_grouped_row(session, *, stopped=True):
               'workspace': {'bound': True, 'id': 'group-1', 'sessionId': session,
                             'path': '/fixture/work', 'created': False},
               'workspaceManifest': {'path': '/fixture/work'}}
-    return {'harness': 'dsh', 'task_id': f'task-{session}', 'attempt_id': f'attempt-{session}',
+    return {'adapter': 'dsh', 'task_id': f'task-{session}', 'attempt_id': f'attempt-{session}',
             'cwd': '/source/project', 'execution_state': 'finished' if stopped else 'uncertain',
             'shutdown_confirmed': int(stopped),
             'result_json': json.dumps({'result': result, 'shutdownConfirmed': stopped})}
@@ -55,7 +55,7 @@ class WorkerSessionTests(unittest.TestCase):
         self.assertEqual(worker_sessions.handle(store, {})['count'], 0)
 
     def test_codex_list_uses_board_only_and_never_guesses_other_sessions(self):
-        row = {'harness': 'codex', 'task_id': 'micro-task-1', 'attempt_id': 'attempt-1',
+        row = {'adapter': 'codex', 'task_id': 'micro-task-1', 'attempt_id': 'attempt-1',
                'cwd': '/fixture/work', 'execution_state': 'finished', 'shutdown_confirmed': 1,
                'result_json': json.dumps({'result': {
                    'nativeSession': {'harness': 'codex', 'sessionId': 'thread-1', 'captured': True,
@@ -70,8 +70,9 @@ class WorkerSessionTests(unittest.TestCase):
         self.assertNotIn('nativeAccess', result)
         self.assertNotIn('codexAction', result)
         self.assertEqual(result['count'], 1)
-        default = worker_sessions.handle(FakeStore(self.state, [row]), {})
-        self.assertEqual(default['harness'], 'codex')
+        # Every harness whose sessions live in the user's store is listed; the rows name the one found.
+        self.assertEqual(result['harnesses'], ['antigravity', 'codex'])
+        self.assertEqual(result['sessions'][0]['harness'], 'codex')
 
     def test_codex_list_accepts_actual_stopped_adapter_fixture(self):
         from buddy.harnesses.codex.test_codex import CodexAdapterTests
@@ -92,7 +93,7 @@ class WorkerSessionTests(unittest.TestCase):
             receipt = execution.receipt(claim, outcome.to_report(), execution.directory)['report']
             self.assertNotIn('workerId', json.dumps(receipt))
             self.assertNotIn('nonce', json.dumps(receipt))
-            row = {'harness': 'codex', 'task_id': 'micro-task-1', 'attempt_id': 'attempt-1',
+            row = {'adapter': 'codex', 'task_id': 'micro-task-1', 'attempt_id': 'attempt-1',
                    'cwd': str(fixture.cwd), 'execution_state': 'finished', 'shutdown_confirmed': 1,
                    'result_json': json.dumps(receipt)}
             result = worker_sessions.handle(FakeStore(self.state, [row]), {})
@@ -104,7 +105,7 @@ class WorkerSessionTests(unittest.TestCase):
             legacy = json.loads(row['result_json'])
             legacy['result'].pop('nativeCheckpoint')
             legacy['result'].pop('nativeSession')
-            legacy_row = {**row, 'result_json': json.dumps(legacy)}
+            legacy_row = {**row, 'result_form': 'archived-report-v1', 'result_json': json.dumps(legacy)}
             historical = worker_sessions.handle(FakeStore(self.state, [legacy_row]), {})
             self.assertEqual(historical['count'], 1)
             self.assertEqual(historical['sessions'][0]['storageOwner'], 'harness-user-store')

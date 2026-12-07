@@ -11,14 +11,19 @@ def input_hash(value: dict) -> str:
     return hashlib.sha256(canonical_json(value).encode()).hexdigest()
 
 
+def _names_exact_turn(value: dict, turn_input: dict) -> bool:
+    """The checkpoint names exactly this attempt, generation, turn and input."""
+    expected = {key: turn_input[key] for key in ("taskId", "attemptId", "generation", "turnId")}
+    expected["inputSha256"] = input_hash(turn_input)
+    return not any(type(value.get(key)) is not type(item) or value.get(key) != item for key, item in expected.items())
+
+
 def validated_checkpoint(payload: dict, turn_input: dict) -> dict | None:
     """Read only a stopped, exact-attempt native observation from its receipt."""
     value = payload.get("nativeCheckpoint")
     if not isinstance(value, dict) or value.get("version") != 1:
         return None
-    expected = {key: turn_input[key] for key in ("taskId", "attemptId", "generation", "turnId")}
-    expected["inputSha256"] = input_hash(turn_input)
-    if any(type(value.get(key)) is not type(item) or value.get(key) != item for key, item in expected.items()):
+    if not _names_exact_turn(value, turn_input):
         return None
     process = payload.get("processState")
     if (not isinstance(process, dict) or process.get("shutdownConfirmed") is not True
@@ -45,9 +50,35 @@ def validated_checkpoint(payload: dict, turn_input: dict) -> dict | None:
     return value
 
 
+def validated_acp_checkpoint(payload: dict, turn_input: dict) -> dict | None:
+    """Read only a stopped, exact-attempt ACP session checkpoint from its receipt.
+
+    An ACP turn carries no native turn id, so none is required or claimed: the
+    attempt identity, the input hash, the session identity and the caller's stop
+    confirmation are the whole binding. This is the Antigravity CLI 1.5.22
+    checkpoint of a ``session/new`` or ``session/resume`` binding.
+    """
+    value = payload.get("nativeCheckpoint")
+    if not isinstance(value, dict) or value.get("version") != 1:
+        return None
+    if not _names_exact_turn(value, turn_input):
+        return None
+    process = payload.get("processState")
+    if (not isinstance(process, dict) or process.get("shutdownConfirmed") is not True
+            or type(value.get("nativeTurnStarted")) is not bool
+            or value.get("nativeTurnStatus") not in ("completed", "failed", "interrupted", "incomplete")
+            or type(value.get("bindingSaved")) is not bool
+            or type(value.get("eventSeq")) is not int or value["eventSeq"] < 0):
+        return None
+    if not isinstance(value.get("sessionId"), str) or not value["sessionId"] or value["sessionId"] != payload.get("sessionId"):
+        return None
+    return value
+
+
 def checkpoint_resumable(payload: dict, checkpoint: dict) -> bool:
     process = payload.get("processState")
-    return (checkpoint.get("bindingSaved") is True and isinstance(process, dict)
+    return (checkpoint.get("bindingSaved") is True and checkpoint.get("nativeTurnStarted") is True
+            and isinstance(process, dict)
             and process.get("shutdownConfirmed") is True
             and (checkpoint.get("nativeTurnStatus") == "interrupted" or
                  checkpoint.get("nativeTurnStatus") == "completed"

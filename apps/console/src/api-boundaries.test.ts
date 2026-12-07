@@ -253,9 +253,9 @@ describe("harness read normalization and optional observations", () => {
       billingByProvider: false, account: 3, providers: [provider], permissions: {} };
     expect(rows([value])).toEqual([{ ...value, harness: "codex", manualPath: null }]);
     expect(rows([value])[0].extra).toBe(value.extra);
-    expect(rows([{ ...row, harness: "other" }, row, { ...row, harness: "dsh" }, { ...row, harness: "claude" },
-      { ...row, harness: "zcode" }, { ...row, harness: "unknown" }]).map(x => x.harness))
-      .toEqual(["dsh", "zcode", "codex", "claude", "other", "unknown"]);
+    expect(rows([{ ...row, harness: "other" }, { ...row, harness: "antigravity" }, row, { ...row, harness: "dsh" },
+      { ...row, harness: "claude" }, { ...row, harness: "zcode" }, { ...row, harness: "unknown" }]).map(x => x.harness))
+      .toEqual(["dsh", "zcode", "codex", "claude", "antigravity", "other", "unknown"]);
   });
   it("keeps the version whose native permissions were verified", () => {
     expect(rows([{ ...row, permissionsVerifiedVersion: "0.2.2-rc.1" }])[0].permissionsVerifiedVersion).toBe("0.2.2-rc.1");

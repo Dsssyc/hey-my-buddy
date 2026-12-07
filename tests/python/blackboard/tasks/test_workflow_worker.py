@@ -277,7 +277,7 @@ class RealWorkerTurnTests(MicroTaskWorkerTestCase):
 
     def test_ordinary_harness_launcher_has_no_board_or_agent_file(self):
         from hey_my_buddy.buddy.harnesses.runtime_selection import controller_environment
-        from hey_my_buddy.buddy.harnesses.dsh.acp.launch import child_environment
+        from hey_my_buddy.buddy.harnesses.acp.launch import child_environment
         board = self.board()
         enable_fixture_buddy(board.store, BUDDY)
         submitted = self.submit_direct(board, title="ordinary-launcher")
@@ -294,7 +294,7 @@ class RealWorkerTurnTests(MicroTaskWorkerTestCase):
     def test_lead_harness_launcher_reaches_the_private_issuing_board(self):
         from unittest import mock
         from hey_my_buddy.buddy.harnesses.runtime_selection import controller_environment
-        from hey_my_buddy.buddy.harnesses.dsh.acp.launch import child_environment
+        from hey_my_buddy.buddy.harnesses.acp.launch import child_environment
         from hey_my_buddy.buddy.roles.prompts import worker_prompt
         from hey_my_buddy.protocol import capabilities as execution_capabilities
         board = self.board()

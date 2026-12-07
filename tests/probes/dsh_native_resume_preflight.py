@@ -294,8 +294,8 @@ class Probe:
 
     def attempt(self, attempt_id: str, sessions_root: Path, cwd: Path) -> dict:
         """One separately rooted owned launch with its own patch and stub."""
-        from hey_my_buddy.buddy.harnesses.dsh.acp import AcpClient
-        from hey_my_buddy.buddy.harnesses.dsh.acp.client import PermissionPolicy
+        from hey_my_buddy.buddy.harnesses.acp import AcpClient
+        from hey_my_buddy.buddy.harnesses.acp.client import PermissionPolicy
         from hey_my_buddy.buddy.harnesses.discovery import discover
         from hey_my_buddy.harness_selection import selected
         from hey_my_buddy.buddy.roles.turn_io import private_json
@@ -340,8 +340,8 @@ class Probe:
         self.evidence["attempts"][attempt_id] = entry
         self.write_evidence()
         ops = OperationLog(f"attempt {attempt_id}")
-        from hey_my_buddy.buddy.harnesses.dsh.acp.connection import stop_evidence
-        from hey_my_buddy.buddy.harnesses.dsh.acp.launch import LaunchOwnershipError
+        from hey_my_buddy.buddy.harnesses.acp.connection import stop_evidence
+        from hey_my_buddy.buddy.harnesses.acp.launch import LaunchOwnershipError
 
         try:
             client = AcpClient.start(argv, private_root=root, cwd=cwd,
@@ -389,7 +389,7 @@ class Probe:
         controller outer stop layer is a micro task run fact and stays with the
         later Worker smoke verification, not this probe.
         """
-        from hey_my_buddy.buddy.harnesses.dsh.acp.connection import session_observation, stop_evidence
+        from hey_my_buddy.buddy.harnesses.acp.connection import session_observation, stop_evidence
 
         facts: dict = {"wallClockEpoch": time.time()}
         try:
@@ -443,7 +443,7 @@ def production_anchor() -> dict:
 def run_attempt_a(probe: Probe, sessions_root: Path, cwd: Path) -> dict:
     """initialize, one empty root session, config readback/switch, list,
     close, stop with the group observed gone."""
-    from hey_my_buddy.buddy.harnesses.dsh.acp.connection import AcpRequestError
+    from hey_my_buddy.buddy.harnesses.acp.connection import AcpRequestError
 
     result: dict = {"phase": "A"}
     handle = probe.attempt("a", sessions_root, cwd)
@@ -514,7 +514,7 @@ def run_attempt_a(probe: Probe, sessions_root: Path, cwd: Path) -> dict:
 def run_attempt_b(probe: Probe, sessions_root: Path, cwd: Path, session_id: str) -> dict:
     """initialize, resume the recorded id with this attempt's own service,
     list, classify a nonexistent-session refusal, close, stop."""
-    from hey_my_buddy.buddy.harnesses.dsh.acp.connection import AcpRequestError
+    from hey_my_buddy.buddy.harnesses.acp.connection import AcpRequestError
 
     result: dict = {"phase": "B", "requestedSessionIdSource": "attempt A's session/new response"}
     handle = probe.attempt("b", sessions_root, cwd)
@@ -613,7 +613,7 @@ def run_attempt_b(probe: Probe, sessions_root: Path, cwd: Path, session_id: str)
 
 def _switch_effort(probe: Probe, client, ops, session_id: str, snapshot, label: str) -> dict:
     """Switch one declared configuration option and read the echo back."""
-    from hey_my_buddy.buddy.harnesses.dsh.acp.connection import AcpRequestError
+    from hey_my_buddy.buddy.harnesses.acp.connection import AcpRequestError
 
     options = snapshot.get("configOptions") if isinstance(snapshot, dict) else None
     declared: list[str] = []

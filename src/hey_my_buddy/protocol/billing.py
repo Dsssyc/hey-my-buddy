@@ -2,11 +2,33 @@
 from __future__ import annotations
 
 UNKNOWN = "unknown"
+#: The two funding kinds a native fact can establish; anything else reads as unknown.
+KINDS = ("subscription", "metered")
+#: Bounds of the two texts a fact carries beside its kind.
+MAX_SOURCE = 200
+MAX_OBSERVED_AT = 64
 
 
 def fact(kind: str, source: str, observed_at: str) -> dict:
-    return {"kind": kind if kind in ("subscription", "metered") else UNKNOWN,
+    return {"kind": kind if kind in KINDS else UNKNOWN,
             "source": source, "observedAt": observed_at}
+
+
+def checked_fact(value: object) -> dict | None:
+    """One billing fact as a native receipt carries it, or ``None`` for any other shape.
+
+    A fact is exactly ``kind``, ``source`` and ``observedAt``: one of the three kinds
+    and two bounded non-empty strings. Nothing is repaired here: a fact that cannot be
+    read exactly is not a fact.
+    """
+    if not isinstance(value, dict) or set(value) != {"kind", "source", "observedAt"} \
+            or value["kind"] not in (*KINDS, UNKNOWN):
+        return None
+    source, observed_at = value["source"], value["observedAt"]
+    if not all(isinstance(item, str) and item.strip() and len(item) <= bound
+               for item, bound in ((source, MAX_SOURCE), (observed_at, MAX_OBSERVED_AT))):
+        return None
+    return {"kind": value["kind"], "source": source, "observedAt": observed_at}
 
 
 def native_provider(account: object, field: str) -> str:
@@ -50,3 +72,22 @@ def dsh_provider(provider: object, observed_at: str) -> dict:
     provider identity's funding is not established."""
     return fact("metered" if provider == "deepseek-official" else UNKNOWN,
                 "dsh/provider-identity", observed_at)
+
+
+def antigravity_tier(meta: object, observed_at: str) -> dict:
+    """The consumer subscription tier ``agy acp`` returns with a new session.
+
+    ``meta`` is the ``_meta`` object of the ``session/new`` answer. Antigravity
+    CLI 1.5.22 carries the signed-in account's tier there as
+    ``_meta.antigravity.tier``, observed as ``{"name": "Google AI Ultra", "id":
+    "g1-ultra-tier", "upgradeUri": ""}``: every model the account exposes,
+    Gemini, Orchestrator and Claude alike, draws on that one subscription. A
+    tier outside the consumer subscription tiers establishes no funding. Nothing is read
+    from the user's own credential or settings files."""
+    tier = meta.get("antigravity") if isinstance(meta, dict) else None
+    tier = tier.get("tier") if isinstance(tier, dict) else None
+    tier_id = tier.get("id") if isinstance(tier, dict) else None
+    name = tier.get("name") if isinstance(tier, dict) else None
+    consumer = ((isinstance(tier_id, str) and tier_id in {"free-tier", "g1-pro-tier", "g1-ultra-tier"})
+                or (isinstance(name, str) and name.casefold() in {"free", "google ai pro", "google ai ultra"}))
+    return fact("subscription" if consumer else UNKNOWN, "antigravity/acp-session-meta", observed_at)

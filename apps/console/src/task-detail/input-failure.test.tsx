@@ -6,6 +6,7 @@ import { reasonText } from "../i18n/reason";
 import { InputFailureFacts } from "./InputFailureFacts";
 import { DecisionPane } from "./DecisionPane";
 import { parseInputFailure } from "./input-failure";
+import type { InputFailure } from "./input-failure";
 import { parseAudit, parseTask, parseWorkflow } from "./parse";
 import { buildSteps } from "./steps";
 import { audit, inputFailure, row, task, timeline, workflow } from "./task-detail.fixtures";
@@ -15,6 +16,23 @@ import type { Context } from "./types";
 afterEach(() => { cleanup(); setLanguageChoice("browser"); });
 
 describe("input rejection at the console response boundary", () => {
+  it("reads Antigravity ACP native admission facts and localizes their rejection reason", () => {
+    const base = inputFailure(false);
+    const failure: InputFailure = {
+      ...base,
+      harness: { name: "antigravity", form: "cli-acp", version: "1.5.22" },
+      limit: { ...base.limit, form: "cli-acp", scope: "session-prompt-text", source: "antigravity-cli-docs" },
+      nativeMethod: "session/prompt",
+    };
+    expect(parseTask(task({ inputFailure: failure }), "m1").inputFailure).toEqual(failure);
+
+    const reason = { code: "workflow.input-rejected", params: { harness: failure.harness.name } };
+    setLanguageChoice("zh");
+    expect(reasonText(reason)).toBe("antigravity 拒收输入。");
+    setLanguageChoice("en");
+    expect(reasonText(reason)).toBe("antigravity rejected the input.");
+  });
+
   it("reads the same frozen facts on task, compact/current/audit turns, and requests", () => {
     for (const version of [1, 2] as const) for (const known of [true, false]) {
       const failure = inputFailure(known, version), record = workflow(), history = audit();

@@ -62,7 +62,7 @@ class AcpTestCase(unittest.TestCase):
 
     def start_client(self, *extra: str, **kwargs):
         """Start the client against the fake agent with this test's private root."""
-        from hey_my_buddy.buddy.harnesses.dsh.acp import AcpClient
+        from hey_my_buddy.buddy.harnesses.acp import AcpClient
         client = AcpClient.start(self.agent_argv(*extra), private_root=self.root, **kwargs)
         self.addCleanup(self._shutdown_client, client)
         return client
@@ -76,7 +76,7 @@ class AcpTestCase(unittest.TestCase):
         kept while failing - and then fails the test with what was observed.
         Nothing is preserved and no ledger is written anywhere.
         """
-        from hey_my_buddy.buddy.harnesses.dsh.acp.connection import stop_evidence
+        from hey_my_buddy.buddy.harnesses.acp.connection import stop_evidence
 
         try:
             evidence = client.shutdown(drain_seconds=10.0, settle_seconds=2.0)

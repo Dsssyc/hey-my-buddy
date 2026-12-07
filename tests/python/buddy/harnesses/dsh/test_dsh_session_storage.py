@@ -68,7 +68,7 @@ class StorageSplitTests(NativeRunCase):
         self.assertFalse((self.root / "dsh-home").exists())
 
     def test_a_fast_run_keeps_its_original_attempt_private_session_path(self):
-        from buddy.harnesses.dsh.acp.fake_agent import RECORD_WORK_DIR
+        from buddy.harnesses.acp.fake_agent import RECORD_WORK_DIR
         self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}',
                                  "--session-record", "usage"]
         result = run(self.fast_request("prompt"), observer=lambda _f: FEEDBACK_CONTINUE,

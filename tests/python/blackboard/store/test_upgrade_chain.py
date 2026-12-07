@@ -814,7 +814,8 @@ class UpgradeChainTests(unittest.TestCase):
             'cancelled',
         )
         self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 42, 'targetSchema': SCHEMA_VERSION})
-        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '43')
+        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0],
+                         str(SCHEMA_VERSION))
         # The historical cancelled request remains immutable; a new open boundary points at the open conflict.
         self.assertEqual(
             self.db.execute('SELECT state FROM workflow_requests WHERE request_id=?', (old_request_id,)).fetchone()[0],
@@ -838,3 +839,23 @@ class UpgradeChainTests(unittest.TestCase):
             'awaiting-host',
         )
         self.assert_current_structure()
+
+    def test_schema_43_to_44_preserves_health_rows_and_moves_name_validation_out_of_storage(self):
+        with self.db:
+            for version in range(30, 43):
+                upgrade.STEPS[version](self.db)
+            self.db.execute("UPDATE harness_health SET rowid=77, manual_path='/fixture/codex',"
+                            " checked_at='2026-01-01T00:00:00.000Z', expires_at='2026-01-01T00:06:00.000Z',"
+                            " scan_after='2026-01-01T00:03:00.000Z' WHERE harness='codex'")
+        query = 'SELECT rowid,* FROM harness_health ORDER BY rowid'
+        previous = [tuple(row) for row in self.db.execute(query)]
+        self.assertEqual(len(previous), 4)
+        self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 43, 'targetSchema': 44})
+        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '44')
+        self.assertEqual([tuple(row) for row in self.db.execute(query)], previous)
+        self.assert_current_structure()
+
+        with self.db:
+            self.db.execute("INSERT INTO harness_health(harness,status) VALUES('antigravity','ready')")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'CHECK constraint failed'), self.db:
+            self.db.execute("UPDATE harness_health SET status='invalid' WHERE harness='antigravity'")

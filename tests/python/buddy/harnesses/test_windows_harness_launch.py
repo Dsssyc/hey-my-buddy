@@ -13,7 +13,7 @@ from buddy.harnesses.claude import test_native_run as claude_cases
 from buddy.harnesses.codex import test_native_run as codex_cases
 from buddy.harnesses.dsh import test_native_run as dsh_cases
 from buddy.harnesses.zcode import test_native_run as zcode_cases
-from buddy.harnesses.dsh.acp.support import FAKE_AGENT
+from buddy.harnesses.acp.support import FAKE_AGENT
 from fake_executable import make_fake_executable
 from hey_my_buddy import harness_locations
 from hey_my_buddy.buddy.harnesses import discovery

@@ -5,6 +5,7 @@ import type { Buddy } from "./types";
 
 /** Product names for the known harness ids; an unknown id is shown as recorded. */
 const HARNESS_NAMES: Record<string, string> = {
+  antigravity: "Antigravity",
   claude: "Claude Code",
   codex: "Codex",
   dsh: "DSH",

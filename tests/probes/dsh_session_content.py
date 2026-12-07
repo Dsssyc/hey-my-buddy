@@ -24,7 +24,7 @@ import zstandard
 CHECKOUT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CHECKOUT / "src"))
 
-from hey_my_buddy.buddy.harnesses.dsh.acp import AcpClient  # noqa: E402
+from hey_my_buddy.buddy.harnesses.acp import AcpClient  # noqa: E402
 
 BASE = CHECKOUT / "tmp/session-coverage-c2/dsh"
 DSH = Path(shutil.which("dsh") or "")

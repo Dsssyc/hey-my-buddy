@@ -81,7 +81,7 @@ def controller_environment(directory, environment=None, *, read_only=False):
                 env[key] = source[key]
     if source.get('HMB_DEV_SOURCE') == '1':
         for key in ('HMB_DEV_SOURCE', 'HMB_CLAUDE_CLI', 'HMB_CODEX_CLI', 'HMB_ZCODE_CLI', 'HMB_DSH_CLI',
-                    'HMB_NODE', 'HMB_ZCODE_TEST_CASE'):
+                    'HMB_ANTIGRAVITY_CLI', 'HMB_NODE', 'HMB_ZCODE_TEST_CASE'):
             if key in source:
                 env[key] = source[key]
         _copy_fixture_environment(source, env, ('codex', 'claude'))

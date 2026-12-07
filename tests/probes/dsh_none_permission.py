@@ -145,8 +145,8 @@ def native_listing(command: list[str], patch_path: Path, *, environment: dict,
     is excluded); anything unreadable or unevaluated is
     ``{"available": False, "reason": ...}``.
     """
-    from hey_my_buddy.buddy.harnesses.dsh.acp.launch import LaunchOwnershipError, LaunchRejected, launch
-    from hey_my_buddy.buddy.harnesses.dsh.acp.connection import stop_evidence
+    from hey_my_buddy.buddy.harnesses.acp.launch import LaunchOwnershipError, LaunchRejected, launch
+    from hey_my_buddy.buddy.harnesses.acp.connection import stop_evidence
     from hey_my_buddy.buddy.harnesses.native_support import halt_owned_session
     try:
         process, handle = launch(
