@@ -238,3 +238,136 @@ test("removed macro controls and time-label hints stay absent", async ({ page })
   await expect(stats.locator("dt")).toHaveText(["开始至最近活动", "运行时长", "回合时长合计"]);
   for (const label of await stats.locator("dt").all()) await noHint(page, label);
 });
+
+test("overflowing goal detail and history scroll independently without scrollbars or card repositioning", async ({ playwright, baseURL }) => {
+  const browser = await playwright.chromium.launch({
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+    args: ["--disable-features=OverlayScrollbar"],
+  });
+  try {
+    const context = await browser.newContext({ baseURL, locale: "zh-CN", viewport: { width: 1280, height: 850 }, colorScheme: "dark", reducedMotion: "reduce" });
+    const probe = await context.newPage();
+    await probe.setContent('<div style="width:100px;height:100px;overflow:scroll"><div style="width:200px;height:200px"></div></div>');
+    const nativeGutter = await probe.locator("body > div").evaluate(node => (node as HTMLElement).offsetWidth - node.clientWidth);
+    await probe.close();
+    expect(nativeGutter, "classic scrollbars occupy real layout width in this test").toBeGreaterThan(0);
+
+    const longBody = Array.from({ length: 14 }, (_, i) => `第 ${i + 1} 段：长目标说明内容，用来覆盖超过卡片最大高度后的独立滚动、无滚动条且不触发浮层重新定位的行为。`).join("\n\n");
+    const manyGoals = Array.from({ length: 14 }, (_, index) => {
+      const revision = 14 - index;
+      return {
+        revision,
+        createdAt: `2026-12-${String(Math.min(28, revision)).padStart(2, "0")}T04:55:00Z`,
+        body: revision === 13 ? "第 13 版：简短目标。" : `第 ${revision} 版正文。\n\n${longBody}`,
+      };
+    });
+
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      localStorage.setItem("hey-my-buddy.console.theme", "dark");
+      localStorage.setItem("hey-my-buddy.language", "zh");
+    });
+    await page.route(`**/api/macro-tasks/${macro}/timeline?*`, async route => {
+      const response = await route.fetch(), data = await response.json();
+      data.macroTask.goal = manyGoals[0];
+      data.macroTask.title = "控制台目标卡片滚动稳定性";
+      data.macroTask.titleSource = "macro-task";
+      await route.fulfill({ response, json: data });
+    });
+    await page.route(`**/api/macro-tasks/${macro}/goals`, route => route.fulfill({ json: { macroTaskId: macro, goals: manyGoals } }));
+    await open(page, `#tasks/${macro}`);
+    await page.locator('[data-slot="macro-goal-trigger"]').click();
+
+    const card = page.locator('[data-slot="macro-goal-card"]');
+    const scrollRoot = card.locator('[data-slot="macro-goal-scroll"]');
+    const bodyScroll = card.locator('[data-slot="macro-goal-body-scroll"]');
+    const versions = card.locator('[data-slot="macro-goal-versions"]');
+    await expect(versions.locator(".goal-version")).toHaveCount(14);
+
+    const beforeSwitch = (await card.boundingBox())!;
+    const metrics = await card.evaluate(element => {
+      const root = element.querySelector('[data-slot="macro-goal-scroll"]') as HTMLElement;
+      const body = element.querySelector('[data-slot="macro-goal-body-scroll"]') as HTMLElement;
+      const list = element.querySelector('[data-slot="macro-goal-versions"]') as HTMLElement;
+      const mainHeading = element.querySelector(".goal-main > .goal-heading")!.getBoundingClientRect();
+      const historyHeading = element.querySelector(".goal-history > .goal-heading")!.getBoundingClientRect();
+      const close = element.querySelector(".goal-close")!.getBoundingClientRect();
+      return {
+        rootGutter: root.offsetWidth - root.clientWidth,
+        bodyGutter: body.offsetWidth - body.clientWidth,
+        listGutter: list.offsetWidth - list.clientWidth,
+        bodyOverflow: body.scrollHeight - body.clientHeight,
+        listOverflow: list.scrollHeight - list.clientHeight,
+        mainHeadingTop: mainHeading.top,
+        historyHeadingTop: historyHeading.top,
+        closeBottom: close.bottom,
+        bodyScrollTop: body.getBoundingClientRect().top,
+        listScrollTop: list.getBoundingClientRect().top,
+      };
+    });
+    expect(metrics.rootGutter, "root grid renders no scrollbar gutter").toBe(0);
+    expect(metrics.bodyGutter, "goal body renders no scrollbar gutter").toBe(0);
+    expect(metrics.listGutter, "goal history renders no scrollbar gutter").toBe(0);
+    expect(metrics.bodyOverflow, "long goal body overflows vertically").toBeGreaterThan(100);
+    expect(metrics.listOverflow, "long goal history overflows vertically").toBeGreaterThan(50);
+    expect(metrics.closeBottom, "scrolling body clears the close button").toBeLessThanOrEqual(metrics.bodyScrollTop + 1);
+    expect(metrics.closeBottom, "scrolling history clears the close button").toBeLessThanOrEqual(metrics.listScrollTop + 1);
+
+    await shot(page, "zh-dark-1280-goal-overflow");
+
+    const bodyBox = (await bodyScroll.boundingBox())!;
+    await page.mouse.move(bodyBox.x + bodyBox.width / 2, bodyBox.y + bodyBox.height / 2);
+    await page.mouse.wheel(0, 240);
+    await expect.poll(() => bodyScroll.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    expect(await versions.evaluate(node => node.scrollTop), "scrolling goal body leaves history scroll untouched").toBe(0);
+
+    const listBox = (await versions.boundingBox())!;
+    await page.mouse.move(listBox.x + listBox.width / 2, listBox.y + listBox.height / 2);
+    await page.mouse.wheel(0, 180);
+    await expect.poll(() => versions.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    await shot(page, "zh-dark-1280-goal-overflow-scrolled");
+
+    const headingsAfterScroll = await card.evaluate(element => ({
+      mainHeadingTop: element.querySelector(".goal-main > .goal-heading")!.getBoundingClientRect().top,
+      historyHeadingTop: element.querySelector(".goal-history > .goal-heading")!.getBoundingClientRect().top,
+    }));
+    expect(headingsAfterScroll.mainHeadingTop).toBeCloseTo(metrics.mainHeadingTop, 1);
+    expect(headingsAfterScroll.historyHeadingTop).toBeCloseTo(metrics.historyHeadingTop, 1);
+
+    // Switch to a short non-overflowing revision and confirm zero width/position shift.
+    await versions.evaluate(node => { node.scrollTop = 0; });
+    await versions.locator(".goal-version").nth(1).click();
+    await expect(card.locator('[data-slot="macro-goal-body"]')).toContainText("第 13 版：简短目标。");
+    await expect.poll(() => bodyScroll.evaluate(node => node.scrollTop)).toBe(0);
+    const afterSwitch = (await card.boundingBox())!;
+    expect(afterSwitch.x, "card horizontal position stays fixed when switching between overflowing and short revisions").toBeCloseTo(beforeSwitch.x, 0.5);
+    expect(afterSwitch.width, "card width stays fixed when switching between overflowing and short revisions").toBeCloseTo(beforeSwitch.width, 0.5);
+    expect(await scrollRoot.evaluate(node => (node as HTMLElement).offsetWidth - node.clientWidth)).toBe(0);
+    await shot(page, "zh-dark-1280-goal-short-after-switch");
+
+    // Also verify transitioning from an overflowing card (tall body, short 3-item history)
+    // to a non-overflowing card keeps horizontal position and width unchanged.
+    const shortHistoryGoals = [
+      { revision: 3, createdAt: "2026-12-07T04:55:00Z", body: `第 3 版长正文。\n\n${longBody}` },
+      { revision: 2, createdAt: "2026-12-06T04:55:00Z", body: "第 2 版：短内容，卡片高度低于 24rem。" },
+      { revision: 1, createdAt: "2026-12-05T04:55:00Z", body: "第 1 版。" },
+    ];
+    await page.keyboard.press("Escape");
+    await expect(card).toBeHidden();
+    await page.unroute(`**/api/macro-tasks/${macro}/goals`);
+    await page.route(`**/api/macro-tasks/${macro}/goals`, route => route.fulfill({ json: { macroTaskId: macro, goals: shortHistoryGoals } }));
+    await page.locator('[data-slot="macro-goal-trigger"]').click();
+    await expect(versions.locator(".goal-version")).toHaveCount(3);
+    const tallBox = (await card.boundingBox())!;
+    expect(await bodyScroll.evaluate(node => node.scrollHeight - node.clientHeight)).toBeGreaterThan(100);
+    expect(await bodyScroll.evaluate(node => (node as HTMLElement).offsetWidth - node.clientWidth)).toBe(0);
+    await versions.locator(".goal-version").nth(1).click();
+    await expect(card.locator('[data-slot="macro-goal-body"]')).toContainText("第 2 版：短内容");
+    const shortBox = (await card.boundingBox())!;
+    expect(shortBox.height, "card shrinks naturally when short revision fits within max-height").toBeLessThan(tallBox.height - 40);
+    expect(shortBox.x, "card horizontal position stays fixed when overflow disappears completely").toBeCloseTo(tallBox.x, 0.5);
+    expect(shortBox.width, "card width stays fixed when overflow disappears completely").toBeCloseTo(tallBox.width, 0.5);
+  } finally {
+    await browser.close();
+  }
+});

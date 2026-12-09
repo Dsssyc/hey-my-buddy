@@ -29,8 +29,11 @@ it("reads history only on click, renders Markdown, switches full revisions in th
   expect(document.activeElement).toBe(card);
   await waitFor(() => expect(card.querySelector('[data-streamdown="strong"]')?.textContent).toBe("完成"));
   expect(within(card).getByRole("heading", { name: "范围" })).toBeTruthy();
+  const bodyScroll = card.querySelector('[data-slot="macro-goal-body-scroll"]') as HTMLDivElement;
+  bodyScroll.scrollTop = 120;
   await user.click(await within(card).findByRole("button", { name: /第 1 版/ }));
   await waitFor(() => expect(card.querySelector('[data-slot="macro-goal-body"]')?.textContent).toContain("保留最初的全文。"));
+  expect(bodyScroll.scrollTop).toBe(0);
   expect(screen.getByRole("dialog", { name: "目标说明" })).toBe(card);
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "目标说明" })).toBeNull());
