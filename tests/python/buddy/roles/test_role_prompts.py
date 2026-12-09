@@ -130,6 +130,8 @@ class RolePromptTests(unittest.TestCase):
                 "missing usage on an unsampled candidate is not evidence of higher cost",
                 "Exploration exists to gather real evidence",
                 "prefer the fewest-sample candidate",
+                "cost proportionate to its complexity",
+                "do not reject an under-sampled candidate for higher effort",
                 "Fast routing uses only the frozen query tools", "read-only inspection of the frozen checkout",
                 "Maintenance uses query_batch", "Model profiling uses web search and fetch",
                 "Do not ask questions", "change files", "checkout-relative path without a :line suffix",

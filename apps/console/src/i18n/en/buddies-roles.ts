@@ -58,7 +58,7 @@ export default {
   exploration: {
     name: "Exploration quota", on: "On", off: "Off", interval: "Micro tasks per exploration quota",
     disabled: "Exploration is off", invalid: "Enter an integer of at least 2",
-    explanation: "One in every set number of new micro task routings gets an exploration quota; continuations, reroutes and failure recovery do not count. The Router may choose a suitable candidate that costs no more and has fewer samples in the top-level domain, to build comparison evidence; results count in evaluations too. Turning this off stops new exploration quotas.",
+    explanation: "One in every set number of new micro task routings gets an exploration quota; continuations, reroutes and failure recovery do not count. The Router may choose a suitable enabled candidate whose cost fits the task and that has fewer samples in the top-level domain, to build comparison evidence; results count in evaluations too. Turning this off stops new exploration quotas.",
   },
   retry: {
     explanation: "A Router without a usable answer is skipped for this interval, letting other Routers take over. New routing requests can try it again after the interval. A valid answer clears its consecutive no-answer count; reading records does not extend the interval.",
