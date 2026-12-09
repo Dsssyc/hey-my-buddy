@@ -140,8 +140,11 @@ test("one goal revision has no history column", async ({ page }) => {
   await setup(page, "zh", false, true);
   await page.locator('[data-slot="macro-goal-trigger"]').click();
   const card = page.locator('[data-slot="macro-goal-card"]');
+  await expect(card).toHaveAttribute("data-history", "false");
   await expect(card.locator('[data-slot="macro-goal-scroll"]')).toHaveAttribute("data-history", "false");
   await expect(card.getByRole("navigation")).toHaveCount(0);
+  const singleBox = (await card.boundingBox())!;
+  expect(singleBox.height, "a short single-revision goal card fits its content without padding to 24rem").toBeLessThan(320);
   await shot(page, "zh-dark-1280-goal-single");
 });
 
@@ -345,11 +348,11 @@ test("overflowing goal detail and history scroll independently without scrollbar
     expect(await scrollRoot.evaluate(node => (node as HTMLElement).offsetWidth - node.clientWidth)).toBe(0);
     await shot(page, "zh-dark-1280-goal-short-after-switch");
 
-    // Also verify transitioning from an overflowing card (tall body, short 3-item history)
-    // to a non-overflowing card keeps horizontal position and width unchanged.
+    // Also verify switching between a long revision and a short revision in a short-history
+    // multi-revision card keeps height, width, and position completely fixed (24rem).
     const shortHistoryGoals = [
       { revision: 3, createdAt: "2026-12-07T04:55:00Z", body: `第 3 版长正文。\n\n${longBody}` },
-      { revision: 2, createdAt: "2026-12-06T04:55:00Z", body: "第 2 版：短内容，卡片高度低于 24rem。" },
+      { revision: 2, createdAt: "2026-12-06T04:55:00Z", body: "第 2 版：短内容，多版本卡片仍保持固定高度。" },
       { revision: 1, createdAt: "2026-12-05T04:55:00Z", body: "第 1 版。" },
     ];
     await page.keyboard.press("Escape");
@@ -364,9 +367,12 @@ test("overflowing goal detail and history scroll independently without scrollbar
     await versions.locator(".goal-version").nth(1).click();
     await expect(card.locator('[data-slot="macro-goal-body"]')).toContainText("第 2 版：短内容");
     const shortBox = (await card.boundingBox())!;
-    expect(shortBox.height, "card shrinks naturally when short revision fits within max-height").toBeLessThan(tallBox.height - 40);
-    expect(shortBox.x, "card horizontal position stays fixed when overflow disappears completely").toBeCloseTo(tallBox.x, 0.5);
-    expect(shortBox.width, "card width stays fixed when overflow disappears completely").toBeCloseTo(tallBox.width, 0.5);
+    expect(shortBox.height, "multi-revision card height stays fixed when switching from long to short revision").toBeCloseTo(tallBox.height, 0.5);
+    expect(shortBox.x, "card horizontal position stays fixed when switching revisions").toBeCloseTo(tallBox.x, 0.5);
+    expect(shortBox.width, "card width stays fixed when switching revisions").toBeCloseTo(tallBox.width, 0.5);
+    const historyBottomGap = await card.evaluate(element => element.getBoundingClientRect().bottom - element.querySelector(".goal-history")!.getBoundingClientRect().bottom);
+    expect(historyBottomGap, "history background fills the fixed card height down to the bottom border").toBeLessThanOrEqual(1);
+    await shot(page, "zh-dark-1280-goal-short-3rev-fixed");
   } finally {
     await browser.close();
   }

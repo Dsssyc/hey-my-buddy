@@ -43,16 +43,17 @@ export function MacroTaskGoal({ macroTaskId, goal, readGoals, active }: {
     return () => controller.abort();
   }, [open, macroTaskId, goal.revision, readGoals]);
   const selected = goals?.find(item => item.revision === revision) ?? goal;
+  const hasHistory = !!goals && goals.length > 1;
   return <Popover open={open} onOpenChange={setOpen}>
     <Hint text={t("goalHint")}><PopoverTrigger asChild>
       <Button ref={attachTrigger} type="button" variant="ghost" size="icon-sm" data-slot="macro-goal-trigger" className="goal-trigger" aria-label={t("goalHint")}><Target aria-hidden="true"/></Button>
     </PopoverTrigger></Hint>
-    <PopoverContent data-slot="macro-goal-card" className="goal-card" aria-labelledby={titleId} aria-describedby={undefined}
+    <PopoverContent data-slot="macro-goal-card" className="goal-card" data-history={hasHistory} aria-labelledby={titleId} aria-describedby={undefined}
       align="end" collisionBoundary={boundary} collisionPadding={{ left: 12, right: 12, top: 0, bottom: 16 }}
       onOpenAutoFocus={event => { event.preventDefault(); (event.target as HTMLDivElement).focus(); }}
       onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus(); }} tabIndex={-1}>
       <PopoverPrimitive.Close asChild><Button variant="ghost" size="icon-sm" aria-label={t("goalClose")} className="goal-close"><X aria-hidden="true"/></Button></PopoverPrimitive.Close>
-      <div data-slot="macro-goal-scroll" className="goal-scroll" data-history={!!goals && goals.length > 1}>
+      <div data-slot="macro-goal-scroll" className="goal-scroll" data-history={hasHistory}>
         <div className="goal-main">
           <div className="goal-heading">
             <h3 id={titleId} className="text-base font-semibold">{t("goalTitle")}</h3>
