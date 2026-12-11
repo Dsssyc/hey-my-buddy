@@ -20,11 +20,9 @@ import type { HistoryEntries, UserPolicyPublication } from "./draft";
 import { attentionIssues, blockingIssues } from "./policy";
 import type { ConsoleView, Draft, Snapshot } from "./types";
 import { historySourceKey } from "./use-buddy-history";
+import { NOTICE_FADE_MS, SUCCESS_NOTICE_MS, useTimedNotice } from "./use-timed-notice";
 
-/** A success note shows this long, then fades; notes that need the reader stay until handled. */
-export const SUCCESS_NOTICE_MS = 4000;
-/** The fade's own length; the notice line draws its transition at the same duration. */
-export const NOTICE_FADE_MS = 200;
+export { NOTICE_FADE_MS, SUCCESS_NOTICE_MS };
 
 /** Local Buddy settings draft with a single idempotent policy publication. */
 export function useEditor(
@@ -45,8 +43,7 @@ export function useEditor(
   const [auxiliaryBusy, setAuxiliaryBusy] = useState(false);
   const [error, setError] = useCopyState<ReactNode>();
   const [blocked, setBlocked] = useCopyState();
-  const [noticeCopy, setNoticeCopy] = useCopyState();
-  const [noticeFading, setNoticeFading] = useState(false);
+  const notice = useTimedNotice();
   const [confirming, setConfirming] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const csrf = useRef(snapshot.csrfToken);
@@ -72,32 +69,8 @@ export function useEditor(
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
-  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const stopNoticeTimer = () => {
-    if (noticeTimer.current === null) return;
-    clearTimeout(noticeTimer.current);
-    noticeTimer.current = null;
-  };
-  useEffect(() => stopNoticeTimer, []);
-  const setNotice = (text: string | (() => string)) => {
-    stopNoticeTimer();
-    setNoticeFading(false);
-    setNoticeCopy(text);
-  };
-  /** A success note leaves on its own; with reduced motion it goes without the fade. */
-  const setSuccessNotice = (text: string | (() => string)) => {
-    setNotice(text);
-    noticeTimer.current = setTimeout(() => {
-      noticeTimer.current = null;
-      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) { setNoticeCopy(""); return; }
-      setNoticeFading(true);
-      noticeTimer.current = setTimeout(() => {
-        noticeTimer.current = null;
-        setNoticeCopy("");
-        setNoticeFading(false);
-      }, NOTICE_FADE_MS);
-    }, SUCCESS_NOTICE_MS);
-  };
+  const setNotice = notice.setPersistent;
+  const setSuccessNotice = notice.setTimed;
   const setDraft: Dispatch<SetStateAction<Draft | null>> = useCallback(update => {
     setDraftState(previous => {
       const next = typeof update === "function" ? update(previous) : update;
@@ -351,7 +324,7 @@ export function useEditor(
     mode: draft !== null, editing, sessionWritable, draft, view, setDraft, baseline,
     busy, setAuxiliaryBusy, uncertain, confirming, dirty, changeCount,
     configurationDirty, blocking, attention,
-    aliasRefusal, error, notice: noticeCopy ? { text: noticeCopy, fading: noticeFading } : null, blocked, saveBlockedReason,
+    aliasRefusal, error, notice: notice.text ? { text: notice.text, fading: notice.fading } : null, blocked, saveBlockedReason,
     update, save, discard, reloadLatest, rebase, adoptHistory, dropRemoved,
   };
 }

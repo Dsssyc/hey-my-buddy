@@ -1,11 +1,12 @@
 import { reasonText } from "../i18n/reason";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CatalogView } from "./CatalogView";
+import { HarnessView } from "./HarnessView";
 import { useHarnessActions } from "./use-harness-actions";
-import { useEditor } from "../use-editor";
+import { NOTICE_FADE_MS, SUCCESS_NOTICE_MS, useEditor } from "../use-editor";
 import { LOGIN_EXPIRED_ACTION_REFUSAL } from "../console-session";
 import { CHECKED_AT, fixture, harness, harnesses, openHarness, snapshot } from "./harness.fixtures";
 import {
@@ -29,6 +30,8 @@ const clock = (iso: string) => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
   window.location.hash = "";
   sessionStorage.clear();
   document.documentElement.dataset.theme = "";
@@ -459,5 +462,73 @@ describe("the account block", () => {
     expect(fieldValue(paneBlock("账户"), "状态").textContent).toContain("ChatGPT");
     expect(within(paneBlock("账户")).queryByRole("button")).toBeNull();
     expect(f.command).not.toHaveBeenCalled();
+  });
+});
+
+describe("check feedback dismissal", () => {
+  function renderHarnessView(options: Parameters<typeof fixture>[0] = {}, reducedMotion = false) {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: reducedMotion && query.includes("prefers-reduced-motion"),
+      media: query,
+    }));
+    vi.useFakeTimers();
+    const f = fixture(options);
+    const state = f.state();
+    function View() {
+      const actions = useHarnessActions({ snapshot: state, api: f.api, refresh: async () => null, mutationsAvailable: true, sessionWritable: true });
+      return <TooltipProvider><HarnessView actions={actions} active hidden={false} location={{ view: "harness" }} /></TooltipProvider>;
+    }
+    render(<View />);
+    return f;
+  }
+
+  it("fades out and removes a harness check notice after four seconds", async () => {
+    renderHarnessView();
+    await act(async () => { fireEvent.click(within(harnessSection("DSH")).getByRole("button", { name: "检测" })); });
+    const bar = () => document.querySelector("[data-slot=harness-feedback]");
+    expect(bar()?.textContent).toContain("已检测 DSH：已找到");
+    expect(bar()?.getAttribute("data-fading")).toBeNull();
+    act(() => vi.advanceTimersByTime(SUCCESS_NOTICE_MS - 1));
+    expect(bar()?.getAttribute("data-fading")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(bar()?.getAttribute("data-fading")).toBe("true");
+    act(() => vi.advanceTimersByTime(NOTICE_FADE_MS - 1));
+    expect(bar()).not.toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(bar()).toBeNull();
+  });
+
+  it("removes a harness check notice at once when reduced motion is preferred", async () => {
+    renderHarnessView({}, true);
+    await act(async () => { fireEvent.click(within(harnessSection("DSH")).getByRole("button", { name: "检测" })); });
+    expect(document.querySelector("[data-slot=harness-feedback]")?.textContent).toContain("已检测 DSH：已找到");
+    act(() => vi.advanceTimersByTime(SUCCESS_NOTICE_MS));
+    expect(document.querySelector("[data-slot=harness-feedback]")).toBeNull();
+  });
+
+  it("resets the dismissal timer when another check finishes before the first leaves", async () => {
+    renderHarnessView();
+    await act(async () => { fireEvent.click(within(harnessSection("DSH")).getByRole("button", { name: "检测" })); });
+    act(() => vi.advanceTimersByTime(SUCCESS_NOTICE_MS / 2));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "全部检测" })); });
+    const bar = () => document.querySelector("[data-slot=harness-feedback]");
+    expect(bar()?.textContent).toContain("已检测全部 harness：已找到 4 / 4");
+    act(() => vi.advanceTimersByTime(SUCCESS_NOTICE_MS / 2 + NOTICE_FADE_MS));
+    expect(bar()?.textContent).toContain("已检测全部 harness：已找到 4 / 4");
+    expect(bar()?.getAttribute("data-fading")).toBeNull();
+    act(() => vi.advanceTimersByTime(SUCCESS_NOTICE_MS));
+    expect(bar()).toBeNull();
+  });
+
+  it("keeps a failed check alert visible until handled", async () => {
+    renderHarnessView({ failFirstCheck: true });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "全部检测" })); });
+    const bar = () => document.querySelector("[data-slot=harness-feedback]");
+    expect(screen.getByRole("alert").textContent).toContain("无法连接本地黑板");
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+    act(() => vi.advanceTimersByTime(SUCCESS_NOTICE_MS * 2));
+    expect(bar()).not.toBeNull();
+    expect(bar()?.getAttribute("data-fading")).toBeNull();
+    expect(screen.getByRole("alert")).toBeTruthy();
   });
 });

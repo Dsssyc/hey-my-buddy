@@ -11,6 +11,7 @@ import { StateMark } from "@/components/ui/state-mark";
 import { errorText } from "../api";
 import type { ConsoleApi } from "../api";
 import { useCopyState } from "../i18n/use-copy-state";
+import { NOTICE_FADE_MS, useTimedNotice } from "../use-timed-notice";
 import { formatShortDateTime } from "../i18n/format";
 import type { Configuration, Snapshot } from "../types";
 import type { Editor } from "../use-editor";
@@ -35,7 +36,7 @@ export function MaintenanceView({ snapshot, editor, api, refresh, mutationsAvail
   const [choosing, setChoosing] = useState(false), [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false), [stopping, setStopping] = useState<string | null>(null);
   const [feedbackScope, setFeedbackScope] = useState<"maintenance" | "domain">("maintenance");
-  const [note, setNote] = useCopyState(), [error, setError] = useCopyState();
+  const note = useTimedNotice(), [error, setError] = useCopyState();
   const locked = !editor.sessionWritable || !editor.editing || !config;
   const actionLocked = locked || !mutationsAvailable || busy;
   const dirty = !!config && !!snapshot.configuration && config.maintenanceBuddyId !== snapshot.configuration.maintenanceBuddyId;
@@ -51,10 +52,10 @@ export function MaintenanceView({ snapshot, editor, api, refresh, mutationsAvail
   async function command(operation: string, params: object): Promise<boolean> {
     if (actionLocked) return false;
     setFeedbackScope(operation === "task_cancel" ? "maintenance" : "domain");
-    setBusy(true); editor.setAuxiliaryBusy(true); setError(""); setNote("");
+    setBusy(true); editor.setAuxiliaryBusy(true); setError(""); note.clear();
     try {
       await api.command(operation, params, snapshot.csrfToken);
-      setNote(() => liveT(operation === "task_cancel" ? "maintenance.stopRequested" : operation === "domain_merge" ? "maintenance.merged" : "maintenance.saved"));
+      note.setTimed(() => liveT(operation === "task_cancel" ? "maintenance.stopRequested" : operation === "domain_merge" ? "maintenance.merged" : "maintenance.saved"));
       if (!await refresh()) setError(() => liveT("maintenance.readFailed"));
       return true;
     } catch (failure) { setError(() => errorText(failure)); return false; }
@@ -88,7 +89,10 @@ export function MaintenanceView({ snapshot, editor, api, refresh, mutationsAvail
       </div>
     </RouterSection>
     <RouterSection name={t("roles.records.name")}>
-      {feedbackScope === "maintenance" && note && <p role="status" className="mb-3 text-xs">{note}</p>}
+      {feedbackScope === "maintenance" && note.text && <div className="notice-collapse" data-fading={note.fading || undefined}
+        style={note.fading ? { transitionDuration: `${NOTICE_FADE_MS}ms` } : undefined}>
+        <div><p role="status" className="mb-3 text-xs">{note.text}</p></div>
+      </div>}
       {feedbackScope === "maintenance" && error && <p role="alert" className="mb-3 text-xs text-fail">{error}</p>}
       {!runs.length ? <p className="text-xs text-ink3">{t("maintenance.noRecords")}</p> : <RecordRegion aria-label={t("maintenance.records")} data-slot="maintenance-records-region"><table className="w-full min-w-[980px] table-fixed text-xs" aria-label={t("maintenance.records")}>
         <thead><tr className="router-record-row text-left text-ink3"><th className="w-8 font-normal" aria-label={t("maintenance.result")} /><th className="w-[27%] font-normal">{t("routerWork.timeRange")}</th><th className="w-[9%] font-normal">{t("maintenance.trigger")}</th><th className="w-[15%] font-normal">{t("routerWork.usage")}</th><th className="font-normal">{t("maintenance.reason")}</th><th className="w-20" /></tr></thead>
@@ -105,7 +109,7 @@ export function MaintenanceView({ snapshot, editor, api, refresh, mutationsAvail
       </table></RecordRegion>}
     </RouterSection>
     <RouterSection name={t("maintenance.domains")}>
-      <DomainTree nodes={snapshot.domainNodes ?? []} locked={actionLocked} command={command} error={feedbackScope === "domain" ? error : ""} note={feedbackScope === "domain" ? note : ""} clearFeedback={() => { setError(""); setNote(""); }} />
+      <DomainTree nodes={snapshot.domainNodes ?? []} locked={actionLocked} command={command} error={feedbackScope === "domain" ? error : ""} note={feedbackScope === "domain" ? note.text : ""} noteFading={feedbackScope === "domain" && note.fading} clearFeedback={() => { setError(""); note.clear(); }} />
     </RouterSection>
     <Dialog open={choosing} onOpenChange={setChoosing}><DialogContent aria-describedby={undefined} className="sm:max-w-xl">
       <DialogTitle>{t("maintenance.choose")}</DialogTitle>
