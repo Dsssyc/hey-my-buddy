@@ -192,9 +192,9 @@ test("reads the synthetic preview's real goal endpoint and confines long content
   await page.keyboard.press("Escape");
   await page.route(`**/api/macro-tasks/${macro}/goals`, route => route.fulfill({ json: { macroTaskId: macro, goals: [{ ...goals[0], revision: 1, body: body.repeat(30) }] } }));
   await trigger.click();
-  const scroll = card.locator('[data-slot="macro-goal-scroll"]');
-  await expect(scroll.locator("h3").first()).toBeVisible();
-  await expect.poll(() => scroll.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+  const bodyScroll = card.locator('[data-slot="macro-goal-body-scroll"]');
+  await expect(card.locator('[data-slot="macro-goal-scroll"] h3').first()).toBeVisible();
+  await expect.poll(() => bodyScroll.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
 });
 

@@ -201,7 +201,7 @@ for (const { locale, catalog, unsaved, settings, check, checked, cooling, clear,
         await expectNoSidewaysScroll(page);
       });
 
-      test("keeps harness checks and hints inside the window", async ({ page }) => {
+      test("keeps harness checks and hints inside the window", async ({ page }, testInfo) => {
         // The hint opens with its motion, as a user without the setting sees it.
         await page.emulateMedia({ reducedMotion: "no-preference" });
         await open(page, "#buddies/harness");
@@ -212,7 +212,9 @@ for (const { locale, catalog, unsaved, settings, check, checked, cooling, clear,
           expect(await heading.evaluate(node => getComputedStyle(node).fontSize)).toBe("12px");
         await codex.getByRole("button", { name: check, exact: true }).click();
         await expect(page.locator("[data-slot=harness-feedback]:visible")).toHaveText(checked);
+        await settle(page);
         await expectWholeAndApart(page.getByRole("main"), page.locator("[data-slot=harness-feedback]:visible"));
+        await page.screenshot({ path: testInfo.outputPath(`harness-feedback-shown-${locale}-${width}-${theme}.png`) });
         // Account guidance may be absent; the recorded review word always has a hint.
         const review = codex.locator("[aria-description]").filter({ hasText: /^(强制限制|Enforced)$/ }).first();
         await expect(review).toHaveAttribute("aria-description", /按 harness 的只读档位声明|Based on the harness/);
@@ -227,6 +229,8 @@ for (const { locale, catalog, unsaved, settings, check, checked, cooling, clear,
         await expect(hint).toBeVisible();
         expect((await hint.boundingBox())!.width).toBeLessThanOrEqual(Math.min(448, page.viewportSize()!.width - 32));
         await expectWholeAndApart(page.locator("body"), hint);
+        await expect(page.locator("[data-slot=harness-feedback]")).toHaveCount(0, { timeout: 7000 });
+        await page.screenshot({ path: testInfo.outputPath(`harness-feedback-dismissed-${locale}-${width}-${theme}.png`) });
         await expectNoSidewaysScroll(page);
       });
     });

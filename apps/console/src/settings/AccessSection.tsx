@@ -1,4 +1,6 @@
+import i18n from "i18next";
 import { useCopyState } from "../i18n/use-copy-state";
+import { NOTICE_FADE_MS, useTimedNotice } from "../use-timed-notice";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ConsoleApi } from "../api";
@@ -12,7 +14,8 @@ import { StateMark } from "../components/ui/state-mark";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
 import { Section } from "./Section";
 
-type AccessNote = "" | "access.enabled" | "access.disabled" | "access.revoked" | "access.loggedOut";
+const liveT = i18n.getFixedT(null, "settings");
+type AccessNote = "access.enabled" | "access.disabled" | "access.revoked" | "access.loggedOut";
 
 export function AccessSection({ api, csrfToken, access, refresh, unavailable }: {
   api: ConsoleApi; csrfToken: string; access?: ConsoleAccess;
@@ -20,7 +23,8 @@ export function AccessSection({ api, csrfToken, access, refresh, unavailable }: 
 }) {
   const { t } = useTranslation("settings");
   const [current, setCurrent] = useState(access);
-  const [busy, setBusy] = useState(false), [error, setError] = useCopyState(), [note, setNote] = useState<AccessNote>("");
+  const [busy, setBusy] = useState(false), [error, setError] = useCopyState();
+  const note = useTimedNotice();
   const [loggedOut, setLoggedOut] = useState(false), [confirming, setConfirming] = useState(false);
   const revokedCurrent = useRef<string | undefined>(undefined);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -33,12 +37,12 @@ export function AccessSection({ api, csrfToken, access, refresh, unavailable }: 
     : loggedOut ? t("access.loggedOutReason") : !current ? t("access.unavailable") : undefined;
   async function run(operation: string, params: object, message: AccessNote, exits = false) {
     if (busy || unavailable || loggedOut || !current) return;
-    setBusy(true); setError(""); setNote("");
+    setBusy(true); setError(""); note.clear();
     try {
       const reply = parseConsoleAccess(await api.command(operation, params, csrfToken));
       setCurrent(previous => previous && previous.revision > reply.revision ? previous : reply);
       if (exits) revokedCurrent.current = current.sessions.find(session => session.current)?.id;
-      setLoggedOut(exits); setNote(message); setConfirming(false);
+      setLoggedOut(exits); (exits ? note.setPersistent : note.setTimed)(() => liveT(message)); setConfirming(false);
       // Access changes rotate CSRF authority. Refresh before another write.
       await refresh();
     } catch (failure) { setError(() => errorText(failure)); }
@@ -73,7 +77,10 @@ export function AccessSection({ api, csrfToken, access, refresh, unavailable }: 
           </ul>
         </div>}
       </> : <p className="text-xs text-ink2">{t("access.unavailable")}</p>}
-      {note && <p className="flex items-center gap-2 text-xs text-ink2" role="status"><StateMark kind="done" />{t(note)}</p>}
+      {note.text && <div className="notice-collapse" data-fading={note.fading || undefined}
+        style={note.fading ? { transitionDuration: `${NOTICE_FADE_MS}ms` } : undefined}>
+        <div><p className="flex items-center gap-2 text-xs text-ink2" role="status"><StateMark kind="done" />{note.text}</p></div>
+      </div>}
       {error && <p className="flex items-center gap-2 text-xs text-fail" role="alert"><StateMark kind="fail" />{error}</p>}
         <DialogContent onOpenAutoFocus={event => { event.preventDefault(); cancel.current?.focus(); }}>
           <DialogHeader><DialogTitle>{t("access.confirmTitle")}</DialogTitle><DialogDescription>{t("access.confirmBody")}</DialogDescription></DialogHeader>

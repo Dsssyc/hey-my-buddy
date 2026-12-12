@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { formatList } from "../i18n/format";
 import type { DomainNode } from "../types";
+import { NOTICE_FADE_MS } from "../use-timed-notice";
 import { readChoiceViewPreference, storeViewPreference, useViewPreference } from "../view-preferences";
 import "./DomainTree.css";
 
@@ -53,8 +54,8 @@ function colorBand(count: number, maximum: number): number {
   return maximum === 0 ? 0 : Math.min(4, Math.round(4 * Math.log1p(count) / Math.log1p(maximum)));
 }
 
-export function DomainTree({ nodes, locked, command, error, note, clearFeedback }: {
-  nodes: DomainNode[]; locked: boolean; error: string; note: string; clearFeedback: () => void; command: (operation: string, params: object) => Promise<boolean>;
+export function DomainTree({ nodes, locked, command, error, note, noteFading = false, clearFeedback }: {
+  nodes: DomainNode[]; locked: boolean; error: string; note: string; noteFading?: boolean; clearFeedback: () => void; command: (operation: string, params: object) => Promise<boolean>;
 }) {
   const { t } = useTranslation("buddies");
   const [defaultExpanded, setDefaultExpanded] = useViewPreference("domain-tree-expanded");
@@ -154,7 +155,10 @@ export function DomainTree({ nodes, locked, command, error, note, clearFeedback 
         </div>
       </div>
     </> : <p className="text-xs text-ink3">{t("maintenance.emptyDomains")}</p>}
-    {!editing && !merging && note && <p role="status" className="mt-2 text-xs">{note}</p>}
+    {!editing && !merging && note && <div className="notice-collapse" data-fading={noteFading || undefined}
+      style={noteFading ? { transitionDuration: `${NOTICE_FADE_MS}ms` } : undefined}>
+      <div><p role="status" className="mt-2 text-xs">{note}</p></div>
+    </div>}
     {!editing && !merging && error && <p role="alert" className="mt-2 text-xs text-fail wrap-anywhere">{error}</p>}
     <Dialog open={!!editing} onOpenChange={open => { if (!open) setEditing(null); }}><DialogContent aria-describedby={undefined}>
       <DialogTitle>{t("maintenance.edit")}</DialogTitle>

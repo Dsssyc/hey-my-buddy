@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { StateMark } from "@/components/ui/state-mark";
 import { harnessName } from "../buddy-display";
+import { NOTICE_FADE_MS } from "../use-timed-notice";
 import { harnessTime } from "./harness";
 import type { BuddyLocation } from "./navigation";
 import { HarnessDetails } from "./HarnessDetails";
@@ -44,12 +45,16 @@ export function HarnessView({ actions, active, hidden, location }: {
         </div>
       </div>
     </div>
-    {active && actions.scope === "harness" && (actions.guard || actions.error || actions.note) && <div data-slot="harness-feedback" className="shrink-0 border-b bg-card px-3 py-2 text-xs sm:px-6">
-      <div className="mx-auto flex max-w-[1040px] flex-wrap items-center gap-x-5 gap-y-1">
-        {actions.guard && <p role="status">{actions.guard}</p>}
-        {actions.error && <p className="flex flex-wrap items-center gap-2 text-fail" role="alert">{actions.error}{actions.retry && <Button variant="outline" size="sm" onClick={() => void actions.run(actions.retry!)}>{t("harness.retry")}</Button>}</p>}
-        {actions.note && <p role="status">{actions.note}</p>}
-      </div>
+    {active && actions.scope === "harness" && (actions.guard || actions.error || actions.note) && <div data-slot="harness-feedback"
+      className="notice-collapse shrink-0" data-fading={(!actions.guard && !actions.error && actions.noteFading) || undefined}
+      style={!actions.guard && !actions.error && actions.noteFading ? { transitionDuration: `${NOTICE_FADE_MS}ms` } : undefined}>
+      <div><div className="border-b bg-card px-3 py-2 text-xs sm:px-6">
+        <div className="mx-auto flex max-w-[1040px] flex-wrap items-center gap-x-5 gap-y-1">
+          {actions.guard && <p role="status">{actions.guard}</p>}
+          {actions.error && <p className="flex flex-wrap items-center gap-2 text-fail" role="alert">{actions.error}{actions.retry && <Button variant="outline" size="sm" onClick={() => void actions.run(actions.retry!)}>{t("harness.retry")}</Button>}</p>}
+          {actions.note && <p role="status">{actions.note}</p>}
+        </div>
+      </div></div>
     </div>}
     <ScrollArea data-slot="harness-list" className="min-h-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
       <div className="mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6">

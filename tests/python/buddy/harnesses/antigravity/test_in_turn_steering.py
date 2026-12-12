@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import queue
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -168,12 +170,28 @@ class InTurnSteeringTests(AntigravityRunCase):
     def test_a_question_after_the_finish_is_fixed_is_never_steered_in(self):
         """The finish call closes the steering window: the agent is never woken for a question."""
         self.scenario = "finish-then-hold"
-        request, bound, _mount = self.worker_request(level="write")
+        release_file = self.base / "release-finish-hold"
+        self.extra_agent_args = ["--steer-wait", "30", "--hold-release-file", str(release_file)]
+        request, bound, mount = self.worker_request(level="write")
         live = FakeLive(request.identity)
         results: list = []
         thread = self.start(request, self.with_live(bound.services, live), results)
-        self.assertIsNotNone(self.wait_for(lambda: self.agent_events("turn-holding")), "the turn never held")
-        live.ask("A question that arrives after the finish call?")
+        finish_accepted = Path(mount.bridge["finishAcceptedPath"])
+        journal = Path(bound.services.inquiry["resultsPath"])
+        try:
+            self.assertTrue(
+                self.wait_for(lambda: bool(self.agent_events("turn-holding")) and native_path(finish_accepted).exists()),
+                "the turn never held after fixing the finish receipt",
+            )
+            live.ask("A question that arrives after the finish call?")
+            self.assertTrue(
+                self.wait_for(lambda: any(reply.status == "queued" for reply in list(live.replies.values()))),
+                "the Host question was not queued while the turn held",
+            )
+            # Let the prompt loop poll at least once while the held turn is still open.
+            time.sleep(0.15)
+        finally:
+            native_path(release_file).write_text("release\n", encoding="utf-8")
         thread.join(timeout=90)
         self.assertFalse(thread.is_alive(), "the held turn did not settle")
         result = results[0]
@@ -184,7 +202,6 @@ class InTurnSteeringTests(AntigravityRunCase):
         # The question was never delivered, so it closes as unavailable rather than answered.
         report = evidence(result, "inquiry-report")
         self.assertEqual((report["answered"], report["unansweredDelivered"]), (0, 0))
-        journal = Path(bound.services.inquiry["resultsPath"])
         states = [json.loads(line)["state"] for line in native_path(journal).read_text(encoding="utf-8").splitlines()
                   if line.strip() and json.loads(line).get("inquiryId")]
         self.assertEqual(states, ["queued", "unavailable"])
@@ -291,6 +308,45 @@ class PromptLoopTests(unittest.TestCase):
             native_run._prompt_turn(**args)
         self.assertEqual(args["state"].usages, [usage])
         self.assertEqual(args["state"].settled_prompts, 1)
+
+    def test_queued_updates_are_folded_before_steering_a_pending_inquiry(self):
+        args, start, root = self.setup_loop()
+        args["deadline"] = float("inf")
+        queued: queue.Queue = queue.Queue()
+        queued.put({"method": "session/update", "marker": "ordinary"})
+        args["pump"].empty.side_effect = queued.empty
+        args["pump"].get.side_effect = lambda *, timeout: queued.get(timeout=0.01)
+        polls = 0
+
+        def fold(message):
+            nonlocal polls
+            marker = message.get("marker")
+            if marker == "ordinary":
+                # While folding an ordinary frame, the finish frame arrives and a Host
+                # inquiry becomes pending while the root prompt is still open.
+                queued.put({"method": "session/update", "marker": "finish"})
+                args["inquiry_bridge"].pending_inquiries.return_value = [
+                    {"inquiryId": "late-question", "question": "Still running?"}]
+            elif marker == "finish":
+                args["evidence"].finishing = True
+                polls += 1
+            return True
+
+        def pending_inquiries():
+            if args["evidence"].finishing and not root.settled:
+                root.result["value"] = {"stopReason": "end_turn"}
+                root.pending.message = {"result": root.result["value"]}
+                root.pending.event.set()
+                root.settled = True
+            return args["inquiry_bridge"].pending_inquiries.return_value
+
+        args["inquiry_bridge"].pending_inquiries.side_effect = pending_inquiries
+        args["fold"].side_effect = fold
+        result = native_run._prompt_turn(**args)
+        self.assertEqual(result["stopReason"], "end_turn")
+        self.assertEqual(polls, 1)
+        start.assert_called_once()
+        args["inquiry_bridge"].deliver_native.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 import i18n from "i18next";
 import { useCopyState } from "../i18n/use-copy-state";
+import { NOTICE_FADE_MS, useTimedNotice } from "../use-timed-notice";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { useTranslation } from "react-i18next";
@@ -63,7 +64,8 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
   const [fresh, setFresh] = useState<ReadonlySet<string>>(() => new Set());
   const [focusRequest, setFocusRequest] = useState<{ id: string; n: number } | null>(null);
   const handledLocation = useRef<string | null>(null);
-  const [busy, setBusy] = useState(false), [error, setError] = useCopyState(), [note, setNote] = useCopyState();
+  const [busy, setBusy] = useState(false), [error, setError] = useCopyState();
+  const note = useTimedNotice();
   const [refused, setRefused] = useState(false);
   const [removal, setRemoval] = useState<Removal | null>(null);
   const [removalError, setRemovalError] = useState<{ failure: unknown } | null>(null);
@@ -164,7 +166,7 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
     const commandId = removal.commandId ?? crypto.randomUUID();
     const buddyIds = removalChips.map(chip => chip.buddy.buddyId);
     setRemoval({ ...removal, commandId });
-    setBusy(true); editor.setAuxiliaryBusy(true); setRemovalError(null); setError(""); setNote("");
+    setBusy(true); editor.setAuxiliaryBusy(true); setRemovalError(null); setError(""); note.clear();
     try {
       const reply = await api.command("buddy_remove", { commandId, buddyIds }, snapshot.csrfToken);
       const parsed = removalResultSchema.safeParse(reply);
@@ -189,7 +191,7 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
       if (next) editor.rebase(next);
       removalTrigger.current = null;
       setRemoval(null);
-      setNote(() => result.removedBuddyIds.length === 1 ? liveT("removal.successBuddy")
+      note.setTimed(() => result.removedBuddyIds.length === 1 ? liveT("removal.successBuddy")
         : liveT("removal.successModel", { n: result.removedBuddyIds.length }));
     } catch (failure) {
       setRemovalError({ failure });
@@ -202,7 +204,7 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
     if (busy) return;
     // A refusal is said only while the action would still be refused.
     if (refusal) { setRefused(true); return; }
-    setBusy(true); editor.setAuxiliaryBusy(true); setError(""); setRefused(false); setNote("");
+    setBusy(true); editor.setAuxiliaryBusy(true); setError(""); setRefused(false); note.clear();
     try {
       await api.command("model_catalog_refresh", {}, snapshot.csrfToken);
       // The program publishes the catalogue itself; this page only reads the
@@ -212,7 +214,7 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
         const added = next.buddies.filter(buddy => !snapshot.buddies.some(known => known.buddyId === buddy.buddyId));
         editor.rebase(next);
         setFresh(previous => new Set([...previous, ...added.map(modelServiceKey)]));
-        setNote(() => added.length ? liveT("models.discovered", { n: added.length }) : liveT("models.discoveredNone"));
+        note.setTimed(() => added.length ? liveT("models.discovered", { n: added.length }) : liveT("models.discoveredNone"));
       }
     } catch (failure) { setError(() => errorText(failure)); }
     finally { setBusy(false); editor.setAuxiliaryBusy(false); }
@@ -246,20 +248,28 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
           </div>
         </div>
       </div>
-      {(reading || readFailure || (showUnavailable && history.limitReached) || guard || error || note) && <div className="shrink-0 border-b px-3 py-2 text-xs sm:px-6"><div className="mx-auto flex max-w-[1040px] flex-wrap items-center gap-x-5 gap-y-1">
-        {reading && <p className="text-ink3" role="status">{t("models.reading")}</p>}
-        {readFailure && <p className="flex items-center gap-2.5 text-fail" role="alert">{readFailure}
-          <Button variant="outline" size="sm" onClick={history.reload}>{t("models.retry")}</Button></p>}
-        {showUnavailable && history.limitReached && <p className="text-ink3">{t("models.limit", { n: MAX_HISTORY_BUDDIES })}</p>}
-        {guard && <p className="text-ink2" role="status">{guard}</p>}
-        {error && <p className="text-fail" role="alert">{error}</p>}
-        {note && <p className="text-ink2" role="status">{note}</p>}
-      </div></div>}
-      {active && actions.scope === "models" && (actions.guard || actions.error || actions.note) && <div className="shrink-0 border-b bg-card px-3 py-2 text-xs sm:px-6"><div data-slot="harness-feedback" className="mx-auto flex max-w-[1040px] flex-wrap items-center gap-x-5 gap-y-1">
-        {actions.guard && <p role="status">{actions.guard}</p>}
-        {actions.error && <p className="flex flex-wrap items-center gap-2 text-fail" role="alert">{actions.error}{actions.retry && <Button variant="outline" size="sm" onClick={() => void actions.run(actions.retry!)}>{t("harness.retry")}</Button>}</p>}
-        {actions.note && <p role="status">{actions.note}</p>}
-      </div></div>}
+      {(reading || readFailure || (showUnavailable && history.limitReached) || guard || error || note.text) && <div className="notice-collapse shrink-0"
+        data-fading={(!reading && !readFailure && !(showUnavailable && history.limitReached) && !guard && !error && note.fading) || undefined}
+        style={!reading && !readFailure && !(showUnavailable && history.limitReached) && !guard && !error && note.fading ? { transitionDuration: `${NOTICE_FADE_MS}ms` } : undefined}>
+        <div><div className="border-b px-3 py-2 text-xs sm:px-6"><div className="mx-auto flex max-w-[1040px] flex-wrap items-center gap-x-5 gap-y-1">
+          {reading && <p className="text-ink3" role="status">{t("models.reading")}</p>}
+          {readFailure && <p className="flex items-center gap-2.5 text-fail" role="alert">{readFailure}
+            <Button variant="outline" size="sm" onClick={history.reload}>{t("models.retry")}</Button></p>}
+          {showUnavailable && history.limitReached && <p className="text-ink3">{t("models.limit", { n: MAX_HISTORY_BUDDIES })}</p>}
+          {guard && <p className="text-ink2" role="status">{guard}</p>}
+          {error && <p className="text-fail" role="alert">{error}</p>}
+          {note.text && <p className="text-ink2" role="status">{note.text}</p>}
+        </div></div></div>
+      </div>}
+      {active && actions.scope === "models" && (actions.guard || actions.error || actions.note) && <div data-slot="harness-feedback"
+        className="notice-collapse shrink-0" data-fading={(!actions.guard && !actions.error && actions.noteFading) || undefined}
+        style={!actions.guard && !actions.error && actions.noteFading ? { transitionDuration: `${NOTICE_FADE_MS}ms` } : undefined}>
+        <div><div className="border-b bg-card px-3 py-2 text-xs sm:px-6"><div className="mx-auto flex max-w-[1040px] flex-wrap items-center gap-x-5 gap-y-1">
+          {actions.guard && <p role="status">{actions.guard}</p>}
+          {actions.error && <p className="flex flex-wrap items-center gap-2 text-fail" role="alert">{actions.error}{actions.retry && <Button variant="outline" size="sm" onClick={() => void actions.run(actions.retry!)}>{t("harness.retry")}</Button>}</p>}
+          {actions.note && <p role="status">{actions.note}</p>}
+        </div></div></div>
+      </div>}
       <ScrollArea data-slot="catalog-models" className="min-h-0 min-w-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
         <div className="mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6">
           {sections.map(block => {

@@ -1143,14 +1143,15 @@ def _prompt_turn(*, client: AcpClient, pump: _Pump, session_id: str, input_text:
                     break
             else:
                 newest_settled_at = None
-                if inquiry_bridge is not None and evidence is not None and answer_tool is not None:
+                if (inquiry_bridge is not None and evidence is not None and answer_tool is not None
+                        and pump.empty()):
                     for entry in inquiry_bridge.pending_inquiries():
                         inquiry_id = entry["inquiryId"]
                         if inquiry_id in attempted:
                             continue
                         text = _steering_text(entry, answer_tool)
                         if (evidence.finishing or cancel.is_set() or _remaining(deadline) <= 0
-                                or prompts[-1].pending.event.is_set()):
+                                or prompts[-1].pending.event.is_set() or not pump.empty()):
                             break
                         prompt = start(text, "steer", entry)
                         attempted[inquiry_id] = prompt

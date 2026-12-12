@@ -27,10 +27,12 @@ export function MacroTaskGoal({ macroTaskId, goal, readGoals, active }: {
   const titleId = useId();
   const [boundary, setBoundary] = useState<HTMLElement | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const bodyScroll = useRef<HTMLDivElement>(null);
   const attachTrigger = useCallback((node: HTMLButtonElement | null) => {
     trigger.current = node; setBoundary(node?.closest<HTMLElement>('[data-slot="macro-detail"]') ?? null);
   }, []);
   useEffect(() => { if (!active) setOpen(false); }, [active]);
+  useEffect(() => { if (bodyScroll.current) bodyScroll.current.scrollTop = 0; }, [revision]);
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
@@ -41,28 +43,31 @@ export function MacroTaskGoal({ macroTaskId, goal, readGoals, active }: {
     return () => controller.abort();
   }, [open, macroTaskId, goal.revision, readGoals]);
   const selected = goals?.find(item => item.revision === revision) ?? goal;
+  const hasHistory = !!goals && goals.length > 1;
   return <Popover open={open} onOpenChange={setOpen}>
     <Hint text={t("goalHint")}><PopoverTrigger asChild>
       <Button ref={attachTrigger} type="button" variant="ghost" size="icon-sm" data-slot="macro-goal-trigger" className="goal-trigger" aria-label={t("goalHint")}><Target aria-hidden="true"/></Button>
     </PopoverTrigger></Hint>
-    <PopoverContent data-slot="macro-goal-card" className="goal-card" aria-labelledby={titleId} aria-describedby={undefined}
+    <PopoverContent data-slot="macro-goal-card" className="goal-card" data-history={hasHistory} aria-labelledby={titleId} aria-describedby={undefined}
       align="end" collisionBoundary={boundary} collisionPadding={{ left: 12, right: 12, top: 0, bottom: 16 }}
       onOpenAutoFocus={event => { event.preventDefault(); (event.target as HTMLDivElement).focus(); }}
       onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus(); }} tabIndex={-1}>
       <PopoverPrimitive.Close asChild><Button variant="ghost" size="icon-sm" aria-label={t("goalClose")} className="goal-close"><X aria-hidden="true"/></Button></PopoverPrimitive.Close>
-      <div data-slot="macro-goal-scroll" className="goal-scroll" data-history={!!goals && goals.length > 1}>
+      <div data-slot="macro-goal-scroll" className="goal-scroll" data-history={hasHistory}>
         <div className="goal-main">
           <div className="goal-heading">
             <h3 id={titleId} className="text-base font-semibold">{t("goalTitle")}</h3>
             <span className="text-xs text-ink3 tabular-nums">{t("goalRevision", { revision: selected.revision })} · {formatMomentMinutes(Date.parse(selected.createdAt), Date.now())}</span>
           </div>
-          <div data-slot="macro-goal-body" className="goal-body"><MessageResponse remarkPlugins={goalRemarkPlugins}>{selected.body}</MessageResponse></div>
-          {goals === null && !error && <p role="status" className="mt-3 text-xs text-ink3">{t("goalLoading")}</p>}
-          {error && <p role="alert" className="mt-3 text-xs text-fail">{error}</p>}
+          <div ref={bodyScroll} data-slot="macro-goal-body-scroll" className="goal-body-scroll">
+            <div data-slot="macro-goal-body" className="goal-body"><MessageResponse remarkPlugins={goalRemarkPlugins}>{selected.body}</MessageResponse></div>
+            {goals === null && !error && <p role="status" className="mt-3 text-xs text-ink3">{t("goalLoading")}</p>}
+            {error && <p role="alert" className="mt-3 text-xs text-fail">{error}</p>}
+          </div>
         </div>
         {goals && goals.length > 1 && <nav aria-label={t("goalHistory")} className="goal-history">
           <h3 className="goal-heading text-xs font-semibold text-ink3">{t("goalHistory")}</h3>
-          <div className="goal-versions">
+          <div data-slot="macro-goal-versions" className="goal-versions">
             {goals.map(item => <button type="button" key={item.revision} className="goal-version" data-current={item.revision === goals[0]!.revision} aria-pressed={item.revision === revision} onClick={() => setRevision(item.revision)}>
               <span aria-hidden="true" className="goal-version-dot"/>
               <span className="text-xs font-medium">{t("goalRevision", { revision: item.revision })} · <time dateTime={item.createdAt} className="text-ink3 tabular-nums">{formatMomentMinutes(Date.parse(item.createdAt), Date.now())}</time></span>

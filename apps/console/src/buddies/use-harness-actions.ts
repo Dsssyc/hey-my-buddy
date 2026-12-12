@@ -6,6 +6,7 @@ import { errorText, snapshotHarnesses } from "../api";
 import type { ConsoleApi } from "../api";
 import { harnessName } from "../buddy-display";
 import type { HarnessHealth, Snapshot } from "../types";
+import { useTimedNotice } from "../use-timed-notice";
 import { harnessPath, statusText } from "./harness";
 import { clearCooldown } from "./harness-retry";
 
@@ -28,7 +29,8 @@ export function useHarnessActions({ snapshot, api, refresh, mutationsAvailable, 
   const [replies, setReplies] = useState<Record<string, HarnessHealth>>({});
   /** Whether an action is under way; only one is at a time. */
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useCopyState(), [note, setNote] = useCopyState();
+  const [error, setError] = useCopyState();
+  const note = useTimedNotice();
   const [retry, setRetry] = useState<Action | null>(null);
   const [refused, setRefused] = useState(false);
   const [scope, setScope] = useState<"harness" | "models" | null>(null);
@@ -45,25 +47,25 @@ export function useHarnessActions({ snapshot, api, refresh, mutationsAvailable, 
     if (busy) return;
     setScope(action.kind === "retry" ? "models" : "harness");
     // A refusal is said only while the action would still be refused.
-    if (refusal) { setError(""); setNote(""); setRetry(null); setRefused(true); return; }
-    setBusy(true); setError(""); setNote(""); setRetry(null); setRefused(false);
+    if (refusal) { setError(""); note.clear(); setRetry(null); setRefused(true); return; }
+    setBusy(true); setError(""); note.clear(); setRetry(null); setRefused(false);
     try {
       if (action.kind === "check") {
         const checked = await api.harnessRefresh(snapshot.csrfToken, action.harness);
         setReplies(previous => ({ ...previous, ...Object.fromEntries(checked.map(row => [row.harness, row])) }));
-        setNote(() => action.harness
+        note.setTimed(() => action.harness
           ? liveT("harness.done.checked", { name: harnessName(action.harness), status: statusText(checked.find(row => row.harness === action.harness)?.status ?? "unknown", liveT) })
           : liveT("harness.done.checkedAll", { ready: checked.filter(row => row.status === "ready").length, n: checked.length }));
       } else if (action.kind === "set") {
         const updated = await api.harnessSet(action.harness, action.path, snapshot.csrfToken);
         setReplies(previous => ({ ...previous, [updated.harness]: updated }));
-        setNote(() => {
+        note.setTimed(() => {
           const status = { name: harnessName(updated.harness), status: statusText(updated.status, liveT) };
           return action.path ? liveT("harness.done.saved", { path: harnessPath(updated) ?? action.path, ...status }) : liveT("harness.done.restored", status);
         });
       } else {
         const outcome = await clearCooldown(api, snapshot.csrfToken, action.harness, action.provider);
-        setNote(() => liveT(`harness.cooling.done.${outcome}`, { provider: action.provider }));
+        note.setTimed(() => liveT(`harness.cooling.done.${outcome}`, { provider: action.provider }));
       }
       await reloadSnapshot();
     } catch (failure) {
@@ -74,6 +76,6 @@ export function useHarnessActions({ snapshot, api, refresh, mutationsAvailable, 
     }
   }
 
-  return { rows, busy, error, note, retry, guard: refused ? refusal : "", refusal, scope, run, reloadSnapshot };
+  return { rows, busy, error, note: note.text, noteFading: note.fading, retry, guard: refused ? refusal : "", refusal, scope, run, reloadSnapshot };
 
 }
