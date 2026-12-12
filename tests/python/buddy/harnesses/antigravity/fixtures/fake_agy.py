@@ -159,6 +159,7 @@ class FakeAgy(fake_agent.FakeAgent):
         self.scenario = args.scenario
         self.fact_case = args.fact_case
         self.steer_wait = args.steer_wait
+        self.hold_release_file = Path(args.hold_release_file) if args.hold_release_file else None
         self.store = Path(args.store) if args.store else Path(
             os.environ.get("HOME") or "/nonexistent") / ".gemini" / "antigravity-cli"
         #: The modes this host offers: a host without an OS sandbox has no ``auto``.
@@ -609,7 +610,11 @@ class FakeAgy(fake_agent.FakeAgent):
                 # The root finished and the turn stays open a while: no Host question may be
                 # steered into a turn whose finish is already fixed.
                 log(self.log_path, {"event": "turn-holding", "sessionId": session_id})
-                time.sleep(self.steer_wait)
+                deadline = time.monotonic() + self.steer_wait
+                while time.monotonic() < deadline:
+                    if self.hold_release_file is not None and native_path(self.hold_release_file).exists():
+                        break
+                    time.sleep(0.02)
         index = min(self.prompt_count, len(self.final_answers) - 1) if self.final_answers else 0
         self.prompt_count += 1
         self.chunk(session_id, "agent_message_chunk",
@@ -749,6 +754,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="`conversations clean` names every absent id and deletes nothing")
     parser.add_argument("--steer-wait", type=float, default=6.0,
                         help="seconds the steered turn's command stays receptive to a concurrent prompt")
+    parser.add_argument("--hold-release-file", default=None,
+                        help="path whose appearance releases finish-then-hold early")
     return parser
 
 
