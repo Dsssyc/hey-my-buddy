@@ -185,10 +185,8 @@ class InTurnSteeringTests(AntigravityRunCase):
             )
             live.ask("A question that arrives after the finish call?")
             self.assertTrue(
-                self.wait_for(lambda: native_path(journal).is_file() and any(
-                    json.loads(line).get("state") == "queued"
-                    for line in native_path(journal).read_text(encoding="utf-8").splitlines() if line.strip())),
-                "the Host question was not journaled as queued while the turn held",
+                self.wait_for(lambda: any(reply.status == "queued" for reply in list(live.replies.values()))),
+                "the Host question was not queued while the turn held",
             )
             # Let the prompt loop poll at least once while the held turn is still open.
             time.sleep(0.15)
