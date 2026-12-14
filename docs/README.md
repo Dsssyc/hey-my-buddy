@@ -98,6 +98,7 @@ Each ADR records the decision at its own point in time, with its dated amendment
 | [035](decisions/035-router-snapshot-queries-and-correction.md) | Router and maintenance frozen-snapshot paged queries, unified correction and skip window |
 | [036](decisions/036-topic-wait-and-retire-buddy-wait.md) | Topic-driven waits on BuddyControl via c-two `@cc.topic`, retiring BuddyWait and WaitAdmission |
 | [037](decisions/037-antigravity-cli-harness-integration.md) | Integrate Google Antigravity CLI (`antigravity`) over `agy acp`, schema 44, shared ACP transport and multi-harness user-store sessions |
+| [038](decisions/038-execution-nodes-and-cross-machine-delegation.md) | Execution nodes, five-tuple buddy identity, `executionTarget` routing bounds, portable Git seals and `c-two[fastdb]` / `c4` cross-machine delegation |
 
 ## Acceptance records
 
