@@ -15,7 +15,7 @@ import c_two as cc
 from c_two import error as rpc_error
 
 from ..errors import BoardError
-from ..json_codec import decode_strict_json
+from ..json_codec import canonical_json, decode_strict_json
 from ..paths import native_path
 from ..private_dirs import ensure_private_dir, linked
 from ..private_files import open_read, read_bytes, sync_directory
@@ -33,7 +33,8 @@ def attempt_binding(fact):
 
 
 def attempt_directory(root, fact):
-    return root / "attempts" / Path(*(str(fact[field]) for field in _ATTEMPT_FIELDS))
+    digest = hashlib.sha256(canonical_json(attempt_binding(fact)).encode()).hexdigest()[:32]
+    return root / "attempts" / digest
 
 
 def private_node_path(root: Path, path: str) -> Path:
@@ -66,9 +67,10 @@ def publish_node_artifact(stream, destination, *, sha256=None):
     ensure_private_dir(destination.parent)
     output = native_path(destination.absolute())
     digest = hashlib.sha256()
-    with NamedTemporaryFile(dir=output.parent, prefix=".node-fact-", delete=False) as pending:
-        staging = Path(pending.name)
-        try:
+    staging = None
+    try:
+        with NamedTemporaryFile(dir=output.parent, prefix=".node-fact-", delete=False) as pending:
+            staging = native_path(Path(pending.name))
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
                 pending.write(block)
@@ -77,15 +79,15 @@ def publish_node_artifact(stream, destination, *, sha256=None):
                 raise BoardError("NODE_FILE_MISMATCH", "Archive member does not match its digest")
             pending.flush()
             os.fsync(pending.fileno())
-            pending.close()
-            try:
-                os.link(staging, output)
-                sync_directory(output.parent)
-            except FileExistsError:
-                with open_read(output) as existing:
-                    if hashlib.file_digest(existing, "sha256").hexdigest() != actual:
-                        raise BoardError("NODE_FILE_CONFLICT", "Another file occupies the immutable fact location") from None
-        finally:
+        try:
+            os.link(staging, output)
+            sync_directory(output.parent)
+        except FileExistsError:
+            with open_read(output) as existing:
+                if hashlib.file_digest(existing, "sha256").hexdigest() != actual:
+                    raise BoardError("NODE_FILE_CONFLICT", "Another file occupies the immutable fact location") from None
+    finally:
+        if staging is not None:
             staging.unlink(missing_ok=True)
     return {"path": str(destination), "sha256": actual}
 
@@ -484,9 +486,10 @@ class NodeClient:
         destination = Path(destination)
         sha256 = hashlib.sha256()
         output = native_path(destination.absolute())
-        with NamedTemporaryFile(dir=output.parent, prefix=".node-archive-", delete=False) as file:
-            staging = Path(file.name)
-            try:
+        staging = None
+        try:
+            with NamedTemporaryFile(dir=output.parent, prefix=".node-archive-", delete=False) as file:
+                staging = native_path(Path(file.name))
                 with self.archive_stream(fact, timeout=timeout) as stream:
                     for expected, chunk in enumerate(stream):
                         with chunk:
@@ -499,10 +502,10 @@ class NodeClient:
                     raise BoardError("NODE_ARCHIVE_MISMATCH", "Download does not match the expected archive digest")
                 file.flush()
                 os.fsync(file.fileno())
-                file.close()
-                os.replace(staging, output)
-                sync_directory(output.parent)
-            finally:
+            os.replace(staging, output)
+            sync_directory(output.parent)
+        finally:
+            if staging is not None:
                 staging.unlink(missing_ok=True)
         return destination
 

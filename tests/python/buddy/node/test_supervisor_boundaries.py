@@ -16,6 +16,7 @@ from hey_my_buddy.json_codec import canonical_json, decode_strict_json
 from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.protocol import process_identity as processes
 from hey_my_buddy.protocol.execution import fsync_json
+from hey_my_buddy.protocol.node_client import attempt_directory, publish_node_artifact
 
 
 POSIX_ROOT = {"bootId": "linux:00000000-0000-4000-8000-000000000001",
@@ -124,3 +125,48 @@ class SupervisorBoundaryTests(unittest.TestCase):
                 else:
                     verify.assert_not_called()
                 self.assertEqual(json.loads(self.ledger.get(self.key)["progress"]), {})
+
+    def test_attempt_directory_is_compact_single_segment_unique_per_binding_field(self):
+        root = Path("node-root")
+        base = self.key.fact()
+        primary = attempt_directory(root, base)
+        self.assertEqual(primary.parent, root / "attempts")
+        self.assertEqual(len(primary.name), 32)
+        self.assertEqual(self.key.directory(root), primary)
+        variants = [
+            base | {"boardId": str(uuid.UUID(int=99))},
+            base | {"nodeId": str(uuid.UUID(int=99))},
+            base | {"taskId": str(uuid.UUID(int=99))},
+            base | {"attemptId": str(uuid.UUID(int=99))},
+            base | {"generation": 2},
+        ]
+        self.assertEqual(len({primary, *(attempt_directory(root, item) for item in variants)}), 6)
+
+    def test_publish_node_artifact_closes_staging_file_before_unlinking_on_mismatch(self):
+        from io import BytesIO
+        from tempfile import NamedTemporaryFile
+
+        opened = []
+        closed_at_unlink = []
+        real_named = NamedTemporaryFile
+        real_unlink = Path.unlink
+
+        def track_named(*args, **kwargs):
+            handle = real_named(*args, **kwargs)
+            opened.append(handle)
+            return handle
+
+        def check_unlink(path_self, *args, **kwargs):
+            if opened and path_self.name == Path(opened[-1].name).name:
+                closed_at_unlink.append(opened[-1].closed)
+            return real_unlink(path_self, *args, **kwargs)
+
+        destination = self.files / "mismatch.bin"
+        with patch("hey_my_buddy.protocol.node_client.NamedTemporaryFile", side_effect=track_named), \
+                patch.object(Path, "unlink", check_unlink):
+            with self.assertRaises(BoardError) as caught:
+                publish_node_artifact(BytesIO(b"hello"), destination, sha256="0" * 64)
+        self.assertEqual(caught.exception.code, "NODE_FILE_MISMATCH")
+        self.assertEqual(closed_at_unlink, [True])
+        self.assertFalse(destination.exists())
+        self.assertEqual(list(self.files.glob(".node-fact-*")), [])

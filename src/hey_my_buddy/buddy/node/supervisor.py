@@ -288,8 +288,8 @@ class Supervisor:
                        "budgetAt": None if budget is None else time.monotonic() + budget,
                        "graceSeconds": launch.get("graceSeconds", 5.0)}, immutable=True)
             try:
-                process = owned_popen(argv, cwd=launch.get("cwd", str(files)), env=environment,
-                                      stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, **ownership)
+                process = owned_popen(argv, cwd=launch.get("cwd", str(self.board_state if production else self.root)),
+                                      env=environment, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, **ownership)
             except (OSError, WorkingDirectoryRejected, WindowsCommandLineTooLong) as error:
                 evidence = getattr(error, "owned_popen_evidence", None)
                 if evidence is not None and not evidence.shutdown_confirmed:

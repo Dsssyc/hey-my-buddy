@@ -413,6 +413,6 @@ class InstallWithoutUpgradeTests(BoardTestCase):
                 recovery_fixture.PrivateExecutionRecoveryTests.resume_execution(self, identity, frozen_process)
                 wait_for(lambda: inspect_process_identity(identity) == "identity-absent", timeout=5)
                 kill_verified_process_session(identity)
-            for journal in native_path(self.directory).glob("local-node/attempts/*/*/*/*/*/files/native-process-journal-*.json"):
+            for journal in native_path(self.directory).glob("local-node/attempts/*/files/native-process-journal-*.json"):
                 for native in json.loads(journal.read_text(encoding="utf-8"))["identities"]:
                     kill_verified_process_session(native)

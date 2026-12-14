@@ -11,6 +11,7 @@ import time
 from ...errors import BoardError
 from ...json_codec import canonical_json
 from ...paths import native_path
+from ...protocol.node_client import attempt_directory
 
 
 _KEYS = ("boardId", "nodeId", "taskId", "attemptId", "generation")
@@ -82,7 +83,7 @@ class Attempt:
         return dict(zip(_KEYS, self.values, strict=True))
 
     def directory(self, root: Path) -> Path:
-        return root / "attempts" / self.board_id / self.node_id / self.task_id / self.attempt_id / str(self.generation)
+        return attempt_directory(root, self.fact())
 
 
 class Ledger:

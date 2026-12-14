@@ -19,6 +19,7 @@ from hey_my_buddy.buddy.node.daemon import _result_file
 from hey_my_buddy.buddy.node.ledger import Attempt
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.json_codec import decode_strict_json
+from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.protocol.execution import fsync_json
 from hey_my_buddy.protocol.local_node import configure_local_node
@@ -40,6 +41,7 @@ class LocalNodeTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(
             prefix="node-", dir=os.environ["HMB_CHECKS_TMPDIR"])))
         self.process = None
+        self.node_pid = None
         self.epoch = None
         self.attempts = []
         self.clients = []
@@ -65,7 +67,9 @@ class LocalNodeTests(unittest.TestCase):
             info = decode_strict_json(endpoint.read_bytes())
             return info if info["runtimeIdentity"] != self.epoch else None
 
-        self.epoch = self.until(started)["runtimeIdentity"]
+        info = self.until(started)
+        self.epoch = info["runtimeIdentity"]
+        self.node_pid = info["pid"]
 
     def make_client(self, board=BOARD_A, **options):
         client = NodeClient(board, {NODE_ID: NodeTarget(
@@ -76,12 +80,43 @@ class LocalNodeTests(unittest.TestCase):
     def stop_node(self, kill=False):
         if self.process is None:
             return
+        real = None
+        if os.name == "nt" and self.node_pid is not None:
+            import psutil
+            try:
+                real = psutil.Process(self.node_pid)
+            except psutil.NoSuchProcess:
+                real = None
         if self.process.poll() is None:
-            self.process.kill() if kill else self.process.terminate()
+            if os.name == "nt":
+                if not kill:
+                    client = NodeClient(BOARD_A, {NODE_ID: NodeTarget(
+                        TOKENS[BOARD_A], lambda: NodeEndpoint.read_local(self.root / "node.json"))}, timeout=3)
+                    try:
+                        client.call("node_stop", {"boardId": BOARD_A, "nodeId": NODE_ID, "requireIdle": False})
+                    except (BoardError, rpc_error.CCBaseError, FileNotFoundError, OSError):
+                        kill = True
+                    finally:
+                        client.close()
+                if kill:
+                    if real is not None:
+                        try:
+                            real.kill()
+                        except Exception:
+                            pass
+                    self.process.kill()
+            else:
+                self.process.kill() if kill else self.process.terminate()
         self.process.wait(timeout=15)
+        if real is not None:
+            try:
+                real.wait(timeout=15)
+            except Exception:
+                pass
         if not kill and os.name != "nt":
             self.assertEqual(self.process.returncode, 0, (self.root / "daemon.log").read_text())
         self.process = None
+        self.node_pid = None
 
     def tearDown(self):
         try:
@@ -169,7 +204,7 @@ class LocalNodeTests(unittest.TestCase):
         key = self.key()
         self.assertEqual(self.dispatch(key)["status"], "accepted")
         self.until(lambda: (self.root / "admitted").exists())
-        self.assertTrue((self.directory(key).parent / "execution.stdout.log").exists())
+        self.assertTrue((native_path(self.directory(key).parent) / "execution.stdout.log").exists())
         self.assertFalse((self.directory(key).parent / "spawn.intent").exists())
         self.stop_node(kill=True)
         self.start_node()

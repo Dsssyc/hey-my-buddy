@@ -170,7 +170,7 @@ class CTwoIntegrationTests(unittest.TestCase):
 
     def assert_same_connection_survives_expiry(self):
         # The live descriptor is published by the real execution process.
-        materials = list(self.state.glob("local-node/attempts/*/*/*/*/*/files/execution-live.json"))
+        materials = list(self.state.glob("local-node/attempts/*/files/execution-live.json"))
         self.assertEqual(len(materials), 1)
         material = json.loads(materials[0].read_text(encoding="utf-8"))
         query = dict(identity=material["identity"], instanceId=self.execution_descriptor.instance_id,

@@ -120,7 +120,7 @@ def write_fact(path, value):
 
 
 def read_execution_material(root):
-    materials = list((root / "state").glob("local-node/attempts/*/*/*/*/*/files/execution-live.json"))
+    materials = list((root / "state").glob("local-node/attempts/*/files/execution-live.json"))
     if not materials:
         return None
     try:

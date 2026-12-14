@@ -120,7 +120,7 @@ class Archives:
 
     def recover(self):
         # The lifetime lock is held and the sink is still unpublished.
-        for staging in native_path(self.root).glob("attempts/*/*/*/*/*/.archive-*"):
+        for staging in native_path(self.root).glob("attempts/*/.archive-*"):
             shutil.rmtree(staging)
         for row in self.ledger.unsettled():
             key = Attempt.from_row(row)
