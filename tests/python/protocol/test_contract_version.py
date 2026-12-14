@@ -2,34 +2,88 @@
 from __future__ import annotations
 
 import ast
+from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tomllib
 import unittest
 
+import c_two as cc
+from fastdb4py.payload import CompiledSpec
+
+from hey_my_buddy.json_codec import canonical_json
+from hey_my_buddy.protocol import node_control
 from hey_my_buddy.protocol.contracts import CONTRACT_VERSION
 
 
 ROOT = Path(__file__).resolve().parents[3]
 CONTRACT_SOURCE = ROOT / "src/hey_my_buddy/protocol/contracts.py"
+NODE_SOURCE = CONTRACT_SOURCE.with_name("node_control.py")
 SIGNATURE_FIXTURE = Path(__file__).with_name("contract_signatures.json")
 RESOURCE_NAMES = ("BuddyControl", "ExecutionLive")
+NODE_RESOURCE_NAMES = ("NodeControl", "NodeExecutionSink")
+PAYLOAD_SPEC_NAMES = ("ENVELOPE_SPEC", "CHUNK_SPEC", "HINT_SPEC")
 
 
-def contract_signature_digest(source: str) -> str:
+def contract_signature_digest(
+    source: str, names: tuple[str, ...] = RESOURCE_NAMES, *, include_class_decorators: bool = False,
+) -> str:
     """Hash declared signatures and decorators, including @cc.topic declarations."""
     classes = {node.name: node for node in ast.parse(source).body if isinstance(node, ast.ClassDef)}
-    signatures = [
-        [name, [
+    signatures = []
+    for name in names:
+        methods = [
             [method.name, [ast.unparse(decorator) for decorator in method.decorator_list],
              ast.unparse(method.args), ast.unparse(method.returns)]
             for method in classes[name].body if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
-        ]]
-        for name in RESOURCE_NAMES
-    ]
+        ]
+        signature = [name, methods]
+        if include_class_decorators:
+            signature.append([ast.unparse(decorator) for decorator in classes[name].decorator_list])
+        signatures.append(signature)
     canonical = json.dumps(signatures, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _digest(value: object) -> str:
+    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def _parsed_spec(spec: dict) -> dict:
+    with CompiledSpec.compile(canonical_json(spec).encode("utf-8")) as compiled:
+        return json.loads(compiled.canonical_json())
+
+
+def _fact_digest(schemas: dict) -> str:
+    return _digest({
+        "methods": schemas,
+        "callIdPattern": node_control.CALL_ID_PATTERN,
+        "callIdSeparator": node_control.CALL_ID_SEPARATOR,
+        "uuidPattern": node_control.UUID_PATTERN,
+        "sha256Pattern": node_control.SHA256_PATTERN.pattern,
+        "inquiryIdPattern": node_control.INQUIRY_ID_PATTERN.pattern,
+        "maxQuestionBytes": node_control.MAX_QUESTION_BYTES,
+        "maxControlBytes": node_control.MAX_CONTROL_BYTES,
+        "maxChunkBytes": node_control.MAX_CHUNK_BYTES,
+        "maxI64": node_control.MAX_I64,
+    })
+
+
+def node_signatures(source: str) -> dict:
+    return {
+        "astSha256": contract_signature_digest(source, NODE_RESOURCE_NAMES, include_class_decorators=True),
+        "descriptorSha256": {
+            name: _digest(json.loads(cc.contract.export_descriptor(getattr(node_control, name))))
+            for name in NODE_RESOURCE_NAMES
+        },
+        "payloadSha256": {
+            name: _digest(_parsed_spec(getattr(node_control, name))) for name in PAYLOAD_SPEC_NAMES
+        },
+        "factsSha256": _fact_digest(node_control.NODE_FACT_SCHEMAS),
+    }
 
 
 class ContractVersionTests(unittest.TestCase):
@@ -42,6 +96,17 @@ class ContractVersionTests(unittest.TestCase):
         fixture = json.loads(SIGNATURE_FIXTURE.read_text(encoding="utf-8"))
         self.assertEqual(CONTRACT_VERSION, fixture["contractVersion"])
         self.assertEqual(contract_signature_digest(CONTRACT_SOURCE.read_text(encoding="utf-8")), fixture["sha256"])
+        self.assertEqual(node_signatures(NODE_SOURCE.read_text(encoding="utf-8")), fixture["node"])
+
+    def test_bare_imports_do_not_load_fastdb_or_numpy(self):
+        for module in ("c_two", "hey_my_buddy.protocol.contracts"):
+            with self.subTest(module=module):
+                result = subprocess.run(
+                    [sys.executable, "-c", f"import sys; import {module}; "
+                     "assert 'fastdb4py' not in sys.modules and 'numpy' not in sys.modules"],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_signature_digest_changes_when_a_method_signature_changes(self):
         source = CONTRACT_SOURCE.read_text(encoding="utf-8")
@@ -58,3 +123,30 @@ class ContractVersionTests(unittest.TestCase):
         removed = source.replace("    @cc.topic\n", "", 1)
         self.assertNotEqual(removed, source)
         self.assertNotEqual(contract_signature_digest(removed), contract_signature_digest(source))
+
+    def test_node_decorator_changes_ast_and_descriptor_digests(self):
+        source = NODE_SOURCE.read_text(encoding="utf-8")
+        changed = source.replace("    @cc.read\n", "", 1)
+        self.assertNotEqual(
+            contract_signature_digest(changed, NODE_RESOURCE_NAMES, include_class_decorators=True),
+            contract_signature_digest(source, NODE_RESOURCE_NAMES, include_class_decorators=True),
+        )
+        # Compile the edited class so the export uses the changed SDK binding.
+        node_class = next(node for node in ast.parse(changed).body
+                          if isinstance(node, ast.ClassDef) and node.name == "NodeControl")
+        namespace = vars(node_control).copy()
+        exec(compile(ast.Module(body=[node_class], type_ignores=[]), str(NODE_SOURCE), "exec"), namespace)
+        self.assertNotEqual(
+            _digest(json.loads(cc.contract.export_descriptor(namespace["NodeControl"]))),
+            _digest(json.loads(cc.contract.export_descriptor(node_control.NodeControl))),
+        )
+
+    def test_node_payload_field_changes_the_parsed_spec_digest(self):
+        changed = deepcopy(node_control.CHUNK_SPEC)
+        changed["entries"][1]["type"]["nullable"] = True
+        self.assertNotEqual(_digest(_parsed_spec(changed)), _digest(_parsed_spec(node_control.CHUNK_SPEC)))
+
+    def test_node_fact_field_changes_the_fact_digest(self):
+        changed = deepcopy(node_control.NODE_FACT_SCHEMAS)
+        changed["cleanup_archive"]["request"]["required"].pop("archiveSha256")
+        self.assertNotEqual(_fact_digest(changed), _fact_digest(node_control.NODE_FACT_SCHEMAS))

@@ -1,0 +1,264 @@
+"""Portable node facts and model-free, private IPC round trips."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+import c_two as cc
+from c_two.error import AdmissionDenied, CallIdConflict
+from fastdb4py.payload import Builder, BuildPolicy, CompiledSpec
+
+from hey_my_buddy.protocol import node_control as nc
+
+
+BOARD_ID = "10000000-0000-4000-8000-000000000001"
+OTHER_BOARD_ID = "10000000-0000-4000-8000-000000000002"
+NODE = {"boardId": BOARD_ID, "nodeId": "20000000-0000-4000-8000-000000000001"}
+ATTEMPT = {
+    **NODE, "taskId": "30000000-0000-4000-8000-000000000001",
+    "attemptId": "40000000-0000-4000-8000-000000000001", "generation": 1,
+}
+DIGEST = hashlib.sha256(b"sealed bytes").hexdigest()
+
+
+def _raw_payload(spec, write):
+    """Write a FastDB frame directly to exercise the receiving boundary."""
+    with CompiledSpec.compile(json.dumps(spec).encode()) as compiled, Builder.create(compiled) as builder:
+        write(builder)
+        with builder.freeze() as plan:
+            return plan.execute(BuildPolicy.ALLOW_STAGING).payload
+
+
+class NodeWireTests(unittest.TestCase):
+    def test_contracts_export_portable_descriptors_for_every_method(self):
+        methods = set()
+        for contract in (nc.NodeControl, nc.NodeExecutionSink):
+            with self.subTest(contract=contract.__name__):
+                self.assertEqual(cc.contract.diagnostics(contract), [])
+                descriptor = json.loads(cc.contract.export_descriptor(contract))
+                self.assertEqual(descriptor["schema"], "c-two.contract.v2")
+                methods.update(method["name"] for method in descriptor["methods"])
+                methods.update(topic["name"] for topic in descriptor.get("topics", []))
+        self.assertEqual(methods, nc.NODE_FACT_SCHEMAS.keys())
+
+    def test_utf8_envelope_binary_chunks_and_u32_hint(self):
+        inquiry = {**ATTEMPT, "inquiryId": f"inq-{DIGEST}", "question": "进度如何？🌏"}
+        with nc.encode_envelope(inquiry) as payload:
+            self.assertEqual(nc.decode_request("send_inquiry", payload, board_id=BOARD_ID), inquiry)
+        for seq, data in enumerate((b"", b"\x00\xff", b"archive")):
+            with nc.encode_chunk(seq, data) as payload:
+                self.assertEqual(nc.decode_chunk(payload), (seq, data))
+        with nc.encode_hint(2**32 - 1) as payload:
+            self.assertEqual(nc.decode_hint(payload), 2**32 - 1)
+        for seq in (-1, 2**32, True):
+            with self.subTest(seq=seq), self.assertRaisesRegex(ValueError, "seq"):
+                nc.encode_hint(seq)
+
+    def test_codecs_share_compiled_specs_across_threads(self):
+        def round_trip(seq):
+            with nc.encode_hint(seq) as payload:
+                return nc.decode_hint(payload)
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            self.assertEqual(list(workers.map(round_trip, range(32))), list(range(32)))
+
+    def test_request_and_response_boundaries(self):
+        request = {**ATTEMPT, "requestSha256": DIGEST}
+        for fields, message in (
+            ({"generation": 0}, "generation"),
+            ({"generation": True}, "generation"),
+            ({"taskId": "not-a-uuid"}, "taskId"),
+            ({"attemptId": 17}, "attemptId"),
+            ({"nodeId": ""}, "nodeId"),
+            ({"boardId": OTHER_BOARD_ID}, "authenticated board"),
+            ({"requestSha256": "z" * 64}, "requestSha256"),
+            ({"requestSha256": DIGEST + "\n"}, "requestSha256"),
+            ({"unknown": 1}, "unknown fields"),
+        ):
+            with self.subTest(fields=fields), nc.encode_envelope({**request, **fields}) as payload:
+                with self.assertRaisesRegex(ValueError, message):
+                    nc.decode_request("dispatch_attempt", payload, board_id=BOARD_ID)
+        with nc.encode_envelope(ATTEMPT) as payload, self.assertRaisesRegex(ValueError, "missing fields"):
+            nc.decode_request("dispatch_attempt", payload, board_id=BOARD_ID)
+        with nc.encode_envelope({"accepted": True, "unknown": True}) as payload:
+            with self.assertRaisesRegex(ValueError, "unknown fields"):
+                nc.decode_response("submit_result", payload)
+        receipt = {"path": "receipt.json", "sha256": DIGEST, "unknown": 1}
+        with nc.encode_envelope({**ATTEMPT, "receipt": receipt}) as payload:
+            with self.assertRaisesRegex(ValueError, r"submit_result.request.receipt"):
+                nc.decode_request("submit_result", payload, board_id=BOARD_ID)
+
+    def test_keyed_call_id_syntax_and_board_ownership(self):
+        nc.validate_call_id(f"{BOARD_ID}_op-1", board_id=BOARD_ID)
+        nc.validate_call_id(f"{BOARD_ID}_" + "x" * 91, board_id=BOARD_ID)
+        for call_id in ("", f"{BOARD_ID}_", f"{BOARD_ID}-id", f"{BOARD_ID}_x\n",
+                        f"{BOARD_ID}_任务", f"{BOARD_ID}_" + "x" * 92, f"{OTHER_BOARD_ID}_op"):
+            with self.subTest(call_id=call_id), self.assertRaisesRegex(ValueError, "call_id"):
+                nc.validate_call_id(call_id, board_id=BOARD_ID)
+
+    def test_strict_json_and_size_limits_on_send_and_receive(self):
+        for raw in (b'[1]', b'{"a":1,"a":2}', b'{"a":1e999}', b'{"a":'):
+            with self.subTest(raw=raw), _raw_payload(
+                nc.ENVELOPE_SPEC, lambda b: b.entry_begin(0, 1).value_str_bytes(raw),
+            ) as payload:
+                with self.assertRaises(ValueError):
+                    nc.decode_envelope(payload)
+        # Fewer than the limit in characters, but too many UTF-8 bytes.
+        text = "界" * (nc.MAX_CONTROL_BYTES // 3 + 1)
+        with self.assertRaisesRegex(ValueError, "json_utf8 exceeds"):
+            nc.encode_envelope({"text": text})
+        oversized = json.dumps({"text": text}, ensure_ascii=False).encode()
+        with _raw_payload(nc.ENVELOPE_SPEC, lambda b: b.entry_begin(0, 1).value_str_bytes(oversized)) as payload:
+            with self.assertRaisesRegex(ValueError, "json_utf8 exceeds"):
+                nc.decode_envelope(payload)
+        data = b"x" * (nc.MAX_CHUNK_BYTES + 1)
+        with self.assertRaisesRegex(ValueError, "data exceeds"):
+            nc.encode_chunk(0, data)
+        with _raw_payload(
+            nc.CHUNK_SPEC, lambda b: b.entry_begin(0, 1).value_u32(0).entry_begin(1, 1).value_bytes(data),
+        ) as payload:
+            with self.assertRaisesRegex(ValueError, "data exceeds"):
+                nc.decode_chunk(payload)
+
+
+def _incoming(method, request):
+    with request:
+        return nc.decode_request(method, request, board_id=cc.current_call_context().extension)
+
+
+class _Node:
+    def __init__(self):
+        self.dispatches = 0
+
+    def node_info(self, request):
+        return nc.encode_envelope({**_incoming("node_info", request), "nodeAlias": "测试节点", "capacity": 1})
+
+    def dispatch_attempt(self, request):
+        fact = _incoming("dispatch_attempt", request)
+        self.dispatches += 1
+        return nc.encode_envelope({**fact, "status": "accepted"})
+
+    def pull_archive(self, request):
+        self.archive_request = _incoming("pull_archive", request)
+        yield nc.encode_chunk(0, b"archive")
+        yield nc.encode_chunk(1, b"")
+        yield nc.encode_chunk(2, b"\x00\xff")
+
+    def _unused(self, request):
+        raise AssertionError("unexpected operation")
+
+    node_stop = query_attempt = cancel_attempt = send_inquiry = _unused
+    cleanup_archive = discover_harnesses = delete_sessions = _unused
+
+
+class _ExecutionSink:
+    def submit_result(self, request):
+        self.result = _incoming("submit_result", request)
+        return nc.encode_envelope({"accepted": True})
+
+    def cancel_state(self, request):
+        _incoming("cancel_state", request)
+        return nc.encode_envelope({"cancelRequested": False})
+
+    def _unused(self, request):
+        raise AssertionError("unexpected callback")
+
+    submit_progress = harness_prepare = maintenance_answer = profile_answer = _unused
+
+
+def _admission(token):
+    def admit(context):
+        if context.transport != "ipc" or context.metadata.get("token") != token:
+            return cc.AdmissionDecision.deny("IPC fixture credential denied")
+        if context.call_id is not None:
+            try:
+                nc.validate_call_id(context.call_id, board_id=BOARD_ID)
+            except ValueError as error:
+                return cc.AdmissionDecision.deny(str(error))
+        return cc.AdmissionDecision.allow(extension=BOARD_ID)
+
+    return admit
+
+
+class NodeLocalIPCTests(unittest.TestCase):
+    def _register(self, contract, resource, token):
+        root = self.enterContext(tempfile.TemporaryDirectory(
+            prefix="node-ipc-", dir=os.environ.get("HMB_CHECKS_TMPDIR"),
+        ))
+        runtime = cc.Runtime()
+        self.addCleanup(self._shutdown, runtime)
+        # Windows uses named pipes scoped to the current user.
+        runtime.set_local_endpoint(root=None if os.name == "nt" else str(Path(root).resolve()))
+        runtime.set_server(admission_hook=_admission(token), outcome_max_retained_bytes=1024 * 1024)
+        registration = runtime.register(contract, resource, name=contract.__name__)
+        raw = self.enterContext(runtime.connect(
+            contract, name=contract.__name__, address=runtime.server_address(), timeout=5,
+        ))
+        return registration, cc.with_call_options(raw, timeout=5), cc.with_call_options(
+            raw, timeout=5, metadata={"token": token},
+        )
+
+    def _shutdown(self, runtime):
+        receipt = runtime.shutdown(timeout=5)
+        self.assertTrue(receipt["completed"], receipt)
+
+    def test_node_ipc_dispatch_admission_keyed_replay_stream_and_topic(self):
+        node = _Node()
+        registration, denied, client = self._register(nc.NodeControl, node, "node-control")
+        with nc.encode_envelope(NODE) as request:
+            with client.node_info(request) as response:
+                self.assertEqual(nc.decode_response("node_info", response),
+                                 {**NODE, "nodeAlias": "测试节点", "capacity": 1})
+
+        key = f"{BOARD_ID}_dispatch"
+        dispatch = cc.with_call_id(client.dispatch_attempt, key)
+        fact = {**ATTEMPT, "requestSha256": DIGEST}
+        with nc.encode_envelope(fact) as request:
+            with self.assertRaises(AdmissionDenied) as refused:
+                cc.with_call_id(denied.dispatch_attempt, key)(request)
+            self.assertEqual(int(refused.exception.code), 724)
+            self.assertEqual(refused.exception.transport_phase, "pre_dispatch")
+            self.assertEqual(node.dispatches, 0)
+            for _ in range(2):
+                with dispatch(request) as response:
+                    self.assertEqual(nc.decode_response("dispatch_attempt", response), {**fact, "status": "accepted"})
+            with self.assertRaises(AdmissionDenied) as refused:
+                cc.with_call_id(client.dispatch_attempt, f"{OTHER_BOARD_ID}_dispatch")(request)
+            self.assertEqual(refused.exception.transport_phase, "pre_dispatch")
+        with nc.encode_envelope({**fact, "generation": 2}) as request:
+            with self.assertRaises(CallIdConflict) as conflict:
+                dispatch(request)
+        self.assertEqual(int(conflict.exception.code), 721)
+        self.assertEqual(node.dispatches, 1)
+
+        archive_fact = {**ATTEMPT, "archiveSha256": DIGEST}
+        with nc.encode_envelope(archive_fact) as request, client.pull_archive(request) as stream:
+            chunks = []
+            for chunk in stream:
+                with chunk:
+                    chunks.append(nc.decode_chunk(chunk))
+        self.assertEqual(chunks, [(0, b"archive"), (1, b""), (2, b"\x00\xff")])
+        self.assertEqual(node.archive_request, archive_fact)
+        with client.node_changed() as subscription:
+            with nc.encode_hint(19) as hint:
+                registration.publisher("node_changed").publish(hint)
+            delivery = next(subscription)
+            with delivery.value as hint:
+                self.assertEqual(nc.decode_hint(hint), 19)
+
+    def test_execution_sink_round_trips_on_private_ipc(self):
+        sink = _ExecutionSink()
+        _, uncredentialed, client = self._register(nc.NodeExecutionSink, sink, "execution")
+        node_credential = cc.with_call_options(uncredentialed, metadata={"token": "node-control"})
+        fact = {**ATTEMPT, "receipt": {"path": "receipt.json", "sha256": DIGEST}}
+        with nc.encode_envelope(fact) as request:
+            with self.assertRaises(AdmissionDenied):
+                node_credential.submit_result(request)
+            with client.submit_result(request) as response:
+                self.assertEqual(nc.decode_response("submit_result", response), {"accepted": True})
+        self.assertEqual(sink.result, fact)
+        with nc.encode_envelope(ATTEMPT) as request, client.cancel_state(request) as response:
+            self.assertEqual(nc.decode_response("cancel_state", response), {"cancelRequested": False})
