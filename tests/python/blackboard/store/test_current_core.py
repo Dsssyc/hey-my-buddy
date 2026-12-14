@@ -78,7 +78,7 @@ class CurrentCoreTests(BoardTestCase):
         for name in ("schema_30_31.py", "schema_31_32.py", "schema_32_33.py", "schema_33_34.py",
                      "schema_34_35.py", "schema_35_36.py", "schema_36_37.py", "schema_37_38.py",
                      "schema_38_39.py", "schema_39_40.py", "schema_40_41.py", "schema_41_42.py",
-                     "schema_42_43.py", "schema_43_44.py"):
+                     "schema_42_43.py", "schema_43_44.py", "schema_44_45.py"):
             tree = ast.parse((source / name).read_text(encoding="utf-8"))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
@@ -204,6 +204,7 @@ class CurrentCoreTests(BoardTestCase):
             ("blackboard/store/schema_41_42.py", "UPDATE meta SET value='42' WHERE key='schema_version'"),
             ("blackboard/store/schema_42_43.py", "UPDATE meta SET value='43' WHERE key='schema_version'"),
             ("blackboard/store/schema_43_44.py", "UPDATE meta SET value='44' WHERE key='schema_version'"),
+            ("blackboard/store/schema_44_45.py", "UPDATE meta SET value='45' WHERE key='schema_version'"),
         ]))
         board = self.board()
         with board.store.db.read() as connection:

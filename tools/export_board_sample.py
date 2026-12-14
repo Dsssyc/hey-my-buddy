@@ -8,7 +8,7 @@ Only console history, its fixed session records, and inquiry journals belonging
 to selected attempts are exported, together with the catalog's current state:
 every row of each catalog table (buddies, model_services, catalog_current,
 evaluation_catalog, catalog_observations, catalog_pending,
-model_service_concurrency, harness_health) that the source schema has, so buddy
+model_service_concurrency, harness_health, execution_nodes) that the source schema has, so buddy
 availability can be compared on real data across versions. No buddy travels
 enabled: a private service started on the sample launches no harness until
 someone enables a buddy there. Every model service the catalog names travels
@@ -37,15 +37,17 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import uuid
 
 # Always use this checkout, even when invoked from a pinned installed execution.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from hey_my_buddy import private_dirs
-from hey_my_buddy.blackboard.store.db import DB_FILE, SCHEMA_VERSION, SECRET_KEY, initialize_defaults, utc_now
+from hey_my_buddy.blackboard.store.db import DB_FILE, SCHEMA_VERSION, SECRET_KEY, utc_now
 from hey_my_buddy.blackboard.store.schema_41_42 import OWNERSHIP_41
+from hey_my_buddy.blackboard.store.schema_44_45 import legacy_buddy_id
 from hey_my_buddy.blackboard.store.upgrade import UPGRADE_FLOOR_SCHEMA, upgrade_state
-from hey_my_buddy.blackboard.routing.statistics import backfill
+from hey_my_buddy.blackboard.routing.statistics import accumulate_defect, accumulate_overall, ended_turns, time
 from hey_my_buddy.blackboard.tasks.macro_tasks import RUN_GROUPS_SQL
 from hey_my_buddy.blackboard.tasks.reclamation import workspace_candidates
 from hey_my_buddy.errors import BoardError
@@ -53,13 +55,14 @@ from hey_my_buddy.protocol.workspace_manifest import resolve_manifest, resolve_r
 from hey_my_buddy.state_root import get_state_dir
 
 MAX_TASKS = 100
+MAX_SAMPLE_SCHEMA = 45
 
 #: The catalog's current state travels whole, so each version's view of buddy
 #: availability can be compared on the same real rows. The order lets every
 #: foreign key between these tables be satisfied as written: catalog_pending
 #: references catalog_current, and the buddies of a later schema reference
 #: model_services. A table the source schema does not have is not exported.
-CATALOG_TABLES = ('model_services', 'buddies', 'catalog_observations',
+CATALOG_TABLES = ('execution_nodes', 'model_services', 'buddies', 'catalog_observations',
                   'catalog_current', 'catalog_pending', 'evaluation_catalog',
                   'model_service_concurrency', 'harness_health')
 
@@ -201,8 +204,12 @@ def _select(connection, source_schema: int,
         "SELECT name FROM sqlite_master WHERE type='table'")}
     for table in CATALOG_TABLES:
         if table in tables:
+            # Copy logical node identities. Pairing tables and credential
+            # columns are outside the sample's catalog records.
+            columns = ('node_id, alias, is_local, platform, arch, created_at, updated_at'
+                       if table == 'execution_nodes' else '*')
             records[table] = [dict(row) for row in connection.execute(
-                f'SELECT * FROM "{table}" ORDER BY rowid')]
+                f'SELECT {columns} FROM "{table}" ORDER BY rowid')]
     # The recorded health of a real harness is evidence, but no sample may act
     # on it: every buddy travels disabled, so a private service on the sample
     # starts no harness until someone enables a buddy there.
@@ -214,14 +221,17 @@ def _select(connection, source_schema: int,
         # only the latest row, so all rows of each service travel in source
         # rowid order, merged with the services the selected attempts
         # recorded. A schema before 40 names its services through buddies.
-        services = {(row['model_harness'], row['model_provider'], row['model_model'])
+        node_key = ('node_id',) if source_schema >= 45 else ()
+        attempt_key = (*node_key, 'model_harness', 'model_provider', 'model_model')
+        service_key = (*node_key, 'harness', 'provider', 'model')
+        services = {tuple(row[field] for field in attempt_key)
                     for row in records['attempts'] if row['model_id'] is not None}
-        services.update((row['harness'], row['provider'], row['model'])
+        services.update(tuple(row[field] for field in service_key)
                         for row in (records['model_services'] if source_schema >= 40
                                     else records['buddies']))
         records['model_correspondences'] = [dict(row) for row in connection.execute(
             'SELECT * FROM model_correspondences ORDER BY rowid')
-            if (row['harness'], row['provider'], row['model']) in services]
+            if tuple(row[field] for field in service_key) in services]
         model_ids = {row['model_id'] for row in records['attempts'] if row['model_id'] is not None}
         model_ids.update(row['model_id'] for row in records['model_correspondences'])
         records['models'] = _rows(connection, 'models', 'model_id', model_ids)
@@ -249,8 +259,8 @@ def _select(connection, source_schema: int,
 
 def _source_schema(connection) -> tuple[str, list[tuple[str, str]]]:
     version = connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    if version is None or version[0] not in {str(v) for v in range(UPGRADE_FLOOR_SCHEMA, SCHEMA_VERSION + 1)}:
-        raise ValueError(f"Source must use schema {UPGRADE_FLOOR_SCHEMA} through {SCHEMA_VERSION}")
+    if version is None or version[0] not in {str(v) for v in range(UPGRADE_FLOOR_SCHEMA, MAX_SAMPLE_SCHEMA + 1)}:
+        raise ValueError(f"Source must use schema {UPGRADE_FLOOR_SCHEMA} through {MAX_SAMPLE_SCHEMA}")
     definitions = [(row['type'], row['sql']) for row in connection.execute(
         "SELECT type,sql FROM sqlite_master WHERE type IN ('table','index','trigger') "
         "AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
@@ -263,8 +273,13 @@ def _create_schema(connection, version: str, definitions: list[tuple[str, str]])
         connection.execute(ddl)
     connection.execute("INSERT INTO meta(key,value) VALUES('schema_version',?)", (version,))
     connection.execute("INSERT INTO meta(key,value) VALUES(?,?)", (SECRET_KEY, secrets.token_hex(32)))
+    now = utc_now()
+    if int(version) >= 45:
+        connection.execute(
+            "INSERT INTO board_identity(id,board_id,created_at) VALUES(1,?,?)", (str(uuid.uuid4()), now))
     if int(version) >= 38:
-        initialize_defaults(connection)
+        connection.execute(
+            "INSERT INTO router_settings(id,default_mode,retry_interval_seconds) VALUES(1,'fast',600)")
     else:
         # The sample keeps the source schema. Its pre-38 Router defaults need
         # the retired preset column; the current configuration writer cannot
@@ -272,9 +287,52 @@ def _create_schema(connection, version: str, definitions: list[tuple[str, str]])
         connection.execute(
             "INSERT INTO router_settings(id,default_mode,budget_preset,retry_interval_seconds) "
             "VALUES(1,'fast','standard',600)")
-        connection.execute(
-            "INSERT INTO reminder_settings(id,silence_seconds,updated_at,revision) "
-            "VALUES(1,900,?,1)", (utc_now(),))
+    connection.execute(
+        "INSERT INTO reminder_settings(id,silence_seconds,updated_at,revision) VALUES(1,900,?,1)", (now,))
+
+
+def _backfill_statistics(connection, source_schema: int) -> None:
+    for (run_id,) in connection.execute("SELECT run_id FROM workflow_runs WHERE state IN ('accepted','concluded')"):
+        accumulate_overall(connection, run_id)
+
+    # The accepted samples and defect counts use the same kind at either
+    # schema. Infrastructure failures use the source schema's own identity.
+    node_key = ('node_id',) if source_schema >= 45 else ()
+    buddy_key = ('harness', 'provider', 'model', 'effort')
+    fields = (*node_key, *buddy_key)
+    counts = {}
+    for turn in ended_turns(connection):
+        if turn['category'] != 'infrastructure':
+            continue
+        identity = tuple(turn['buddy'][field] for field in buddy_key)
+        if node_key:
+            node_id, = connection.execute(
+                "SELECT node_id FROM attempts WHERE attempt_id=?", (turn['attempt_id'],)).fetchone()
+            identity = (node_id, *identity)
+        finished = turn['finished_at']
+        count, latest = counts.get(identity, (0, finished))
+        counts[identity] = (count + 1, max(latest, finished, key=time))
+
+    if node_key:
+        local_node, = connection.execute("SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()
+        buddies = {tuple(row[field] for field in fields): row['buddy_id']
+                   for row in connection.execute("SELECT * FROM buddies")}
+        rows = []
+        for identity, values in counts.items():
+            # Recover the four-part ID for local history written before nodes.
+            id_parts = identity[1:] if identity[0] == local_node else identity
+            buddy_id = buddies.get(identity) or legacy_buddy_id(*id_parts)
+            rows.append((buddy_id, *identity, *values))
+        fields = ('buddy_id', *fields)
+    else:
+        rows = [(*identity, *values) for identity, values in counts.items()]
+    fields = (*fields, 'count', 'last_at')
+    connection.executemany(
+        f"INSERT INTO buddy_infrastructure_failures({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+        rows,
+    )
+    for (fixed_run_id,) in connection.execute("SELECT DISTINCT fixed_run_id FROM workflow_fixes"):
+        accumulate_defect(connection, fixed_run_id)
 
 
 _PRIVATE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z')
@@ -403,7 +461,7 @@ def _staged_candidates(stage: Path, source_schema: int) -> set[str]:
     install runs when the private service opens it, so the check never depends
     on workspace facts the source schema cannot state yet.
     """
-    if source_schema == SCHEMA_VERSION:
+    if source_schema >= SCHEMA_VERSION:
         with closing(sqlite3.connect(stage / DB_FILE)) as connection:
             connection.row_factory = sqlite3.Row
             return _reclamation_candidates(connection)
@@ -464,7 +522,7 @@ def export_sample(source: Path, output: Path) -> Path:
                         # history. Its cumulative facts describe that same history;
                         # no source-wide statistics or maintenance records escape.
                         if int(version) >= 37:
-                            backfill(writer)
+                            _backfill_statistics(writer, int(version))
                         else:
                             from hey_my_buddy.blackboard.store.schema_30_31 import backfill as name_backfill
                             name_backfill(writer)

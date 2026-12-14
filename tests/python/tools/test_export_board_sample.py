@@ -1,5 +1,6 @@
 """Disposable samples use only private synthetic boards, never daily state."""
 from contextlib import closing
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from console.test_console import Browser
 from support import (InProcessBoard, write_catalog_fixture, _child_environment, wait_for, enable_fixture_buddy,
                      native_exists, native_is_file, native_read_bytes, native_write_bytes)
 from private_acl import assert_private_path
+from hey_my_buddy.blackboard.store import schema_44_45
 from hey_my_buddy.blackboard.store.db import DB_FILE, SCHEMA_VERSION, SECRET_KEY, Database
 from hey_my_buddy.blackboard.store.upgrade import UPGRADE_FLOOR_SCHEMA, upgrade_state
 from hey_my_buddy import private_dirs
@@ -30,7 +32,7 @@ TOOL = Path(__file__).resolve().parents[3] / 'tools/export_board_sample.py'
 export_sample = runpy.run_path(str(TOOL))['export_sample']
 
 #: The catalog tables the sample must carry whole, mirroring the tool's own list.
-CATALOG_TABLES = ('model_services', 'buddies', 'catalog_current', 'evaluation_catalog',
+CATALOG_TABLES = ('execution_nodes', 'model_services', 'buddies', 'catalog_current', 'evaluation_catalog',
                   'catalog_observations', 'catalog_pending', 'model_service_concurrency',
                   'harness_health')
 
@@ -91,6 +93,26 @@ class ExportBoardSampleTests(WorkflowTestCase):
         attempt_id = claim['claim']['attempt']['attemptId']
         board.store.complete_execution_cleanup(attempt_id)
         return run, attempt_id
+
+    def record_infrastructure_failure(self, connection, attempt, failed_attempt, now):
+        """Add a failed turn to a retained synthetic run using its frozen buddy."""
+        connection.execute(
+            "INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,"
+            "model_harness,model_provider,model_model,model_id,result_json,result_form,"
+            "shutdown_confirmed,finished_at,created_at,updated_at) "
+            "SELECT ?,task_id,2,'nonce','finished',adapter,"
+            "model_harness,model_provider,model_model,model_id,?,'archived-report-v1',1,?,?,? "
+            "FROM attempts WHERE attempt_id=?",
+            (failed_attempt, '{"terminationReason":"harness-error","result":{"code":"harness-unavailable"}}',
+             now, now, now, attempt),
+        )
+        connection.execute(
+            "INSERT INTO workflow_turns(turn_id,run_id,attempt_id,generation,turn_index,resume_mode,input_json,"
+            "access,expected_seconds,state,created_at,updated_at) "
+            "SELECT ?,run_id,?,2,2,'reconstructed-new-session',input_json,"
+            "access,expected_seconds,'failed',?,? FROM workflow_turns WHERE attempt_id=?",
+            (failed_attempt + '-turn', failed_attempt, now, now, attempt),
+        )
 
     def test_record_patch_locations_use_the_reference_across_platforms(self):
         from hey_my_buddy.protocol.workspace_manifest import artifact_manifest
@@ -453,6 +475,118 @@ class ExportBoardSampleTests(WorkflowTestCase):
                 self.assertIsNotNone(current_model(sample, *service))
         self.assert_source_unchanged(before, files(board.directory))
 
+    def test_schema44_and_45_exports_keep_node_bindings_and_recount_failures(self):
+        board = self.source_board()
+        run, attempt = self.accepted(board, 'node-sample', kind='none')
+        run_id = run['runId']
+        now = '2026-12-01T00:00:00.000Z'
+        with board.store.db.write() as connection:
+            self.record_infrastructure_failure(connection, attempt, 'sample-failure', now)
+        board.store.db.close()
+        before = files(board.directory)
+        output44 = export_sample(board.directory, self.directory / 'sample44')
+        with closing(sqlite3.connect(output44 / DB_FILE)) as sample:
+            self.assertEqual(dict(sample.execute('SELECT key,value FROM meta'))['schema_version'], '44')
+            self.assertEqual(sample.execute('SELECT count,last_at FROM buddy_infrastructure_failures').fetchall(),
+                             [(1, now)])
+            self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
+        self.assert_source_unchanged(before, files(board.directory))
+
+        with closing(sqlite3.connect(board.directory / DB_FILE)) as source, source:
+            source.row_factory = sqlite3.Row
+            source.execute('BEGIN IMMEDIATE')
+            schema_44_45.upgrade(source)
+            source.execute(
+                "INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at) "
+                "VALUES('sample-remote','Remote','win32','AMD64',?,?)", (now, now))
+            service = tuple(source.execute(
+                'SELECT model_harness,model_provider,model_model,model_id FROM attempts WHERE attempt_id=?',
+                (attempt,)).fetchone())
+            source.executemany(
+                "INSERT INTO model_correspondences(correspondence_id,node_id,harness,provider,model,"
+                "model_id,created_at,source) VALUES(?,'sample-remote',?,?,?,?,?,'same-name')",
+                [('orphan-on-remote', *service, now),
+                 ('catalog-on-remote', service[0], service[1], 'remote-model', service[3], now)],
+            )
+            source.execute(
+                "INSERT INTO model_services(node_id,harness,provider,model) VALUES('sample-remote',?,?,'remote-model')",
+                service[:2],
+            )
+            source.execute("CREATE TABLE node_pairings(node_id TEXT PRIMARY KEY, private_key TEXT NOT NULL)")
+            source.execute("INSERT INTO node_pairings VALUES('sample-remote','synthetic-private-key')")
+            source_id = source.execute('SELECT board_id FROM board_identity').fetchone()[0]
+            source_secret = dict(source.execute('SELECT key,value FROM meta'))[SECRET_KEY]
+            nodes = list(map(tuple, source.execute('SELECT * FROM execution_nodes ORDER BY rowid')))
+            local_node = source.execute('SELECT node_id FROM execution_nodes WHERE is_local=1').fetchone()[0]
+            buddy_id = source.execute(
+                'SELECT buddy_id FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=?',
+                (local_node, *service[:3])).fetchone()[0]
+        before = files(board.directory)
+        output45 = export_sample(board.directory, self.directory / 'sample45')
+        with closing(sqlite3.connect(output45 / DB_FILE)) as sample:
+            meta = dict(sample.execute('SELECT key,value FROM meta'))
+            self.assertEqual(meta['schema_version'], '45')
+            self.assertNotEqual(meta[SECRET_KEY], source_secret)
+            [(sample_id,)] = sample.execute('SELECT board_id FROM board_identity')
+            self.assertNotEqual(sample_id, source_id)
+            self.assertEqual(sample.execute('SELECT * FROM execution_nodes ORDER BY rowid').fetchall(), nodes)
+            self.assertEqual(dict(sample.execute('SELECT run_id,target_node_id FROM workflow_runs')),
+                             {run_id: local_node})
+            self.assertEqual(dict(sample.execute('SELECT attempt_id,node_id FROM attempts')),
+                             {attempt: local_node, 'sample-failure': local_node})
+            self.assertEqual(sample.execute(
+                'SELECT buddy_id,node_id,count,last_at FROM buddy_infrastructure_failures').fetchall(),
+                [(buddy_id, local_node, 1, now)])
+            self.assertEqual(sample.execute(
+                "SELECT correspondence_id FROM model_correspondences WHERE node_id='sample-remote'").fetchall(),
+                [('catalog-on-remote',)])
+            self.assertEqual(sample.execute('SELECT * FROM node_pairings').fetchall(), [])
+            self.assertEqual(sample.execute('SELECT * FROM agent_credentials').fetchall(), [])
+            self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
+        self.assert_source_unchanged(before, files(board.directory))
+
+    def test_schema45_recounts_failed_turns_for_removed_buddies_on_both_nodes(self):
+        board = self.source_board()
+        model = 'm' * 96
+        _, local_attempt = self.accepted(board, 'local-delivery', kind='none', model=model)
+        remote_run, remote_attempt = self.accepted(board, 'remote-delivery', kind='none', model=model)
+        now = '2026-12-01T00:00:00.000Z'
+        with board.store.db.write() as connection:
+            self.record_infrastructure_failure(connection, local_attempt, 'local-failure', now)
+            self.record_infrastructure_failure(connection, remote_attempt, 'remote-failure', now)
+        board.store.db.close()
+
+        remote_node = '00000000-0000-4000-8000-000000000001'
+        with closing(sqlite3.connect(board.directory / DB_FILE)) as source:
+            source.row_factory = sqlite3.Row
+            source.execute('BEGIN IMMEDIATE')
+            with source:
+                schema_44_45.upgrade(source)
+            source.execute('PRAGMA foreign_keys=ON')
+            with source:
+                source.execute(
+                    "INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at) "
+                    "VALUES(?,'Remote','win32','AMD64',?,?)", (remote_node, now, now))
+                source.execute('UPDATE workflow_runs SET target_node_id=? WHERE run_id=?',
+                               (remote_node, remote_run['runId']))
+                source.execute('UPDATE attempts SET node_id=? WHERE task_id=?',
+                               (remote_node, remote_run['runId']))
+                source.execute('DELETE FROM buddies WHERE model=?', (model,))
+                local_node, = source.execute("SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()
+
+        output = export_sample(board.directory, self.directory / 'removed-buddy-sample')
+        local_buddy = f'dsh:deepseek-official:{model}:off'
+        remote_identity = f'{remote_node}:{local_buddy}'
+        remote_buddy = remote_identity[:95] + ':' + sha256(remote_identity.encode()).hexdigest()[:32]
+        with closing(sqlite3.connect(output / DB_FILE)) as sample:
+            self.assertFalse(sample.execute('SELECT 1 FROM buddies WHERE model=?', (model,)).fetchone())
+            self.assertCountEqual(sample.execute(
+                'SELECT node_id,buddy_id,count,last_at FROM buddy_infrastructure_failures').fetchall(), [
+                    (local_node, local_buddy, 1, now),
+                    (remote_node, remote_buddy, 1, now),
+                ])
+            self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
+
     def test_source_schema_without_a_catalog_table_exports_the_rest(self):
         # The floor schema predates model_services: a table the source never
         # had is simply absent, and every catalog table it does have still
@@ -476,10 +610,10 @@ class ExportBoardSampleTests(WorkflowTestCase):
         output = export_sample(source, self.directory / 'sample')
         with closing(sqlite3.connect((source / DB_FILE).as_uri() + '?mode=ro', uri=True)) as origin, \
                 closing(sqlite3.connect(output / DB_FILE)) as sample:
-            self.assertIsNone(sample.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_services'").fetchone())
             for table in CATALOG_TABLES:
-                if table == 'model_services':
+                if table in ('model_services', 'execution_nodes'):
+                    self.assertIsNone(sample.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
                     continue
                 if table == 'buddies':
                     self.assert_buddies_travel_disabled(origin, sample)
@@ -619,13 +753,13 @@ class ExportBoardSampleTests(WorkflowTestCase):
     def test_unsupported_schema_preserves_source_and_publishes_no_sample(self):
         board = self.source_board()
         board.store.db.close()
-        for schema in (UPGRADE_FLOOR_SCHEMA - 1, SCHEMA_VERSION + 1):
+        for schema in (UPGRADE_FLOOR_SCHEMA - 1, 46):
             with self.subTest(schema=schema):
                 with closing(sqlite3.connect(board.directory / DB_FILE)) as connection, connection:
                     connection.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(schema),))
                 before = files(board.directory)
                 output = self.directory / f'unsupported-{schema}'
-                with self.assertRaisesRegex(ValueError, f'Source must use schema {UPGRADE_FLOOR_SCHEMA} through {SCHEMA_VERSION}'):
+                with self.assertRaisesRegex(ValueError, f'Source must use schema {UPGRADE_FLOOR_SCHEMA} through 45'):
                     export_sample(board.directory, output)
                 self.assertFalse(output.exists())
                 self.assert_source_unchanged(before, files(board.directory))
