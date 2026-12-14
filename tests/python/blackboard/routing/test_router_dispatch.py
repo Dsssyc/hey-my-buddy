@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from blackboard.routing.fixtures.selection import assert_frozen_dispatch
+from support import FIXTURE_NODE_ID
 from support import BoardTestCase, FakeClock, seed_buddy
 from hey_my_buddy.blackboard.catalog import catalog
 from hey_my_buddy.blackboard.catalog import buddy_state
@@ -257,7 +258,7 @@ class PreclaimAdvanceTests(RouterDispatchTestCase):
         result = self.request()
         frozen = self.dispatch_of(result["runId"])
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(harness,provider,model) VALUES('dsh','fixture','replaced')")
+            db.execute("INSERT OR IGNORE INTO model_services(node_id,harness,provider,model) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','replaced')")
             db.execute("UPDATE buddies SET model='replaced' WHERE buddy_id=?", (A,))
             ensure_model_service(db, "dsh", "fixture", "replaced", self.board_.store.now())
         claimed = self.claim("identity-edited")
@@ -277,7 +278,7 @@ class PreclaimAdvanceTests(RouterDispatchTestCase):
                 db.execute(
                     "INSERT INTO tasks(task_id,request_id,spec_json,input_fingerprint,fingerprint_version,adapter,cwd,state,revision,created_at,updated_at) VALUES(?,?,json_set(?,'$.expectedSeconds',60),'digest',1,'dsh','/work','running',1,?,?)",
                     (f"busy-{index}", f"busy-{index}", "{}", T0, T0))
-                db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,model_harness,model_provider,model_model,started_at,created_at,updated_at) VALUES(?,?,1,'nonce','executing','dsh','dsh','other',?,?,?,?)", (f'att-busy-{index}', f'busy-{index}', f'model-{index}', T0, T0, T0))
+                db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,model_harness,model_provider,model_model,started_at,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,1,'nonce','executing','dsh','dsh','other',?,?,?,?)", (f'att-busy-{index}', f'busy-{index}', f'model-{index}', T0, T0, T0))
         blocked = self.claim("cap")
         self.assertIsNone(blocked["claim"])
         self.assertEqual(blocked["reason"], "capacity")
@@ -297,7 +298,7 @@ class PreclaimAdvanceTests(RouterDispatchTestCase):
             db.execute(
                 "INSERT INTO tasks(task_id,request_id,spec_json,input_fingerprint,fingerprint_version,adapter,cwd,state,revision,created_at,updated_at) VALUES('retry-1','retry',json_set('{}','$.expectedSeconds',60),'digest',1,'dsh','/work','running',1,?,?)",
                 (T0, T0))
-            db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,model_harness,model_provider,model_model,started_at,created_at,updated_at) VALUES('att-retry','retry-1',1,'nonce','executing','dsh','dsh','fixture','alpha',?,?,?)", (T0, T0, T0))
+            db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,model_harness,model_provider,model_model,started_at,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'att-retry','retry-1',1,'nonce','executing','dsh','dsh','fixture','alpha',?,?,?)", (T0, T0, T0))
             db.execute("INSERT INTO evaluation_decisions(decision_id,status,created_at)"
                        " VALUES('dec-retry','queued',?)", (T0,))
             db.execute("INSERT INTO decision_requests(decision_id,request_id,input_fingerprint,requested_json,updated_at)"
@@ -368,7 +369,7 @@ class ClaimTests(RouterDispatchTestCase):
         document = committed["claim"]["decisionInput"]
         self.assertEqual(document["routerBuddyId"], A)
         self.assertEqual(document["routerIndex"], 0)
-        self.assertEqual(document["buddy"], {"harness": "dsh", "provider": "fixture",
+        self.assertEqual(document["buddy"], {"nodeId": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture",
                                                "model": "alpha", "effort": "max"})
         # The claim froze the tool policy for this attempt.
         with self.board_.store.db.read() as db:
@@ -417,13 +418,13 @@ class WorkflowWiringTests(RouterDispatchTestCase):
                 "INSERT INTO tasks(task_id,request_id,spec_json,input_fingerprint,fingerprint_version,adapter,cwd,state,queue_reason,revision,created_at,updated_at) VALUES(?,?,json_set(?,'$.expectedSeconds',60),'digest',1,'unresolved','/work','queued','awaiting-model-selection',1,?,?)",
                 (run_id, run_id, canonical_json({"task": "do the thing"}), T0, T0))
             db.execute(
-                "INSERT INTO workflow_runs(run_id,execution_workspace_json,workspace_id,"
+                "INSERT INTO workflow_runs(target_node_id,run_id,execution_workspace_json,workspace_id,"
                 "workspace_manifest_sha256,standalone_project_id,project_kind,checkout,state,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,'git','existing',?,?,?)",
+                " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,'git','existing',?,?,?)",
                 (run_id, canonical_json({"kind": "existing"}), manifest["workspaceId"],
                  manifest["manifestSha256"], manifest["projectId"], "executing", T0, T0))
             response = self.board_.store.decisions.route_workflow(
-                db, run_id=run_id, sequence=1, spec={"task": "do the thing", "requiredCapabilities": list(required_capabilities), "expectedSeconds": 60}, manifest=manifest)
+                db, run_id=run_id, sequence=1, target_node_id=FIXTURE_NODE_ID, spec={"task": "do the thing", "requiredCapabilities": list(required_capabilities), "expectedSeconds": 60}, manifest=manifest)
         return response
 
     def attach_pending_link(self, decision_id, run_id="run-1"):
@@ -543,7 +544,7 @@ class HostReviewRegressionTests(RouterDispatchTestCase):
 
     def test_next_actor_keeps_the_original_task_and_input(self):
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(harness,provider,model) VALUES('dsh','fixture',?)", ("b" * 40,))
+            db.execute("INSERT OR IGNORE INTO model_services(node_id,harness,provider,model) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture',?)", ("b" * 40,))
             db.execute("UPDATE buddies SET model=? WHERE buddy_id=?", ("b" * 40, B))
             ensure_model_service(db, "dsh", "fixture", "b" * 40, self.board_.store.now())
         first = self.request()

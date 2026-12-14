@@ -707,10 +707,16 @@ class UpgradeFixtureTests(unittest.TestCase):
                                     'description', 'source', 'unavailable_code',
                                     'unavailable_params_json', 'unavailable_content'):
                         value.pop(removed)
-                    value.update(alias=None, effort_rank=0, retired=0)
+                    value.update(alias=None, effort_rank=0, retired=0, node_id=connection.execute(
+                        'SELECT node_id FROM execution_nodes WHERE is_local=1').fetchone()[0])
                     expected.append(value)
                 columns = ['rowid', *[column[1] for column in connection.execute('PRAGMA table_info(buddies)')]]
                 self.assertEqual([dict(zip(columns, row)) for row in actual], expected)
+            elif name in ('harness_health', 'harness_account_reads', 'provider_cooling', 'router_dispatches'):
+                columns = ['rowid', *(row[1] for row in connection.execute(f'PRAGMA table_info("{name}")'))]
+                common = [column for column in old_columns[name] if column in columns]
+                self.assertEqual([tuple(row[columns.index(column)] for column in common) for row in actual],
+                                 [tuple(row[old_columns[name].index(column)] for column in common) for row in original])
             elif name in ('decision_requests', 'router_requests'):
                 columns = ['rowid', *(row[1] for row in connection.execute(f'PRAGMA table_info("{name}")'))]
                 self.assertEqual([tuple(row[columns.index(column)] for column in old_columns[name])

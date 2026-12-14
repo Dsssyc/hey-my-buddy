@@ -126,7 +126,7 @@ class RealWorkspaceTestCase(BoardTestCase):
         cwd = str(cwd or self.repo)
         params = {
             "cwd": cwd, "macroTaskId": "standalone", "title": request_id,
-            "task": "real workspace task", "buddy": " / ".join(BUDDY.values()),
+            "task": "real workspace task", "buddy": "local / " + " / ".join(BUDDY.values()),
             "checkout": kind, "access": access, "expectedSeconds": 1800,
         }
         if kind != "none":

@@ -28,8 +28,10 @@ from ..protocol.reasons import reason_from_json
 def _maintenance_view(connection) -> dict:
     runs = list(connection.execute(
         "SELECT m.maintenance_run_id,m.trigger_type,m.buddy_id,m.task_id,m.state,m.reason_code,"
-        " m.reason_params_json,m.started_at,m.finished_at,b.harness,b.provider,b.model,b.effort"
+        " m.reason_params_json,m.started_at,m.finished_at,b.node_id,n.alias AS node_alias,"
+        " b.harness,b.provider,b.model,b.effort"
         " FROM maintenance_runs m JOIN buddies b ON b.buddy_id=m.buddy_id"
+        " JOIN execution_nodes n ON n.node_id=b.node_id"
         " ORDER BY m.rowid DESC"))
     attempts = {run["task_id"]: [] for run in runs}
     for row in connection.execute(
@@ -46,7 +48,10 @@ def _maintenance_view(connection) -> dict:
         "pendingCount": pending_count(connection),
         "runs": [{
             "maintenanceRunId": row["maintenance_run_id"], "triggerType": row["trigger_type"],
-            "buddyId": row["buddy_id"], "buddy": {field: row[field] for field in ("harness", "provider", "model", "effort")},
+            "buddyId": row["buddy_id"],
+            "buddy": {"nodeId": row["node_id"], "nodeAlias": row["node_alias"],
+                      "harness": row["harness"], "provider": row["provider"],
+                      "model": row["model"], "effort": row["effort"]},
             "taskId": row["task_id"], "state": row["state"],
             "reason": reason_from_json(row["reason_code"], row["reason_params_json"]),
             "startedAt": row["started_at"], "finishedAt": row["finished_at"],
@@ -63,11 +68,11 @@ def _previous_groups(connection) -> dict[tuple[str, str, str], list[dict]]:
     seen = set()
     for row in connection.execute(
         'WITH current AS (' + CURRENT_CORRESPONDENCES + ') '
-        'SELECT current.harness,current.provider,current.model,'
+        'SELECT current.node_id,current.harness,current.provider,current.model,'
         ' current.model_id AS current_model_id,current.created_at AS since,'
         ' earlier.model_id,models.display_name,statistics.effort'
         ' FROM current'
-        ' JOIN model_correspondences earlier ON earlier.harness=current.harness'
+        ' JOIN model_correspondences earlier ON earlier.node_id=current.node_id AND earlier.harness=current.harness'
         ' AND earlier.provider=current.provider AND earlier.model=current.model'
         ' AND earlier.rowid<current.correspondence_order AND earlier.model_id<>current.model_id'
         ' JOIN kind_statistics statistics ON statistics.harness=current.harness'
@@ -77,7 +82,7 @@ def _previous_groups(connection) -> dict[tuple[str, str, str], list[dict]]:
         ' ORDER BY current.created_at DESC,current.correspondence_order DESC,earlier.rowid DESC'
     ):
         kind = (row['harness'], row['current_model_id'], row['effort'])
-        name_and_old_model = (kind, row['provider'], row['model'], row['model_id'])
+        name_and_old_model = (kind, row['node_id'], row['provider'], row['model'], row['model_id'])
         if name_and_old_model in seen:
             continue
         seen.add(name_and_old_model)
@@ -86,7 +91,7 @@ def _previous_groups(connection) -> dict[tuple[str, str, str], list[dict]]:
             'modelId': row['model_id'], 'modelDisplayName': row['display_name'], 'names': [],
         })
         group['names'].append({
-            'harness': row['harness'], 'provider': row['provider'], 'model': row['model'],
+            'nodeId': row['node_id'], 'harness': row['harness'], 'provider': row['provider'], 'model': row['model'],
             'since': row['since'],
         })
     return {kind: list(old_models.values()) for kind, old_models in groups.items()}
@@ -96,7 +101,7 @@ def _kind_evaluations(connection) -> list[dict]:
     from ..blackboard.evaluation.models import CURRENT_CORRESPONDENCES, model_view
     kinds = [dict(row) for row in connection.execute(
         'SELECT b.harness,m.model_id,b.effort FROM buddies b JOIN (' + CURRENT_CORRESPONDENCES + ') m'
-        ' ON m.harness=b.harness AND m.provider=b.provider AND m.model=b.model'
+        ' ON m.node_id=b.node_id AND m.harness=b.harness AND m.provider=b.provider AND m.model=b.model'
         ' UNION SELECT harness,model_id,effort FROM kind_statistics'
         ' UNION SELECT harness,model_id,effort FROM kind_summaries ORDER BY harness,model_id,effort')]
     statistics = kind_domain_statistics(connection, kinds)

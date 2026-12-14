@@ -12,6 +12,7 @@ import os
 import unittest
 from unittest.mock import patch
 
+from support import FIXTURE_NODE_ID
 from support import FakeClock
 from blackboard.routing.test_decision import CATALOG_BUDDY, DecisionTestCase
 from blackboard.tasks.test_workflow import BUDDY, NONCE, WorkflowTestCase
@@ -92,7 +93,7 @@ class MicroTaskProvenanceTests(MicroTaskTestCase):
         self.assertEqual(metadata["rootRunId"], run_id)
         self.assertEqual(metadata["project"], {"id": f"repo:{source}", "kind": "git",
                                                "path": source, "label": "work"})
-        self.assertEqual(metadata["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(metadata["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         self.assertEqual(view["workflowState"], "executing")
         for obsolete in ("sourceHostId", "currentHostId", "hostId"):
             self.assertNotIn(obsolete, metadata)
@@ -170,7 +171,7 @@ class MicroTaskProvenanceTests(MicroTaskTestCase):
                                                    "title": "Verified implementation", "titleSource": "title",
                                                    "macroTaskId": submitted["macroTaskId"],
                                                    "macroTaskTitle": "Release work"})
-        self.assertEqual(router["buddy"], {**{key: CATALOG_BUDDY[key]
+        self.assertEqual(router["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **{key: CATALOG_BUDDY[key]
                                             for key in ("harness", "provider", "model", "effort")}, "alias": None})
         self.assertEqual(next(item for item in self.history(board)["runs"]
                               if item["runId"] == router_id)["lineage"], router)
@@ -198,7 +199,7 @@ class MicroTaskProvenanceTests(MicroTaskTestCase):
                     self.assertEqual(micro_task.resolve_many(connection, [run_id, "missing-run"]), {run_id: resolved})
                     self.assertEqual(micro_task.resolve_many(connection, []), {})
                 listed = self.history(board, limit=100)["runs"][0]["lineage"]
-                self.assertEqual(listed["buddy"], {**BUDDY, "alias": alias})
+                self.assertEqual(listed["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": alias})
                 self.assertEqual(listed, self.micro_task_of(board, run_id))
                 timeline = board.call("macro_task_timeline", {"macroTaskId": f"run:{run_id}"})
                 self.assertEqual(timeline["rows"][0]["actor"], listed["actor"])

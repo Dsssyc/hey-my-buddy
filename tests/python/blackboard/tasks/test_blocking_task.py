@@ -116,8 +116,8 @@ class BlockingTaskTests(WorkflowTestCase):
                 ("dec-router-1", 1, "{}", now),
             )
             connection.execute(
-                "INSERT INTO router_dispatches(task_id,decision_id,round,router_index,buddy_id,"
-                "harness,provider,model,effort,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO router_dispatches(node_id,task_id,decision_id,round,router_index,buddy_id,"
+                "harness,provider,model,effort,created_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?,?)",
                 (router_task["runId"], "dec-router-1", 1, 0, "router-1",
                  "codex", "openai", "gpt-5", "high", now),
             )

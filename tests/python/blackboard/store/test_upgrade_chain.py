@@ -208,10 +208,11 @@ class UpgradeChainTests(unittest.TestCase):
         attempts = [dict(row) for row in self.db.execute('SELECT rowid,* FROM attempts ORDER BY rowid')]
         tasks = [dict(row) for row in self.db.execute('SELECT rowid,* FROM "tasks" ORDER BY rowid')]
         self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 41, 'targetSchema': SCHEMA_VERSION})
+        node_id = self.db.execute('SELECT node_id FROM execution_nodes WHERE is_local=1').fetchone()[0]
         columns = ','.join(['rowid', *(row[1] for row in self.db.execute('PRAGMA table_info(attempts)')
                                       if row[1] != 'session_group_id')])
         self.assertEqual([dict(row) for row in self.db.execute(f'SELECT {columns} FROM attempts ORDER BY rowid')],
-                         [{**row, 'connection_reason': None, 'probe_unknown': 0, 'waiting_reason': None,
+                         [{**row, 'node_id': node_id, 'connection_reason': None, 'probe_unknown': 0, 'waiting_reason': None,
                            'waiting_hint_seq': 0}
                           for row in attempts])
         for task in tasks:
@@ -847,15 +848,16 @@ class UpgradeChainTests(unittest.TestCase):
             self.db.execute("UPDATE harness_health SET rowid=77, manual_path='/fixture/codex',"
                             " checked_at='2026-01-01T00:00:00.000Z', expires_at='2026-01-01T00:06:00.000Z',"
                             " scan_after='2026-01-01T00:03:00.000Z' WHERE harness='codex'")
-        query = 'SELECT rowid,* FROM harness_health ORDER BY rowid'
+        columns = ','.join(row[1] for row in self.db.execute('PRAGMA table_info(harness_health)'))
+        query = f'SELECT rowid,{columns} FROM harness_health ORDER BY rowid'
         previous = [tuple(row) for row in self.db.execute(query)]
         self.assertEqual(len(previous), 4)
-        self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 43, 'targetSchema': 44})
-        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '44')
+        self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 43, 'targetSchema': 45})
+        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '45')
         self.assertEqual([tuple(row) for row in self.db.execute(query)], previous)
         self.assert_current_structure()
 
         with self.db:
-            self.db.execute("INSERT INTO harness_health(harness,status) VALUES('antigravity','ready')")
+            self.db.execute("INSERT INTO harness_health(node_id,harness,status) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'antigravity','ready')")
         with self.assertRaisesRegex(sqlite3.IntegrityError, 'CHECK constraint failed'), self.db:
             self.db.execute("UPDATE harness_health SET status='invalid' WHERE harness='antigravity'")

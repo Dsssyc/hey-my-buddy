@@ -6,12 +6,15 @@ from hey_my_buddy.blackboard.evaluation.native_observations import persist
 from hey_my_buddy.blackboard.routing.decision import DecisionCoordinator
 from hey_my_buddy.console.reads import console_snapshot_projection
 from hey_my_buddy.blackboard.routing.quota_routing import cooling, provider_state
+from support import FIXTURE_NODE_ID
+from support import catalog_buddy_id
+from support import FIXTURE_NODE_ID
 from support import BoardTestCase, FakeClock, FIXTURE_CATALOG
 
 
 PROVIDER = "fixture-api"
-BUDDY_IDS = [f"zcode:{PROVIDER}:{model}:low" for model in ("alpha", "beta")]
-OTHER_PROVIDER_ID = "zcode:other-api:gamma:low"
+BUDDY_IDS = [catalog_buddy_id(f"zcode:{PROVIDER}:{model}:low") for model in ("alpha", "beta")]
+OTHER_PROVIDER_ID = catalog_buddy_id("zcode:other-api:gamma:low")
 
 
 class ProviderDenialRoutingTests(BoardTestCase):
@@ -38,7 +41,7 @@ class ProviderDenialRoutingTests(BoardTestCase):
                    "observedAt": self.clock(), "resetsAt": None,
                    "rejectionPhase": phase}
         with self.board_.store.db.write() as db:
-            persist(db, {"attempt_id": "synthetic-denial", "adapter": "zcode",
+            persist(db, {"node_id": FIXTURE_NODE_ID, "attempt_id": "synthetic-denial", "adapter": "zcode",
                          "model_harness": "zcode", "model_provider": PROVIDER,
                          "started_at": self.clock()},
                     {"providerRejection": failure}, status="failed", shutdown_confirmed=True,
@@ -59,9 +62,9 @@ class ProviderDenialRoutingTests(BoardTestCase):
             self.assertEqual([item["buddyId"] for item in excluded], BUDDY_IDS)
             self.assertEqual({item["coolingUntil"] for item in excluded},
                              {"2026-01-01T00:30:00.000Z"})
-            self.assertEqual(cooling(db, {"harness": "zcode", "provider": PROVIDER},
+            self.assertEqual(cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "zcode", "provider": PROVIDER},
                                      now=self.clock())["consecutiveRejections"], 1)
-            self.assertIsNone(cooling(db, {"harness": "zcode", "provider": "other-api"},
+            self.assertIsNone(cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "zcode", "provider": "other-api"},
                                       now=self.clock()))
         with patch("hey_my_buddy.blackboard.routing.quota_routing.utc_now", self.clock):
             for snapshot in (self.board_.call("buddy_list", {}),

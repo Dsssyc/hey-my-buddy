@@ -73,7 +73,7 @@ class SubmissionCleanupTests(workflow_tests.WorkflowTestCase):
         self._submission_request_ids[request] = self.creation_request_id(request, macro_task_id=macro_task_id)
         return board.store.workflow.submit({
             'cwd': str(self.repo), 'macroTaskId': macro_task_id, 'title': request,
-            'task': 'do the thing', 'buddy': ' / '.join(workflow_tests.BUDDY.values()),
+            'task': 'do the thing', 'buddy': 'local / ' + ' / '.join(workflow_tests.BUDDY.values()),
             'checkout': choice['kind'], 'access': choice.get('access', 'write'),
             'inputs': [], 'writeScope': ['.'], 'expectedSeconds': 1800, **options,
         })

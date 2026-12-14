@@ -78,8 +78,15 @@ def _buddy(value: str) -> str:
     return value
 
 
+def _execution_target(value: str) -> str:
+    target = _nonempty(value).strip()
+    if target.casefold() == "any":
+        raise ValueError("executionTarget must name one execution node")
+    return target
+
+
 BUDDY_NAME_DESCRIPTION = ("'route', a buddy's alias (case-insensitive), or its complete name"
-                          " 'harness / provider / model / effort', optionally followed by ' [alias]';"
+                          " 'nodeAlias / harness / provider / model / effort', optionally followed by ' [alias]';"
                           " both parts must identify the same buddy; `get` with buddies reads enabled names")
 
 Title = Annotated[str, Field(min_length=1, max_length=200, description="Nonempty title, at most 200 characters"), AfterValidator(_title)]
@@ -142,6 +149,7 @@ class _Submission(Request):
     title: Title
     task: Text = Field(description="Nonempty task, at most 1 MiB UTF-8")
     buddy: BuddyName = Field(description=BUDDY_NAME_DESCRIPTION)
+    executionTarget: Annotated[str, AfterValidator(_execution_target)] = "local"
     checkout: Checkout
     access: Access
     expectedSeconds: ExpectedSeconds

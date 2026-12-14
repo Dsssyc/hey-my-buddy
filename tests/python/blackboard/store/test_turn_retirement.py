@@ -160,7 +160,7 @@ class ResolutionResponseTests(RealWorkspaceTestCase):
         board = self.board()
         run_id = board.call("workflow_submit", {
             "cwd": str(self.repo), "macroTaskId": "standalone", "title": "Edit scoped content",
-            "task": "Edit the feature", "buddy": " / ".join(BUDDY.values()), "checkout": "existing",
+            "task": "Edit the feature", "buddy": "local / " + " / ".join(BUDDY.values()), "checkout": "existing",
             "access": "write", "writeScope": ["src"], "inputs": [], "expectedSeconds": 30,
         })["runId"]
         nonce = "n" * 32

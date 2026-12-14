@@ -12,6 +12,7 @@ from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.errors import BoardError
 from protocol.fixtures import mock_readonly
 from support import BoardTestCase
+from support import FIXTURE_NODE_ID
 from blackboard.routing.test_decision import DecisionTestCase, CATALOG_BUDDY, BUDDY_ID, SECOND_BUDDY, SECOND_BUDDY_ID, THIRD_BUDDY, THIRD_BUDDY_ID
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
 import blackboard.tasks.test_workflow_routing
@@ -44,7 +45,7 @@ class SingleRouterRequestTests(BoardTestCase):
         response = self.request(board)
         view = self.audit(board, response)
         self.assertEqual(response["status"], "queued")
-        identity = {key: CATALOG_BUDDY[key] for key in schemas.BUDDY_FIELDS}
+        identity = {"nodeId": FIXTURE_NODE_ID, **{key: CATALOG_BUDDY[key] for key in schemas.BUDDY_MODEL_FIELDS}}
         for document in (view, view["input"]):
             self.assertEqual(document["routerBuddyIds"], [BUDDY_ID])
             self.assertEqual(document["routerIdentities"], [identity])
@@ -235,7 +236,7 @@ class SingleRouterRequestTests(BoardTestCase):
         decision = self.audit(board, self.request(board))
         with board.store.db.write() as connection:
             snapshot = router_sequence.request_snapshot(connection, decision["decisionId"])["facts"]
-            connection.execute("UPDATE buddies SET effort='high' WHERE buddy_id=?", (BUDDY_ID,))
+            connection.execute("UPDATE buddies SET effort='changed' WHERE buddy_id=?", (BUDDY_ID,))
             resolution = router.current_router(connection, frozen=snapshot)
             self.assertEqual(resolution.buddy["effort"], "off")
             self.assertIsNone(resolution.problem)
@@ -350,7 +351,7 @@ class SingleRouterWorkflowRequestTests(WorkflowTestCase):
         self.assertEqual(json.loads(request_row["payload_json"]), {"source": "routing"})
         continued = self.continue_run(board, view, buddy=BUDDY)
         self.assertEqual(continued["runId"], view["runId"])
-        self.assertEqual(continued["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(continued["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         self.assertFalse(continued["awaitingHost"])
         self.register(board)
         self.assertEqual(self.claim(board, run_id=view["runId"])["claim"]["task"]["spec"]["model"], BUDDY["model"])
@@ -376,7 +377,7 @@ class SingleRouterWorkflowRequestTests(WorkflowTestCase):
         with patch("hey_my_buddy.blackboard.routing.router.current_router", side_effect=AssertionError("complete buddy must not resolve")):
             view = self.submit(board)
         self.assertEqual(view["routing"]["status"], "explicit")
-        self.assertEqual(view["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(view["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM decision_requests").fetchone()[0], 0)
 

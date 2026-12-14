@@ -45,7 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from hey_my_buddy import private_dirs
 from hey_my_buddy.blackboard.store.db import DB_FILE, SCHEMA_VERSION, SECRET_KEY, utc_now
 from hey_my_buddy.blackboard.store.schema_41_42 import OWNERSHIP_41
-from hey_my_buddy.blackboard.store.schema_44_45 import legacy_buddy_id
+from hey_my_buddy.blackboard.catalog.catalog import new_buddy_id
 from hey_my_buddy.blackboard.store.upgrade import UPGRADE_FLOOR_SCHEMA, upgrade_state
 from hey_my_buddy.blackboard.routing.statistics import accumulate_defect, accumulate_overall, ended_turns, time
 from hey_my_buddy.blackboard.tasks.macro_tasks import RUN_GROUPS_SQL
@@ -55,7 +55,6 @@ from hey_my_buddy.protocol.workspace_manifest import resolve_manifest, resolve_r
 from hey_my_buddy.state_root import get_state_dir
 
 MAX_TASKS = 100
-MAX_SAMPLE_SCHEMA = 45
 
 #: The catalog's current state travels whole, so each version's view of buddy
 #: availability can be compared on the same real rows. The order lets every
@@ -259,8 +258,8 @@ def _select(connection, source_schema: int,
 
 def _source_schema(connection) -> tuple[str, list[tuple[str, str]]]:
     version = connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    if version is None or version[0] not in {str(v) for v in range(UPGRADE_FLOOR_SCHEMA, MAX_SAMPLE_SCHEMA + 1)}:
-        raise ValueError(f"Source must use schema {UPGRADE_FLOOR_SCHEMA} through {MAX_SAMPLE_SCHEMA}")
+    if version is None or version[0] not in {str(v) for v in range(UPGRADE_FLOOR_SCHEMA, SCHEMA_VERSION + 1)}:
+        raise ValueError(f"Source must use schema {UPGRADE_FLOOR_SCHEMA} through {SCHEMA_VERSION}")
     definitions = [(row['type'], row['sql']) for row in connection.execute(
         "SELECT type,sql FROM sqlite_master WHERE type IN ('table','index','trigger') "
         "AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
@@ -291,7 +290,7 @@ def _create_schema(connection, version: str, definitions: list[tuple[str, str]])
         "INSERT INTO reminder_settings(id,silence_seconds,updated_at,revision) VALUES(1,900,?,1)", (now,))
 
 
-def _backfill_statistics(connection, source_schema: int) -> None:
+def _backfill_statistics(connection, source_schema: int, infrastructure_ids) -> None:
     for (run_id,) in connection.execute("SELECT run_id FROM workflow_runs WHERE state IN ('accepted','concluded')"):
         accumulate_overall(connection, run_id)
 
@@ -314,14 +313,11 @@ def _backfill_statistics(connection, source_schema: int) -> None:
         counts[identity] = (count + 1, max(latest, finished, key=time))
 
     if node_key:
-        local_node, = connection.execute("SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()
         buddies = {tuple(row[field] for field in fields): row['buddy_id']
                    for row in connection.execute("SELECT * FROM buddies")}
         rows = []
         for identity, values in counts.items():
-            # Recover the four-part ID for local history written before nodes.
-            id_parts = identity[1:] if identity[0] == local_node else identity
-            buddy_id = buddies.get(identity) or legacy_buddy_id(*id_parts)
+            buddy_id = buddies.get(identity) or infrastructure_ids.get(identity) or new_buddy_id(identity)
             rows.append((buddy_id, *identity, *values))
         fields = ('buddy_id', *fields)
     else:
@@ -500,6 +496,12 @@ def export_sample(source: Path, output: Path) -> Path:
             reader.execute('BEGIN')
             version, definitions = _source_schema(reader)
             records, sessions = _select(reader, int(version), excluded)
+            infrastructure_ids = {}
+            if int(version) >= 45:
+                infrastructure_ids = {
+                    tuple(row[:5]): row[5] for row in reader.execute(
+                        "SELECT node_id,harness,provider,model,effort,buddy_id FROM buddy_infrastructure_failures")
+                }
             referenced_files = _referenced_files(records, source, output) if int(version) >= 34 else []
         with tempfile.TemporaryDirectory(prefix='.board-sample-', dir=output.parent) as temporary:
             stage = Path(temporary) / 'state'
@@ -522,7 +524,7 @@ def export_sample(source: Path, output: Path) -> Path:
                         # history. Its cumulative facts describe that same history;
                         # no source-wide statistics or maintenance records escape.
                         if int(version) >= 37:
-                            _backfill_statistics(writer, int(version))
+                            _backfill_statistics(writer, int(version), infrastructure_ids)
                         else:
                             from hey_my_buddy.blackboard.store.schema_30_31 import backfill as name_backfill
                             name_backfill(writer)

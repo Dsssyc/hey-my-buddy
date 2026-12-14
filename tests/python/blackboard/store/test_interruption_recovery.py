@@ -817,8 +817,8 @@ class InterruptionRecoveryTests(BoardTestCase):
             original = json.loads(board.store._attempt_row(connection, attempt_id)['result_json'])
             connection.execute("UPDATE attempts SET execution_state='finished',connection_reason=NULL,"
                                "probe_unknown=0,waiting_reason=NULL WHERE attempt_id=?", (attempt_id,))
-            connection.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,"
-                               " created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            connection.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,"
+                               " created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?)",
                                ('new-generation', task_id, 2, 'fixture', 'executing', 'command',
                                 board.store.now(), board.store.now()))
             connection.execute("UPDATE tasks SET state='running',active_attempt_id=?,selected_attempt_id=? WHERE task_id=?",

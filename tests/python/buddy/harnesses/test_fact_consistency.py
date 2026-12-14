@@ -10,7 +10,7 @@ from unittest import mock
 
 from buddy.harnesses.fixture_selection import select_command
 from hey_my_buddy.blackboard.evaluation.native_observations import persist
-from hey_my_buddy.blackboard.store.db import Database, utc_now
+from hey_my_buddy.blackboard.store.db import Database, local_node_id, utc_now
 from hey_my_buddy.buddy.harnesses import run_contract
 from hey_my_buddy.buddy.harnesses.antigravity import native_run as antigravity
 from hey_my_buddy.buddy.harnesses.claude import native_run as claude
@@ -251,7 +251,7 @@ class NativeFactConsistencyTests(unittest.TestCase):
                 board.initialize()
                 now = utc_now()
                 with board.write() as connection:
-                    persist(connection, {"model_harness": harness, "adapter": harness,
+                    persist(connection, {"node_id": local_node_id(connection), "model_harness": harness, "adapter": harness,
                                          "model_provider": provider, "started_at": started_at},
                             facts, status=facts["status"], now=now,
                             shutdown_confirmed=facts["processState"]["shutdownConfirmed"])

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 
 SOLE_CANDIDATE_REASON = {"code": "single-candidate", "params": {}}
+from support import FIXTURE_NODE_ID
 from blackboard.routing.fixtures.router_tool_receipt import claim_tool_receipt
 from blackboard.routing.test_decision import (
     DecisionTestCase,
@@ -212,13 +213,13 @@ class SoleCandidateWorkflowTests(WorkflowTestCase):
         self.assertIsNone(routing["taskId"])
         self.assertIsNone(routing["attemptId"])
         self.assertEqual(routing["routingBasis"],
-                         {"candidateCount": 1, "excludedBuddies": [{"buddyId": BUDDY_ID,
+                         {"candidateCount": 1, "excludedBuddies": [{"buddyId": BUDDY_ID, "nodeId": FIXTURE_NODE_ID,
                           "harness": CATALOG_BUDDY["harness"], "provider": CATALOG_BUDDY["provider"],
                           "model": CATALOG_BUDDY["model"], "effort": CATALOG_BUDDY["effort"],
                           "note": "fixture filter"}],
                           "coolingBuddies": [], "overloadedModelServices": []})
         self.assertEqual(submitted["buddy"],
-                         {**{key: SECOND_BUDDY[key] for key in BUDDY}, "alias": None})
+                         {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **{key: SECOND_BUDDY[key] for key in BUDDY}, "alias": None})
         self.assertEqual(submitted["counts"]["turns"], 0)
         self.assertFalse(submitted["awaitingHost"])
         with board.store.db.read() as connection:
@@ -229,7 +230,7 @@ class SoleCandidateWorkflowTests(WorkflowTestCase):
             resolved = json.loads(connection.execute(
                 "SELECT payload_json FROM events WHERE kind='workflow.routing_resolved'").fetchone()[0])
         self.assertEqual(resolved["source"], "single-candidate")
-        self.assertEqual(resolved["buddy"], {key: SECOND_BUDDY[key] for key in BUDDY})
+        self.assertEqual(resolved["buddy"], {"nodeId": FIXTURE_NODE_ID, **{key: SECOND_BUDDY[key] for key in BUDDY}})
         # Replaying the same submission is a duplicate, not a second route.
         self.assertTrue(self.routed(board)["alreadyExists"])
         # The run proceeds into ordinary execution under the adopted buddy.
@@ -320,7 +321,7 @@ class SoleCandidateWorkflowTests(WorkflowTestCase):
         view = board.call("workflow_get", {"runId": submitted["runId"]})
         self.assertEqual(view["routing"]["status"], "completed")
         self.assertEqual(view["routing"]["source"], "model-selection")
-        self.assertEqual(view["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(view["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
 
 
 if __name__ == "__main__":

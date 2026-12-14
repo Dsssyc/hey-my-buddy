@@ -1,7 +1,7 @@
 """Earlier sampled identities shown beside the current kind evaluation."""
 from __future__ import annotations
 
-from support import BoardTestCase, enable_fixture_buddy
+from support import BoardTestCase, FIXTURE_NODE_ID, enable_fixture_buddy
 
 from hey_my_buddy.blackboard.evaluation.models import (
     append_correspondence, create_model, current_model,
@@ -64,6 +64,7 @@ class PreviousGroupsTests(BoardTestCase):
     @staticmethod
     def name(service, since):
         return dict(zip(('harness', 'provider', 'model'), service)) | {
+            'nodeId': FIXTURE_NODE_ID,
             'since': since,
         }
 
@@ -105,6 +106,25 @@ class PreviousGroupsTests(BoardTestCase):
                                   '2026-11-01T09:00:00Z', 'user')
         self.assertEqual(self.groups('dsh', self.current, 'off')['previousGroups'], [])
         self.assertEqual(self.groups('dsh', self.current, 'low')['previousGroups'], [])
+
+    def test_model_still_current_on_another_node_is_not_previous(self):
+        remote = '00000000-0000-4000-8000-000000000045'
+        now = '2026-11-01T08:00:00Z'
+        with self.board_.store.db.write() as db:
+            db.execute(
+                "INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at)"
+                " VALUES(?,'remote','win32','AMD64',?,?)", (remote, now, now),
+            )
+            append_correspondence(db, self.first, self.first_old, now, 'user', node_id=remote)
+
+        self.assertEqual(self.groups('dsh', self.current, 'off')['previousGroups'], [
+            self.expected(self.second_old, 'second-name', [
+                self.name(self.second, '2026-11-01T06:00:00Z'),
+            ]),
+            self.expected(self.middle, 'Middle generation', [
+                self.name(self.first, '2026-11-01T05:00:00Z'),
+            ]),
+        ])
 
     def test_undo_changes_current_names_and_excludes_deleted_history(self):
         with self.board_.store.db.write() as db:

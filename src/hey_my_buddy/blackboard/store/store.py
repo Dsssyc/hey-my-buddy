@@ -31,6 +31,8 @@ from .db import (
     TERMINAL_TASK_STATES,
     TERMINATION_REASONS,
     Database,
+    local_node_id,
+    require_same_execution_target,
     utc_now,
 )
 from ...json_codec import canonical_json, sha256_text
@@ -534,6 +536,7 @@ class BoardStore:
             "attemptId": row["attempt_id"],
             "taskId": row["task_id"],
             "generation": row["generation"],
+            "nodeId": row["node_id"],
             "adapter": row["adapter"],
             "executionState": row["execution_state"],
             "ownership": row["ownership"],
@@ -740,7 +743,7 @@ class BoardStore:
         row = connection.execute(f"SELECT COUNT(*) AS total FROM attempts WHERE {self.UNRESOLVED_SQL}").fetchone()
         return int(row["total"])
 
-    def _model_active_counts(self, connection: sqlite3.Connection) -> dict[tuple[str, str, str], int]:
+    def _model_active_counts(self, connection: sqlite3.Connection) -> dict[tuple[str, str, str, str], int]:
         """Unresolved attempts per frozen model service.
 
         The count uses the model service frozen onto each attempt at claim time, so an
@@ -748,34 +751,34 @@ class BoardStore:
         like its machine-wide slot.
         """
         rows = connection.execute(
-            f"SELECT model_harness, model_provider, model_model, COUNT(*) AS active FROM attempts"
+            f"SELECT node_id, model_harness, model_provider, model_model, COUNT(*) AS active FROM attempts"
             f" WHERE ({self.UNRESOLVED_SQL}) AND model_model IS NOT NULL"
-            " GROUP BY model_harness, model_provider, model_model"
+            " GROUP BY node_id, model_harness, model_provider, model_model"
         ).fetchall()
         return {
-            (row["model_harness"], row["model_provider"], row["model_model"]): int(row["active"])
+            (row["node_id"], row["model_harness"], row["model_provider"], row["model_model"]): int(row["active"])
             for row in rows
         }
 
-    def model_limits(self, connection: sqlite3.Connection) -> dict[tuple[str, str, str], int]:
+    def model_limits(self, connection: sqlite3.Connection) -> dict[tuple[str, str, str, str], int]:
         """Explicit per-model-service limits stored on model services."""
-        rows = connection.execute("SELECT harness, provider, model, concurrency_limit FROM model_services WHERE concurrency_limit IS NOT NULL").fetchall()
+        rows = connection.execute("SELECT node_id, harness, provider, model, concurrency_limit FROM model_services WHERE concurrency_limit IS NOT NULL").fetchall()
         return {
-            (row["harness"], row["provider"], row["model"]): row["concurrency_limit"]
+            (row["node_id"], row["harness"], row["provider"], row["model"]): row["concurrency_limit"]
             for row in rows
         }
 
     def _effective_model_limit(
-        self, connection: sqlite3.Connection, model_service: tuple[str, str, str], *, limits: dict | None = None
+        self, connection: sqlite3.Connection, model_service: tuple[str, str, str, str], *, limits: dict | None = None
     ) -> int:
         if limits is None:
             limits = self.model_limits(connection)
         return limits.get(model_service, scheduling.MODEL_LIMIT_DEFAULT)
 
     def model_capacity_rows(
-        self, connection: sqlite3.Connection, model_services: Iterable[tuple[str, str, str]] | None = None
+        self, connection: sqlite3.Connection, model_services: Iterable[tuple[str, str, str, str]] | None = None
     ) -> list[dict]:
-        """Observation rows ``{harness, provider, model, limit, active}`` for capacity views.
+        """Observation rows ``{nodeId, harness, provider, model, limit, active}`` for capacity views.
 
         ``model services`` restricts the rows to the model services represented in one response
         (a console snapshot page or a model-buddy page). Without it, the rows cover
@@ -788,9 +791,10 @@ class BoardStore:
             model_services = set(limits) | set(active) | set(self._queued_model_services(connection))
         rows = []
         for model_service in sorted(set(model_services)):
-            harness, provider, model = model_service
+            node_id, harness, provider, model = model_service
             rows.append(
                 {
+                    "nodeId": node_id,
                     "harness": harness,
                     "provider": provider,
                     "model": model,
@@ -800,26 +804,27 @@ class BoardStore:
             )
         return rows
 
-    def _queued_model_services(self, connection: sqlite3.Connection) -> set[tuple[str, str, str]]:
+    def _queued_model_services(self, connection: sqlite3.Connection) -> set[tuple[str, str, str, str]]:
         rows = connection.execute(
-            "SELECT DISTINCT t.adapter AS harness,"
+            "SELECT DISTINCT COALESCE(r.target_node_id, ?) AS node_id, t.adapter AS harness,"
             f" {self._QUEUED_MODEL_SERVICE_PROVIDER} AS provider, {self._QUEUED_MODEL_SERVICE_MODEL} AS model"
-            " FROM tasks t LEFT JOIN workflow_runs r ON r.run_id = t.task_id WHERE t.state='queued'"
+            " FROM tasks t LEFT JOIN workflow_runs r ON r.run_id = t.task_id WHERE t.state='queued'",
+            (local_node_id(connection),),
         ).fetchall()
         model_services = {
-            (row["harness"], row["provider"], row["model"])
+            (row["node_id"], row["harness"], row["provider"], row["model"])
             for row in rows
             if row["provider"] and row["model"] and row["harness"] in schemas.CODING_HARNESSES
         }
-        for row in connection.execute("SELECT d.harness,d.provider,d.model FROM router_dispatches d"
+        for row in connection.execute("SELECT d.node_id,d.harness,d.provider,d.model FROM router_dispatches d"
                                       " JOIN tasks t ON t.task_id=d.task_id WHERE t.state='queued'"):
-            model_services.add((row["harness"], row["provider"], row["model"]))
+            model_services.add((row["node_id"], row["harness"], row["provider"], row["model"]))
         for row in connection.execute("SELECT spec_json FROM tasks WHERE state='queued' AND adapter='decision'"
                                       " AND json_extract(spec_json,'$.decision.kind') IN ('maintain','profile')"):
-            model_services.add(self.decisions.selector_model_service(connection, json.loads(row[0])))
+            model_services.add((local_node_id(connection), *self.decisions.selector_model_service(connection, json.loads(row[0]))))
         return model_services
 
-    def _full_model_services(self, connection: sqlite3.Connection) -> set[tuple[str, str, str]]:
+    def _full_model_services(self, connection: sqlite3.Connection) -> set[tuple[str, str, str, str]]:
         """Model services whose unresolved attempts already hold their effective limit."""
         active = self._model_active_counts(connection)
         if not active:
@@ -882,7 +887,7 @@ class BoardStore:
         return {"runId": run_id, "title": owner["title"] if owner else None,
                 "macroTaskId": group_for_task(connection, run_id) if owner else None}
 
-    def _admission_blocker(self, connection: sqlite3.Connection, spec: dict, *, exclude_task: str | None = None) -> str | None:
+    def _admission_blocker(self, connection: sqlite3.Connection, spec: dict, *, exclude_task: str | None = None, node_id=None) -> str | None:
         """Why this specification cannot start right now, or ``None`` when it can.
 
         The machine-wide ceiling is checked first, then the specification's own model
@@ -895,12 +900,15 @@ class BoardStore:
             return scheduling.REASON_TOTAL_CAPACITY
         model_service = scheduling.model_service(spec)
         if model_service is not None:
+            if node_id is None:
+                node_id = local_node_id(connection)
+            model_service = (node_id, *model_service)
             active = self._model_active_counts(connection)
             if active.get(model_service, 0) >= self._effective_model_limit(connection, model_service):
                 return scheduling.REASON_MODEL_CAPACITY
         return "cwd-overlap" if self._overlapping_claim(connection, spec["cwd"], exclude_task=exclude_task) else None
 
-    def _model_service_admission_blocker(self, connection: sqlite3.Connection, model_service: tuple[str, str, str]) -> str | None:
+    def _model_service_admission_blocker(self, connection: sqlite3.Connection, model_service: tuple[str, str, str, str]) -> str | None:
         """The capacity blocker for one already-resolved model service (no spec needed).
 
         Used where the model service is resolved inside the claim transaction itself — the
@@ -915,8 +923,8 @@ class BoardStore:
         return None
 
     def _claim_candidates(
-        self, connection: sqlite3.Connection, *, after: dict | None = None, through_rowid: int | None = None
-    ) -> tuple[list[sqlite3.Row], set[tuple[str, str, str]]]:
+        self, connection: sqlite3.Connection, *, after: dict | None = None, through_rowid: int | None = None, local_only=False
+    ) -> tuple[list[sqlite3.Row], set[tuple[str, str, str, str]]]:
         """Bounded queued candidates in arrival order, skipping full model services.
 
         Tasks of a model service already at its concurrent-attempt limit are excluded by the
@@ -929,18 +937,21 @@ class BoardStore:
         model services are returned so an empty claim can name the limit that is holding
         work instead of pretending the board is idle.
         """
+        local = local_node_id(connection)
         full = self._full_model_services(connection)
+        if local_only:
+            full = {service for service in full if service[0] == local}
         model_service_clauses = []
         model_service_values: list[object] = []
-        for harness, provider, model in sorted(full):
+        for node_id, harness, provider, model in sorted(full):
             # Null-safe on purpose: a task without a complete model service triple
             # (command work, an unresolved run, a routing task) is never
             # excluded — SQL's NOT over a NULL conjunction would otherwise drop it.
             model_service_clauses.append(
                 f"({self._QUEUED_MODEL_SERVICE_PROVIDER} IS NULL OR {self._QUEUED_MODEL_SERVICE_MODEL} IS NULL"
-                f" OR NOT (t.adapter=? AND {self._QUEUED_MODEL_SERVICE_PROVIDER}=? AND {self._QUEUED_MODEL_SERVICE_MODEL}=?))"
+                f" OR NOT (COALESCE(r.target_node_id,?)=? AND t.adapter=? AND {self._QUEUED_MODEL_SERVICE_PROVIDER}=? AND {self._QUEUED_MODEL_SERVICE_MODEL}=?))"
             )
-            model_service_values.extend((harness, provider, model))
+            model_service_values.extend((local, node_id, harness, provider, model))
         rows: list[sqlite3.Row] = []
         for class_predicate in ("t.adapter IS NOT ?", "t.adapter IS ?"):
             cursor = (after or {}).get(class_predicate)
@@ -948,11 +959,12 @@ class BoardStore:
                 connection.execute(
                     "SELECT t.* FROM tasks t LEFT JOIN workflow_runs r ON r.run_id=t.task_id"
                     f" WHERE t.state='queued' AND {class_predicate}"
+                    + (" AND (r.target_node_id IS NULL OR r.target_node_id=?)" if local_only else "")
                     + ((" AND " + " AND ".join(model_service_clauses)) if model_service_clauses else "")
                     + (" AND t.rowid<=?" if through_rowid is not None else "")
                     + (" AND (t.created_at,t.task_id)>(?,?)" if cursor is not None else "")
                     + " ORDER BY t.created_at, t.task_id LIMIT ?",
-                    (scheduling.DECISION_ADAPTER, *model_service_values,
+                    (scheduling.DECISION_ADAPTER, *((local,) if local_only else ()), *model_service_values,
                      *((through_rowid,) if through_rowid is not None else ()),
                      *(cursor if cursor is not None else ()), self.CLAIM_CANDIDATE_LIMIT),
                 ).fetchall()
@@ -960,7 +972,7 @@ class BoardStore:
         rows.sort(key=lambda row: (row["created_at"], row["task_id"]))
         return rows, full
 
-    def _remaining_candidates(self, connection, first, through_rowid):
+    def _remaining_candidates(self, connection, first, through_rowid, *, local_only):
         """Scan later windows when early queued work is blocked on resources."""
         rows = first
         cursors = {}
@@ -969,7 +981,7 @@ class BoardStore:
                 key = "t.adapter IS ?" if task["adapter"] == scheduling.DECISION_ADAPTER else "t.adapter IS NOT ?"
                 cursors[key] = (task["created_at"], task["task_id"])
                 yield task
-            rows, _full = self._claim_candidates(connection, after=cursors, through_rowid=through_rowid)
+            rows, _full = self._claim_candidates(connection, after=cursors, through_rowid=through_rowid, local_only=local_only)
 
     def _retain_claims(self, connection: sqlite3.Connection, attempt_id: str) -> None:
         connection.execute(
@@ -981,6 +993,34 @@ class BoardStore:
             "UPDATE resource_claims SET state='released' WHERE attempt_id = ? AND state IN ('held','retained')",
             (attempt_id,),
         )
+
+    @staticmethod
+    def attempt_dispatch(connection, attempt_id: str) -> sqlite3.Row | None:
+        return connection.execute("SELECT * FROM attempt_dispatches WHERE attempt_id=?", (attempt_id,)).fetchone()
+
+    def insert_attempt_dispatch(self, connection, attempt_id: str, request_sha256: str, input_ref: dict) -> sqlite3.Row:
+        """Record dispatch intent under the attempt's frozen node in the caller's transaction."""
+        now = self.now()
+        return connection.execute(
+            "INSERT INTO attempt_dispatches(attempt_id,node_id,request_sha256,input_ref_json,dispatch_state,created_at,updated_at)"
+            " VALUES(?,?,?,?,'pending-unstarted',?,?) RETURNING *",
+            (attempt_id, self._attempt_row(connection, attempt_id)["node_id"],
+             request_sha256, canonical_json(input_ref), now, now),
+        ).fetchone()
+
+    def update_attempt_dispatch(self, connection, attempt_id: str, *, dispatch_state: str,
+                                current_call_id=None, retry_after=None, receipt_sha256=None,
+                                archive_sha256=None) -> sqlite3.Row:
+        """Update mutable dispatch facts while retaining the frozen request."""
+        row = connection.execute(
+            "UPDATE attempt_dispatches SET dispatch_state=?,current_call_id=?,retry_after=?,"
+            " receipt_sha256=COALESCE(?,receipt_sha256),archive_sha256=COALESCE(?,archive_sha256),updated_at=?"
+            " WHERE attempt_id=? RETURNING *",
+            (dispatch_state, current_call_id, retry_after, receipt_sha256, archive_sha256, self.now(), attempt_id),
+        ).fetchone()
+        if row is None:
+            raise BoardError("NOT_FOUND", "Unknown attempt dispatch", attemptId=attempt_id)
+        return row
 
     def _activity_latest(self, connection: sqlite3.Connection, attempt_id: str) -> dict | None:
         """The newest stored activity of exactly this attempt, or ``None``."""
@@ -1054,6 +1094,7 @@ class BoardStore:
                         if connection.execute("SELECT 1 FROM workflow_lead_tasks WHERE owned_run_id=? AND lead_run_id=?",
                                               (run["run_id"],lead["runId"])).fetchone() is None:
                             raise BoardError("FORBIDDEN","The creation key belongs to another Lead's micro task")
+                    require_same_execution_target(connection, run, micro_task["targetNodeId"])
                     return {"task": self._decorate(connection, existing), "duplicate": True}
                 if existing["input_fingerprint"] == fingerprint:
                     response = {"task": self._decorate(connection, existing), "duplicate": True}
@@ -1074,7 +1115,7 @@ class BoardStore:
             else:
                 task_id = task_id or str(uuid.uuid4())
                 now = self.now()
-                blocker = self._admission_blocker(connection, spec)
+                blocker = self._admission_blocker(connection, spec, node_id=micro_task["targetNodeId"] if micro_task else None)
                 connection.execute(
                     "INSERT INTO tasks(task_id, request_id, spec_json, input_fingerprint,"
                     " fingerprint_version, adapter, cwd,"
@@ -1455,7 +1496,7 @@ class BoardStore:
             self._update_message(connection, row, actor="attempt-finished", state="unavailable", reason=reason)
 
     # -- service admission ---------------------------------------------------
-    def admit_execution(self, nonce: str, task_id: str | None = None) -> dict:
+    def admit_execution(self, nonce: str, task_id: str | None = None, *, local_only=False) -> dict:
         """Prepare dispatch outside SQLite, then admit one execution atomically."""
         params = {"taskId": task_id} if task_id is not None else {}
         self.workflow.prepare_dispatch(params)
@@ -1466,7 +1507,7 @@ class BoardStore:
             try:
                 return self._admit_in_transaction(
                     nonce=nonce, explicit_task=task_id, stash_facts=stash_facts,
-                    restrict_to=retry_selector if coverage_round else None,
+                    restrict_to=retry_selector if coverage_round else None, local_only=local_only,
                 )
             except ClaimStashCoverageRetry as retry:
                 retry_selector = retry.task_id
@@ -1479,7 +1520,7 @@ class BoardStore:
 
     def _admit_in_transaction(
         self, *, nonce: str, explicit_task: str | None, stash_facts: dict,
-        restrict_to: str | None = None,
+        restrict_to: str | None = None, local_only=False,
     ) -> dict:
         """The claim's one write transaction; a stash-coverage miss rolls it back.
 
@@ -1497,7 +1538,8 @@ class BoardStore:
         with self.db.write() as connection:
             if self._total_active(connection) >= self.max_concurrent:
                 return {"claim": None, "reason": scheduling.REASON_TOTAL_CAPACITY}
-            full_model_services: set[tuple[str, str, str]] = set()
+            local = local_node_id(connection)
+            full_model_services: set[tuple[str, str, str, str]] = set()
             if explicit_task:
                 candidates = [
                     connection.execute("SELECT * FROM tasks WHERE task_id=?", (explicit_task,)).fetchone()
@@ -1517,19 +1559,25 @@ class BoardStore:
                 # transaction. Only work present at this scan's start belongs to
                 # its candidate windows; the next admission sees the new dispatch.
                 through_rowid = connection.execute("SELECT COALESCE(MAX(rowid),0) FROM tasks").fetchone()[0]
-                candidates, full_model_services = self._claim_candidates(connection, through_rowid=through_rowid)
+                candidates, full_model_services = self._claim_candidates(connection, through_rowid=through_rowid, local_only=local_only)
             had_candidates = bool(candidates)
             if not explicit_task and restrict_to is None:
-                candidates = self._remaining_candidates(connection, candidates, through_rowid)
+                candidates = self._remaining_candidates(connection, candidates, through_rowid, local_only=local_only)
             chosen: sqlite3.Row | None = None
             chosen_generation = 0
             chosen_attempt_id: str | None = None
             chosen_input: dict | None = None
             chosen_model_service: tuple[str, str, str] | None = None
+            chosen_node_id: str | None = None
             blocker = "no-queued-work"
             for task in candidates:
                 if task is None:
                     raise BoardError("NOT_FOUND", "Unknown taskId")
+                run = self.workflow._run_optional(connection, task["task_id"])
+                node_id = run["target_node_id"] if run is not None else local
+                if local_only and node_id != local:
+                    blocker = "execution-target" if explicit_task else blocker
+                    continue
                 spec = self.workflow.effective_spec(connection, task)
                 if task["state"] != "queued":
                     blocker = "not-queued" if explicit_task else blocker
@@ -1550,7 +1598,7 @@ class BoardStore:
                 # and claims use tasks.cwd (the effective path), never the source cwd
                 # recorded in the immutable spec_json.
                 effective_spec = {**spec, "cwd": task["cwd"]} if task["cwd"] != spec["cwd"] else spec
-                reason = self._admission_blocker(connection, effective_spec, exclude_task=task["task_id"])
+                reason = self._admission_blocker(connection, effective_spec, exclude_task=task["task_id"], node_id=node_id)
                 if reason is not None:
                     blocker = reason
                     self._set_queue_reason(connection, task, reason)
@@ -1587,7 +1635,7 @@ class BoardStore:
                 if task["adapter"] == scheduling.DECISION_ADAPTER:
                     model_service = self.decisions.selector_model_service(connection, spec)
                     if model_service is not None:
-                        model_service_reason = self._model_service_admission_blocker(connection, model_service)
+                        model_service_reason = self._model_service_admission_blocker(connection, (node_id, *model_service))
                         if model_service_reason is not None:
                             blocker = model_service_reason
                             self._set_queue_reason(connection, task, model_service_reason)
@@ -1612,6 +1660,7 @@ class BoardStore:
                 chosen_attempt_id = attempt_id
                 chosen_input = claim_input
                 chosen_model_service = model_service
+                chosen_node_id = node_id
                 break
             if chosen is None:
                 if not had_candidates:
@@ -1648,11 +1697,12 @@ class BoardStore:
                 session_group_id = (macro_tasks.group_for_task(connection, chosen["task_id"])
                                     if chosen["adapter"] != "command" else None)
                 connection.execute(
-                    "INSERT INTO attempts(attempt_id, task_id, generation, nonce_verifier,"
+                    "INSERT INTO attempts(node_id, attempt_id, task_id, generation, nonce_verifier,"
                     " execution_state, ownership, adapter, model_harness, model_provider, model_model, model_id,"
                     " session_group_id, started_at, created_at, updated_at, revision)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
                     (
+                        chosen_node_id,
                         attempt_id,
                         chosen["task_id"],
                         generation,
@@ -1664,7 +1714,7 @@ class BoardStore:
                         # never updated afterwards, so historical and shutdown-uncertain
                         # attempts cannot change which model service slot they occupy.
                         *(chosen_model_service if chosen_model_service is not None else (None, None, None)),
-                        current_model(connection, *chosen_model_service) if chosen_model_service is not None else None,
+                        current_model(connection, *chosen_model_service, node_id=chosen_node_id) if chosen_model_service is not None else None,
                         session_group_id,
                         now,
                         now,

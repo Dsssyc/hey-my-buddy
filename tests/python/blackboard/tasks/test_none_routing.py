@@ -1,4 +1,5 @@
 """A routed Micro task without a checkout keeps its access and has no manifest."""
+from support import FIXTURE_NODE_ID
 import json
 
 from blackboard.routing.fixtures.router_tool_receipt import claim_tool_receipt
@@ -54,7 +55,7 @@ class NoneRoutingTests(WorkflowTestCase):
         self.select(board, claimed)
         selected = board.call('workflow_get', {'runId': run['runId']})
         self.assertEqual(selected['routing']['status'], 'completed', selected['routing'])
-        self.assertEqual(selected['buddy'], {**BUDDY, 'alias': None})
+        self.assertEqual(selected['buddy'], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, 'alias': None})
         self.assertEqual(selected['checkout'], 'none')
         return selected
 

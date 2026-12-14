@@ -54,7 +54,7 @@ class RoutingHealthTests(BoardTestCase):
                 connection.execute(
                     "INSERT INTO tasks(task_id,request_id,spec_json,input_fingerprint,fingerprint_version,adapter,cwd,state,revision,created_at,updated_at) VALUES(?,?,json_set(?,'$.modelResponseWaitSeconds',60),?,1,'decision','<private-cwd>',?,1,?,?)",
                     (task_id, task_id, encoded, sha256_text(encoded), task_state, now, now))
-                connection.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,result_json,result_form,shutdown_confirmed,finished_at,created_at,updated_at) VALUES(?,?,1,'fixture-nonce','finished','decision',?,'archived-report-v1',1,?,?,?)", (attempt_id, task_id, canonical_json(receipt), now, now, now))
+                connection.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,result_json,result_form,shutdown_confirmed,finished_at,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,1,'fixture-nonce','finished','decision',?,'archived-report-v1',1,?,?,?)", (attempt_id, task_id, canonical_json(receipt), now, now, now))
             connection.execute(
                 "INSERT INTO decision_requests(decision_id,request_id,input_fingerprint,"
                 " task_id,attempt_id,generation,updated_at) VALUES(?,?,?,?,?,?,?)",
@@ -116,8 +116,8 @@ class RoutingHealthTests(BoardTestCase):
                     " VALUES(?,?,'{\"expectedSeconds\":60}','fixture',1,'unresolved','<private-cwd>','queued',1,?,?)",
                     (run_id, run_id, now, now))
                 connection.execute(
-                    "INSERT INTO workflow_runs(run_id,macro_task_id,standalone_project_id,project_kind,checkout,title,"
-                    "execution_workspace_json,state,created_at,updated_at) VALUES(?,?,?,'folder','none',?,'{}','executing',?,?)",
+                    "INSERT INTO workflow_runs(target_node_id,run_id,macro_task_id,standalone_project_id,project_kind,checkout,title,"
+                    "execution_workspace_json,state,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,'folder','none',?,'{}','executing',?,?)",
                     (run_id, group_id if macro else None,
                      None if macro else 'health-project', title, now, now))
             connection.execute(

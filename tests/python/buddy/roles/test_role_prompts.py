@@ -359,7 +359,7 @@ class RolePromptTests(unittest.TestCase):
         commands = next(line for line in role.splitlines() if line.startswith("- Your commands are "))
         self.assertEqual(set(re.findall(r"`([^`]+)`", commands.split(". Run", 1)[0])), set(ROLE_REQUESTS))
         self.assertIn("On `submit`, give a buddy's alias (case-insensitive)", role)
-        self.assertIn("'harness / provider / model / effort [alias]'", role)
+        self.assertIn("'nodeAlias / harness / provider / model / effort [alias]'", role)
         self.assertIn("complete name and alias must identify the same buddy", role)
         self.assertIn("derives your macro task and ownership from the execution credential", role)
         self.assertIn("help role <method>", role)

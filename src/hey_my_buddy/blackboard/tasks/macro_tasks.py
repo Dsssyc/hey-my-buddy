@@ -974,17 +974,13 @@ def _timeline_row(connection, row) -> dict:
         "delegationAuthority": metadata["delegationAuthority"],
         "leadOwnership": metadata["leadOwnership"],
         "rootLeadRunId": metadata["rootLeadRunId"],
-        "buddy": _full_buddy(metadata["buddy"]),
+        "buddy": metadata["buddy"],
+        **({"executionTarget": metadata["executionTarget"]} if "executionTarget" in metadata else {}),
         "acceptedAt": row["accepted_at"],
         "reviewRejectedAt": row["review_rejected_at"],
         "reviewRejectionNote": row["review_rejection_note"],
     }
 
-
-def _full_buddy(value: dict | None) -> dict | None:
-    if not isinstance(value, dict) or not value:
-        return None
-    return {key: value.get(key) or None for key in micro_task.BUDDY_FIELDS}
 
 
 def _reversed(start: Any, end: Any) -> bool:
@@ -1009,7 +1005,7 @@ def _span(kind: str, span_id: str, run_id: str, start: Any, end: Any, state: str
         "turnId": turn_id,
         "turnIndex": turn_index,
         "requestId": request_id,
-        "buddy": _full_buddy(buddy),
+        "buddy": buddy,
         "shutdownConfirmed": shutdown_confirmed,
         "uncertain": uncertain,
         "clockSkew": _reversed(start, end),
@@ -1079,8 +1075,10 @@ def _run_spans(store, connection, row) -> list[dict]:
             spans.append(_span("queue", f"queue:{attempt['attempt_id']}", run_id, queue_start, admitted, "admitted",
                                attempt_id=attempt["attempt_id"]))
         state, confirmed, uncertain = _attempt_state(attempt)
-        buddy = turn_buddy(attempt["input_json"]) or (
-            {"harness": attempt["model_harness"], "provider": attempt["model_provider"], "model": attempt["model_model"]}
+        frozen = turn_buddy(attempt["input_json"])
+        buddy = micro_task.buddy_view(connection, frozen, node_id=attempt["node_id"]) if frozen is not None else (
+            {"nodeId": attempt["node_id"], "harness": attempt["model_harness"], "provider": attempt["model_provider"],
+             "model": attempt["model_model"], "effort": None}
             if attempt["model_harness"] else None
         )
         current = (row["state"] == "running" and attempt["attempt_id"] == selected_id
@@ -1144,8 +1142,9 @@ def _routing_spans(connection, decision_task_id: str, owner_run_id: str) -> list
     # replaced by a later Router in the same decision.
     record = connection.execute(
         "SELECT d.decision_id, d.status, d.buddy_id, d.reason_code, d.reason_params_json, d.note,"
-        " r.selected_json, r.output_json, r.requested_json, dispatch.round AS routing_round"
+        " r.selected_json, r.output_json, r.requested_json, dispatch.round AS routing_round, owner.target_node_id"
         f" FROM ({micro_task.ROUTING_TASKS_SQL}) routing"
+        " LEFT JOIN workflow_runs owner ON owner.run_id=routing.run_id"
         " JOIN router_dispatches dispatch ON dispatch.task_id=routing.task_id"
         " JOIN decision_requests r ON r.decision_id=routing.decision_id"
         " JOIN evaluation_decisions d ON d.decision_id=routing.decision_id"
@@ -1155,11 +1154,13 @@ def _routing_spans(connection, decision_task_id: str, owner_run_id: str) -> list
     output = output if isinstance(output, dict) else {}
     usage = output.get("usage") if isinstance(output.get("usage"), dict) else {}
     round_facts = router_sequence.request_snapshot(connection, record["decision_id"], record["routing_round"])["facts"] if record else {}
+    selected = json.loads(record["selected_json"]) if record and record["selected_json"] else None
     routing = {
         **router_selection.routing_facts({**json.loads(record["requested_json"]),
                                 **round_facts}
                                if record else {}),
-        "selectedBuddy": json.loads(record["selected_json"]) if record and record["selected_json"] else None,
+        "selectedBuddy": ({**selected, **micro_task.buddy_view(connection, selected, node_id=record["target_node_id"])}
+                          if selected else None),
         "reason": reason_from_json(record["reason_code"], record["reason_params_json"]) if record else None,
         "note": record["note"] if record else None,
         "policyCheck": output.get("policyCheck"),
@@ -1182,6 +1183,11 @@ def _routing_spans(connection, decision_task_id: str, owner_run_id: str) -> list
             if attempt_output.get('code') == 'router-review-unavailable':
                 span_routing.update(selectedBuddy=None,
                                     policyCheck=None, usage=None)
+        span_routing = {**span_routing,
+                        "routerBuddy": micro_task.buddy_view(connection, span_routing["routerBuddy"]),
+                        "routerIdentities": ([micro_task.buddy_view(connection, identity)
+                                              for identity in span_routing["routerIdentities"]]
+                                             if span_routing["routerIdentities"] is not None else None)}
         spans.append(_span(
             "routing", f"routing:{attempt['attempt_id']}", owner_run_id,
             attempt["started_at"] or attempt["created_at"], attempt["finished_at"] if state == "finished" and not uncertain else None,

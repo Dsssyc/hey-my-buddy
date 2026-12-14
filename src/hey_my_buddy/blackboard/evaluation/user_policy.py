@@ -7,14 +7,15 @@ from ...protocol import schemas
 from ...protocol.reasons import reason
 from ...errors import BoardError
 from . import models
+from ..store.db import local_node_id
 
 PATCH_FIELDS = frozenset({'buddySettings', 'preferenceChanges', 'modelCorrespondenceChanges',
-                          'configuration', 'modelServiceConcurrency'})
+                          'configuration', 'modelServiceConcurrency', 'nodeSettings'})
 
 #: The per-model-service limit a user may set, and the fields one patch entry accepts.
 #: ``active`` and every other derived field are rejected: occupancy is observation,
 #: never input. There is no effort dimension — effort variants share one model service.
-MODEL_SERVICE_CONCURRENCY_FIELDS = frozenset({'harness', 'provider', 'model', 'limit'})
+MODEL_SERVICE_CONCURRENCY_FIELDS = frozenset({'nodeId', 'harness', 'provider', 'model', 'limit'})
 SQLITE_INTEGER_MAX = 2 ** 63 - 1
 
 
@@ -48,14 +49,15 @@ def _model_service_concurrency_changes(params: dict) -> list[dict]:
     values = params.get('modelServiceConcurrency', [])
     if not isinstance(values, list):
         raise BoardError('INVALID_ARGUMENT', 'modelServiceConcurrency must be a list')
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str, str]] = set()
+    changes = []
     for value in values:
         if not isinstance(value, dict):
             raise BoardError('INVALID_ARGUMENT', 'modelServiceConcurrency entries must be objects')
         schemas.reject_unknown(value, MODEL_SERVICE_CONCURRENCY_FIELDS, 'modelServiceConcurrency')
         model_service = tuple(
             schemas.required_string(value, name, max_length=256)
-            for name in ('harness', 'provider', 'model')
+            for name in ('nodeId', 'harness', 'provider', 'model')
         )
         if model_service in seen:
             raise BoardError('INVALID_ARGUMENT', 'modelServiceConcurrency repeats a model service')
@@ -63,7 +65,8 @@ def _model_service_concurrency_changes(params: dict) -> list[dict]:
         limit = value.get('limit')
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= SQLITE_INTEGER_MAX:
             raise BoardError('INVALID_ARGUMENT', 'limit must be a positive SQLite integer')
-    return values
+        changes.append({**dict(zip(('nodeId', 'harness', 'provider', 'model'), model_service)), 'limit': limit})
+    return changes
 
 
 def require_console() -> None:
@@ -107,12 +110,38 @@ def _changes(params: dict, field: str, fields: set[str]) -> list[dict]:
     return values
 
 
+def _rename_nodes(connection, entries, now):
+    if not isinstance(entries, list):
+        raise BoardError('INVALID_ARGUMENT', 'nodeSettings must be a list')
+    nodes = {row['node_id']: row for row in connection.execute('SELECT * FROM execution_nodes')}
+    aliases = {}
+    for entry in entries:
+        schemas.reject_unknown(schemas.require_object(entry, 'nodeSettings entry'), {'nodeId', 'alias'}, 'nodeSettings')
+        node_id = schemas.required_string(entry, 'nodeId')
+        if node_id not in nodes:
+            raise BoardError('NOT_FOUND', 'Unknown execution node', nodeId=node_id)
+        if node_id in aliases:
+            raise BoardError('INVALID_ARGUMENT', 'nodeSettings repeats a nodeId', nodeId=node_id)
+        aliases[node_id] = schemas.normalize_node_alias(entry.get('alias'), is_local=bool(nodes[node_id]['is_local']))
+    final_aliases = [aliases.get(node_id, node['alias']).casefold() for node_id, node in nodes.items()]
+    if len(final_aliases) != len(set(final_aliases)):
+        raise BoardError('ALIAS_CONFLICT', 'Execution node aliases must be unique')
+    # UUID-shaped temporary names permit alias swaps within the same transaction.
+    changed = [(node_id, alias) for node_id, alias in aliases.items() if alias != nodes[node_id]['alias']]
+    connection.executemany('UPDATE execution_nodes SET alias=node_id WHERE node_id=?',
+                           [(node_id,) for node_id, _ in changed])
+    connection.executemany('UPDATE execution_nodes SET alias=?,updated_at=? WHERE node_id=?',
+                           [(alias, now, node_id) for node_id, alias in changed])
+    return len(entries)
+
+
 def publish(evaluation, connection, *, now: str, params: dict) -> dict:
     """Apply only requested human fields in the caller's publication transaction."""
     from ..catalog import buddy_state
     provided = set(params) & PATCH_FIELDS
     if not provided:
         raise BoardError('INVALID_ARGUMENT', 'A user publication must contain a field patch')
+    node_count = _rename_nodes(connection, params['nodeSettings'], now) if 'nodeSettings' in provided else 0
     settings = _changes(params, 'buddySettings', {'buddyId', 'enabled', 'alias'})
     preferences = _changes(params, 'preferenceChanges', {'buddyId', 'mode', 'note'})
     correspondence_count, lost_references = models.apply_user_changes(
@@ -150,7 +179,8 @@ def publish(evaluation, connection, *, now: str, params: dict) -> dict:
             if other is not None:
                 buddy_id, conflicting = (row['buddy_id'], other) if row['buddy_id'] in changed else (other, row['buddy_id'])
                 identity = connection.execute(
-                    'SELECT harness,provider,model,effort FROM buddies WHERE buddy_id=?', (conflicting,)).fetchone()
+                    'SELECT b.node_id AS nodeId,n.alias AS nodeAlias,b.harness,b.provider,b.model,b.effort'
+                    ' FROM buddies b JOIN execution_nodes n USING(node_id) WHERE buddy_id=?', (conflicting,)).fetchone()
                 raise BoardError('ALIAS_CONFLICT', 'Alias is already used by another buddy',
                                  buddyId=buddy_id, conflictingBuddyId=conflicting,
                                  reason=reason('alias.conflict', conflictingBuddy=dict(identity)))
@@ -174,8 +204,8 @@ def publish(evaluation, connection, *, now: str, params: dict) -> dict:
         models.delete_unreferenced(connection, lost_references)
     for entry in model_limits:
         if connection.execute(
-            'SELECT 1 FROM model_services WHERE harness=? AND provider=? AND model=? LIMIT 1',
-            (entry['harness'], entry['provider'], entry['model']),
+            'SELECT 1 FROM model_services WHERE node_id=? AND harness=? AND provider=? AND model=? LIMIT 1',
+            (entry['nodeId'], entry['harness'], entry['provider'], entry['model']),
         ).fetchone() is None:
             raise BoardError('NOT_FOUND', 'Unknown model service')
         # A model service setting is independent of buddy availability: it survives
@@ -183,9 +213,10 @@ def publish(evaluation, connection, *, now: str, params: dict) -> dict:
         # returns. Only the named model services are touched; unrelated settings and
         # fields keep their stored values.
         connection.execute(
-            'UPDATE model_services SET concurrency_limit=? WHERE harness=? AND provider=? AND model=?',
+            'UPDATE model_services SET concurrency_limit=? WHERE node_id=? AND harness=? AND provider=? AND model=?',
             (
                 entry['limit'],
+                entry['nodeId'],
                 entry['harness'],
                 entry['provider'],
                 entry['model'],
@@ -197,6 +228,7 @@ def publish(evaluation, connection, *, now: str, params: dict) -> dict:
         from ..routing import router
         current = router.configuration(connection)
         merged = {**current, **configuration}
+        local = local_node_id(connection)
         if 'routerBuddyIds' in configuration:
             # Every listed ID must reference a published buddy with a complete
             # identity. Enabled, availability, harness health, quota and mode
@@ -204,21 +236,22 @@ def publish(evaluation, connection, *, now: str, params: dict) -> dict:
             # explains them per item, and a temporarily unhealthy first item never
             # blocks saving the whole list.
             for buddy_id in merged['routerBuddyIds']:
-                row = connection.execute('SELECT * FROM buddies WHERE buddy_id=?',
-                                         (buddy_id,)).fetchone()
+                row = connection.execute('SELECT * FROM buddies WHERE buddy_id=? AND node_id=?',
+                                         (buddy_id, local)).fetchone()
                 if row is None:
                     raise BoardError('NOT_FOUND', 'Unknown buddyId', buddyId=buddy_id)
         if configuration.get('maintenanceBuddyId') is not None:
             buddy_id = configuration['maintenanceBuddyId']
-            if connection.execute('SELECT 1 FROM buddies WHERE buddy_id=?', (buddy_id,)).fetchone() is None:
-                raise BoardError('NOT_FOUND', 'Unknown maintenance buddyId', buddyId=buddy_id)
+            if connection.execute('SELECT 1 FROM buddies WHERE buddy_id=? AND node_id=?', (buddy_id, local)).fetchone() is None:
+                raise BoardError('NOT_FOUND', 'Unknown local maintenance buddyId', buddyId=buddy_id)
         if configuration.get('profileBuddyId') is not None:
             buddy_id = configuration['profileBuddyId']
-            if connection.execute('SELECT 1 FROM buddies WHERE buddy_id=?', (buddy_id,)).fetchone() is None:
-                raise BoardError('NOT_FOUND', 'Unknown profile buddyId', buddyId=buddy_id)
+            if connection.execute('SELECT 1 FROM buddies WHERE buddy_id=? AND node_id=?', (buddy_id, local)).fetchone() is None:
+                raise BoardError('NOT_FOUND', 'Unknown local profile buddyId', buddyId=buddy_id)
         router._write_settings(connection, configuration)
     counts = {
         'buddySettings': len(settings),
+        **({'nodeSettings': node_count} if 'nodeSettings' in provided else {}),
         'preferenceChanges': len(preferences),
         'modelCorrespondenceChanges': correspondence_count,
         'modelServiceConcurrency': len(model_limits),

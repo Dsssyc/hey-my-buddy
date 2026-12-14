@@ -520,9 +520,9 @@ class RoutingSnapshotOrphanTests(BoardTestCase):
                        " VALUES('task-old','request-old','{}','fixture',1,'decision','/work','failed',1,?,?)", (now, now))
             router_sequence.reserve_dispatch(db, decision_id="dec-terminal", task_id="task-old",
                                              router_index=0, buddy=actor, now=now)
-            db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,adapter,execution_state,"
+            db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,adapter,execution_state,"
                        "connection_reason,created_at,updated_at)"
-                       " VALUES('attempt-old','task-old',1,'fixture','decision','uncertain','execution-connection-unknown',?,?)",
+                       " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'attempt-old','task-old',1,'fixture','decision','uncertain','execution-connection-unknown',?,?)",
                        (now, now))
         snapshot_files.recover_files(board.store)
         for identity, round, retained in (("dec-active", 1, True), ("dec-active", 2, True),

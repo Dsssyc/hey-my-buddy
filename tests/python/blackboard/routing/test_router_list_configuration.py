@@ -8,6 +8,7 @@ from copy import deepcopy
 import sqlite3
 import unittest
 
+from support import catalog_buddy_id
 from support import BoardTestCase, seed_buddy
 from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
 from hey_my_buddy.console.reads import console_snapshot_projection
@@ -16,9 +17,9 @@ from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.blackboard.routing.router_settings import MAX_MODEL_RESPONSE_WAIT_SECONDS
 from hey_my_buddy.errors import BoardError
 
-A = "dsh:fixture:alpha:max"
-B = "dsh:fixture:beta:max"
-UNKNOWN = "dsh:fixture:ghost:max"
+A = catalog_buddy_id("dsh:fixture:alpha:max")
+B = catalog_buddy_id("dsh:fixture:beta:max")
+UNKNOWN = catalog_buddy_id("dsh:fixture:ghost:max")
 
 
 class RouterListConfigurationTests(BoardTestCase):

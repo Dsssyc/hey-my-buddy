@@ -1243,7 +1243,7 @@ class DiscoveryTests(NativeRunCase):
         self.assertEqual(_check_recorded(selected, view, pending_efforts=None), selected)
         buddies = view.proposed_buddies()
         self.assertTrue(buddies)
-        self.assertTrue(all(p["provider"] == "bedrock" and p["buddyId"].startswith("claude:bedrock:")
+        self.assertTrue(all(p["provider"] == "bedrock" and p["harness"] == "claude"
                             for p in buddies))
         self.assertEqual(catalog["discoveries"][0]["accountStatus"], "confirmed")
         self.assertEqual(self.fixture_state()["userTurns"], 0)

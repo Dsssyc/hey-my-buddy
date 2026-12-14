@@ -8,7 +8,7 @@ mocked model call. The reads must never call a model or
 write state.
 """
 from __future__ import annotations
-
+from support import FIXTURE_NODE_ID
 import json
 from unittest.mock import patch
 
@@ -241,7 +241,7 @@ class WorkflowRoutingHistoryTests(RoutingHistoryTestCase):
         self.assertEqual(entry["status"], "completed")
         self.assertTrue(entry["current"])
         self.assertEqual(entry["taskId"], selector_task_id)
-        self.assertEqual(set(entry["selectedBuddy"]), {"harness", "provider", "model", "effort", "alias"})
+        self.assertEqual(set(entry["selectedBuddy"]), {"nodeId", "nodeAlias", "harness", "provider", "model", "effort", "alias"})
         self.assertEqual(entry["selectedBuddy"]["model"], CATALOG_BUDDY["model"])
         self.finish_turn(board, self.claim(board, run_id=submitted["runId"], claim_request_id="routed-turn"))
 
@@ -402,13 +402,13 @@ class TurnRoutingBindingTests(RoutingHistoryTestCase):
         turn = first["claim"]["turn"]
         self.assertEqual(turn["input"]["context"]["routing"],
                          {"decisionId": None, "buddyRevision": 1})
-        self.assertEqual(turn["input"]["context"]["buddy"], BUDDY)
+        self.assertEqual(turn["input"]["context"]["buddy"], {"nodeId": FIXTURE_NODE_ID, **BUDDY})
         expected_first = {"decisionId": None, "buddyRevision": 1}
         view = board.call("workflow_get", {"runId": submitted["runId"]})
         self.assertEqual(view["currentTurn"]["routing"], expected_first)
-        self.assertEqual(view["currentTurn"]["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(view["currentTurn"]["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         self.assertEqual(view["turns"][0]["routing"], expected_first)
-        self.assertEqual(view["turns"][0]["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(view["turns"][0]["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
 
         self.finish_turn(board, first, disposition="attention")
         view = board.call("workflow_get", {"runId": submitted["runId"]})

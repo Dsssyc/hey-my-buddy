@@ -18,7 +18,7 @@ from console.test_console import Browser
 from support import (InProcessBoard, write_catalog_fixture, _child_environment, wait_for, enable_fixture_buddy,
                      native_exists, native_is_file, native_read_bytes, native_write_bytes)
 from private_acl import assert_private_path
-from hey_my_buddy.blackboard.store import schema_44_45
+from hey_my_buddy.blackboard.catalog.catalog import new_buddy_id
 from hey_my_buddy.blackboard.store.db import DB_FILE, SCHEMA_VERSION, SECRET_KEY, Database
 from hey_my_buddy.blackboard.store.upgrade import UPGRADE_FLOOR_SCHEMA, upgrade_state
 from hey_my_buddy import private_dirs
@@ -97,10 +97,10 @@ class ExportBoardSampleTests(WorkflowTestCase):
     def record_infrastructure_failure(self, connection, attempt, failed_attempt, now):
         """Add a failed turn to a retained synthetic run using its frozen buddy."""
         connection.execute(
-            "INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,"
+            "INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,"
             "model_harness,model_provider,model_model,model_id,result_json,result_form,"
             "shutdown_confirmed,finished_at,created_at,updated_at) "
-            "SELECT ?,task_id,2,'nonce','finished',adapter,"
+            "SELECT (SELECT node_id FROM execution_nodes WHERE is_local=1),?,task_id,2,'nonce','finished',adapter,"
             "model_harness,model_provider,model_model,model_id,?,'archived-report-v1',1,?,?,? "
             "FROM attempts WHERE attempt_id=?",
             (failed_attempt, '{"terminationReason":"harness-error","result":{"code":"harness-unavailable"}}',
@@ -197,7 +197,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
         replacement = {'harness': 'codex', 'provider': 'openai', 'model': 'fixture', 'effort': 'low'}
         enable_fixture_buddy(board.store, replacement)
         board.call('workflow_continue', {'runId': run['runId'], 'artifactId': artifact,
-            'input': 'Inspect again with the selected buddy', 'buddy': ' / '.join(replacement.values()),
+            'input': 'Inspect again with the selected buddy', 'buddy': 'local / ' + ' / '.join(replacement.values()),
             'note': 'A second native harness is authorized'})
         second = self.claim(board, run_id=run['runId'], claim_request_id='second-harness')
         self.finish_turn(board, second, seal=False)
@@ -338,9 +338,9 @@ class ExportBoardSampleTests(WorkflowTestCase):
                     "INSERT INTO tasks(task_id,request_id,spec_json,input_fingerprint,fingerprint_version,adapter,cwd,state,revision,created_at,updated_at,accepted_at) VALUES(?,?,json_set('{}','$.expectedSeconds',10),'hash',1,'dsh','fixture','completed',1,?,?,?)",
                     (identifier, identifier, time, time, time))
                 connection.execute(
-                    'INSERT INTO workflow_runs(run_id,execution_workspace_json,standalone_project_id,'
+                    'INSERT INTO workflow_runs(target_node_id,run_id,execution_workspace_json,standalone_project_id,'
                     'project_kind,checkout,state,created_at,updated_at) '
-                    "VALUES(?,'{}','sample-project','folder','none','accepted',?,?)", (identifier, time, time))
+                    "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,'{}','sample-project','folder','none','accepted',?,?)", (identifier, time, time))
         database.close()
         before = files(source)
         result = subprocess.run([sys.executable, str(TOOL), str(self.directory / 'sample'), '--source', str(source)],
@@ -359,33 +359,33 @@ class ExportBoardSampleTests(WorkflowTestCase):
         self.accepted(board, 'catalog-sample')
         with board.store.db.write() as connection:
             connection.execute(
-                "INSERT INTO model_services(harness,provider,model,description,context_window,"
+                "INSERT INTO model_services(node_id,harness,provider,model,description,context_window,"
                 "input_modalities_json,concurrency_limit,source_sequence) "
-                "VALUES('dsh','fixture','sample-model','Fixture model',200000,'[\"text\",\"image\"]',3,17)")
+                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','sample-model','Fixture model',200000,'[\"text\",\"image\"]',3,17)")
             connection.execute(
-                "INSERT INTO model_services(harness,provider,model,description,pending_since,source_sequence) "
-                "VALUES('dsh','fixture','vanishing-model','Pending model','2026-11-01T00:00:00.000Z',16)")
+                "INSERT INTO model_services(node_id,harness,provider,model,description,pending_since,source_sequence) "
+                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','vanishing-model','Pending model','2026-11-01T00:00:00.000Z',16)")
             connection.execute(
-                "INSERT INTO model_services(harness,provider,model,description,unavailable_code,"
+                "INSERT INTO model_services(node_id,harness,provider,model,description,unavailable_code,"
                 "unavailable_params_json,unavailable_content,confirmed_absent_at,source_sequence) "
-                "VALUES('dsh','fixture','absent-model','Absent model','catalog.native-unavailable',"
+                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','absent-model','Absent model','catalog.native-unavailable',"
                 "'{}','Native diagnostic','2026-11-01T00:00:00.000Z',15)")
             connection.execute(
-                "INSERT INTO catalog_current(harness,sequence,status,reason,"
-                "updated_at,read_at,account_status) VALUES('dsh',17,'complete',"
+                "INSERT INTO catalog_current(node_id,harness,sequence,status,reason,"
+                "updated_at,read_at,account_status) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh',17,'complete',"
                 "NULL,'2026-11-01T00:00:00.000Z','2026-11-01T00:00:00.000Z','confirmed')")
             connection.execute(
-                "INSERT INTO buddies(buddy_id,alias,harness,provider,model,effort,effort_rank,enabled) "
-                "VALUES('dsh:fixture:sample-model:max','Sample alias','dsh','fixture','sample-model','max',0,1)")
+                "INSERT INTO buddies(node_id,buddy_id,alias,harness,provider,model,effort,effort_rank,enabled) "
+                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh:fixture:sample-model:max','Sample alias','dsh','fixture','sample-model','max',0,1)")
             connection.execute(
-                "INSERT INTO buddies(buddy_id,harness,provider,model,effort,effort_rank,retired,enabled) "
-                "VALUES('dsh:fixture:sample-model:low','dsh','fixture','sample-model','low',1,1,0)")
+                "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort,effort_rank,retired,enabled) "
+                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh:fixture:sample-model:low','dsh','fixture','sample-model','low',1,1,0)")
             connection.execute(
-                "INSERT INTO buddies(buddy_id,harness,provider,model,effort) "
-                "VALUES('dsh:fixture:vanishing-model:max','dsh','fixture','vanishing-model','max')")
+                "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort) "
+                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh:fixture:vanishing-model:max','dsh','fixture','vanishing-model','max')")
             connection.execute(
-                "INSERT INTO buddies(buddy_id,harness,provider,model,effort) "
-                "VALUES('dsh:fixture:absent-model:max','dsh','fixture','absent-model','max')")
+                "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort) "
+                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh:fixture:absent-model:max','dsh','fixture','absent-model','max')")
             # The in-process board seeds one ready row per harness; this row is
             # rewritten so the comparison also proves health rows travel whole.
             connection.execute(
@@ -395,7 +395,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
         board.store.db.close()
         before = files(board.directory)
         output = export_sample(board.directory, self.directory / 'catalog-sample')
-        inserted = {'model_services', 'buddies', 'catalog_current', 'harness_health'}
+        inserted = {'execution_nodes', 'model_services', 'buddies', 'catalog_current', 'harness_health'}
         with closing(sqlite3.connect((board.directory / DB_FILE).as_uri() + '?mode=ro', uri=True)) as source, \
                 closing(sqlite3.connect(output / DB_FILE)) as sample:
             self.assertEqual({table for table in CATALOG_TABLES if source.execute(
@@ -444,7 +444,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
             for harness, provider, model in (('zcode', 'fixture', 'untouched-model'),
                                              ('claude', 'fixture', 'remapped-model')):
                 connection.execute(
-                    'INSERT INTO model_services(harness,provider,model,description) VALUES(?,?,?,?)',
+                    'INSERT INTO model_services(node_id,harness,provider,model,description) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?)',
                     (harness, provider, model, 'Fixture service no attempt used'))
                 ensure_model_service(connection, harness, provider, model, '2026-11-01T00:00:00.000Z')
             append_correspondence(connection, ('claude', 'fixture', 'remapped-model'),
@@ -475,7 +475,22 @@ class ExportBoardSampleTests(WorkflowTestCase):
                 self.assertIsNotNone(current_model(sample, *service))
         self.assert_source_unchanged(before, files(board.directory))
 
-    def test_schema44_and_45_exports_keep_node_bindings_and_recount_failures(self):
+    def test_schema44_export_keeps_its_source_schema(self):
+        fixture = load_fixture(self.directory / "schema44")
+        with closing(sqlite3.connect(fixture["state"] / DB_FILE)) as origin, origin:
+            origin.row_factory = sqlite3.Row
+            from hey_my_buddy.blackboard.store.upgrade import STEPS
+            for version in range(UPGRADE_FLOOR_SCHEMA, 44):
+                STEPS[version](origin)
+            origin.execute("UPDATE attempts SET execution_state='finished',shutdown_confirmed=1,cleanup_pending=0,"
+                           " connection_reason=NULL,probe_unknown=0,waiting_reason=NULL")
+            origin.execute("UPDATE tasks SET state='completed',active_attempt_id=NULL")
+        output = export_sample(fixture["state"], self.directory / "sample44")
+        with closing(sqlite3.connect(output / DB_FILE)) as sample:
+            self.assertEqual(dict(sample.execute("SELECT key,value FROM meta"))["schema_version"], "44")
+            self.assertEqual(sample.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_schema45_exports_keep_node_bindings_and_recount_failures(self):
         board = self.source_board()
         run, attempt = self.accepted(board, 'node-sample', kind='none')
         run_id = run['runId']
@@ -483,19 +498,9 @@ class ExportBoardSampleTests(WorkflowTestCase):
         with board.store.db.write() as connection:
             self.record_infrastructure_failure(connection, attempt, 'sample-failure', now)
         board.store.db.close()
-        before = files(board.directory)
-        output44 = export_sample(board.directory, self.directory / 'sample44')
-        with closing(sqlite3.connect(output44 / DB_FILE)) as sample:
-            self.assertEqual(dict(sample.execute('SELECT key,value FROM meta'))['schema_version'], '44')
-            self.assertEqual(sample.execute('SELECT count,last_at FROM buddy_infrastructure_failures').fetchall(),
-                             [(1, now)])
-            self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
-        self.assert_source_unchanged(before, files(board.directory))
-
         with closing(sqlite3.connect(board.directory / DB_FILE)) as source, source:
             source.row_factory = sqlite3.Row
             source.execute('BEGIN IMMEDIATE')
-            schema_44_45.upgrade(source)
             source.execute(
                 "INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at) "
                 "VALUES('sample-remote','Remote','win32','AMD64',?,?)", (now, now))
@@ -560,8 +565,6 @@ class ExportBoardSampleTests(WorkflowTestCase):
         with closing(sqlite3.connect(board.directory / DB_FILE)) as source:
             source.row_factory = sqlite3.Row
             source.execute('BEGIN IMMEDIATE')
-            with source:
-                schema_44_45.upgrade(source)
             source.execute('PRAGMA foreign_keys=ON')
             with source:
                 source.execute(
@@ -575,9 +578,8 @@ class ExportBoardSampleTests(WorkflowTestCase):
                 local_node, = source.execute("SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()
 
         output = export_sample(board.directory, self.directory / 'removed-buddy-sample')
-        local_buddy = f'dsh:deepseek-official:{model}:off'
-        remote_identity = f'{remote_node}:{local_buddy}'
-        remote_buddy = remote_identity[:95] + ':' + sha256(remote_identity.encode()).hexdigest()[:32]
+        local_buddy, remote_buddy = (
+            new_buddy_id((node_id, 'dsh', 'deepseek-official', model, 'off')) for node_id in (local_node, remote_node))
         with closing(sqlite3.connect(output / DB_FILE)) as sample:
             self.assertFalse(sample.execute('SELECT 1 FROM buddies WHERE model=?', (model,)).fetchone())
             self.assertCountEqual(sample.execute(

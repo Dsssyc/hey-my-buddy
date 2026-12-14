@@ -549,12 +549,16 @@ class InProcessBoard:
             clock=clock,
         )
         self.store.decisions = DecisionCoordinator(self.store, self.store.evaluation)
+        fresh = not self.store.db.path.exists()
         self.store.initialize()
+        if fresh:
+            with self.store.db.write() as db:
+                db.execute("UPDATE execution_nodes SET node_id=? WHERE is_local=1", (FIXTURE_NODE_ID,))
         # These store/transport unit fixtures model healthy native harnesses.
         # Dedicated discovery/service tests start with empty real health records.
         with self.store.db.write() as db:
             for name in ('antigravity', 'claude', 'codex', 'dsh', 'zcode'):
-                db.execute("INSERT OR IGNORE INTO harness_health(harness,status,record_json) VALUES(?,'ready',?)",
+                db.execute("INSERT OR IGNORE INTO harness_health(node_id,harness,status,record_json) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,'ready',?)",
                            (name, json.dumps({"reason": None})))
         self.control: dict = {"contract_version": CONTRACT_VERSION,
                               "runtime": options.get("runtime_identity", "source:in-process-test")}
@@ -840,32 +844,49 @@ def wait_for(predicate, timeout: float = 20.0, interval: float = 0.05):
     return None
 
 
+FIXTURE_NODE_ID = "00000000-0000-4000-8000-000000000013"
+
+
+def catalog_buddy_id(identity: str) -> str:
+    """Resolve a synthetic catalog buddy on the in-process fixture node."""
+    from hey_my_buddy.blackboard.catalog.catalog import new_buddy_id
+    harness, provider, model, effort = identity.split(":")
+    return new_buddy_id((FIXTURE_NODE_ID, harness, provider, model, effort))
+
+
 def enable_fixture_buddy(store, buddy):
     """Explicit private fixture policy; negative policy tests call the service directly."""
     keys = ("harness", "provider", "model", "effort")
     if not all(buddy.get(key) for key in keys):
         return
+    from hey_my_buddy.blackboard.store.db import local_node_id
     with store.db.write() as db:
-        buddy_id = ":".join(buddy[key] for key in keys)
-        if db.execute("SELECT 1 FROM buddies WHERE buddy_id=?", (buddy_id,)).fetchone() is None:
-            seed_buddy(db, buddy_id=buddy_id, **{key: buddy[key] for key in keys}, now=store.now())
-        db.execute("UPDATE buddies SET enabled=1,retired=0 WHERE buddy_id=?",
-                   (buddy_id,))
+        node_id = buddy.get("nodeId") or local_node_id(db)
+        identity = {key: buddy[key] for key in keys}
+        row = db.execute("SELECT buddy_id FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=? AND effort=?",
+                         (node_id, *identity.values())).fetchone()
+        if row is None:
+            seed_buddy(db, buddy_id=":".join(identity.values()), **identity, now=store.now(), node_id=node_id)
+        else:
+            db.execute("UPDATE buddies SET enabled=1,retired=0 WHERE buddy_id=?", (row[0],))
 
 
 def seed_buddy(db, *, buddy_id: str, harness: str, provider: str, model: str,
                effort: str, available: int = 1, enabled: int = 1,
                input_modalities: tuple[str, ...] = ('text',), description: str = '',
                context_window: int | None = None, unavailable_reason: str | None = None,
-               now: str = '2026-01-01T00:00:00.000Z') -> None:
+               now: str = '2026-01-01T00:00:00.000Z', node_id=None) -> None:
     """Insert one normalized private fixture and its model correspondence."""
+    from hey_my_buddy.blackboard.store.db import local_node_id
+
+    node_id = local_node_id(db) if node_id is None else node_id
     db.execute(
-        "INSERT OR IGNORE INTO model_services(harness,provider,model,description,context_window,"
-        "input_modalities_json,unavailable_code,unavailable_params_json) VALUES(?,?,?,?,?,?,?,?)",
-        (harness, provider, model, description, context_window, json.dumps(input_modalities),
+        "INSERT OR IGNORE INTO model_services(node_id,harness,provider,model,description,context_window,"
+        "input_modalities_json,unavailable_code,unavailable_params_json) VALUES(?,?,?,?,?,?,?,?,?)",
+        (node_id, harness, provider, model, description, context_window, json.dumps(input_modalities),
          unavailable_reason, '{}' if unavailable_reason else None))
     db.execute(
-        "INSERT INTO buddies(buddy_id,harness,provider,model,effort,retired,enabled) VALUES(?,?,?,?,?,?,?)",
-        (buddy_id, harness, provider, model, effort, int(not available and unavailable_reason is None), enabled))
+        "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort,retired,enabled) VALUES(?,?,?,?,?,?,?,?)",
+        (node_id, buddy_id, harness, provider, model, effort, int(not available and unavailable_reason is None), enabled))
     from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
-    ensure_model_service(db, harness, provider, model, now)
+    ensure_model_service(db, harness, provider, model, now, node_id=node_id)

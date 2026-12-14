@@ -22,7 +22,7 @@ from ...protocol import schemas
 from ...protocol.harness_names import HARNESS_NAMES
 from ..tasks import macro_tasks, micro_task, workflow as workflow_module
 from ...buddy.harnesses.registry import capability_report
-from ..store.db import SCHEMA_VERSION, utc_now
+from ..store.db import SCHEMA_VERSION, local_node_id, utc_now
 from ...errors import BoardError
 from ..store.store import BoardStore
 from .live_registry import LiveRegistry
@@ -584,14 +584,12 @@ class BoardService(_BaseResource):
             return response
         return self._guard('quota.redetect', request_json, handler)
 
-    def _touch_harnesses(self, params, *, explicit=False):
+    def _touch_harnesses(self, buddy=None):
         if not self.automatic_discovery:
             return
-        choice = params.get('buddy')
-        if isinstance(choice, str) and choice != 'route':
-            with self.store.db.read() as connection:
-                name = workflow_module.named_buddy(connection, choice)['harness']
-            if explicit and name in HARNESS_NAMES and self.harnesses.get(name)['status'] != 'ready':
+        if buddy is not None:
+            name = buddy["harness"]
+            if self.harnesses.get(name)['status'] != 'ready':
                 self.harnesses.refresh(name, force=True)
         self.harnesses.kick()
 
@@ -625,7 +623,7 @@ class BoardService(_BaseResource):
         from ..catalog import catalog_store
 
         def handler(params):
-            self._touch_harnesses(params)
+            self._touch_harnesses()
             return catalog_store.buddies(self.evaluation, params)
         return self._guard("buddy.list", request_json, handler)
 
@@ -646,7 +644,7 @@ class BoardService(_BaseResource):
         def handler(params):
             normalized=self.store.workflow.normalize_submission(params)
             return self.store.workflow.submit_normalized(normalized,
-                prepare_buddy=lambda: self._touch_harnesses(normalized,explicit=True))
+                prepare_buddy=self._touch_harnesses)
         return self._guard("workflow.submit", request_json, handler)
 
     def workflow_get(self, request_json: str) -> str:
@@ -657,7 +655,7 @@ class BoardService(_BaseResource):
         def handler(params: dict) -> dict:
             return self.store.workflow.continue_run(
                 params, console_authority=workflow_module.console_authority_from_scope(),
-                prepare_buddy=lambda normalized: self._touch_harnesses(normalized, explicit=True),
+                prepare_buddy=self._touch_harnesses,
             )
 
         return self._guard("workflow.continue", request_json, handler)
@@ -824,12 +822,14 @@ class BoardService(_BaseResource):
                 # Refresh the queued harness before admission freezes its continuation.
                 with self.store.db.read() as db:
                     names = {row[0] for row in db.execute(
-                        "SELECT DISTINCT adapter FROM tasks WHERE state='queued' "
-                        "AND queue_reason IN ('awaiting-execution','capacity','awaiting-buddy-validation')")}
+                        "SELECT DISTINCT t.adapter FROM tasks t JOIN workflow_runs r ON r.run_id=t.task_id"
+                        " WHERE t.state='queued' AND r.target_node_id=?"
+                        " AND t.queue_reason IN ('awaiting-execution','capacity','awaiting-buddy-validation')",
+                        (local_node_id(db),))}
                 for name in sorted(names & set(HARNESS_NAMES)):
                     self.harnesses.refresh(name, preflight=True)
             self.store.workflow.prepare_continuation_workspace({"taskId": task_id} if task_id else {})
-            return self.store.admit_execution(nonce, task_id=task_id)
+            return self.store.admit_execution(nonce, task_id=task_id, local_only=True)
 
     def execution_progress(self, request_json: str) -> str:
         def handler(params: dict) -> dict:

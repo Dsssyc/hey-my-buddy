@@ -9,7 +9,8 @@ recorded, never used as an additional veto.
 from __future__ import annotations
 
 from ...protocol.capabilities import buddy_capabilities
-from .candidate import candidate_bound
+from .candidate import candidate_bound, node_has_pins
+from ..store.db import local_node_id
 from ..catalog import buddy_state
 
 from contextlib import nullcontext
@@ -133,23 +134,24 @@ class DecisionCoordinator:
 
     # -- request-time policy -------------------------------------------------
     @staticmethod
-    def _scan_candidates(connection: sqlite3.Connection, required_capabilities: list[str], *, constraints: dict | None = None, coding_only: bool = False, now: str | None = None, overloaded_model_services: list[dict] | None = None) -> tuple[list[sqlite3.Row], list[dict]]:
+    def _scan_candidates(connection: sqlite3.Connection, required_capabilities: list[str], *, constraints: dict | None = None, coding_only: bool = False, now: str | None = None, overloaded_model_services: list[dict] | None = None, target_node_id=None) -> tuple[list[sqlite3.Row], list[dict]]:
         """Freeze eligible candidates and the otherwise eligible buddies cooling down."""
         from .quota_routing import cooling
-        request = {"requiredCapabilities": required_capabilities, "constraints": constraints or {},
+        target_node_id = local_node_id(connection) if target_node_id is None else target_node_id
+        request = {"targetNodeId": target_node_id, "requiredCapabilities": required_capabilities, "constraints": constraints or {},
                    "codingOnly": coding_only, "routingBasis": {"overloadedModelServices": overloaded_model_services or []}}
         selected, cooling_buddies = [], []
-        has_pins = connection.execute("SELECT 1 FROM evaluation_preferences WHERE mode='pin' LIMIT 1").fetchone() is not None
+        has_pins = node_has_pins(connection, target_node_id)
         notes = {row['buddy_id']: row['note'] for row in connection.execute('SELECT buddy_id,note FROM evaluation_preferences')}
-        for row in buddy_state.rows(connection):
+        for row in buddy_state.rows(connection, node_id=target_node_id):
             row['preference_note'] = notes.get(row['buddy_id'])
             bound = candidate_bound(connection, row, request, now, has_pins=has_pins)
             if bound is None:
                 selected.append(row)
             elif bound == "quota-exhausted":
                 state = cooling(connection, row, now=now)
-                cooling_buddies.append({"buddyId": row["buddy_id"],
-                    **{key: row[key] for key in schemas.BUDDY_FIELDS},
+                cooling_buddies.append({"buddyId": row["buddy_id"], "nodeId": row["node_id"],
+                    **{key: row[key] for key in schemas.BUDDY_MODEL_FIELDS},
                     "note": row["preference_note"], "coolingUntil": state["coolingUntil"]})
         return selected, cooling_buddies
 
@@ -159,20 +161,20 @@ class DecisionCoordinator:
             return make_reason("all-candidates-cooling", retryAt=min(item["coolingUntil"] for item in cooling_buddies))
         return make_reason("no-legal-candidate")
 
-    def _excluded_buddies(self, connection: sqlite3.Connection, *, required_capabilities: list[str], constraints: dict | None = None) -> list[dict]:
+    def _excluded_buddies(self, connection: sqlite3.Connection, *, target_node_id, required_capabilities: list[str], constraints: dict | None = None) -> list[dict]:
         """The user's exclusions inside this request's other hard bounds."""
-        request = {"requiredCapabilities": required_capabilities, "constraints": constraints or {}}
+        request = {"targetNodeId": target_node_id, "requiredCapabilities": required_capabilities, "constraints": constraints or {}}
         excluded = {row['buddy_id']: row['note'] for row in connection.execute(
             "SELECT buddy_id,note FROM evaluation_preferences WHERE mode='exclude'")}
-        return [{"buddyId": row["buddy_id"], **{key: row[key] for key in schemas.BUDDY_FIELDS},
+        return [{"buddyId": row["buddy_id"], "nodeId": row["node_id"], **{key: row[key] for key in schemas.BUDDY_MODEL_FIELDS},
                  "note": excluded[row['buddy_id']]}
-                for row in buddy_state.rows(connection) if row['buddy_id'] in excluded
+                for row in buddy_state.rows(connection, node_id=target_node_id) if row['buddy_id'] in excluded
                 and candidate_bound(connection, row, request, self._now(), apply_preferences=False, check_cooling=False) is None]
 
-    def _freeze_routing_basis(self, connection: sqlite3.Connection, *, candidates: list[dict], required_capabilities: list[str], constraints: dict | None = None, cooling_buddies: list[dict], overloaded_model_services: list[dict] | None = None) -> dict:
+    def _freeze_routing_basis(self, connection: sqlite3.Connection, *, target_node_id, candidates: list[dict], required_capabilities: list[str], constraints: dict | None = None, cooling_buddies: list[dict], overloaded_model_services: list[dict] | None = None) -> dict:
         """Keep submission-time facts; a retry records its own frozen basis."""
         return {"candidateCount": len(candidates), "excludedBuddies": self._excluded_buddies(
-                    connection, required_capabilities=required_capabilities, constraints=constraints),
+                    connection, target_node_id=target_node_id, required_capabilities=required_capabilities, constraints=constraints),
                 "coolingBuddies": cooling_buddies, "overloadedModelServices": overloaded_model_services or []}
 
     def _exploration_disposition(self, connection: sqlite3.Connection, request: dict, candidates: list[sqlite3.Row]) -> str | None:
@@ -202,6 +204,7 @@ class DecisionCoordinator:
     def _buddy_input(self, row: dict) -> dict:
         entry = {
             "buddyId": row["buddy_id"],
+            "nodeId": row["node_id"],
             "harness": row["harness"],
             "provider": row["provider"],
             "model": row["model"],
@@ -302,17 +305,18 @@ class DecisionCoordinator:
                         decisionId=existing["decision_id"],
                     )
                 return self._request_response(connection, existing, duplicate=True)
+            target_node_id = request.setdefault("targetNodeId", local_node_id(connection))
             decision_id = f"dec-{uuid.uuid4()}"
             now = self._now()
             # The legal candidate set is frozen before any Router resolution: a
             # sole legal candidate is selected by the program with no Router
             # call, so that path cannot depend on Router availability.
             candidates, cooling_buddies = self._scan_candidates(
-                connection, request.get("requiredCapabilities", []),
+                connection, request.get("requiredCapabilities", []), target_node_id=target_node_id,
                 constraints=request.get("constraints"), coding_only=True, now=now,
                 overloaded_model_services=request.get("routingBasis", {}).get("overloadedModelServices"))
             request["routingBasis"] = self._freeze_routing_basis(
-                connection, candidates=candidates,
+                connection, candidates=candidates, target_node_id=target_node_id,
                 required_capabilities=request.get("requiredCapabilities", []),
                 constraints=request.get("constraints"), cooling_buddies=cooling_buddies,
                 overloaded_model_services=request.get("routingBasis", {}).get("overloadedModelServices"))
@@ -435,7 +439,7 @@ class DecisionCoordinator:
             response["exploration"] = exploration
         return response
 
-    def route_workflow(self, connection, *, run_id: str, sequence: int, spec: dict, manifest: dict | None = None,
+    def route_workflow(self, connection, *, run_id: str, sequence: int, spec: dict, target_node_id: str, manifest: dict | None = None,
                        overloaded_model_services: list[dict] | None = None, exploration_eligible: bool = True) -> dict:
         """Admit a fixed-selector task with the Micro task in its existing transaction.
 
@@ -472,6 +476,7 @@ class DecisionCoordinator:
             "requiredCapabilities": required_capabilities,
             "constraints": schemas.buddy_constraints(spec),
             "workflowRouting": True,
+            "targetNodeId": target_node_id,
             "explorationEligible": exploration_eligible,
             "routingBasis": {"overloadedModelServices": overloaded_model_services or []},
         }
@@ -577,7 +582,7 @@ class DecisionCoordinator:
         decision_id = row["decision_id"]
         round = connection.execute("SELECT MAX(round) FROM router_requests WHERE decision_id=?",
                                    (decision_id,)).fetchone()[0]
-        identity_map = {key: resolution.buddy[key] for key in schemas.BUDDY_FIELDS}
+        identity_map = router._identity(resolution.buddy)
         request = json.loads(row["requested_json"])
         facts = router_sequence.request_snapshot(connection, decision_id)["facts"]
         model_response_wait_seconds = facts["modelResponseWaitSeconds"]
@@ -956,11 +961,12 @@ class DecisionCoordinator:
         request = json.loads(row["requested_json"])
         expected_seconds = self._retry_expected_seconds(connection, row, request)
         request["selectionRetry"] = True
+        target_node_id = request.get("targetNodeId", local_node_id(connection))
         candidates, cooling_buddies = self._scan_candidates(
-            connection, request.get("requiredCapabilities", []), constraints=request.get("constraints"),
+            connection, request.get("requiredCapabilities", []), target_node_id=target_node_id, constraints=request.get("constraints"),
             coding_only=True, now=now, overloaded_model_services=request.get("routingBasis", {}).get("overloadedModelServices"))
         request["routingBasis"] = self._freeze_routing_basis(
-            connection, candidates=candidates, required_capabilities=request.get("requiredCapabilities", []),
+            connection, candidates=candidates, target_node_id=target_node_id, required_capabilities=request.get("requiredCapabilities", []),
             constraints=request.get("constraints"), cooling_buddies=cooling_buddies,
             overloaded_model_services=request.get("routingBasis", {}).get("overloadedModelServices"))
         # The route row is the one record of this routing's exploration value:

@@ -7,6 +7,7 @@ from unittest.mock import patch
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
 from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
 from hey_my_buddy.errors import BoardError
+from support import FIXTURE_NODE_ID, catalog_buddy_id
 from support import FakeClock, enable_fixture_buddy, seed_buddy
 
 
@@ -36,7 +37,7 @@ class HostWorkflowTests(WorkflowTestCase):
         self.assertEqual(replay["runId"], first["runId"])
         self.assertTrue(replay["alreadyExists"])
         self.assertEqual(replay["access"], "read")
-        self.assertEqual(replay["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(replay["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         self.assertEqual(len(self.workspace.prepare_calls), original_count)
         self.assertEqual(board.store.count_tasks(), 1)
 
@@ -105,31 +106,31 @@ class HostWorkflowTests(WorkflowTestCase):
         with board.store.db.write() as connection:
             connection.execute("UPDATE buddies SET enabled=0 WHERE effort='high'")
         with self.assertRaises(BoardError) as raised:
-            self.submit(board, buddy=" / ".join(replacement.values()), request_id="disabled")
+            self.submit(board, buddy="local / " + " / ".join(replacement.values()), request_id="disabled")
         self.assertEqual(raised.exception.code, "BUDDY_UNAVAILABLE")
 
-    def test_buddy_name_is_the_console_quad_and_never_the_catalog_primary_key(self):
+    def test_buddy_name_is_the_complete_five_tuple_and_never_the_catalog_primary_key(self):
         board = self.board()
         identity = {**BUDDY, "model": "fixture/model"}
         buddy_id = re.sub(r"[^A-Za-z0-9._:-]", "-", ":".join(identity.values()))
         with board.store.db.write() as connection:
             seed_buddy(connection, buddy_id=buddy_id, **identity, now=board.store.now())
-        submitted = self.submit(board, buddy=" / ".join(identity.values()), request_id="quad-name")
-        self.assertEqual(submitted["buddy"], {**identity, "alias": None})
-        for name in (buddy_id, ":".join(identity.values()), "dsh / deepseek-official / absent-model / off"):
+        submitted = self.submit(board, buddy="local / " + " / ".join(identity.values()), request_id="complete-name")
+        self.assertEqual(submitted["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **identity, "alias": None})
+        for name in (buddy_id, ":".join(identity.values()), "local / dsh / deepseek-official / absent-model / off"):
             with self.subTest(name=name), self.assertRaises(BoardError) as raised:
                 self.submit(board, buddy=name, request_id="refused")
             self.assertEqual(raised.exception.code, "INVALID_ARGUMENT")
-            self.assertIn("harness / provider / model / effort", raised.exception.message)
+            self.assertIn("nodeAlias / harness / provider / model / effort", raised.exception.message)
             self.assertIn("buddies", raised.exception.message)
 
 
 class GetBuddiesTests(WorkflowTestCase):
     """`get` with its buddies selector reads the enabled buddies by name."""
 
-    ENABLED = ("dsh:deepseek-official:deepseek-flash:high",
-               "dsh:deepseek-official:deepseek-flash:off",
-               "dsh:deepseek-official:deepseek-v4-pro:high")
+    ENABLED = tuple(catalog_buddy_id(identity) for identity in (
+        "dsh:deepseek-official:deepseek-flash:high", "dsh:deepseek-official:deepseek-flash:off",
+        "dsh:deepseek-official:deepseek-v4-pro:high"))
 
     def setUp(self):
         super().setUp()
@@ -149,12 +150,12 @@ class GetBuddiesTests(WorkflowTestCase):
     def test_lists_only_enabled_buddies_by_complete_name_ready_for_work(self):
         reply = self.enabled_board.call("workflow_get", {"buddies": True})
         self.assertEqual(self.names(reply), [
-            "dsh / deepseek-official / deepseek-flash / high",
-            "dsh / deepseek-official / deepseek-flash / off",
-            "dsh / deepseek-official / deepseek-v4-pro / high",
+            "local / dsh / deepseek-official / deepseek-flash / high",
+            "local / dsh / deepseek-official / deepseek-flash / off",
+            "local / dsh / deepseek-official / deepseek-v4-pro / high",
         ])
         for entry in reply["buddies"]:
-            self.assertEqual(set(entry), {"name", "available"})
+            self.assertEqual(set(entry), {"name", "available", "nodeId", "nodeAlias", "isLocal"})
             self.assertTrue(entry["available"])
         self.assertIsNone(reply["nextCursor"])
 
@@ -162,18 +163,18 @@ class GetBuddiesTests(WorkflowTestCase):
         with self.enabled_board.store.db.write() as connection:
             connection.execute("UPDATE buddies SET alias='便捷名' WHERE buddy_id=?", (self.ENABLED[0],))
         names = self.names(self.enabled_board.call("workflow_get", {"buddies": True}))
-        self.assertIn("dsh / deepseek-official / deepseek-flash / high [便捷名]", names)
+        self.assertIn("local / dsh / deepseek-official / deepseek-flash / high [便捷名]", names)
 
     def test_pages_by_limit_and_before_and_refuses_a_cursor_that_names_no_buddy(self):
         first = self.enabled_board.call("workflow_get", {"buddies": True, "limit": 2})
         self.assertEqual(self.names(first), [
-            "dsh / deepseek-official / deepseek-flash / high",
-            "dsh / deepseek-official / deepseek-flash / off",
+            "local / dsh / deepseek-official / deepseek-flash / high",
+            "local / dsh / deepseek-official / deepseek-flash / off",
         ])
-        self.assertEqual(first["nextCursor"], "dsh:deepseek-official:deepseek-flash:off")
+        self.assertEqual(first["nextCursor"], self.ENABLED[1])
         second = self.enabled_board.call("workflow_get", {"buddies": True, "limit": 2,
                                                           "before": first["nextCursor"]})
-        self.assertEqual(self.names(second), ["dsh / deepseek-official / deepseek-v4-pro / high"])
+        self.assertEqual(self.names(second), ["local / dsh / deepseek-official / deepseek-v4-pro / high"])
         self.assertIsNone(second["nextCursor"])
         with self.assertRaises(BoardError) as raised:
             self.enabled_board.call("workflow_get", {"buddies": True, "before": "dsh:absent:model:off"})
@@ -184,9 +185,9 @@ class GetBuddiesTests(WorkflowTestCase):
         from hey_my_buddy.blackboard.evaluation.native_observations import persist
         with self.enabled_board.store.db.write() as connection:
             connection.execute("UPDATE model_services SET confirmed_absent_at=?"
-                               " WHERE (harness,provider,model)=(SELECT harness,provider,model FROM buddies WHERE buddy_id='dsh:deepseek-official:deepseek-v4-pro:high')",
-                               (self.clock(),))
-            persist(connection, {"attempt_id": "synthetic-denial", "adapter": "dsh", "model_harness": "dsh",
+                               " WHERE (harness,provider,model)=(SELECT harness,provider,model FROM buddies WHERE buddy_id=?)",
+                               (self.clock(), self.ENABLED[2]))
+            persist(connection, {"node_id": FIXTURE_NODE_ID, "attempt_id": "synthetic-denial", "adapter": "dsh", "model_harness": "dsh",
                                  "model_provider": "deepseek-official", "started_at": self.clock()},
                     {"providerRejection": {"code": "quota-exceeded", "nativeCode": "1310",
                                            "source": "synthetic/dsh-denial", "observedAt": self.clock(),
@@ -195,11 +196,12 @@ class GetBuddiesTests(WorkflowTestCase):
         with patch("hey_my_buddy.blackboard.routing.quota_routing.utc_now", self.clock):
             reply = self.enabled_board.call("workflow_get", {"buddies": True})
         by_name = {entry["name"]: entry for entry in reply["buddies"]}
-        self.assertEqual(by_name["dsh / deepseek-official / deepseek-v4-pro / high"],
-                         {"name": "dsh / deepseek-official / deepseek-v4-pro / high", "available": False,
+        self.assertEqual(by_name["local / dsh / deepseek-official / deepseek-v4-pro / high"],
+                         {"name": "local / dsh / deepseek-official / deepseek-v4-pro / high", "available": False,
+                          "nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", "isLocal": True,
                           "coolingUntil": "2026-01-01T00:30:00.000Z",
                           "unavailableReason": {"code": "catalog.model-absent", "params": {}}})
-        for name in ("dsh / deepseek-official / deepseek-flash / high",
-                     "dsh / deepseek-official / deepseek-flash / off"):
+        for name in ("local / dsh / deepseek-official / deepseek-flash / high",
+                     "local / dsh / deepseek-official / deepseek-flash / off"):
             self.assertEqual(by_name[name],
-                             {"name": name, "available": False, "coolingUntil": "2026-01-01T00:30:00.000Z"})
+                             {"name": name, "available": False, "nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", "isLocal": True, "coolingUntil": "2026-01-01T00:30:00.000Z"})

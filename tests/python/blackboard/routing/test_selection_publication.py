@@ -50,7 +50,7 @@ class SelectionPublicationTests(RouterDispatchTestCase):
     def assert_retry(self, kind, reason):
         if kind == "quota":
             with self.board_.store.db.write() as db:
-                db.execute("INSERT OR IGNORE INTO model_services(harness,provider,model) VALUES('dsh','fixture-b','bravo')")
+                db.execute("INSERT OR IGNORE INTO model_services(node_id,harness,provider,model) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture-b','bravo')")
                 db.execute("UPDATE buddies SET provider='fixture-b' WHERE buddy_id=?", (B,))
                 from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
                 ensure_model_service(db, "dsh", "fixture-b", "bravo", self.board_.store.now())

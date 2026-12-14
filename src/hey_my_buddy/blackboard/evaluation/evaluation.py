@@ -40,7 +40,7 @@ class EvaluationStore:
             from ..service.harness_health import for_provider
             from ..routing.quota_routing import cooling
             for buddy in buddies:
-                buddy["billing"] = for_provider(connection, buddy["harness"], buddy["provider"])
+                buddy["billing"] = for_provider(connection, buddy["harness"], buddy["provider"], node_id=buddy["nodeId"])
                 buddy['providerCooling'] = cooling(connection, buddy)
             buddy_ids = [buddy["buddyId"] for buddy in buddies]
             policy = user_policy.policy_view(connection, buddy_ids)
@@ -64,13 +64,20 @@ class EvaluationStore:
             # effective limit (explicit setting or default) and the unresolved
             # attempt count. Effort variants collapse into their shared model service.
             model_services = {
-                (buddy["harness"], buddy["provider"], buddy["model"])
+                (buddy["nodeId"], buddy["harness"], buddy["provider"], buddy["model"])
                 for buddy in buddies
             }
             model_service_concurrency = self.board.model_capacity_rows(connection, model_services)
+            execution_nodes = [
+                {"nodeId": row["node_id"], "alias": row["alias"], "isLocal": bool(row["is_local"]),
+                 "platform": row["platform"], "arch": row["arch"],
+                 "createdAt": row["created_at"], "updatedAt": row["updated_at"]}
+                for row in connection.execute("SELECT * FROM execution_nodes ORDER BY is_local DESC, alias")
+            ]
             event_cursor = self.board._head_of(connection)
         return {
             "eventCursor": event_cursor,
+            "executionNodes": execution_nodes,
             "configuration": {
                 **settings,
                 "profileUnavailableReason": profile_problem,
@@ -108,9 +115,9 @@ class EvaluationStore:
             "modelCatalogDiscovery": bool(catalog.discovery_available()),
         }
 
-    def record_catalog(self, discovered: dict, sequence=None) -> dict:
+    def record_catalog(self, discovered: dict, sequence=None, *, node_id=None) -> dict:
         from ..catalog import catalog_store
-        return catalog_store.record(self, discovered, sequence)
+        return catalog_store.record(self, discovered, sequence, node_id=node_id)
 
     @staticmethod
     def _buddy_view(row: dict, references: dict) -> dict:
@@ -119,6 +126,9 @@ class EvaluationStore:
         capabilities = buddy_capabilities(row["harness"], json.loads(row["capabilities_json"]))
         view = {
             "buddyId": row["buddy_id"],
+            "nodeId": row["node_id"],
+            "nodeAlias": row["node_alias"],
+            "isLocal": bool(row["is_local"]),
             "alias": row["alias"],
             "harness": row["harness"],
             "provider": row["provider"],

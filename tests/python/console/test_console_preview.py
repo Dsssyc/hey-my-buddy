@@ -144,7 +144,7 @@ class LeadStopPreviewTests(unittest.TestCase):
                             == ('codex', 'openai', 'gpt-5-codex'))
         self.assertEqual(codex['previousGroups'], [{
             'modelId': 'synthetic-previous-codex', 'modelDisplayName': 'Earlier Codex',
-            'names': [{'harness': 'codex', 'provider': 'openai', 'model': 'gpt-5-codex',
+            'names': [{'nodeId': preview.EXECUTION_NODE_ID, 'harness': 'codex', 'provider': 'openai', 'model': 'gpt-5-codex',
                        'since': current_name['createdAt']}],
         }])
         # Kinds without samples still use the service's empty-statistics projection.

@@ -47,10 +47,10 @@ class HelpTests(unittest.TestCase):
 
     def test_detailed_help_reflects_pydantic_fields_and_combinations(self):
         submit = help_text("submit")
-        for field in ("cwd", "macroTaskId", "title", "task", "buddy", "checkout", "access", "expectedSeconds", "inputs", "writeScope"):
+        for field in ("cwd", "macroTaskId", "title", "task", "buddy", "executionTarget", "checkout", "access", "expectedSeconds", "inputs", "writeScope"):
             self.assertIn(field, submit)
         for label, detail in (("submit", submit), ("continue", help_text("continue"))):
-            self.assertEqual(detail.count("'harness / provider / model / effort'"), 1,
+            self.assertEqual(detail.count("'nodeAlias / harness / provider / model / effort'"), 1,
                              f"{label} help must state the buddy name writing")
         self.assertIn("alias (case-insensitive)", submit)
         self.assertIn("both parts must identify the same buddy", submit)
@@ -187,7 +187,7 @@ class RequestTests(unittest.TestCase):
         self.assert_invalid("workflow_create", {**create, "creationKey": "a" * 64}, "creationKey",
                             audience="service")
         lead = {key: value for key, value in packet.items() if key != "macroTaskId"}
-        lead["buddy"] = "dsh / provider / model / off"
+        lead["buddy"] = "local / dsh / provider / model / off"
         self.assertEqual(dump_request(parse_request("workflow_submit", lead, audience="lead")), lead)
         self.assert_invalid("workflow_submit", {**lead, "creationKey": "b" * 64}, "creationKey",
                             audience="lead")

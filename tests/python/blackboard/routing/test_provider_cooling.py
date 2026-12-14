@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from hey_my_buddy.blackboard.routing import quota_routing
 from hey_my_buddy.errors import BoardError
+from support import FIXTURE_NODE_ID, catalog_buddy_id
 from support import BoardTestCase, FakeClock, FIXTURE_CATALOG
 from blackboard.tasks.test_workflow import WorkflowTestCase, NONCE
 
@@ -57,7 +58,7 @@ class ProviderCoolingTests(BoardTestCase):
         self.clock.advance(3600)
         with self.board_.store.db.read() as db:
             for _ in range(2):
-                self.assertIsNone(quota_routing.cooling(db, {"harness": "dsh", "provider": "fixture"}, now=self.clock()))
+                self.assertIsNone(quota_routing.cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture"}, now=self.clock()))
             self.assertEqual(quota_routing.providers(db, "dsh")[0]["consecutiveRejections"], 2)
 
     def test_only_success_started_after_latest_rejection_clears_history(self):
@@ -79,7 +80,7 @@ class ProviderCoolingTests(BoardTestCase):
         replay = self.board_.call("quota_redetect", params)
         self.assertEqual(replay, {**first, "duplicate": True})
         with self.board_.store.db.read() as db:
-            self.assertIsNotNone(quota_routing.cooling(db, {"harness": "dsh", "provider": "fixture"}, now=T0))
+            self.assertIsNotNone(quota_routing.cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture"}, now=T0))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='harness.quota_redetect'").fetchone()[0], 1)
         with self.assertRaises(BoardError) as conflict:
             self.board_.call("quota_redetect", {**params, "provider": "other"})
@@ -108,7 +109,7 @@ class CoolingWorkflowTests(WorkflowTestCase):
         self.clock = FakeClock(T0)
         self.identities = [{"harness": "dsh", "provider": "cooling-" + name,
                             "model": "model-" + name, "effort": "off"} for name in ("a", "b", "c")]
-        self.ids = [":".join(item[key] for key in ("harness", "provider", "model", "effort"))
+        self.ids = [catalog_buddy_id(":".join(item[key] for key in ("harness", "provider", "model", "effort")))
                     for item in self.identities]
         self.catalog_fixture({**FIXTURE_CATALOG, "providers": [
             {"harness": item["harness"], "provider": item["provider"], "efforts": ["off"],
@@ -151,7 +152,7 @@ class CoolingWorkflowTests(WorkflowTestCase):
                                         (first["claim"]["attempt"]["attemptId"],)).fetchone()[0], "revoked")
         after = self.board_.call("workflow_get", {"runId": run["runId"]})
         self.assertEqual(after["state"], "executing")
-        self.assertEqual(after["buddy"], {**self.identities[1], "alias": None})
+        self.assertEqual(after["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **self.identities[1], "alias": None})
         self.assertNotEqual(after["routing"]["decisionId"], first_decision)
         self.assertEqual(after["workspace"], run["workspace"])
         second = self.claim(self.board_, run_id=run["runId"])
@@ -188,7 +189,7 @@ class CoolingWorkflowTests(WorkflowTestCase):
         third = self.claim(self.board_, run_id=run["runId"])
         self.assertEqual(third["claim"]["turn"]["turnIndex"], 3)
         self.assertEqual(third["claim"]["turn"]["resumeMode"], "initial")
-        self.assertEqual(third["claim"]["turn"]["input"]["context"]["buddy"], self.identities[2])
+        self.assertEqual(third["claim"]["turn"]["input"]["context"]["buddy"], {"nodeId": FIXTURE_NODE_ID, **self.identities[2]})
         self.finish_turn(self.board_, third)
         with self.board_.store.db.read() as db:
             self.assertEqual([row[0] for row in db.execute("SELECT turn_index FROM workflow_turns ORDER BY rowid")], [1, 2, 3])
@@ -219,7 +220,7 @@ class CoolingWorkflowTests(WorkflowTestCase):
     def test_explicit_buddy_stays_with_host_and_shows_cooling(self):
         run = self.assert_host_failure(explicit=True)
         view = self.board_.call("workflow_get", {"runId": run["runId"]})
-        self.assertEqual(view["buddy"], {**self.identities[0], "alias": None})
+        self.assertEqual(view["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **self.identities[0], "alias": None})
         self.assertEqual(view["providerCooling"]["coolingUntil"], moment(1800))
 
     def test_rate_limit_is_not_a_quota_reroute_or_cooldown(self):
@@ -244,11 +245,11 @@ class CoolingWorkflowTests(WorkflowTestCase):
         settled = self.reject_turn(first, code="overloaded")
         self.assertTrue(settled["workflow"]["autoContinued"])
         current = self.board_.call("workflow_get", {"runId": run["runId"]})
-        self.assertEqual(current["buddy"], {**self.identities[1], "alias": None})
+        self.assertEqual(current["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **self.identities[1], "alias": None})
         self.assertEqual(current["workspace"], run["workspace"])
         self.assertEqual(current["turns"][0]["providerRejection"]["code"], "overloaded")
         self.assertEqual(current["routing"]["routingBasis"]["overloadedModelServices"], [{
-            **{key: self.identities[0][key] for key in ("harness", "provider", "model")}, "nativeCode": "serverOverloaded",
+            "nodeId": FIXTURE_NODE_ID, **{key: self.identities[0][key] for key in ("harness", "provider", "model")}, "nativeCode": "serverOverloaded",
             "turnId": first["claim"]["turn"]["turnId"]}])
         self.assertEqual(current["routing"]["routingBasis"]["excludedBuddies"], [])
         with self.board_.store.db.read() as db:
@@ -288,19 +289,20 @@ class CoolingWorkflowTests(WorkflowTestCase):
         self.catalog_fixture({**FIXTURE_CATALOG, "providers": [{"harness": "dsh", "provider": provider,
             "efforts": ["off", "max"], "models": [{"id": self.identities[0]["model"]}, {"id": "spare"}]}]})
         self.board_.call("model_catalog_refresh", {})
-        extra = [f"dsh:{provider}:{self.identities[0]['model']}:max", f"dsh:{provider}:spare:off"]
+        extra = [catalog_buddy_id(f"dsh:{provider}:{model}:{effort}")
+                 for model, effort in ((self.identities[0]["model"], "max"), ("spare", "off"))]
         self.board_.console_call("user_policy_publish", {"commandId": "enable-extra",
             "buddySettings": [{"buddyId": buddy_id, "enabled": True} for buddy_id in extra],
             "preferenceChanges": [{"buddyId": self.ids[0], "mode": "exclude", "note": "also excluded by user"}]})
         pending = self.continue_run(self.board_, failed, buddy="route")
         self.board_.store.workflow.prepare_continuation_workspace({"runId": pending["runId"]})
         current = self.board_.call("workflow_get", {"runId": run["runId"]})
-        self.assertEqual(current["buddy"], {**self.identities[0], "model": "spare", "alias": None})
+        self.assertEqual(current["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **self.identities[0], "model": "spare", "alias": None})
         basis = current["routing"]["routingBasis"]
         excluded = basis["overloadedModelServices"]
         self.assertEqual(len(excluded), 1)
         self.assertNotIn("effort", excluded[0])
-        self.assertEqual(basis["excludedBuddies"], [{"buddyId": self.ids[0], **self.identities[0], "note": "also excluded by user"}])
+        self.assertEqual(basis["excludedBuddies"], [{"buddyId": self.ids[0], "nodeId": FIXTURE_NODE_ID, **self.identities[0], "note": "also excluded by user"}])
         from hey_my_buddy.blackboard.routing.candidate import candidate_bound
         with self.board_.store.db.read() as db:
             from hey_my_buddy.blackboard.catalog import buddy_state

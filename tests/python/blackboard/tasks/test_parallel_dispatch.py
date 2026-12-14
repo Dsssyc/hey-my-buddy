@@ -15,6 +15,7 @@ import c_two as cc
 import psutil
 from pathlib import Path
 
+from support import FIXTURE_NODE_ID, catalog_buddy_id
 from support import BoardTestCase, request_private_service_stop, wait_for
 from hey_my_buddy.protocol.client import BoardClient
 from hey_my_buddy.protocol import rpc_config, transport
@@ -60,13 +61,13 @@ class ModelServiceAdmissionTests(BoardTestCase):
         board = self.board(max_concurrent=3)
         board.call("model_catalog_refresh", {})
         model = {"harness": "dsh", "provider": "deepseek-official", "model": "deepseek-flash"}
-        buddy_id = "dsh:deepseek-official:deepseek-flash:off"
+        buddy_id = catalog_buddy_id("dsh:deepseek-official:deepseek-flash:off")
         board.console_call("user_policy_publish", {
             "commandId": "seed-policy",
             "buddySettings": [{"buddyId": buddy_id, "enabled": True},
-                              {"buddyId": "dsh:deepseek-official:deepseek-v4-pro:off", "enabled": True}],
+                              {"buddyId": catalog_buddy_id("dsh:deepseek-official:deepseek-v4-pro:off"), "enabled": True}],
             "configuration": {"defaultRoutingMode": "review", "routerBuddyIds": [buddy_id]},
-            "modelServiceConcurrency": [{**model, "limit": 1}],
+            "modelServiceConcurrency": [{"nodeId": FIXTURE_NODE_ID, **model, "limit": 1}],
         })
         first = board.store.decisions.request_select({"requestId": "decision-one", "task": "pick",
                                                       "expectedSeconds": 1800})
@@ -91,12 +92,12 @@ class ModelServiceAdmissionTests(BoardTestCase):
         board.console_call("user_policy_publish", {
             "commandId": "deep-limit",
             "buddySettings": [
-                {"buddyId": "dsh:deepseek-official:deepseek-v4-pro:off", "enabled": True},
-                {"buddyId": "dsh:deepseek-official:deepseek-flash:off", "enabled": True},
+                {"buddyId": catalog_buddy_id("dsh:deepseek-official:deepseek-v4-pro:off"), "enabled": True},
+                {"buddyId": catalog_buddy_id("dsh:deepseek-official:deepseek-flash:off"), "enabled": True},
             ],
             "configuration": {"defaultRoutingMode": "review", "routerBuddyIds": [
-                "dsh:deepseek-official:deepseek-v4-pro:off"]},
-            "modelServiceConcurrency": [{**deep, "limit": 1}],
+                catalog_buddy_id("dsh:deepseek-official:deepseek-v4-pro:off")]},
+            "modelServiceConcurrency": [{"nodeId": FIXTURE_NODE_ID, **deep, "limit": 1}],
         })
         first = board.store.decisions.request_select({"requestId": "deep-first", "task": "choose",
                                                       "expectedSeconds": 1800})

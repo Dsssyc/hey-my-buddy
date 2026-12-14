@@ -5,6 +5,7 @@ from hey_my_buddy.errors import BoardError
 from hey_my_buddy.blackboard.evaluation.native_observations import provider_rejection_view, persist
 from hey_my_buddy.blackboard.routing.quota_routing import cooling, provider_state
 from hey_my_buddy.blackboard.service.harness_health import read_health
+from support import FIXTURE_NODE_ID
 from support import BoardTestCase, FakeClock
 from blackboard.tasks.test_workflow import WorkflowTestCase, NONCE
 
@@ -32,7 +33,7 @@ class NativeCoolingTests(BoardTestCase):
                    "message": "The provider rejected this request under its content policy."}
         result = {"providerRejection": failure}
         self.assertEqual(provider_rejection_view(result), failure)
-        attempt = {"adapter": "codex", "model_harness": "codex", "model_provider": "openai",
+        attempt = {"node_id": FIXTURE_NODE_ID, "adapter": "codex", "model_harness": "codex", "model_provider": "openai",
                    "started_at": "2026-09-29T09:59:00.000Z"}
         with board.store.db.write() as db:
             persist(db, attempt, result, status="failed", shutdown_confirmed=True, now=T0)
@@ -40,7 +41,7 @@ class NativeCoolingTests(BoardTestCase):
 
     def test_denial_records_provider_cooling_without_usage_or_native_window(self):
         board = self.board()
-        attempt = {"attempt_id": "fixture-denial", "adapter": "codex",
+        attempt = {"node_id": FIXTURE_NODE_ID, "attempt_id": "fixture-denial", "adapter": "codex",
                    "model_harness": "codex", "model_provider": "openai",
                    "started_at": "2026-09-29T09:59:00.000Z"}
         with board.store.db.write() as db:
@@ -49,16 +50,16 @@ class NativeCoolingTests(BoardTestCase):
             self.assertEqual(provider_state(db, "codex", "openai"), {
                 "provider": "openai", "coolingUntil": "2026-09-29T10:30:00.000Z",
                 "consecutiveRejections": 1})
-            self.assertEqual(cooling(db, {"harness": "codex", "provider": "openai"},
+            self.assertEqual(cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "codex", "provider": "openai"},
                                      now=T0)["provider"], "openai")
-            self.assertIsNone(cooling(db, {"harness": "codex", "provider": "another"}, now=T0))
+            self.assertIsNone(cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "codex", "provider": "another"}, now=T0))
             self.assertEqual(read_health(db, "codex")["providers"], [
                 {"provider": "openai", "coolingUntil": "2026-09-29T10:30:00.000Z",
                  "consecutiveRejections": 1}])
 
     def test_late_success_does_not_erase_newer_denial(self):
         board = self.board()
-        attempt = {"attempt_id": "fixture", "adapter": "codex",
+        attempt = {"node_id": FIXTURE_NODE_ID, "attempt_id": "fixture", "adapter": "codex",
                    "model_harness": "codex", "model_provider": "openai",
                    "started_at": "2026-09-29T09:59:00.000Z"}
         with board.store.db.write() as db:

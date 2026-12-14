@@ -57,7 +57,9 @@ from . import macro_tasks, projects, fixes as task_fixes, work_pauses
 from . import host_conclusions
 from .path_views import MAX_OUTPUT_PATH_VIEW, _bounded_path_fields
 from . import micro_task
-from .micro_task import buddy_view
+from .micro_task import buddy_identity, buddy_view
+from ..store.db import (execution_target, local_node_id, node_by_alias,
+                        require_same_execution_target, resolve_execution_target)
 from .request_reasons import request_reason
 from .scheduling import DECISION_ADAPTER
 from .macro_task_deletion_guard import reject_deleting_checkout, reject_deleting_run, reject_macro_task
@@ -185,37 +187,45 @@ def repository_candidates(db, manifest: dict) -> tuple[str, ...]:
         return projects.known_repository_paths(connection, project_id(manifest))
 
 
-def named_buddy(connection, name: str) -> dict | None:
-    """Resolve a complete name, alias, or complete name with its current alias."""
-    if name == "route":
+def named_buddy(connection, raw: str, *, target_node_id=None) -> dict | None:
+    """Resolve an alias or complete name within the authorized target."""
+    if raw == "route":
         return None
-    complete, marker, alias = name.rpartition(" [") if name.endswith("]") else (name, "", "")
+    complete, marker, alias = raw.rpartition(" [") if raw.endswith("]") else (raw, "", "")
+    parts = (complete if marker else raw).split(" / ")
+    row = None
+    if len(parts) == len(schemas.BUDDY_NAME_FIELDS) and all(parts):
+        node = node_by_alias(connection, parts[0])
+        if node is not None:
+            row = connection.execute(
+                "SELECT * FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=? AND effort=?",
+                (node["node_id"], *parts[1:]),
+            ).fetchone()
     if marker:
-        alias = alias[:-1]
-    else:
-        complete = name
-    parts = complete.split(" / ")
-    by_name = None
-    if len(parts) == len(schemas.BUDDY_FIELDS) and all(parts):
-        by_name = connection.execute(
-            "SELECT harness,provider,model,effort FROM buddies"
-            " WHERE harness=? AND provider=? AND model=? AND effort=?", parts).fetchone()
-    by_alias = next((row for row in connection.execute(
-        "SELECT harness,provider,model,effort,alias FROM buddies WHERE alias IS NOT NULL")
-        if row["alias"].casefold() == (alias if marker else name).casefold()), None)
-    if marker and (by_name is None or by_alias is None or
-                   any(by_name[key] != by_alias[key] for key in schemas.BUDDY_FIELDS)):
-        raise BoardError("INVALID_ARGUMENT", "The complete buddy name and alias must name the same buddy",
-                         buddy=name,
-                         completeBuddy=dict(by_name) if by_name is not None else None,
-                         aliasBuddy={key: by_alias[key] for key in schemas.BUDDY_FIELDS} if by_alias is not None else None)
-    row = by_name if marker or by_name is not None else by_alias
+        suffix = alias[:-1].casefold()
+        if row is None or row["alias"] is None or row["alias"].casefold() != suffix:
+            other = next((buddy for buddy in connection.execute("SELECT * FROM buddies WHERE alias IS NOT NULL")
+                          if buddy["alias"].casefold() == suffix), None)
+            raise BoardError("INVALID_ARGUMENT", "The complete buddy name and alias must name the same buddy",
+                             buddy=raw, completeBuddy=buddy_identity(dict(row), row["node_id"]) if row else None,
+                             aliasBuddy=buddy_identity(dict(other), other["node_id"]) if other else None)
+    elif len(parts) == 1:
+        row = next((buddy for buddy in connection.execute("SELECT * FROM buddies WHERE alias IS NOT NULL")
+                    if buddy["alias"].casefold() == raw.casefold()), None)
     if row is None:
         raise BoardError("INVALID_ARGUMENT",
-                         "buddy must be 'route', one recorded alias, or a complete name"
-                         " 'harness / provider / model / effort' optionally followed by ' [alias]';"
-                         " read the enabled names with `get` and its buddies selector", buddy=name)
-    return {key: row[key] for key in schemas.BUDDY_FIELDS}
+                         "buddy must be 'route', a recorded alias, or a complete name "
+                         "'nodeAlias / harness / provider / model / effort' optionally followed by ' [alias]'. "
+                         "Use get with the buddies selector to list the enabled names.",
+                         buddy=raw)
+    if target_node_id is not None and row["node_id"] != target_node_id:
+        raise BoardError("INVALID_ARGUMENT", "The buddy belongs to a different execution node",
+                         buddy=raw, executionTarget=execution_target(connection, target_node_id))
+    return buddy_identity(dict(row), row["node_id"])
+
+
+def _buddy_selection(buddy: dict | None) -> dict:
+    return {"kind": "route"} if buddy is None else {"kind": "buddy", **buddy}
 
 
 def _turn_input_context(input_json: str) -> dict:
@@ -369,7 +379,7 @@ class WorkflowCoordinator:
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
             # This turn's own frozen buddy, never the current run's.
-            "buddy": buddy_view(connection, buddy),
+            "buddy": buddy_view(connection, buddy, node_id=run["target_node_id"]),
             # This turn's own frozen routing identity. An older turn input that
             # predates the binding stays null: it is never inferred from the current
             # run, wall-clock timestamps or a matching model name.
@@ -919,6 +929,7 @@ class WorkflowCoordinator:
             "access": json.loads(run_row["execution_workspace_json"])["access"],
             "accessNote": json.loads(run_row["execution_workspace_json"]).get("accessNote"),
             "buddy": buddy_view(connection, self._buddy(run_row)),
+            "executionTarget": execution_target(connection, run_row["target_node_id"]),
             "delegationAuthority": bool(run_row["delegation_authority"]),
             "leadOwnership": ({"leadRunId": ownership["lead_run_id"], "leadTurnId": ownership["lead_turn_id"],
                                "createdAt": ownership["created_at"]} if ownership is not None else None),
@@ -1343,19 +1354,20 @@ class WorkflowCoordinator:
     @staticmethod
     def _buddy(run_row) -> dict | None:
         value = run_row["buddy_json"]
-        return json.loads(value) if value else None
+        return buddy_identity(json.loads(value), run_row["target_node_id"]) if value else None
 
-    def _validated_buddy(self, spec: dict) -> dict | None:
+    def _validated_buddy(self, buddy: dict | None) -> dict | None:
         """Inspect native buddy only outside a database write transaction."""
-        constraints = schemas.buddy_constraints(spec)
-        if len(constraints) != len(schemas.BUDDY_FIELDS):
+        if buddy is None:
             return None
         from ..catalog.catalog import validate_buddy
 
-        buddy = validate_buddy(schemas.normalize_buddy(constraints), directory=self.board.directory)
+        node_id = buddy["nodeId"]
+        model = validate_buddy(schemas.buddy_constraints(buddy), directory=self.board.directory, node_id=node_id)
+        validated = {"nodeId": node_id, **model}
         with self.db.read() as connection:
-            self._require_enabled_buddy(connection, buddy)
-        return buddy
+            self._require_enabled_buddy(connection, validated)
+        return validated
 
     @staticmethod
     def _execution_adapter(name: str):
@@ -1368,7 +1380,7 @@ class WorkflowCoordinator:
         spec = json.loads(task["spec_json"])
         run = self._run_optional(connection, task["task_id"])
         if run is not None:
-            spec = {**spec, **(self._buddy(run) or {}), "adapter": task["adapter"], "cwd": task["cwd"]}
+            spec = {**spec, **schemas.buddy_constraints(self._buddy(run) or {}), "adapter": task["adapter"], "cwd": task["cwd"]}
         return spec
 
     def _routing_boundary(self, connection, decision, run, *, now=None):
@@ -1393,7 +1405,7 @@ class WorkflowCoordinator:
             override_payload = json.loads(override["payload_json"]) if override else None
             source = ("host-override" if override_payload and
                       override_payload.get("buddyRevision") == run["buddy_revision"]
-                      else "original-explicit" if len(schemas.buddy_constraints(micro_task)) == len(schemas.BUDDY_FIELDS)
+                      else "original-explicit" if len(schemas.buddy_constraints(micro_task)) == len(schemas.BUDDY_MODEL_FIELDS)
                       else None)
             preparing = (run["state"] == "executing" and self._buddy(run) is None
                          and connection.execute("SELECT 1 FROM workflow_continuations WHERE run_id=? AND state='queued'"
@@ -1413,7 +1425,7 @@ class WorkflowCoordinator:
         view = {
             "status": status, "decisionId": decision["decision_id"], "taskId": decision["decision_task_id"],
             "attemptId": decision["decision_attempt_id"], "generation": decision["decision_generation"],
-            "selectedBuddy": buddy_view(connection, json.loads(decision["selected_json"])) if decision["selected_json"] else None,
+            "selectedBuddy": buddy_view(connection, json.loads(decision["selected_json"]), node_id=run["target_node_id"]) if decision["selected_json"] else None,
             "reason": current["reason"],
             "note": current["note"],
             "constraints": requested.get("constraints", schemas.buddy_constraints(micro_task)),
@@ -1440,9 +1452,9 @@ class WorkflowCoordinator:
         sequence = connection.execute("SELECT COUNT(*) FROM workflow_routes WHERE run_id=?", (run_id,)).fetchone()[0] + 1
         micro_task, _ = self._micro_task(connection, run_id)
         if run["continuation_count"]:
-            micro_task = {key: value for key, value in micro_task.items() if key not in schemas.BUDDY_FIELDS}
+            micro_task = {key: value for key, value in micro_task.items() if key not in schemas.BUDDY_MODEL_FIELDS}
         response = self.board.decisions.route_workflow(
-            connection, run_id=run_id, sequence=sequence, spec=micro_task,
+            connection, run_id=run_id, sequence=sequence, spec=micro_task, target_node_id=run["target_node_id"],
             manifest=None if run['checkout'] == 'none' else self._run_manifest(connection, run),
             overloaded_model_services=self._overloaded_model_services(connection, run_id),
             exploration_eligible=exploration_eligible,
@@ -1481,11 +1493,12 @@ class WorkflowCoordinator:
             return
         selected = json.loads(decision["selected_json"]) if decision["selected_json"] else None
         if decision["status"] == "completed" and selected is not None:
-            buddy = schemas.buddy_constraints(selected)
+            buddy = buddy_identity(selected, run["target_node_id"])
             micro_task, _ = self._micro_task(connection, run["run_id"])
             constraints = (schemas.buddy_constraints(micro_task)
                            if not run["continuation_count"] else {})
-            if (len(buddy) == len(schemas.BUDDY_FIELDS)
+            if (len(buddy) == len(schemas.BUDDY_IDENTITY_FIELDS)
+                    and buddy["nodeId"] == run["target_node_id"]
                     and buddy.get("harness") in schemas.CODING_HARNESSES
                     and all(buddy.get(key) == value for key, value in constraints.items())):
                 connection.execute("UPDATE workflow_routes SET state='resolved' WHERE decision_id=?",
@@ -1597,7 +1610,7 @@ class WorkflowCoordinator:
                     head = self.board._head_of(connection)
                 self.board._notify(head)
 
-    def attach_micro_task(self, connection, task_row, *, spec, executionWorkspace, manifest, projectFacts, creationKey,
+    def attach_micro_task(self, connection, task_row, *, spec, executionWorkspace, manifest, projectFacts, creationKey, targetNodeId,
                           buddy=None, macroTaskId=None, title, delegationAuthority=False, lead=None, fixes=None, now):
         """Bind task admission, scope, workspace, lineage and the unique creation key atomically."""
         run_id = task_row["task_id"]
@@ -1622,10 +1635,10 @@ class WorkflowCoordinator:
             first_fix = connection.execute(
                 "SELECT 1 FROM workflow_fixes WHERE fixed_run_id=? LIMIT 1", (fixes,)).fetchone() is None
         connection.execute(
-            "INSERT INTO workflow_runs(run_id,creation_key,execution_workspace_json,workspace_id,workspace_manifest_sha256,"
+            "INSERT INTO workflow_runs(target_node_id,run_id,creation_key,execution_workspace_json,workspace_id,workspace_manifest_sha256,"
             "macro_task_id,standalone_project_id,title,project_kind,checkout,state,delegation_authority,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,'executing',?,?,?)",
-            (run_id, creationKey, canonical_json(executionWorkspace), manifest["workspaceId"] if manifest else None, manifest["manifestSha256"] if manifest else None,
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,'executing',?,?,?)",
+            (targetNodeId, run_id, creationKey, canonical_json(executionWorkspace), manifest["workspaceId"] if manifest else None, manifest["manifestSha256"] if manifest else None,
              macroTaskId, identifier if macroTaskId is None else None, title, projectFacts["projectKind"], executionWorkspace["kind"], int(delegationAuthority), now, now),
         )
         if lead is not None:
@@ -1689,6 +1702,10 @@ class WorkflowCoordinator:
         with self.db.read() as connection:
             if lead:
                 self._active_credential(connection, lead)
+            target = resolve_execution_target(connection, normalized.get("executionTarget", "local"))
+            target_node_id = target["node_id"]
+            if normalized.get("delegationAuthority", False) and not target["is_local"]:
+                raise BoardError("INVALID_ARGUMENT", "Delegation authority requires the local execution node")
             existing = connection.execute("SELECT * FROM workflow_runs WHERE creation_key=?", (key,)).fetchone()
             if existing is not None:
                 if lead and connection.execute(
@@ -1696,17 +1713,20 @@ class WorkflowCoordinator:
                     (existing["run_id"], lead["runId"]),
                 ).fetchone() is None:
                     raise BoardError("FORBIDDEN", "The creation key belongs to another Lead's micro task")
+                require_same_execution_target(connection, existing, target_node_id)
                 reject_deleting_run(connection, existing["run_id"])
                 return self._action_view(connection, existing, already_exists=True)
-        if prepare_buddy is not None:
-            prepare_buddy()
+        if not target["is_local"] and normalized["checkout"] == "existing":
+            raise BoardError("INVALID_ARGUMENT", "An existing checkout requires the local execution node")
         if normalized["checkout"] != "none" and identity["projectKind"] != "git":
             raise BoardError("WORKSPACE_UNSUPPORTED", "A Git checkout requires a Git project", field="checkout")
         normalized["cwd"] = identity["cwd"]
         spec = {key: normalized[key] for key in ("task", "cwd", "expectedSeconds")}
-        buddy = self._named_buddy(normalized["buddy"])
+        buddy = self._named_buddy(normalized["buddy"], target_node_id=target_node_id)
+        if prepare_buddy is not None and target["is_local"]:
+            prepare_buddy(buddy)
         if buddy is not None:
-            spec.update(buddy)
+            spec.update(schemas.buddy_constraints(buddy))
         intent = {"kind": normalized["checkout"], "access": normalized["access"], "cwd": normalized["cwd"],
                   "integrator": {"role": "lead", "id": lead["runId"]} if lead else {"role": "host"}}
         if normalized["checkout"] == "none":
@@ -1716,7 +1736,7 @@ class WorkflowCoordinator:
         if "accessNote" in normalized:
             intent["accessNote"] = normalized["accessNote"]
         require_permission(buddy, normalized["access"])
-        buddy = self._validated_buddy(spec)
+        buddy = self._validated_buddy(buddy)
         request_id = "creation-" + key
         if intent["kind"] == "worktree":
             self._cleanup_fence(intent["cwd"])
@@ -1724,7 +1744,7 @@ class WorkflowCoordinator:
             response = self.board.task_submit(
                 {"requestId": request_id}, task_id=str(uuid.uuid4()),
                 micro_task={"spec": spec, "executionWorkspace": intent, "manifest": prepared["manifest"],
-                            "projectFacts": identity, "creationKey": key, "buddy": buddy, "macroTaskId": None if macro_task_id == "standalone" else macro_task_id,
+                            "projectFacts": identity, "creationKey": key, "targetNodeId": target_node_id, "buddy": buddy, "macroTaskId": None if macro_task_id == "standalone" else macro_task_id,
                             "title": normalized["title"], "delegationAuthority": normalized.get("delegationAuthority", False),
                             "lead": lead, "fixes": normalized.get("fixes")},
             )
@@ -1819,13 +1839,14 @@ class WorkflowCoordinator:
             run_row = self._run_row(connection, run_id)
             return self.compact(connection, run_row)
 
-    def _named_buddy(self, name: str) -> dict | None:
+    def _named_buddy(self, name: str, *, target_node_id) -> dict | None:
         with self.db.read() as connection:
-            return named_buddy(connection, name)
+            return named_buddy(connection, name, target_node_id=target_node_id)
 
     def _action_view(self, connection, run, *, already_exists=None, **facts):
         actions = self._actions(connection, run)
-        result = {"runId": run["run_id"], "state": run["state"], "actions": actions, **facts}
+        result = {"runId": run["run_id"], "state": run["state"], "actions": actions,
+                  "executionTarget": execution_target(connection, run["target_node_id"]), **facts}
         active = self._open_boundary(connection,run)
         if active is not None:
             if "requestId" in facts and facts["requestId"] != active["request_id"]:
@@ -1975,7 +1996,8 @@ class WorkflowCoordinator:
         entries = []
         for view in page['buddies']:
             entry = {'name': schemas.buddy_name(view),
-                     'available': view['available'] and not view['providerCooling']}
+                     'available': view['available'] and not view['providerCooling'],
+                     **{key: view[key] for key in ('nodeId', 'nodeAlias', 'isLocal')}}
             if view['providerCooling']:
                 entry['coolingUntil'] = view['providerCooling']['coolingUntil']
             if 'unavailableReason' in view:
@@ -2049,7 +2071,7 @@ class WorkflowCoordinator:
                         else {"resolved": "completed", "needs-host": "needs-host", "fenced": "fenced"}[row["state"]]
                     ),
                     "taskId": row["decision_task_id"],
-                    "selectedBuddy": buddy_view(connection, json.loads(row["selected_json"])) if row["selected_json"] else None,
+                    "selectedBuddy": buddy_view(connection, json.loads(row["selected_json"]), node_id=run_row["target_node_id"]) if row["selected_json"] else None,
                     "source": selection_source(routing_request),
                     "reason": reason_from_json(row["reason_code"], row["reason_params_json"]),
                     "note": row["note"],
@@ -2199,8 +2221,8 @@ class WorkflowCoordinator:
     def _require_enabled_buddy(connection, buddy):
         """Require the user's enabled choice after the catalog admits the tuple."""
         row = connection.execute(
-            "SELECT enabled FROM buddies WHERE harness=? AND provider=? AND model=? AND effort=?",
-            tuple(buddy[key] for key in schemas.BUDDY_FIELDS),
+            "SELECT enabled FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=? AND effort=?",
+            tuple(buddy[key] for key in schemas.BUDDY_IDENTITY_FIELDS),
         ).fetchone()
         from ..catalog.catalog import catalog_read_at
 
@@ -2221,12 +2243,9 @@ class WorkflowCoordinator:
     def continue_run(self, params: dict, *, console_authority=None, prepare_buddy=None):
         from ...protocol.requests import parse_request, dump_request
         params = dump_request(parse_request("continue", params, audience="service"))
-        if prepare_buddy is not None:
-            prepare_buddy(params)
         if "resolution" in params:
-            return self._resolve(params, console_authority=console_authority)
-        return self._continue_input(params, console_authority=console_authority)
-
+            return self._resolve(params, console_authority=console_authority, prepare_buddy=prepare_buddy)
+        return self._continue_input(params, console_authority=console_authority, prepare_buddy=prepare_buddy)
 
     def _origin(self, connection, run, params):
         if "requestId" in params:
@@ -2255,8 +2274,17 @@ class WorkflowCoordinator:
         continuation = connection.execute("SELECT * FROM workflow_continuations WHERE continuation_id=?", (row["response_id"],)).fetchone()
         requested = dict(params)
         if "buddy" in requested:
-            resolved = named_buddy(connection, requested["buddy"])
-            requested["buddy"] = schemas.buddy_name(resolved) if resolved is not None else "route"
+            original = connection.execute(
+                "SELECT 1 FROM events WHERE task_id=? AND kind='workflow.continued'"
+                " AND json_extract(payload_json,'$.continuationId')=?"
+                " AND json_extract(payload_json,'$.buddySelectorSha256')=?",
+                (run["run_id"], continuation["continuation_id"], sha256_text(requested["buddy"])),
+            ).fetchone()
+            if original is not None:
+                requested["buddy"] = json.loads(continuation["buddy_selection_json"])
+            else:
+                requested["buddy"] = _buddy_selection(
+                    named_buddy(connection, requested["buddy"], target_node_id=run["target_node_id"]))
         recorded = {"runId": continuation["run_id"],
                     "input":continuation["input_text"]}
         for public,column in (("requestId","request_id"),("artifactId","artifact_id"),("turnId","response_turn_id"),
@@ -2315,7 +2343,7 @@ class WorkflowCoordinator:
                 raise BoardError("CONFLICT", "This turn has a fixed result; answer its artifactId")
 
 
-    def _continue_input(self, params, *, console_authority=None):
+    def _continue_input(self, params, *, console_authority=None, prepare_buddy=None):
         run_id=params["runId"]
         with self.db.write() as connection:
             run=self._run_row(connection,run_id)
@@ -2338,7 +2366,12 @@ class WorkflowCoordinator:
                 raise BoardError("INVALID_ARGUMENT","A Lead requires full access and a complete explicit buddy")
         if "buddy" in params and not params.get("note"):
             raise BoardError("INVALID_ARGUMENT","An explicit buddy change requires note",field="note")
-        buddy=self._named_buddy(params["buddy"]) if "buddy" in params else None
+        buddy = self._named_buddy(params["buddy"], target_node_id=snapshot["target_node_id"]) if "buddy" in params else None
+        if prepare_buddy is not None:
+            with self.db.read() as connection:
+                on_local_node = snapshot["target_node_id"] == local_node_id(connection)
+            if on_local_node:
+                prepare_buddy(buddy)
         reroute=params.get("buddy")=="route"
         if buddy is not None:
             buddy=self._validated_buddy(buddy)
@@ -2438,7 +2471,7 @@ class WorkflowCoordinator:
             "input_text,note,buddy_selection_json,access_selection_json,resolution_json,"
             "workspace_facts_role,state,created_at) VALUES(?,?,'manual',?,?,?,?,?,?,?,?,?,'queued',?)",
             (identifier,run_id,params.get("requestId"),params.get("artifactId"),params.get("turnId"),params["input"],params.get("note"),
-             canonical_json(schemas.buddy_name(buddy) if buddy is not None else "route") if "buddy" in params else None,
+             canonical_json(_buddy_selection(buddy)) if "buddy" in params else None,
              canonical_json(selection) if selection else None,
              canonical_json({k:params[k] for k in ("resolution","observedFingerprint","paths") if k in params}) if "resolution" in params else None,"none" if target["checkout"]=="none" else "pending",now))
         task=connection.execute("SELECT * FROM tasks WHERE task_id=?",(run_id,)).fetchone()
@@ -2458,7 +2491,10 @@ class WorkflowCoordinator:
                 # fresh micro task, so it never carries an exploration quota.
                 self._start_routing(connection, run_id, now, exploration_eligible=False)
         self._pause_queued(connection)
-        self.board._append_event(connection,"workflow.continued",task_id=run_id,payload={"continuationId":identifier,"actor":actor})
+        self.board._append_event(connection, "workflow.continued", task_id=run_id, payload={
+            "continuationId": identifier, "actor": actor,
+            **({"buddySelectorSha256": sha256_text(params["buddy"])} if "buddy" in params else {}),
+        })
         return self._action_view(connection,self._run_row(connection,run_id),continuationId=identifier,alreadyResponded=False,
                                  **{k:params[k] for k in ("requestId","artifactId","turnId") if k in params})
 
@@ -2497,7 +2533,7 @@ class WorkflowCoordinator:
         if continuation is not None and continuation["kind"] == "manual":
             self._reclaim_manual_workspace(connection, task, run_row, now)
         blocker = ("paused" if work_pauses.for_task(connection, task["task_id"]) is not None else
-                   self.board._admission_blocker(connection, spec, exclude_task=task["task_id"]))
+                   self.board._admission_blocker(connection, spec, exclude_task=task["task_id"], node_id=run_row["target_node_id"]))
         if task["review_rejected_at"]:
             self.board._append_event(
                 connection, "task.review_archived", task_id=task["task_id"],
@@ -2700,7 +2736,10 @@ class WorkflowCoordinator:
                 blocker = self.claim_blocker(connection, task)
                 if blocker != "paused":
                     spec = self.effective_spec(connection, task)
-                    reason = blocker or self.board._admission_blocker(connection, {**spec, "cwd": task["cwd"]}, exclude_task=task["task_id"])
+                    run = self._run_optional(connection, task["task_id"])
+                    reason = blocker or self.board._admission_blocker(
+                        connection, {**spec, "cwd": task["cwd"]}, exclude_task=task["task_id"],
+                        node_id=run["target_node_id"] if run is not None else None)
                     connection.execute("UPDATE tasks SET queue_reason=?,updated_at=? WHERE task_id=?",
                                        (reason or "awaiting-execution", self.now(), task["task_id"]))
             self.board._append_event(connection, "macro_task.resumed", payload={"macroTaskId": identifier, "actor": actor})
@@ -4072,7 +4111,7 @@ class WorkflowCoordinator:
             return {"conflict": conflict, "delivery": delivery, "proof": proof}
         return None
 
-    def _resolve(self,params,*,console_authority=None):
+    def _resolve(self,params,*,console_authority=None,prepare_buddy=None):
         run_id=params["runId"]
         request_id=params["requestId"]
         parameters={k:v for k,v in params.items() if k not in ("runId","requestId")}
@@ -4106,7 +4145,12 @@ class WorkflowCoordinator:
                 if len(conflicts)!=1 or (params["resolution"]=="restore" and params.get("paths")
                                          and not remaining.issubset(params["paths"])):
                     raise BoardError("INVALID_ARGUMENT", "Resolve partial paths without input; continuation input requires settling every remaining site", field="input")
-        buddy=self._named_buddy(params["buddy"]) if "buddy" in params else None
+        buddy = self._named_buddy(params["buddy"], target_node_id=snapshot["target_node_id"]) if "buddy" in params else None
+        if prepare_buddy is not None:
+            with self.db.read() as connection:
+                on_local_node = snapshot["target_node_id"] == local_node_id(connection)
+            if on_local_node:
+                prepare_buddy(buddy)
         if buddy is not None:
             buddy=self._validated_buddy(buddy)
         if "buddy" in params and not params.get("note"):
@@ -4930,9 +4974,9 @@ class WorkflowCoordinator:
                       COALESCE(a.model_harness, a.adapter) AS harness, a.session_group_id,
                       a.result_json, a.started_at, a.finished_at
                  FROM workflow_turns t JOIN attempts a ON a.attempt_id = t.attempt_id
-                WHERE t.run_id = ? AND t.attempt_id != ? AND t.state != 'rejected'
+                WHERE t.run_id = ? AND a.node_id = ? AND t.attempt_id != ? AND t.state != 'rejected'
                 ORDER BY t.turn_index DESC""",
-            (run_id, current_attempt_id),
+            (run_id, run_row["target_node_id"], current_attempt_id),
         )
         sessions = []
         for row in rows:
@@ -5014,18 +5058,19 @@ class WorkflowCoordinator:
         # The one read of the single static declaration the resume judgments
         # below consume; a run without a buddy has no declaration either.
         declaration = harness_declaration(buddy["harness"]) if buddy is not None else None
-        native = self._previous_codex_checkpoint(connection, previous)
-        prior = (connection.execute('SELECT result_json FROM attempts WHERE attempt_id=?',
+        prior = (connection.execute('SELECT node_id,result_json FROM attempts WHERE attempt_id=?',
                                     (previous['attempt_id'],)).fetchone() if previous is not None else None)
+        same_node = prior is not None and prior["node_id"] == run_row["target_node_id"]
+        native = self._previous_codex_checkpoint(connection, previous) if same_node else None
         prior_result = json.loads(prior['result_json'] or '{}') if prior else {}
         prior_turn = (self.turn_outcome(prior_result)
                       if previous is not None and previous["state"] == "returned" else {})
-        previous_session = prior_turn.get("sessionId")
+        previous_session = prior_turn.get("sessionId") if same_node else None
         if native is not None:
             previous_session = native[1]["sessionId"]
         refused_resume = self._native_resume_refused(previous, prior_result)
         prior_native_session = (prior_result.get("result") or prior_result).get("nativeSession") or {}
-        if previous is not None and previous["state"] == "interrupted" and previous_session is None:
+        if same_node and previous["state"] == "interrupted" and previous_session is None:
             previous_session = prior_native_session.get("sessionId")
         native_completed = (previous is not None and previous["state"] == "returned"
                             and prior_result.get('status') == 'ok'
@@ -5046,10 +5091,12 @@ class WorkflowCoordinator:
         permission_reconstruction = False
         if previous is not None and native_completed and previous_session and buddy and not refused_resume:
             previous_input = json.loads(previous["input_json"])
-            if previous_input.get("context", {}).get("buddy") == buddy:
+            previous_buddy = previous_input["context"].get("buddy")
+            if (previous_buddy is not None
+                    and buddy_identity(previous_buddy, prior["node_id"]) == buddy):
                 executor = self._execution_adapter(buddy["harness"])
                 from ..service.harness_health import read_health
-                health = read_health(connection, buddy['harness'])
+                health = read_health(connection, buddy['harness'], node_id=buddy['nodeId'])
                 result = prior_result
                 history = result.get('harnessAttempts') or result.get('result', {}).get('harnessAttempts') or []
                 old_version = history[-1].get('harness', {}).get('version') if history else None
@@ -5503,7 +5550,7 @@ class WorkflowCoordinator:
                     if recovered_attempt is not None:
                         event["recoveredAttemptId"] = recovered_attempt
                     self.board._append_event(connection, "workflow.workspace_prepared", task_id=row["run_id"], revision=None, payload=event)
-                    if row["buddy_selection_json"] is not None and json.loads(row["buddy_selection_json"]) == "route":
+                    if row["buddy_selection_json"] is not None and json.loads(row["buddy_selection_json"])["kind"] == "route":
                         # A prepared continuation that routes continues existing
                         # work; it is not an exploration-eligible micro task.
                         self._start_routing(connection, row["run_id"], now, exploration_eligible=False)
@@ -5847,14 +5894,14 @@ class WorkflowCoordinator:
         from ..evaluation.native_observations import provider_rejection_view
         excluded = {}
         for turn in connection.execute(
-                "SELECT t.turn_id,t.state,a.model_harness,a.model_provider,a.model_model,a.result_json"
+                "SELECT t.turn_id,t.state,a.node_id,a.model_harness,a.model_provider,a.model_model,a.result_json"
                 " FROM workflow_turns t JOIN attempts a ON a.attempt_id=t.attempt_id"
                 " WHERE t.run_id=? ORDER BY t.turn_index DESC", (run_id,)):
             recorded = self.result_payload(json.loads(turn["result_json"]) if turn["result_json"] else None)
             failure = provider_rejection_view(recorded) if recorded.get("code") != INPUT_REJECTED else None
             if failure is not None and failure["code"] == "overloaded":
-                identity = (turn["model_harness"], turn["model_provider"], turn["model_model"])
-                excluded.setdefault(identity, dict(zip(("harness", "provider", "model"), identity)) | {
+                identity = (turn["node_id"], turn["model_harness"], turn["model_provider"], turn["model_model"])
+                excluded.setdefault(identity, dict(zip(("nodeId", "harness", "provider", "model"), identity)) | {
                     "nativeCode": failure["nativeCode"], "turnId": turn["turn_id"]})
             if turn["state"] != "rejected":
                 break
@@ -5932,7 +5979,7 @@ class WorkflowCoordinator:
         accumulate_infrastructure(
             connection, turn_buddy(turn_row["input_json"]),
             json.loads(attempt["result_json"]) if attempt["result_json"] is not None else None,
-            attempt["finished_at"],
+            attempt["finished_at"], node_id=attempt["node_id"],
             new_round=turn_row["state"] in ("prepared", "running"),
         )
         # The seal-side shared-stash fact is pinned for every outcome of a turn

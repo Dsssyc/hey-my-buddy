@@ -313,8 +313,8 @@ class ConsoleMacroTaskDeletionTests(workflow_fixtures.WorkflowTestCase, ConsoleT
         not_found = reason('harness.not-found', operation='probe')
         now = board.store.now()
         with board.store.db.write() as connection:
-            connection.execute('INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,'
-                               'adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            connection.execute('INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,'
+                               'adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?,?,?)',
                                ('health-attempt-1', run['runId'], 1, 'fixture', 'finished', 'codex', 1,
                                 json.dumps(receipt), 'archived-report-v1', now, now))
             connection.execute("UPDATE harness_health SET status='missing',record_json=? WHERE harness='codex'",

@@ -1,5 +1,6 @@
 """L4-G2 frozen claims, publication evidence and no automatic replacement calls."""
 from __future__ import annotations
+from support import FIXTURE_NODE_ID
 from admission import admit_execution
 
 import json
@@ -89,8 +90,9 @@ class SingleRouterClaimTests(DecisionTestCase):
         request = self.request(board)
         frozen = self.decision(board, request['decisionId'])
         with board.store.db.write() as connection:
-            connection.execute('UPDATE buddies SET model=? WHERE buddy_id=?', ('deepseek-v4-pro', BUDDY_ID))
-            ensure_model_service(connection, 'dsh', 'deepseek-official', 'deepseek-v4-pro', board.store.now())
+            connection.execute("INSERT INTO model_services(node_id,harness,provider,model) VALUES(?,'dsh','deepseek-official','identity-change')", (FIXTURE_NODE_ID,))
+            connection.execute('UPDATE buddies SET model=? WHERE buddy_id=?', ('identity-change', BUDDY_ID))
+            ensure_model_service(connection, 'dsh', 'deepseek-official', 'identity-change', board.store.now())
         claimed = self.claim_route(board, request)['claim']
         self.assertIsNotNone(claimed)
         assert_frozen_dispatch(self, board, claimed['decisionInput'], frozen['input'])
@@ -158,7 +160,7 @@ class SingleRouterClaimTests(DecisionTestCase):
         with board.store.db.read() as connection:
             model_service = connection.execute('SELECT model_harness,model_provider,model_model,shutdown_confirmed FROM attempts').fetchone()
             self.assertEqual(tuple(model_service), ('dsh', 'deepseek-official', 'deepseek-flash', 0))
-            self.assertEqual(board.store._model_active_counts(connection), {('dsh', 'deepseek-official', 'deepseek-flash'): 1})
+            self.assertEqual(board.store._model_active_counts(connection), {(FIXTURE_NODE_ID, 'dsh', 'deepseek-official', 'deepseek-flash'): 1})
         self.assertIsNone(self.decision(board, first['decisionId'])['selectedBuddy'])
 
     def test_confirmed_stop_releases_same_router_model_service_for_next_claim(self):

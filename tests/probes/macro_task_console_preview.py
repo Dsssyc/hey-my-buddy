@@ -2762,6 +2762,9 @@ def router_records(buddies: list[dict]) -> list[dict]:
     ]
 
 
+EXECUTION_NODE_ID = "00000000-0000-4000-8000-000000000045"
+
+
 def kind_evaluation_views(domains: list[dict]) -> list[dict]:
     """Read invented evidence through the service's current SQLite projection.
 
@@ -2777,6 +2780,9 @@ def kind_evaluation_views(domains: list[dict]) -> list[dict]:
     try:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.executescript(SCHEMA)
+        node_id = EXECUTION_NODE_ID
+        connection.execute("INSERT INTO execution_nodes(node_id,alias,is_local,platform,arch,created_at,updated_at)"
+                           " VALUES(?,'local',1,'synthetic','synthetic',?,?)", (node_id, instant(0, 0), instant(0, 0)))
         facts = model_views()
         connection.executemany("INSERT INTO models(model_id,display_name) VALUES(?,?)",
                                [(row["modelId"], row["displayName"]) for row in facts["models"]])
@@ -2785,21 +2791,21 @@ def kind_evaluation_views(domains: list[dict]) -> list[dict]:
         previous_model_id = "synthetic-previous-codex"
         connection.execute("INSERT INTO models(model_id,display_name) VALUES(?,?)",
                            (previous_model_id, "Earlier Codex"))
-        connection.execute("INSERT INTO model_correspondences VALUES(?,?,?,?,?,?,?,?,?)",
-                           ("synthetic-earlier-codex", "codex", "openai", "gpt-5-codex",
+        connection.execute("INSERT INTO model_correspondences VALUES(?,?,?,?,?,?,?,?,?,?)",
+                           (node_id, "synthetic-earlier-codex", "codex", "openai", "gpt-5-codex",
                             previous_model_id, instant(0, 0), "user", None, None))
         connection.executemany(
-            "INSERT INTO model_correspondences VALUES(?,?,?,?,?,?,?,?,?)",
-            [(row["correspondenceId"], row["harness"], row["provider"], row["model"], row["modelId"],
+            "INSERT INTO model_correspondences VALUES(?,?,?,?,?,?,?,?,?,?)",
+            [(node_id, row["correspondenceId"], row["harness"], row["provider"], row["model"], row["modelId"],
               row["createdAt"], row["source"], row["evidenceUrl"], row["evidenceDate"])
              for row in facts["modelCorrespondences"]])
         services = {(row["harness"], row["provider"], row["model"]) for row in buddy_views()}
         connection.executemany(
-            "INSERT INTO model_services(harness,provider,model) VALUES(?,?,?)",
-            sorted(services))
+            "INSERT INTO model_services(node_id,harness,provider,model) VALUES(?,?,?,?)",
+            [(node_id, *service) for service in sorted(services)])
         connection.executemany(
-            "INSERT INTO buddies(buddy_id,harness,provider,model,effort) VALUES(?,?,?,?,?)",
-            [(row["buddyId"], row["harness"], row["provider"], row["model"], row["effort"])
+            "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort) VALUES(?,?,?,?,?,?)",
+            [(node_id, row["buddyId"], row["harness"], row["provider"], row["model"], row["effort"])
              for row in buddy_views()])
         now = instant(8, 0)
         project = PROJECTS["alpha"]
@@ -2813,9 +2819,9 @@ def kind_evaluation_views(domains: list[dict]) -> list[dict]:
                 "adapter,cwd,state,revision,created_at,updated_at) VALUES(?,?,?,'synthetic',1,'command',?,'completed',1,?,?)",
                 (task_id, task_id, json.dumps({"expectedSeconds": 60}), project["path"], now, now))
         connection.execute(
-            "INSERT INTO workflow_runs(run_id,macro_task_id,project_kind,checkout,title,execution_workspace_json,"
-            "state,created_at,updated_at) VALUES('preview-run-a1',?,'git','none','合成预览任务 A1','{}','accepted',?,?)",
-            (MACRO_A, now, now))
+            "INSERT INTO workflow_runs(target_node_id,run_id,macro_task_id,project_kind,checkout,title,execution_workspace_json,"
+            "state,created_at,updated_at) VALUES(?,'preview-run-a1',?,'git','none','合成预览任务 A1','{}','accepted',?,?)",
+            (node_id, MACRO_A, now, now))
         maintenance_id = "preview-maintenance-1"
         connection.execute(
             "INSERT INTO maintenance_runs VALUES(?,'manual',?,'preview-run-maintenance-1','completed',NULL,NULL,?,?)",
@@ -2845,8 +2851,10 @@ def kind_evaluation_views(domains: list[dict]) -> list[dict]:
                            "durations": [720], "usage": (3000, 400, 500)}
         _add_sample(connection, previous_kind, previous_sample, None)
         _add_sample(connection, previous_kind, previous_sample, ("preview-domain-ui", "change"))
-        connection.execute("INSERT INTO buddy_infrastructure_failures VALUES('dsh','deepseek-official',"
-                           "'deepseek-flash','max',1,?)", (instant(8, 36),))
+        connection.execute("INSERT INTO buddy_infrastructure_failures"
+                           " (node_id,buddy_id,harness,provider,model,effort,count,last_at)"
+                           " VALUES(?,'dsh:deepseek-official:deepseek-flash:max','dsh','deepseek-official',"
+                           "'deepseek-flash','max',1,?)", (node_id, instant(8, 36)))
         return _kind_evaluations(connection)
     finally:
         connection.close()
@@ -2930,7 +2938,7 @@ def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | No
         **policy_views(), "decisions": [],
         "maintenance": {"pendingCount": 3, "runs": [{
             "maintenanceRunId": "preview-maintenance-1", "triggerType": "manual",
-            "buddy": {"harness": "dsh", "provider": "deepseek-official", "model": "deepseek-flash", "effort": "max"},
+            "buddy": {"nodeId": EXECUTION_NODE_ID, "nodeAlias": "local", **CFG_FLASH},
             "buddyId": "dsh:deepseek-official:deepseek-flash:max",
             "taskId": "preview-run-maintenance-1", "state": "completed", "reason": None,
             "startedAt": instant(6, 30), "finishedAt": instant(6, 32),
@@ -2943,7 +2951,7 @@ def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | No
                                                    "inputBasis": "includes-cached"}}]},
         }, {
             "maintenanceRunId": "preview-maintenance-0", "triggerType": "interval",
-            "buddy": {"harness": "dsh", "provider": "deepseek-official", "model": "deepseek-flash", "effort": "max"},
+            "buddy": {"nodeId": EXECUTION_NODE_ID, "nodeAlias": "local", **CFG_FLASH},
             "buddyId": "dsh:deepseek-official:deepseek-flash:max", "taskId": "preview-run-maintenance-0",
             "state": "failed", "reason": reason("maintenance-answer-invalid", errors=["summary-citation-outside-batch"]),
             "startedAt": instant(5, 30), "finishedAt": instant(5, 32),

@@ -21,8 +21,8 @@ class LeadOwnedTests(WorkflowTestCase):
         second_scope=board.store.workflow.resolve_credential(second["agentCredential"])
         with board.store.db.read() as connection:
             task=connection.execute("SELECT * FROM tasks WHERE task_id=?",(child["runId"],)).fetchone()
-            key=connection.execute("SELECT creation_key FROM workflow_runs WHERE run_id=?",(child["runId"],)).fetchone()[0]
-        admission={"spec":json.loads(task["spec_json"]),"creationKey":key,"lead":first_scope}
+            key, node_id=connection.execute("SELECT creation_key,target_node_id FROM workflow_runs WHERE run_id=?",(child["runId"],)).fetchone()
+        admission={"spec":json.loads(task["spec_json"]),"creationKey":key,"targetNodeId":node_id,"lead":first_scope}
         replay=board.store.task_submit({"requestId":task["request_id"]},micro_task=admission)
         self.assertTrue(replay["duplicate"])
         head=board.store.head()
@@ -54,7 +54,7 @@ class LeadOwnedTests(WorkflowTestCase):
         cwd = extra.pop("cwd", lead["microTask"]["cwd"])
         checkout = extra.pop("checkout", extra.pop("kind", "worktree"))
         access = extra.pop("access", "write")
-        buddy = extra.pop("buddy", " / ".join(BUDDY.values()))
+        buddy = extra.pop("buddy", "local / " + " / ".join(BUDDY.values()))
         packet = {"credential": credential, "cwd": cwd, "title": title, "task": task,
                   "buddy": buddy, "checkout": checkout, "access": access, "expectedSeconds": 600,
                   "inputs": [], **extra}
@@ -213,7 +213,7 @@ class LeadOwnedTests(WorkflowTestCase):
     def test_lead_can_review_continue_accept_conclude_and_cancel_owned_work(self):
         board = self.board(max_concurrent=4)
         with board.store.db.write() as db:
-            db.execute("INSERT INTO model_services(harness,provider,model,concurrency_limit) VALUES(?,?,?,8) ON CONFLICT(harness,provider,model) DO UPDATE SET concurrency_limit=8",
+            db.execute("INSERT INTO model_services(node_id,harness,provider,model,concurrency_limit) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,8) ON CONFLICT(node_id,harness,provider,model) DO UPDATE SET concurrency_limit=8",
                        (BUDDY["harness"], BUDDY["provider"], BUDDY["model"]))
         _, claim = self.lead(board)
         credential = {"credential": claim["agentCredential"]}
@@ -250,7 +250,7 @@ class LeadOwnedTests(WorkflowTestCase):
     def test_child_execution_does_not_inherit_lead_authority(self):
         board = self.board(max_concurrent=4)
         with board.store.db.write() as db:
-            db.execute("INSERT INTO model_services(harness,provider,model,concurrency_limit) VALUES(?,?,?,8) ON CONFLICT(harness,provider,model) DO UPDATE SET concurrency_limit=8",
+            db.execute("INSERT INTO model_services(node_id,harness,provider,model,concurrency_limit) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,8) ON CONFLICT(node_id,harness,provider,model) DO UPDATE SET concurrency_limit=8",
                        (BUDDY["harness"], BUDDY["provider"], BUDDY["model"]))
         _, claim = self.lead(board)
         first = self.owned(board, claim, "first")

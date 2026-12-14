@@ -1,4 +1,5 @@
 """ADR-027 rule 2 at the routing boundary: a pending model stays a legal candidate."""
+from support import catalog_buddy_id
 from support import BoardTestCase, FakeClock
 from hey_my_buddy.blackboard.catalog import catalog
 
@@ -27,7 +28,7 @@ class CatalogTrustRoutingTests(BoardTestCase):
 
     def test_pending_model_stays_inside_the_routing_bounds(self):
         self.evaluation.record_catalog(reading(models=()))
-        self.assertEqual(self.candidates(), ['dsh:fixture:alpha:max'],
+        self.assertEqual(self.candidates(), [catalog_buddy_id('dsh:fixture:alpha:max')],
                          'A first confirmed absence must not remove a legal candidate')
 
     def test_confirmed_absence_leaves_the_bounds_after_the_window(self):
@@ -40,7 +41,7 @@ class CatalogTrustRoutingTests(BoardTestCase):
         self.evaluation.record_catalog(reading(models=()))
         self.evaluation.record_catalog({**reading(models=()), 'discoveries': [
             {'harness': 'dsh', 'status': 'complete', 'accountStatus': 'unknown'}]})
-        self.assertEqual(self.candidates(), ['dsh:fixture:alpha:max'])
+        self.assertEqual(self.candidates(), [catalog_buddy_id('dsh:fixture:alpha:max')])
 
     def test_user_pin_on_a_pending_buddy_still_resolves(self):
         self.evaluation.record_catalog(reading(models=()))
@@ -48,10 +49,10 @@ class CatalogTrustRoutingTests(BoardTestCase):
             "user_policy_publish",
             {
                 "commandId": "pin-1",
-                "preferenceChanges": [{"buddyId": "dsh:fixture:alpha:max", "mode": "pin", "note": "still my model"}],
+                "preferenceChanges": [{"buddyId": catalog_buddy_id("dsh:fixture:alpha:max"), "mode": "pin", "note": "still my model"}],
             },
         )
         self.assertEqual(pinned["counts"]["preferenceChanges"], 1)
         with self.board.store.db.read() as db:
-            row = db.execute("SELECT mode FROM evaluation_preferences WHERE buddy_id='dsh:fixture:alpha:max'").fetchone()
+            row = db.execute("SELECT mode FROM evaluation_preferences WHERE buddy_id=?", (catalog_buddy_id('dsh:fixture:alpha:max'),)).fetchone()
         self.assertEqual(row["mode"], "pin")

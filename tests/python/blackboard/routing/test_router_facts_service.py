@@ -3,6 +3,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from support import catalog_buddy_id
 from support import BoardTestCase, wait_for
 from buddy.harnesses.fixture_selection import select_fixture
 from hey_my_buddy.protocol.client import BoardClient
@@ -18,7 +19,7 @@ class RouterFactsServiceTests(BoardTestCase):
                            "models": [{"id": "fixture-model", "name": "Offline peer", "inputModalities": ["text"]}]}],
             "warnings": [],
         })
-        ids = [f"codex:openai:fixture-model:{effort}" for effort in ("low", "high")]
+        ids = [catalog_buddy_id(f"codex:openai:fixture-model:{effort}") for effort in ("low", "high")]
         board = self.board()
         board.call("model_catalog_refresh", {})
         board.console_call("user_policy_publish", {

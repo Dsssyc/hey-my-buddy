@@ -283,11 +283,11 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                 db.execute(f"INSERT INTO tasks({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
                            tuple(row.values()))
                 attempt_id = f"route-attempt-{index}"
-                db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,"
-                           "adapter,shutdown_confirmed,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                           "adapter,shutdown_confirmed,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?)",
                            (attempt_id, task_id, 1, "fixture", "finished", "decision", 1, now, now))
-                db.execute("INSERT INTO router_dispatches(task_id,decision_id,round,router_index,buddy_id,harness,provider,"
-                           "model,effort,created_at) VALUES(?,?,1,?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO router_dispatches(node_id,task_id,decision_id,round,router_index,buddy_id,harness,provider,"
+                           "model,effort,created_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,1,?,?,?,?,?,?,?)",
                            (task_id, decision_id, index, "fixture", "dsh", "deepseek-official",
                             "deepseek-flash", "off", now))
                 db.execute("INSERT INTO router_claims(attempt_id,task_id,generation) VALUES(?,?,?)",
@@ -496,8 +496,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             initial = db.execute("SELECT workspace_id,input_manifest_sha256 FROM workflow_artifacts"
                                  " WHERE run_id=? AND kind='input' ORDER BY rowid LIMIT 1", (task_id,)).fetchone()
             for generation, attempt_id in enumerate(attempt_ids, 1):
-                db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,"
-                           "adapter,shutdown_confirmed,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                           "adapter,shutdown_confirmed,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?)",
                            (attempt_id, task_id, generation, "fixture", "finished", "dsh", 1, now, now))
                 db.execute("INSERT INTO workflow_turns(turn_id,run_id,attempt_id,generation,turn_index,"
                            "resume_mode,input_json,workspace_id,workspace_manifest_sha256,access,expected_seconds,state,created_at,updated_at)"
@@ -608,8 +608,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         run = self.closed(board, "unconfirmed", macro_task="Unconfirmed")
         now = board.store.now()
         with board.store.db.write() as db:
-            db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,"
-                       "adapter,shutdown_confirmed,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                       "adapter,shutdown_confirmed,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?)",
                        ("finished-unconfirmed", run["runId"], 1, "fixture", "finished", "dsh", 0, now, now))
         preview = macro_task_deletion.preview(board.store, run["macroTaskId"])
         stop = next(b for b in preview["blockers"] if b["reason"]["code"] == "macro-task-deletion.stop-unconfirmed")
@@ -636,9 +636,9 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                     "pid": 123, "startedAt": 123250000, "jobName": None}
         with board.store.db.write() as connection:
             connection.execute(
-                "INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                "INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
                 "adapter,result_json,result_form,shutdown_confirmed,identity_confirmed_at,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?,?,?,?)",
                 (attempt_id, run["runId"], 1, "fixture", "finished", "dsh", json.dumps(result),
                  "current-report-v2", 0, now, now, now),
             )
@@ -777,9 +777,9 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                                "captured": True, "storageOwner": "harness-user-store", "resumeMode": mode},
                             "nativeCheckpoint": {"version": 1, "sessionId": session_id,
                                "taskId": run["runId"], "attemptId": attempt_id}}}
-                db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
                            "adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at)"
-                           " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                           " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?,?,?)",
                            (attempt_id, run["runId"], generation, "fixture", "finished", "codex", 1,
                             json.dumps(receipt), 'archived-report-v1', now, now))
         calls = []
@@ -822,9 +822,9 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                                "captured": True, "storageOwner": "harness-user-store", "resumeMode": mode},
                             "nativeCheckpoint": {"version": 1, "sessionId": session_id,
                                "taskId": run["runId"], "attemptId": attempt_id}}}
-                db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
                            "adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at)"
-                           " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                           " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?,?,?)",
                            (attempt_id, run["runId"], 1, "fixture", "finished", "codex", 1,
                             json.dumps(receipt), 'archived-report-v1', now, now))
         error = self.assert_code("MACRO_TASK_STORAGE_IN_USE", macro_task_deletion.preview,
@@ -867,8 +867,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                        " VALUES(?,?,?,?,?,?,?,?)",
                        ("owned-reservation", "owned-workspace", "private", "read", run["runId"],
                         "fixture", "released", now))
-            db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,"
-                       "adapter,shutdown_confirmed,created_at,updated_at) VALUES(?,?,1,'fixture','finished','codex',1,?,?)",
+            db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                       "adapter,shutdown_confirmed,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,1,'fixture','finished','codex',1,?,?)",
                        ("owned-attempt", run["runId"], now, now))
             db.execute("INSERT INTO agent_credentials(credential_id,run_id,attempt_id,token_verifier,state)"
                        " VALUES(?,?,?,?,?)",
@@ -883,8 +883,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             db.execute("INSERT INTO workflow_routes(decision_id,run_id,state,exploration,created_at)"
                        " VALUES(?,?,?,?,?)",
                        ("owned-decision", run["runId"], "resolved", "counted", now))
-            db.execute("INSERT INTO provider_cooling(harness,provider,consecutive_rejections,"
-                       "cooling_until,last_rejected_at) VALUES(?,?,?,?,?)",
+            db.execute("INSERT INTO provider_cooling(node_id,harness,provider,consecutive_rejections,"
+                       "cooling_until,last_rejected_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?)",
                        ("codex", "fixture", 2, now, now))
             db.execute("INSERT INTO maintenance_runs(maintenance_run_id,trigger_type,buddy_id,task_id,"
                        "state,started_at,finished_at) VALUES('maintenance','manual','fixture',?,'completed',?,?)",
@@ -1008,8 +1008,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         with board.store.db.write() as db:
             for run,attempt_id,harness,result in ((owner,'created-session','codex',json.dumps(receipt)),
                                                  (other,'interrupted-resume','zcode',None)):
-                db.execute('INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,'
-                           'adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                db.execute('INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,'
+                           'adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?,?,?)',
                            (attempt_id,run['runId'],1,'fixture','finished',harness,1,result,
                             'archived-report-v1' if result is not None else None,now,now))
             original = db.execute("SELECT workspace_id,input_manifest_sha256 FROM workflow_artifacts"

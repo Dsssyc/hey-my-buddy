@@ -4,6 +4,7 @@ from unittest.mock import patch
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
 from blackboard.tasks.test_workflow_real import RealWorkspaceTestCase
 from hey_my_buddy.errors import BoardError
+from support import FIXTURE_NODE_ID
 from support import enable_fixture_buddy
 
 
@@ -18,7 +19,7 @@ class ExplicitSubmitTests(RealWorkspaceTestCase):
             before = {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table}")] for table in tables}
         self.assertEqual(self.git('for-each-ref', 'refs/hey-my-buddy'), '')
         params = {"cwd": str(self.repo), "title": "disabled", "task": "do the work",
-                  "macroTaskId": "standalone", "buddy": " / ".join(BUDDY.values()),
+                  "macroTaskId": "standalone", "buddy": "local / " + " / ".join(BUDDY.values()),
                   "checkout": "worktree", "access": "write", "inputs": [], "writeScope": ["."],
                   "expectedSeconds": 1800}
         with patch.object(board.store.workflow, "_submission_preparation") as prepare:
@@ -36,7 +37,7 @@ class ExplicitSubmitTests(RealWorkspaceTestCase):
         self.assertEqual(after, before)
         enable_fixture_buddy(board.store, BUDDY)
         admitted = board.call("workflow_submit", params)
-        self.assertEqual(admitted["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(admitted["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         self.assertTrue((board.directory / "workspaces").exists())
 
 

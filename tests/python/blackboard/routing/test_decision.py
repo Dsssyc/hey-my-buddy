@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
+from support import catalog_buddy_id
 from support import BoardTestCase, FakeClock, wait_for
 
 
@@ -28,7 +29,7 @@ from admission import run_next, admit_execution
 from hey_my_buddy.buddy.runtime.execution import Execution
 from hey_my_buddy.paths import native_path
 
-BUDDY_ID = "dsh:deepseek-official:deepseek-flash:off"
+BUDDY_ID = catalog_buddy_id("dsh:deepseek-official:deepseek-flash:off")
 CATALOG_BUDDY = {
     "buddyId": BUDDY_ID,
     "label": "DeepSeek-V41-Flash · off",
@@ -43,7 +44,7 @@ CATALOG_BUDDY = {
     "description": "fixture decision model",
     "source": "manual",
 }
-SECOND_BUDDY_ID = "dsh:deepseek-official:deepseek-v4-pro:high"
+SECOND_BUDDY_ID = catalog_buddy_id("dsh:deepseek-official:deepseek-v4-pro:high")
 SECOND_BUDDY = {
     **CATALOG_BUDDY,
     "buddyId": SECOND_BUDDY_ID,
@@ -54,7 +55,7 @@ SECOND_BUDDY = {
 }
 #: A second effort-high buddy, so a test can pin or constrain to `effort:
 #: high` and still leave two legal candidates for the Router path.
-THIRD_BUDDY_ID = "dsh:deepseek-official:deepseek-flash:high"
+THIRD_BUDDY_ID = catalog_buddy_id("dsh:deepseek-official:deepseek-flash:high")
 THIRD_BUDDY = {
     **CATALOG_BUDDY,
     "buddyId": THIRD_BUDDY_ID,
@@ -390,7 +391,7 @@ class SelectionRequestTests(DecisionTestCase):
         # input really reaches a Router and adoption rechecks the hard bounds.
         self.seed(board, buddies=(CATALOG_BUDDY, SECOND_BUDDY, THIRD_BUDDY))
         for name, constraints, field, replacement in (
-            ("fixed", {"effort": "high"}, "effort", "off"),
+            ("fixed", {"effort": "high"}, "effort", "changed"),
             ("capability", {"requiredCapabilities": ["input:text"]}, "input_modalities_json", "[]"),
         ):
             with self.subTest(name=name):
@@ -970,7 +971,7 @@ class DecisionSurfaceTests(DecisionTestCase):
         # The ordered list and each dispatch's compact trial add explicit facts;
         # the summary still omits the frozen model packet and raw tool stream.
         self.assertNotIn("modelProfile", compact["selectedBuddy"])
-        self.assertLess(len(json.dumps(compact)), 4000, "the default read includes frozen Router settings and bounded receipts but stays small")
+        self.assertLess(len(json.dumps(compact)), 4500, "the default read includes frozen Router settings and bounded receipts but stays small")
         self.assertTrue({"input", "output", "requested", "toolEvidence"}.isdisjoint(compact))
         audit = self.decision(board, request["decisionId"])
         self.assertEqual(audit["input"]["operation"], "select")

@@ -2,6 +2,7 @@
 from itertools import product
 import json
 
+from support import catalog_buddy_id
 from support import BoardTestCase
 from blackboard.catalog.test_catalog_trust import reading
 from hey_my_buddy.blackboard.catalog import buddy_state, catalog_store
@@ -28,7 +29,7 @@ class BuddyStateTests(BoardTestCase):
                                 '{}' if native else None, 'native restriction' if native else None))
                     db.execute("UPDATE buddies SET retired=? WHERE effort='max'", (int(retired),))
                 with self.e.db.read() as db:
-                    actual = buddy_state.get(db, 'dsh:fixture:alpha:max')
+                    actual = buddy_state.get(db, catalog_buddy_id('dsh:fixture:alpha:max'))
                 expected = ('catalog.effort-retired' if retired else
                             'catalog.model-absent' if absent else
                             'catalog.native-unavailable' if native else
@@ -50,7 +51,7 @@ class BuddyStateTests(BoardTestCase):
                             'hey_my_buddy.blackboard.service.harness_health.read_health',
                             return_value={'status': 'unhealthy', 'reason': cause}):
                         with self.assertRaisesRegex(AssertionError, 'must have a reason'):
-                            buddy_state.get(db, 'dsh:fixture:alpha:max')
+                            buddy_state.get(db, catalog_buddy_id('dsh:fixture:alpha:max'))
 
     def test_earlier_read_cannot_publish_after_a_later_read_started(self):
         slow = catalog_store.begin(self.e)['sequence']

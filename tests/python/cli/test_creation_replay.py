@@ -19,7 +19,7 @@ from hey_my_buddy.protocol import transport
 
 
 BUDDY = {"harness": "dsh", "provider": "deepseek-official", "model": "deepseek-flash", "effort": "off"}
-BUDDY_NAME = " / ".join(BUDDY.values())
+BUDDY_NAME = "local / " + " / ".join(BUDDY.values())
 
 
 class CreationReplayTests(BoardTestCase):

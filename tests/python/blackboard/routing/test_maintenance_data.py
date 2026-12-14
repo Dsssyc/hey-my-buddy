@@ -378,8 +378,8 @@ class MaintenanceDataTests(WorkflowTestCase):
                        "first_passes,rework_rounds,failures,defects) VALUES(?,?,?,2,1,1,0,1,1)",
                        self.model_key(db, BUDDY))
             db.executemany(
-                "INSERT INTO buddy_infrastructure_failures(harness,provider,model,effort,count,last_at)"
-                " VALUES(?,?,?,?,?,?)",
+                "INSERT INTO buddy_infrastructure_failures(node_id,harness,provider,model,effort,count,last_at)"
+                " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?)",
                 [(BUDDY["harness"], provider, BUDDY["model"], BUDDY["effort"], count,
                   "2026-01-01T00:00:00Z") for provider, count in
                  ((BUDDY["provider"], 2), ("other-provider", 3))])

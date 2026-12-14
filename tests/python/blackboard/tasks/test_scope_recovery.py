@@ -46,7 +46,7 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         response = board.call("workflow_submit", {
             "cwd": cwd, "macroTaskId": "standalone", "title": request_id,
             "task": "scoped real workspace task",
-            "buddy": " / ".join(BUDDY.values()), "checkout": kind, "access": "write",
+            "buddy": "local / " + " / ".join(BUDDY.values()), "checkout": kind, "access": "write",
             "writeScope": list(scope), "inputs": [], "expectedSeconds": 1800,
         })
         return {**self.view(board, response["runId"]), **response}
@@ -133,7 +133,7 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         """Read the detailed facts from get and immutable records after a compact action reply."""
         self.assertFalse(set(reply) - {"runId", "state", "actions", "requestId",
                                        "nextRequestId", "artifactId", "turnId", "continuationId",
-                                       "alreadyResponded", "resolutionState", "resolvedFingerprint", "continuationBlocked"})
+                                       "alreadyResponded", "resolutionState", "resolvedFingerprint", "executionTarget", "continuationBlocked"})
         view = self.view(board, run_id)
         conflict = next(row for row in view["workspaceConflicts"] if row["conflictId"] == conflict_id)
         with board.store.db.read() as connection:

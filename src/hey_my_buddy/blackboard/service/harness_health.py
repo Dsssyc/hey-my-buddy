@@ -10,7 +10,7 @@ import threading
 
 from ...paths import is_absolute_path
 from ...json_codec import canonical_json
-from ..store.db import utc_now
+from ..store.db import local_node_id, utc_now
 from ...errors import BoardError, CodexProtocolError
 from ...protocol.billing import UNKNOWN, fact
 from ...protocol.reasons import reason as make_reason
@@ -45,12 +45,13 @@ def _name(name):
     return name
 
 
-def read_health(connection, harness):
+def read_health(connection, harness, *, node_id=None):
+    node_id = local_node_id(connection) if node_id is None else node_id
     from ...protocol.capabilities import PERMISSION_LEVELS, PERMISSIONS_VERIFIED_VERSIONS
     from ..catalog.accounts import view as account_view
     permissions = dict(PERMISSION_LEVELS[harness])
-    account = account_view(connection, harness)
-    row = connection.execute('SELECT * FROM harness_health WHERE harness=?', (harness,)).fetchone()
+    account = account_view(connection, harness, node_id=node_id)
+    row = connection.execute('SELECT * FROM harness_health WHERE node_id=? AND harness=?', (node_id, harness)).fetchone()
     if row is None:
         record = {'harness': harness, 'status': 'unknown', 'revision': 0,
                 'manualPath': None, 'reason': _not_checked()}
@@ -61,22 +62,22 @@ def read_health(connection, harness):
     billing = record.get('billingByProvider') or {}
     if harness == "dsh":
         from ...protocol.billing import dsh_provider
-        catalog = connection.execute("SELECT updated_at FROM catalog_current WHERE harness='dsh' AND status='complete'").fetchone()
+        catalog = connection.execute("SELECT updated_at FROM catalog_current WHERE node_id=? AND harness='dsh' AND status='complete'", (node_id,)).fetchone()
         if catalog:
             billing = {entry["provider"]: dsh_provider(entry["provider"], catalog["updated_at"])
-                       for entry in connection.execute("SELECT DISTINCT provider FROM model_services WHERE harness='dsh' "
-                                                       "AND pending_since IS NULL AND confirmed_absent_at IS NULL")}
+                       for entry in connection.execute("SELECT DISTINCT provider FROM model_services WHERE node_id=? AND harness='dsh' "
+                                                       "AND pending_since IS NULL AND confirmed_absent_at IS NULL", (node_id,))}
     status = row['status']
-    record = {**record, "billingByProvider": billing, "providers": providers(connection, harness), 'harness': harness,
+    record = {**record, "billingByProvider": billing, "providers": providers(connection, harness, node_id=node_id), 'harness': harness,
             'status': status, 'account': account, 'revision': row['revision'], 'manualPath': row['manual_path'],
             'checkedAt': row['checked_at'], 'expiresAt': row['expires_at'], 'scanAfter': row['scan_after']}
     return {**record, 'permissions': permissions,
             'permissionsVerifiedVersion': PERMISSIONS_VERIFIED_VERSIONS[harness]}
 
 
-def for_provider(connection, harness: str, provider: str) -> dict:
+def for_provider(connection, harness: str, provider: str, *, node_id=None) -> dict:
     """Only native metadata for this exact buddy may establish a label."""
-    health = read_health(connection, harness)
+    health = read_health(connection, harness, node_id=node_id)
     row = health.get("billingByProvider") or {}
     if isinstance(row, dict) and isinstance(row.get(provider), dict):
         return row[provider]
@@ -118,10 +119,11 @@ class HarnessHealth:
     def initialize(self):
         """An upgraded board starts unverified without rewriting user settings."""
         with self.board.db.write() as db:
+            node_id = local_node_id(db)
             for name in HARNESSES:
-                if db.execute('SELECT 1 FROM harness_health WHERE harness=?', (name,)).fetchone() is None:
-                    db.execute('INSERT INTO harness_health(harness,record_json) VALUES(?,?)',
-                               (name, canonical_json({'lastProbe': None, 'reason': _not_checked()})))
+                if db.execute('SELECT 1 FROM harness_health WHERE node_id=? AND harness=?', (node_id, name)).fetchone() is None:
+                    db.execute('INSERT INTO harness_health(node_id,harness,record_json) VALUES(?,?,?)',
+                               (node_id, name, canonical_json({'lastProbe': None, 'reason': _not_checked()})))
 
     def get(self, name):
         with self.board.db.read() as db:
@@ -132,6 +134,7 @@ class HarnessHealth:
             cause = (make_reason('harness.shutdown-unverified', operation='account-read')
                      if account_read_failure is not None else make_reason('harness.launch-failed', operation='probe'))
         with self.board.db.write() as db:
+            node_id = local_node_id(db)
             row = read_health(db, _name(name))
             if account_read_failure is not None and (self._closed or self.board.upgrading()):
                 return row
@@ -142,11 +145,11 @@ class HarnessHealth:
                     'harness': name, 'reason': cause, 'revision': revision,
                     'currentRevision': row['revision'], 'accountReadFailure': account_read_failure})
             else:
-                record = json.loads(db.execute('SELECT record_json FROM harness_health WHERE harness=?', (name,)).fetchone()[0])
+                record = json.loads(db.execute('SELECT record_json FROM harness_health WHERE node_id=? AND harness=?', (node_id, name)).fetchone()[0])
                 record['reason'] = cause
                 if account_read_failure is not None:
                     record['accountReadFailure'] = account_read_failure
-                db.execute("UPDATE harness_health SET status='unhealthy',record_json=?,expires_at=NULL,scan_after=NULL,revision=revision+1 WHERE harness=?", (canonical_json(record), name))
+                db.execute("UPDATE harness_health SET status='unhealthy',record_json=?,expires_at=NULL,scan_after=NULL,revision=revision+1 WHERE node_id=? AND harness=?", (canonical_json(record), node_id, name))
                 self.board._append_event(db, 'harness.invalidated', payload={'harness': name, 'reason': cause,
                     **({'accountReadFailure': account_read_failure} if account_read_failure is not None else {})})
             head = self.board._head_of(db)
@@ -162,7 +165,8 @@ class HarnessHealth:
         if path is not None and (not isinstance(path, str) or len(path) > 4096 or not is_absolute_path(Path(path).expanduser())):
             raise BoardError('INVALID_ARGUMENT', 'path must be an absolute executable path, or null for automatic detection')
         with self.board.db.write() as db:
-            db.execute("INSERT INTO harness_health(harness,manual_path,revision,record_json) VALUES(?,?,1,?) ON CONFLICT(harness) DO UPDATE SET manual_path=excluded.manual_path,revision=revision+1,status='unknown',record_json=excluded.record_json,checked_at=NULL,expires_at=NULL,scan_after=NULL", (name, str(Path(path).expanduser()) if path else None, canonical_json({'lastProbe': None, 'reason': _not_checked()})))
+            node_id = local_node_id(db)
+            db.execute("INSERT INTO harness_health(node_id,harness,manual_path,revision,record_json) VALUES(?,?,?,1,?) ON CONFLICT(node_id,harness) DO UPDATE SET manual_path=excluded.manual_path,revision=revision+1,status='unknown',record_json=excluded.record_json,checked_at=NULL,expires_at=NULL,scan_after=NULL", (node_id, name, str(Path(path).expanduser()) if path else None, canonical_json({'lastProbe': None, 'reason': _not_checked()})))
             self.board._append_event(db, 'harness.path_changed', payload={'harness': name, 'manualPath': path})
             head = self.board._head_of(db)
         self.board._notify(head)
@@ -199,15 +203,16 @@ class HarnessHealth:
                         self._shared_stale_catalog_read(name, current)
                 return self.get(name)
             with self.board.db.write() as db:
+                node_id = local_node_id(db)
                 if self._closed or self.board.upgrading():
                     return read_health(db, name)
                 current = read_health(db, name)
                 if current['revision'] != old['revision']:
                     return current
                 generation = old['revision'] + 1
-                db.execute('INSERT INTO harness_health(harness,revision,record_json) VALUES(?,?,?) '
-                           'ON CONFLICT(harness) DO UPDATE SET revision=excluded.revision',
-                           (name, generation, canonical_json({'reason': _not_checked()})))
+                db.execute('INSERT INTO harness_health(node_id,harness,revision,record_json) VALUES(?,?,?,?) '
+                           'ON CONFLICT(node_id,harness) DO UPDATE SET revision=excluded.revision',
+                           (node_id, name, generation, canonical_json({'reason': _not_checked()})))
             try:
                 record = _discover(name, old['manualPath'], environment, state_dir=self.board.directory)
             except Exception as error:
@@ -218,16 +223,17 @@ class HarnessHealth:
                 self.board.clear_service_issue(f'harness-discovery:{name}')
             if record.get('status') == 'unknown':
                 with self.board.db.write() as db:
+                    node_id = local_node_id(db)
                     if self._closed or self.board.upgrading():
                         return read_health(db, name)
-                    current = db.execute('SELECT revision,record_json FROM harness_health WHERE harness=?', (name,)).fetchone()
+                    current = db.execute('SELECT revision,record_json FROM harness_health WHERE node_id=? AND harness=?', (node_id, name)).fetchone()
                     if current['revision'] != generation:
                         return read_health(db, name)
                     retained = json.loads(current['record_json'])
                     retained['lastProbe'] = {'status': 'unknown', 'reason': record.get('reason'),
                                              'observedAt': now, 'candidates': record.get('candidates', [])}
-                    db.execute('UPDATE harness_health SET record_json=?,scan_after=? WHERE harness=?',
-                               (canonical_json(retained), _later(SCAN_SECONDS), name))
+                    db.execute('UPDATE harness_health SET record_json=?,scan_after=? WHERE node_id=? AND harness=?',
+                               (canonical_json(retained), _later(SCAN_SECONDS), node_id, name))
                     self.board._append_event(db, 'harness.probe_unknown', payload={
                         'harness': name, 'revision': generation, 'reason': record.get('reason')})
                     head = self.board._head_of(db)
@@ -251,12 +257,13 @@ class HarnessHealth:
             stored_record = canonical_json({key: value for key, value in record.items()
                                             if key not in ('harness', 'status', 'available')})
             with self.board.db.write() as db:
+                node_id = local_node_id(db)
                 if self.board.upgrading():
                     return read_health(db, name)
                 if read_health(db, name)['revision'] != generation:
                     return read_health(db, name)
-                db.execute('UPDATE harness_health SET status=?,record_json=?,checked_at=?,expires_at=? WHERE harness=? AND revision=?',
-                           (status, stored_record, now, _later(READY_SECONDS if status == 'ready' else SCAN_SECONDS), name, generation))
+                db.execute('UPDATE harness_health SET status=?,record_json=?,checked_at=?,expires_at=? WHERE node_id=? AND harness=? AND revision=?',
+                           (status, stored_record, now, _later(READY_SECONDS if status == 'ready' else SCAN_SECONDS), node_id, name, generation))
                 self.board._append_event(db, 'harness.checked', payload={'harness': name, 'status': status, 'revision': generation,
                                           'version': record.get('version'), 'reason': record.get('reason')})
                 head = self.board._head_of(db)
@@ -303,7 +310,8 @@ class HarnessHealth:
     def _catalog_scan_due(self, name, now):
         from ..routing.quota_routing import _time
         with self.board.db.read() as db:
-            row = db.execute('SELECT scan_after FROM harness_health WHERE harness=?', (name,)).fetchone()
+            node_id = local_node_id(db)
+            row = db.execute('SELECT scan_after FROM harness_health WHERE node_id=? AND harness=?', (node_id, name)).fetchone()
         if row is None:
             return True
         moment, due = _time(now), _time(row['scan_after'])
@@ -311,7 +319,8 @@ class HarnessHealth:
 
     def _note_catalog_scan(self, name):
         with self.board.db.write() as db:
-            db.execute('UPDATE harness_health SET scan_after=? WHERE harness=?', (_later(SCAN_SECONDS), name))
+            node_id = local_node_id(db)
+            db.execute('UPDATE harness_health SET scan_after=? WHERE node_id=? AND harness=?', (_later(SCAN_SECONDS), node_id, name))
 
     def _catalog_expired(self, name, now):
         """ADR-027 rule 4: a catalog past its shelf life needs a confirmed re-read.
@@ -325,9 +334,10 @@ class HarnessHealth:
         from ..catalog.catalog import CATALOG_SHELF_SECONDS, catalog_read_at
         from ..routing.quota_routing import _time
         with self.board.db.read() as db:
+            node_id = local_node_id(db)
             read_at = catalog_read_at(db, name)
             if read_at is None:
-                row = db.execute("SELECT updated_at FROM catalog_current WHERE harness=? AND status!='unread'", (name,)).fetchone()
+                row = db.execute("SELECT updated_at FROM catalog_current WHERE node_id=? AND harness=? AND status!='unread'", (node_id, name)).fetchone()
                 read_at = row['updated_at'] if row is not None else None
         if read_at is None:
             return False
@@ -343,13 +353,14 @@ class HarnessHealth:
             return
         from ..routing.quota_routing import _time
         with self.board.db.write() as db:
-            row = db.execute("SELECT checked_at FROM harness_account_reads WHERE harness='codex'").fetchone()
+            node_id = local_node_id(db)
+            row = db.execute("SELECT checked_at FROM harness_account_reads WHERE node_id=? AND harness='codex'", (node_id,)).fetchone()
             now = utc_now()
             checked, moment = _time(row[0]) if row else None, _time(now)
             if checked and 0 <= (moment - checked).total_seconds() < SCAN_SECONDS:
                 return
-            db.execute('INSERT INTO harness_account_reads(harness,checked_at) VALUES(?,?) '
-                       'ON CONFLICT(harness) DO UPDATE SET checked_at=excluded.checked_at', ('codex', now))
+            db.execute('INSERT INTO harness_account_reads(node_id,harness,checked_at) VALUES(?,?,?) '
+                       'ON CONFLICT(node_id,harness) DO UPDATE SET checked_at=excluded.checked_at', (node_id, 'codex', now))
         billing = failure = None
         try:
             from ...buddy.harnesses.codex.account_probe import read
@@ -367,9 +378,10 @@ class HarnessHealth:
                 return
         account_observed = failure is None or billing is not None
         with self.board.db.write() as db:
+            node_id = local_node_id(db)
             if self._closed or self.board.upgrading():
                 return
-            row = db.execute("SELECT record_json,revision FROM harness_health WHERE harness='codex'").fetchone()
+            row = db.execute("SELECT record_json,revision FROM harness_health WHERE node_id=? AND harness='codex'", (node_id,)).fetchone()
             if row is None:
                 return
             if failure is not None:
@@ -392,9 +404,9 @@ class HarnessHealth:
                 billing = {key: value for key, value in billing.items() if key != 'provider'}
                 if failure is None or failure['status'] != 'unknown' or billing_read:
                     record['billingByProvider'] = {provider: billing}
-                db.execute("UPDATE harness_health SET record_json=? WHERE harness='codex'", (canonical_json(record),))
+                db.execute("UPDATE harness_health SET record_json=? WHERE node_id=? AND harness='codex'", (canonical_json(record), node_id))
                 if recovered_stop:
-                    db.execute("UPDATE harness_health SET status='ready',expires_at=? WHERE harness='codex'", (_later(READY_SECONDS),))
+                    db.execute("UPDATE harness_health SET status='ready',expires_at=? WHERE node_id=? AND harness='codex'", (_later(READY_SECONDS), node_id))
                 if account_observed:
                     self.board._append_event(db, 'harness.account_observed', payload={'harness': 'codex',
                         'observedAt': observed_at, 'billing': record['billingByProvider']})

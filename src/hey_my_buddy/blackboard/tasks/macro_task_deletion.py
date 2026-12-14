@@ -24,6 +24,7 @@ from . import micro_task, projects, storage, worker_sessions
 from .workspace_bindings import MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE
 from .macro_task_deletion_progress import collect_skipped
 from ..service.harness_health import read_health
+from ..store.db import local_node_id
 from ...json_codec import canonical_json
 
 
@@ -235,7 +236,7 @@ def _storage_in_use(store, connection, scope):
             "SELECT holder_task_id,workspace_id,checkout_root FROM workspace_reservations WHERE state='held'"):
         if row['workspace_id'] in workspace_ids or row['checkout_root'] in checkouts:
             retain('checkout',row['holder_task_id'])
-    session_keys = {(row['harness'], row['sessionId']) for row in scope.sessions}
+    session_keys = {(row['nodeId'], row['harness'], row['sessionId']) for row in scope.sessions}
     for row in worker_sessions.session_references(connection, session_keys):
         retain('native-session',row['taskId'])
     return [{'objectKind':kind,'holderRunIds':sorted(ids)} for kind,ids in sorted(holders.items())]
@@ -245,13 +246,13 @@ def _unavailable_harnesses(connection, scope):
     """A session in a harness user store needs that harness for its deletion."""
     involved = {}
     for session in scope.sessions:
-        involved.setdefault(session['harness'], set()).add(session['taskId'])
+        involved.setdefault((session['nodeId'], session['harness']), set()).add(session['taskId'])
     unavailable = []
-    for harness in sorted(involved):
-        health = read_health(connection, harness)
+    for node_id, harness in sorted(involved):
+        health = read_health(connection, harness, node_id=node_id)
         if health['status'] != 'ready':
             unavailable.append({'harness': harness, 'reason': health['reason'],
-                                'microTaskIds': sorted(involved[harness])})
+                                'microTaskIds': sorted(involved[node_id, harness])})
     return unavailable
 
 
@@ -310,7 +311,7 @@ def _scope_summary(store, scope, connection):
                 break
             refs.update(((manifest['project_id'], ref), commit) for ref, commit in actual.items())
 
-    sessions = {(session['harness'], session['sessionId']) for session in scope.sessions}
+    sessions = {(session['nodeId'], session['harness'], session['sessionId']) for session in scope.sessions}
     # Artifacts bind Git snapshots, whose objects may be shared with the user's
     # repository. A patch or checkout path alone is not a complete owned-byte
     # inventory. Native session receipts likewise contain no byte inventory.
@@ -355,8 +356,12 @@ def _delete_sessions(store, scope):
     from ...buddy.harnesses.registry import adapter
     grouped = {}
     for session in scope.sessions:
-        grouped.setdefault(session['harness'], set()).add(session['sessionId'])
-    for harness, ids in grouped.items():
+        grouped.setdefault((session['nodeId'], session['harness']), set()).add(session['sessionId'])
+    with store.db.read() as connection:
+        local = local_node_id(connection)
+    if any(node_id != local for node_id, _ in grouped):
+        raise BoardError("INVALID_STATE", "Native session deletion requires its execution node")
+    for (_node_id, harness), ids in grouped.items():
         adapter(harness).delete_sessions(sorted(ids), state_dir=store.directory)
     return []
 
@@ -534,7 +539,7 @@ def _delete_rows(store, connection, scope, deletion):
         remove(table,*conditions)
     for table in ('messages','artifacts','resource_claims','attempt_activity','attempt_reminders'):
         remove(table,('task_id',t),('attempt_id',a))
-    for table in ('attempt_process_identities','attempt_interruptions','attempt_shutdown_evidence','execution_issues'):
+    for table in ('attempt_process_identities','attempt_interruptions','attempt_shutdown_evidence','execution_issues','attempt_dispatches'):
         remove(table,('attempt_id',a))
     connection.execute("DELETE FROM events WHERE task_id IN (SELECT value FROM json_each(?))"
                        " OR attempt_id IN (SELECT value FROM json_each(?)) OR seq IN (SELECT value FROM json_each(?))"

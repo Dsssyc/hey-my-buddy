@@ -16,6 +16,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+from support import FIXTURE_NODE_ID, catalog_buddy_id
 from console.test_console import Browser, ConsoleTestCase
 from blackboard.catalog.test_catalog_trust import reading
 from blackboard.tasks.test_workflow import WorkflowTestCase
@@ -140,7 +141,7 @@ class ConsoleReadCacheTests(ConsoleTestCase, WorkflowTestCase):
         board = self.board()
         board.evaluation.record_catalog(reading(efforts=('high', 'max')))
         board.evaluation.record_catalog(reading(efforts=('high',)))
-        active, retired = 'dsh:fixture:alpha:high', 'dsh:fixture:alpha:max'
+        active, retired = catalog_buddy_id('dsh:fixture:alpha:high'), catalog_buddy_id('dsh:fixture:alpha:max')
         with board.store.db.write() as db:
             db.execute('INSERT INTO router_buddies(position,buddy_id) VALUES(0,?)', (retired,))
         browser = self.open(board)
@@ -200,7 +201,8 @@ class ConsoleReadCacheTests(ConsoleTestCase, WorkflowTestCase):
         with board.store.db.write() as db:
             now = board.store.now()
             db.execute("INSERT INTO maintenance_runs VALUES('maintenance-read','manual',?,?,'completed',NULL,NULL,?,?)",
-                       ("dsh:deepseek-official:deepseek-flash:off", task_id, now, now))
+                       (catalog_buddy_id("dsh:deepseek-official:deepseek-flash:off"), task_id, now, now))
+            db.execute("UPDATE execution_nodes SET alias='mac-main',updated_at=? WHERE is_local=1", (now,))
             db.execute("INSERT INTO domain_nodes VALUES('software','Software','Software tasks',NULL,NULL,'maintenance-read')")
             from hey_my_buddy.blackboard.evaluation.models import current_model
             model_id = current_model(db, 'dsh', 'deepseek-official', 'deepseek-flash')
@@ -217,7 +219,8 @@ class ConsoleReadCacheTests(ConsoleTestCase, WorkflowTestCase):
         maintenance = snapshot["maintenance"]["runs"][0]
         self.assertEqual((maintenance["triggerType"], maintenance["state"]), ("manual", "completed"))
         self.assertIsNone(maintenance["reason"])
-        self.assertEqual(maintenance["buddy"], {"harness": "dsh", "provider": "deepseek-official",
+        self.assertEqual(maintenance["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "mac-main",
+                                               "harness": "dsh", "provider": "deepseek-official",
                                                "model": "deepseek-flash", "effort": "off"})
         self.assertEqual(maintenance["usage"], {"attempts": []})
         self.assertEqual(snapshot["domainNodes"], [{

@@ -155,6 +155,6 @@ class SessionGroupRetirementTests(WorkflowTestCase):
         self.assertEqual(boundary['actions'], ['continue', 'cancel'])
         result = board.call('workflow_continue', {
             'runId': run['runId'], 'requestId': run['activeRequest']['requestId'], 'input': 'Use the folder directly',
-            'buddy': 'dsh / fixture / one / max', 'note': 'Select the Worker after routing stopped',
+            'buddy': 'local / dsh / fixture / one / max', 'note': 'Select the Worker after routing stopped',
         })
         self.assertEqual(result['state'], 'executing')

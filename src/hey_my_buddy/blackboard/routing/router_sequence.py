@@ -5,9 +5,11 @@ import json
 
 from ...json_codec import canonical_json
 from ...protocol import router_selection
+from ...protocol.schemas import BUDDY_MODEL_FIELDS
+from ..store.db import local_node_id
 
 CLAIM_EVENT = "router.claimed"
-_IDENTITY_FIELDS = ("harness", "provider", "model", "effort")
+
 
 
 def _store(connection, table: str, values: dict) -> dict:
@@ -27,7 +29,12 @@ def _dispatch(connection, row: dict) -> dict:
     snapshot_form = connection.execute(
         "SELECT snapshot_form FROM router_requests WHERE decision_id=? AND round=?",
         (row["decision_id"], row["round"])).fetchone()[0]
-    buddy = {key: row[key] for key in _IDENTITY_FIELDS}
+    buddy = {key: row[key] for key in BUDDY_MODEL_FIELDS}
+    identity = {"nodeId": row["node_id"], **buddy}
+    # Preserve the document reconstructed for a historical frozen snapshot.
+    identities = snapshot.get("facts", {}).get("routerIdentities")
+    if identities and "nodeId" in identities[row["router_index"]]:
+        buddy = identity
     document = {**snapshot["baseInput"], "buddy": buddy,
                 "routerBuddyId": row["buddy_id"], "routerBuddy": buddy,
                 "routerIndex": row["router_index"]}
@@ -35,7 +42,7 @@ def _dispatch(connection, row: dict) -> dict:
         document["executionWorkspaceForm"] = snapshot_form
     return {"decisionId": row["decision_id"], "taskId": row["task_id"], "routerIndex": row["router_index"],
             "round": row["round"], "snapshotForm": snapshot_form,
-            "buddyId": row["buddy_id"], "buddy": buddy,
+            "buddyId": row["buddy_id"], "buddy": identity,
             "document": document,
             "createdAt": row["created_at"]}
 
@@ -119,11 +126,12 @@ def reserve_dispatch(connection, *, decision_id: str, task_id: str, router_index
     """Record one dispatch under its internal task; the caller owns the transaction.
 
     ``buddy`` is ``buddyId`` plus the complete name, exactly as resolution
-    selected it. The document is reconstructed from the referenced round snapshot and this immutable actor identity.
+    selected it. The frozen round binds the Router to the local node.
     """
     row = _store(connection, "router_dispatches", {
         "task_id": task_id, "decision_id": decision_id, "round": round, "router_index": router_index,
-        "buddy_id": buddy["buddyId"], **{key: buddy[key] for key in _IDENTITY_FIELDS},
+        "buddy_id": buddy["buddyId"], "node_id": local_node_id(connection),
+        **{key: buddy[key] for key in BUDDY_MODEL_FIELDS},
         "created_at": now,
     })
     return _dispatch(connection, row)

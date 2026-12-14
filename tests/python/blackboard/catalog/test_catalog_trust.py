@@ -10,6 +10,7 @@ import sqlite3
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from support import catalog_buddy_id
 from support import BoardTestCase, FakeClock
 from hey_my_buddy.blackboard.catalog import catalog, catalog_store, buddy_state
 
@@ -93,7 +94,7 @@ class CatalogTrustTests(BoardTestCase):
     def test_buddy_requires_its_model_service_identity(self):
         self.record(reading())
         with self.assertRaises(sqlite3.IntegrityError), self.board.store.db.write() as db:
-            db.execute("INSERT INTO buddies(buddy_id,harness,provider,model,effort) VALUES('missing','dsh','fixture','missing','max')")
+            db.execute("INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'missing','dsh','fixture','missing','max')")
 
     def test_pending_update_rolls_back_with_the_publisher_transaction(self):
         self.record(reading())
@@ -148,7 +149,7 @@ class CatalogTrustTests(BoardTestCase):
         self.assertEqual(json.loads(row['reason']), {'code': 'catalog.account-status-unknown', 'params': {'harness': 'dsh'}})
         self.assertIsNotNone(row['read_at'], 'The previously confirmed model facts are retained')
         self.assertEqual(read_at, trusted_at, 'An unknown reading is not a successful read')
-        self.assertEqual([p['buddy_id'] for p in buddies], ['dsh:fixture:alpha:max'])
+        self.assertEqual([p['buddy_id'] for p in buddies], [catalog_buddy_id('dsh:fixture:alpha:max')])
         self.assertTrue(buddies[0]['available'])
         with self.board.store.db.read() as db:
             view = catalog_store.current(db)
@@ -256,9 +257,9 @@ class CatalogTrustTests(BoardTestCase):
         _, pending, _, buddies = self.state()
         self.assertEqual(pending, {}, 'An effort-only change never opens a window')
         by_id = {p['buddy_id']: p for p in buddies}
-        self.assertTrue(by_id['dsh:fixture:alpha:max']['available'])
-        self.assertFalse(by_id['dsh:fixture:alpha:high']['available'])
-        self.assertEqual(by_id['dsh:fixture:alpha:high']['unavailable_code'], 'catalog.effort-retired')
+        self.assertTrue(by_id[catalog_buddy_id('dsh:fixture:alpha:max')]['available'])
+        self.assertFalse(by_id[catalog_buddy_id('dsh:fixture:alpha:high')]['available'])
+        self.assertEqual(by_id[catalog_buddy_id('dsh:fixture:alpha:high')]['unavailable_code'], 'catalog.effort-retired')
         self.assertEqual(self.events(), [])
 
     def test_out_of_order_observations_cannot_rewrite_the_pending_state(self):

@@ -1,0 +1,204 @@
+"""Two execution nodes exercising the service and its persisted routing bounds."""
+from datetime import datetime, timedelta
+from unittest.mock import patch
+
+from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
+from support import FIXTURE_NODE_ID
+from hey_my_buddy.blackboard.catalog import catalog_store
+from hey_my_buddy.blackboard.evaluation.models import current_model
+from hey_my_buddy.blackboard.store.db import execution_target
+from hey_my_buddy.blackboard.tasks import reminders
+from hey_my_buddy.errors import BoardError
+
+REMOTE = "00000000-0000-4000-8000-000000000045"
+NAME = "local / dsh / deepseek-official / deepseek-flash / off"
+
+
+class ExecutionTargetTests(WorkflowTestCase):
+    def setUp(self):
+        super().setUp()
+        self.board_ = self.board()
+        self.store = self.board_.store
+        now = self.store.now()
+        with self.store.db.write() as db:
+            db.execute("INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at)"
+                       " VALUES(?,'remote','win32','AMD64',?,?)", (REMOTE, now, now))
+            db.execute("INSERT INTO harness_health(node_id,harness,status) VALUES(?,'dsh','ready')", (REMOTE,))
+        self.reading = {
+            "source": "synthetic", "harnessVersion": None, "discoveredAt": None, "warnings": [],
+            "discoveries": [{"harness": "dsh", "status": "complete", "accountStatus": "confirmed",
+                             "reason": None, "content": None}],
+            "providers": [{"harness": "dsh", "provider": "deepseek-official", "displayName": "Fixture",
+                           "models": [{"id": BUDDY["model"], "efforts": ["off", "high"], "available": True,
+                                       "unavailableReason": None, "unavailableContent": None, "description": "",
+                                       "contextWindow": None, "inputModalities": ["text"]}]}],
+        }
+        self.ids = {
+            node: [row["buddyId"] for row in self.board_.evaluation.record_catalog(self.reading, node_id=node)["buddies"]]
+            for node in (FIXTURE_NODE_ID, REMOTE)
+        }
+        self.publish("enabled", buddySettings=[
+            {"buddyId": buddy, "enabled": True}
+            for buddy in [self.ids[FIXTURE_NODE_ID][0], *self.ids[REMOTE]]
+        ])
+
+    def publish(self, key, **params):
+        return self.board_.console_call("user_policy_publish", {"commandId": key, **params})
+
+    def params(self, **changes):
+        return {"cwd": str(self.workdir("execution-target")), "title": "Target routing", "task": "Inspect",
+                "macroTaskId": "standalone", "checkout": "none", "access": "read", "expectedSeconds": 1,
+                "buddy": "route", **changes}
+
+    def submit_target(self, **changes):
+        return self.board_.call("workflow_submit", self.params(**changes))
+
+    def test_local_ignores_remote_pin_and_remote_target_honors_it(self):
+        self.publish("pin", preferenceChanges=[{"buddyId": self.ids[REMOTE][1], "mode": "pin"}])
+        local = self.submit_target()
+        remote = self.submit_target(title="Remote", executionTarget=REMOTE)
+        self.assertEqual(local["buddy"]["nodeId"], FIXTURE_NODE_ID)
+        self.assertEqual(local["buddy"]["effort"], "off")
+        self.assertEqual(remote["buddy"]["nodeId"], REMOTE)
+        self.assertEqual(remote["buddy"]["effort"], "high")
+        self.assertEqual(remote["executionTarget"], {"nodeId": REMOTE, "alias": "remote", "isLocal": False})
+        self.assertIsNone(self.board_.service.admit_execution("n" * 32, task_id=remote["runId"])["claim"])
+        claim = self.store.admit_execution("n" * 32, task_id=remote["runId"])["claim"]
+        self.assertEqual(claim["attempt"]["nodeId"], REMOTE)
+
+    def test_explicit_buddy_rejects_cross_node_and_four_part_names(self):
+        for name in ("remote / " + NAME.removeprefix("local / "), NAME.removeprefix("local / ")):
+            with self.subTest(name=name), self.assertRaises(BoardError) as caught:
+                self.submit_target(buddy=name)
+            self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
+
+    def test_alias_rename_updates_live_names_and_preserves_continuation_replay(self):
+        run = self.submit_target(buddy=NAME)
+        claim = self.claim(self.board_, run_id=run["runId"])
+        self.finish_turn(self.board_, claim, seal=False)
+        view = self.board_.call("workflow_get", {"runId": run["runId"]})
+        args = {"runId": run["runId"], "artifactId": view["finalArtifactId"],
+                "input": "Continue review", "note": "Keep the same buddy"}
+        result = self.board_.call("workflow_continue", {**args, "buddy": NAME})
+        self.publish("rename", nodeSettings=[{"nodeId": FIXTURE_NODE_ID, "alias": "mac-main"}],
+                     buddySettings=[{"buddyId": self.ids[FIXTURE_NODE_ID][0], "alias": "Review"}])
+        exact = self.board_.call("workflow_continue", {**args, "buddy": NAME})
+        self.assertEqual(exact["continuationId"], result["continuationId"])
+        replay = self.board_.call("workflow_continue", {**args, "buddy": "review"})
+        self.assertTrue(replay["alreadyResponded"])
+        self.assertEqual(replay["continuationId"], result["continuationId"])
+        self.assertEqual(replay["executionTarget"], {"nodeId": FIXTURE_NODE_ID, "alias": "mac-main", "isLocal": True})
+        later = self.submit_target(title="After rename", executionTarget="local")
+        self.assertEqual(later["buddy"]["nodeAlias"], "mac-main")
+        names = self.board_.call("workflow_get", {"buddies": True})["buddies"]
+        self.assertIn(NAME.replace("local", "mac-main", 1) + " [Review]", [item["name"] for item in names])
+
+    def test_native_session_reference_stays_on_the_original_node(self):
+        run = self.submit_target(buddy=NAME)
+        admitted = self.claim(self.board_, run_id=run["runId"])
+        self.finish_turn(self.board_, admitted, seal=False)
+        with self.store.db.write() as db:
+            db.execute("UPDATE attempts SET node_id=? WHERE attempt_id=?", (REMOTE, admitted["claim"]["attempt"]["attemptId"]))
+        view = self.board_.call("workflow_get", {"runId": run["runId"]})
+        self.continue_run(self.board_, view)
+        resumed = self.claim(self.board_, run_id=run["runId"])["claim"]
+        self.assertEqual(resumed["turn"]["input"]["resumeMode"], "reconstructed-new-session")
+        self.assertIsNone(resumed["turn"]["input"]["previousSessionId"])
+
+    def test_reserved_aliases_and_execution_targets(self):
+        bad_aliases = [(REMOTE, "LoCaL"), (REMOTE, "ANY"), (REMOTE, REMOTE),
+                       (FIXTURE_NODE_ID, "any"), (FIXTURE_NODE_ID, REMOTE), (REMOTE, "\ninvalid"),
+                       (REMOTE, "split / alias"), (REMOTE, "alias [with brackets]"), (REMOTE, "x" * 65)]
+        for index, (node_id, alias) in enumerate(bad_aliases):
+            with self.subTest(alias=alias), self.assertRaises(BoardError) as caught:
+                self.publish(f"invalid-{index}", nodeSettings=[{"nodeId": node_id, "alias": alias}])
+            self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
+        with self.assertRaises(BoardError) as collision:
+            self.publish("alias-collision", nodeSettings=[{"nodeId": FIXTURE_NODE_ID, "alias": "ReMoTe"}])
+        self.assertEqual(collision.exception.code, "ALIAS_CONFLICT")
+        for target in ("ANY", None, "missing"):
+            with self.subTest(target=target), self.assertRaises(BoardError) as caught:
+                self.submit_target(executionTarget=target)
+            self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
+
+    def test_duplicate_submit_checks_the_target_at_both_boundaries(self):
+        first = self.submit_target(buddy=NAME)
+        with self.assertRaises(BoardError) as fast:
+            self.submit_target(executionTarget="remote")
+        self.assertEqual(fast.exception.details["executionTarget"], first["executionTarget"])
+        # Run the competing submission after the remote submission's early read
+        # but before it enters task_submit's write transaction.
+        initial_submit = self.store.task_submit
+
+        def race(params, **fields):
+            with patch.object(self.store, "task_submit", initial_submit):
+                original = self.submit_target(title="Race", buddy=NAME)
+            self.assertEqual(original["executionTarget"], first["executionTarget"])
+            return initial_submit(params, **fields)
+
+        with patch.object(self.store, "task_submit", side_effect=race), self.assertRaises(BoardError) as concurrent:
+            self.submit_target(title="Race", executionTarget=REMOTE)
+        self.assertEqual(concurrent.exception.code, "CONFLICT")
+        self.assertEqual(concurrent.exception.details["executionTarget"], first["executionTarget"])
+
+    def test_lead_router_maintenance_and_profile_stay_local(self):
+        with self.assertRaisesRegex(BoardError, "local execution node"):
+            self.submit_target(executionTarget="remote", delegationAuthority=True, access="full",
+                               accessNote="Fixture", buddy="remote / " + NAME.removeprefix("local / "))
+        remote = self.ids[REMOTE][0]
+        for field, value in (("routerBuddyIds", [remote]), ("maintenanceBuddyId", remote), ("profileBuddyId", remote)):
+            with self.subTest(field=field), self.assertRaises(BoardError):
+                self.publish(field, configuration={field: value})
+
+    def test_catalog_identity_and_full_name_search(self):
+        local, remote = self.ids[FIXTURE_NODE_ID][0], self.ids[REMOTE][0]
+        self.assertNotEqual(local, remote)
+        with self.store.db.write() as db:
+            db.execute("INSERT INTO buddy_infrastructure_failures(node_id,buddy_id,harness,provider,model,effort,count,last_at)"
+                       " VALUES(?,?,?,?,?,?,1,?)", (REMOTE, remote, *BUDDY.values(), self.store.now()))
+            db.execute("DELETE FROM buddies WHERE buddy_id=?", (remote,))
+        rediscovered = self.board_.evaluation.record_catalog(self.reading, node_id=REMOTE)
+        self.assertEqual(rediscovered["buddies"][0]["buddyId"], remote)
+        found = catalog_store.buddies(self.board_.evaluation, {"query": NAME})["buddies"]
+        self.assertEqual([item["buddyId"] for item in found], [local])
+
+    def test_model_policy_and_occupancy_follow_the_node(self):
+        service = {key: BUDDY[key] for key in ("harness", "provider", "model")}
+        with self.store.db.read() as db:
+            original = current_model(db, *service.values(), node_id=FIXTURE_NODE_ID)
+            self.assertEqual(current_model(db, *service.values(), node_id=REMOTE), original)
+        self.publish("remote-model", modelServiceConcurrency=[{**service, "nodeId": REMOTE, "limit": 1}],
+                     modelCorrespondenceChanges=[{**service, "nodeId": REMOTE,
+                                                  "action": "generation", "displayName": "Remote model"}])
+        remote = self.submit_target(executionTarget=REMOTE, buddy="remote / " + NAME.removeprefix("local / "))
+        self.store.admit_execution("r" * 32, task_id=remote["runId"])
+        with self.store.db.read() as db:
+            self.assertEqual(current_model(db, *service.values(), node_id=FIXTURE_NODE_ID), original)
+            self.assertNotEqual(current_model(db, *service.values(), node_id=REMOTE), original)
+            keys = [(node, *service.values()) for node in (FIXTURE_NODE_ID, REMOTE)]
+            capacity = {row["nodeId"]: (row["limit"], row["active"])
+                        for row in self.store.model_capacity_rows(db, keys)}
+        self.assertEqual(capacity, {FIXTURE_NODE_ID: (2, 0), REMOTE: (1, 1)})
+
+    def test_pending_dispatches_exclude_both_reminders(self):
+        run = self.submit_target(buddy=NAME, expectedSeconds=900)
+        claim = self.claim(self.board_, run_id=run["runId"])
+        attempt_id = claim["claim"]["attempt"]["attemptId"]
+        now = self.store.now()
+        past = (datetime.fromisoformat(now) - timedelta(seconds=901)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        with self.store.db.write() as db:
+            db.execute("UPDATE attempts SET started_at=? WHERE attempt_id=?", (past, attempt_id))
+            row = self.store.insert_attempt_dispatch(db, attempt_id, "a" * 64, {"location": "fixture"})
+            self.assertEqual(row["node_id"], FIXTURE_NODE_ID)
+            self.assertEqual(execution_target(db, row["node_id"]), run["executionTarget"])
+        self.assertIsNone(reminders.collect(self.store))
+        with self.store.db.write() as db:
+            self.store.update_attempt_dispatch(db, attempt_id, dispatch_state="busy-backoff", retry_after=now)
+        self.assertIsNone(reminders.collect(self.store))
+        with self.store.db.write() as db:
+            self.store.update_attempt_dispatch(db, attempt_id, dispatch_state="accepted")
+            self.assertEqual(self.store.attempt_dispatch(db, attempt_id)["request_sha256"], "a" * 64)
+        reminders.collect(self.store)
+        with self.store.db.read() as db:
+            self.assertEqual({row[0] for row in db.execute("SELECT kind FROM attempt_reminders")},
+                             {"expected-duration", "native-silence"})

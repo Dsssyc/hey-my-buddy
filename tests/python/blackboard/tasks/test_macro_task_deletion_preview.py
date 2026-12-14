@@ -188,9 +188,9 @@ class DeletionPreviewTests(workflow_fixtures.WorkflowTestCase):
                             'captured': True, 'storageOwner': 'harness-user-store', 'resumeMode': mode},
                             'nativeCheckpoint': {'version': 1, 'sessionId': session_id,
                             'taskId': run['runId'], 'attemptId': attempt_id}}}
-                connection.execute('INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,'
+                connection.execute('INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,'
                                    'adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at)'
-                                   ' VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                                   ' VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?,?,?)',
                                    (attempt_id, run['runId'], generation, 'fixture', 'finished', harness, 1,
                                     json.dumps(receipt), 'archived-report-v1', now, now))
         inventory = worker_sessions.deletable_sessions(board.store, {run['runId']})

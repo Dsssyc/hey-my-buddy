@@ -7,6 +7,7 @@ from hey_my_buddy.errors import BoardError
 from hey_my_buddy.blackboard.routing import router_sequence
 from hey_my_buddy.json_codec import canonical_json, sha256_text
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
+from support import FIXTURE_NODE_ID
 from support import enable_fixture_buddy, macro_summaries
 
 
@@ -731,7 +732,7 @@ class MacroTaskReadTests(WorkflowTestCase):
         owned_title, owned_task = 'Owned work', 'Do owned work'
         owned = board.call('workflow_submit', {
             'title': owned_title, 'task': owned_task, 'cwd': lead['task']['cwd'],
-            'buddy': ' / '.join(BUDDY.values()), 'checkout': 'worktree', 'access': 'write',
+            'buddy': 'local / ' + ' / '.join(BUDDY.values()), 'checkout': 'worktree', 'access': 'write',
             'inputs': [], 'writeScope': ['.'], 'expectedSeconds': 1800,
             'credential': claim['agentCredential'],
         })
@@ -979,7 +980,7 @@ class RoutingSpanTests(WorkflowTestCase):
         self.assertEqual(before['routing'], {'routerBuddyIds': None, 'routerIdentities': None, 'routerIndex': None,
                          'routerRetryIntervalSeconds': None, 'modelResponseWaitSeconds': 60,
                          'routerBuddyId': None, 'routerBuddy': None, 'routerProblem': None, 'routingMode': None,
-                         'selectedBuddy': selected, 'reason': None, 'note': 'frozen note',
+                         'selectedBuddy': {**selected, 'nodeId': FIXTURE_NODE_ID, 'nodeAlias': 'local', 'alias': None}, 'reason': None, 'note': 'frozen note',
                          'policyCheck': output['policyCheck'], 'usage': output['usage']})
         # Changing the owner's current execution buddy cannot rewrite this history.
         with board.store.db.write() as db:

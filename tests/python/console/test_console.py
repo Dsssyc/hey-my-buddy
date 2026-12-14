@@ -11,18 +11,20 @@ import json
 import os
 import socket
 import sys
+from support import FIXTURE_NODE_ID
 import unittest
 from unittest import mock
 from pathlib import Path, PureWindowsPath
 from urllib.parse import quote, urlsplit
 
 from fake_executable import make_fake_executable
+from support import catalog_buddy_id
 from support import BoardTestCase, PYTHON_ROOT, macro_summaries
 from blackboard.tasks.test_workflow import WorkflowTestCase
 from hey_my_buddy.errors import BoardError
 
 
-BUDDY_ID = "dsh:deepseek-official:deepseek-flash:off"
+BUDDY_ID = catalog_buddy_id("dsh:deepseek-official:deepseek-flash:off")
 BUDDY = {
     "buddyId": BUDDY_ID,
     "label": "Flash off",
@@ -209,7 +211,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         status, headers, body = browser.get("/api/console")
         self.assertEqual(status, 200)
         snapshot = json.loads(body)
-        self.assertEqual(sorted(snapshot), sorted(["consoleSession", "consoleAccess", "reminderSettings", "harnesses", "csrfToken", "runtimeIdentity", "eventCursor", "configuration", "buddies", "modelServiceConcurrency", "routingHealth", "unavailableBuddyCount", "models", "modelCorrespondences", "preferences", "decisions", "tasks", "capabilities", "maintenance", "domainNodes", "kindEvaluations"]))
+        self.assertEqual(sorted(snapshot), sorted(["consoleSession", "consoleAccess", "reminderSettings", "harnesses", "csrfToken", "runtimeIdentity", "eventCursor", "executionNodes", "configuration", "buddies", "modelServiceConcurrency", "routingHealth", "unavailableBuddyCount", "models", "modelCorrespondences", "preferences", "decisions", "tasks", "capabilities", "maintenance", "domainNodes", "kindEvaluations"]))
         self.assertEqual(snapshot["runtimeIdentity"], board.control["runtime"])
         self.assertEqual(snapshot["reminderSettings"]["silenceSeconds"], 900)
         self.assertEqual(snapshot["routingHealth"], board.call("health", {})["routingHealth"])
@@ -404,7 +406,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
             {
                 "commandId": "browser-publish",
                 "buddySettings": [{"buddyId": BUDDY_ID, "enabled": True}],
-                "modelServiceConcurrency": [{**model_service, "limit": 4}],
+                "modelServiceConcurrency": [{"nodeId": FIXTURE_NODE_ID, **model_service, "limit": 4}],
             },
             csrf=csrf,
         )
@@ -416,7 +418,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         self.assertEqual(status, 200)
         capacity = next(row for row in json.loads(data)["modelServiceConcurrency"]
                         if all(row[key] == value for key, value in model_service.items()))
-        self.assertEqual(capacity, {**model_service, "limit": 4, "active": 0})
+        self.assertEqual(capacity, {"nodeId": FIXTURE_NODE_ID, **model_service, "limit": 4, "active": 0})
         # Invalid input is a safe 4xx envelope, never a traceback.
         status, _h, data = browser.command("macro_task_pause", {"macroTaskId": "run:" + run_id, "commandId": "invalid-stop", "nonsense": True}, csrf=csrf)
         self.assertEqual(status, 400, data)
@@ -785,16 +787,18 @@ class ConsoleDaemonTests(ConsoleTestCase):
             status, _headers, body = browser.command("model_catalog_refresh", {}, csrf=csrf)
             self.assertEqual(status, 200, body)
             self.assertEqual(json.loads(body)["result"]["catalog"]["source"], "current-native-observations")
+            buddy_id = next(row["buddyId"] for row in browser.bootstrap()["buddies"]
+                            if all(row[key] == BUDDY[key] for key in ("harness", "provider", "model", "effort")))
             status, _headers, body = browser.command("user_policy_publish", {
                 "commandId": "cli-publish",
-                "buddySettings": [{"buddyId": BUDDY_ID, "enabled": True}],
+                "buddySettings": [{"buddyId": buddy_id, "enabled": True}],
             }, csrf=csrf)
             self.assertEqual(status, 200, body)
             published = json.loads(body)["result"]
             self.assertTrue(published["published"])
             final = browser.bootstrap()
             self.assertNotIn("tableRevision", final)
-            self.assertTrue(next(p for p in final["buddies"] if p["buddyId"] == BUDDY_ID)["enabled"])
+            self.assertTrue(next(p for p in final["buddies"] if p["buddyId"] == buddy_id)["enabled"])
             self.assertNotIn("autoMaintain", final["configuration"])
 
 

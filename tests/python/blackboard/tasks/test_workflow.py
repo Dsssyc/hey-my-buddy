@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 from mock_workspace import MockWorkspace
 from protocol.fixtures import native_turn
+from support import FIXTURE_NODE_ID
 from support import BoardTestCase, FakeClock, enable_fixture_buddy
 
 from hey_my_buddy.blackboard.tasks import workflow as workflow_module
@@ -67,7 +68,7 @@ class WorkflowTestCase(BoardTestCase):
         selected_buddy = extra.pop("buddy", buddy)
         if isinstance(selected_buddy, dict):
             enable_fixture_buddy(board.store, selected_buddy)
-            selected_buddy = " / ".join(selected_buddy[key] for key in BUDDY)
+            selected_buddy = "local / " + " / ".join(selected_buddy[key] for key in BUDDY)
         params = {"cwd": cwd, "title": title, "task": task, "buddy": selected_buddy,
                   "checkout": checkout, "access": access, "expectedSeconds": extra.pop("expectedSeconds", 1800),
                   "macroTaskId": macro_id or "standalone",
@@ -171,7 +172,7 @@ class WorkflowTestCase(BoardTestCase):
             from support import enable_fixture_buddy
             if isinstance(extra["buddy"], dict):
                 enable_fixture_buddy(board.store, extra["buddy"])
-                extra["buddy"] = " / ".join(extra["buddy"][key] for key in BUDDY)
+                extra["buddy"] = "local / " + " / ".join(extra["buddy"][key] for key in BUDDY)
             extra.setdefault("note", "Use the explicit fixture buddy for this continuation")
         params = {
             "runId": view["runId"],
@@ -282,7 +283,7 @@ class LifecycleTests(WorkflowTestCase):
                     connection.execute('UPDATE attempts SET adapter=? WHERE attempt_id=?', (adapter, attempt_id))
                     connection.execute('UPDATE workflow_turns SET input_json=? WHERE turn_id=?', (raw, turn_id))
                 view = board.call('workflow_get', {'runId': submitted['runId'], 'includeAudit': True})
-                expected = {**BUDDY, 'alias': None} if adapter == 'dsh' else None
+                expected = {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, 'alias': None} if adapter == 'dsh' else None
                 self.assertEqual(view['currentTurn']['buddy'], expected)
                 self.assertEqual(view['audit']['turns'][0]['buddy'], expected)
                 self.assertEqual(view['audit']['turns'][0]['input'], payload)
@@ -988,9 +989,9 @@ class PriorSessionClaimTests(WorkflowTestCase):
                         "code": "session-record-write-failed", "params": {"message": str(path)},
                     }}})
                 connection.execute(
-                    "INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                    "INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
                     " adapter,session_group_id,result_json,result_form,started_at,finished_at,created_at,updated_at)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (attempt_id, run_id, index, "fixture", "finished", adapter, group, result,
                      "current-report-v2" if result else None, attempt["started_at"], attempt["finished_at"],
                      attempt["created_at"], attempt["updated_at"]),
@@ -1035,7 +1036,7 @@ class PriorSessionClaimTests(WorkflowTestCase):
             connection.execute(
                 "INSERT INTO macro_task_deletions VALUES(?, 'macro-task', ?)", ("deletion", run["macroTaskId"]),
             )
-            deleted = store.workflow.prior_sessions_for_turn(connection, {"run_id": run_id}, context.attempt_id)
+            deleted = store.workflow.prior_sessions_for_turn(connection, store.workflow._run_row(connection, run_id), context.attempt_id)
         self.assertEqual([item["attemptId"] for item in deleted], [item["attemptId"] for item in manifest])
         self.assertTrue(all(not item["recordAvailable"] and item["recordPath"] is None
                             and item["unavailableReason"] == "deleted" for item in deleted))

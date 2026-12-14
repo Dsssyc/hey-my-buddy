@@ -1,6 +1,7 @@
 """Outcome and load facts over synthetic boards, without a model call."""
 import math
 import sqlite3
+from support import FIXTURE_NODE_ID
 import unittest
 from unittest.mock import patch
 
@@ -101,7 +102,12 @@ class RoutingEvidenceTests(WorkflowTestCase):
                                    if current["state"] == "delivered" else {})})
 
     def facts(self, *buddies):
-        rows = [{"buddy_id": str(index), **buddy} for index, buddy in enumerate(buddies or (BUDDY,))]
+        rows = [{"node_id": FIXTURE_NODE_ID, **buddy} for buddy in (buddies or (BUDDY,))]
+        from hey_my_buddy.blackboard.catalog.catalog import discovered_buddy_id
+        with self.board_.store.db.read() as db:
+            for row in rows:
+                row["buddy_id"] = discovered_buddy_id(
+                    db, (FIXTURE_NODE_ID, *(row[key] for key in ("harness", "provider", "model", "effort"))))
         with self.board_.store.db.write() as db:
             for buddy in rows:
                 ensure_model_service(db, buddy["harness"], buddy["provider"], buddy["model"], self.clock())
@@ -112,7 +118,12 @@ class RoutingEvidenceTests(WorkflowTestCase):
         return list(value.values())
 
     def domain_facts(self, *buddies):
-        rows = [{"buddy_id": str(index), **buddy} for index, buddy in enumerate(buddies or (BUDDY,))]
+        rows = [{"node_id": FIXTURE_NODE_ID, **buddy} for buddy in (buddies or (BUDDY,))]
+        from hey_my_buddy.blackboard.catalog.catalog import discovered_buddy_id
+        with self.board_.store.db.read() as db:
+            for row in rows:
+                row["buddy_id"] = discovered_buddy_id(
+                    db, (FIXTURE_NODE_ID, *(row[key] for key in ("harness", "provider", "model", "effort"))))
         with self.board_.store.db.write() as db:
             for buddy in rows:
                 ensure_model_service(db, buddy["harness"], buddy["provider"], buddy["model"], self.clock())
@@ -278,7 +289,7 @@ class RoutingEvidenceTests(WorkflowTestCase):
 
             db.set_authorizer(authorize)
             try:
-                facts = domain_statistics(db, [{"buddy_id": "candidate", **BUDDY}])
+                facts = domain_statistics(db, [{"node_id": FIXTURE_NODE_ID, "buddy_id": "candidate", **BUDDY}])
             finally:
                 db.set_authorizer(None)
         self.assertEqual(facts["candidate"]["overall"]["samples"], 1)

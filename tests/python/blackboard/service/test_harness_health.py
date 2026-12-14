@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from hey_my_buddy.blackboard.catalog import catalog
 from hey_my_buddy.blackboard.service.harness_health import HarnessHealth, MAX_PATH_HINTS
+from support import catalog_buddy_id
 from support import BoardTestCase, FakeClock
 
 CLI_SUFFIX = ".exe" if os.name == "nt" else ""
@@ -72,10 +73,10 @@ class HarnessHealthTests(BoardTestCase):
     def test_health_lists_only_persisted_provider_cooling_rows(self):
         self.health.refresh('codex')
         with self.board.db.write() as db:
-            db.execute('INSERT INTO provider_cooling(harness,provider,consecutive_rejections,cooling_until,last_rejected_at) '
-                       'VALUES(?,?,?,?,?)', ('codex', 'openai', 2, None, '2026-10-07T12:00:00.000Z'))
-            db.execute('INSERT INTO provider_cooling(harness,provider,consecutive_rejections,cooling_until,last_rejected_at) '
-                       'VALUES(?,?,?,?,?)', ('dsh', 'fixture', 1, '2026-10-07T12:30:00.000Z', '2026-10-07T12:00:00.000Z'))
+            db.execute('INSERT INTO provider_cooling(node_id,harness,provider,consecutive_rejections,cooling_until,last_rejected_at) '
+                       'VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?)', ('codex', 'openai', 2, None, '2026-10-07T12:00:00.000Z'))
+            db.execute('INSERT INTO provider_cooling(node_id,harness,provider,consecutive_rejections,cooling_until,last_rejected_at) '
+                       'VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?)', ('dsh', 'fixture', 1, '2026-10-07T12:30:00.000Z', '2026-10-07T12:00:00.000Z'))
         result = self.health.get('codex')
         self.assertEqual(result['providers'], [{'provider': 'openai', 'coolingUntil': None, 'consecutiveRejections': 2}])
         self.assertNotIn('quota', result)
@@ -525,7 +526,7 @@ class CatalogShelfLifeTests(BoardTestCase):
         self.assertEqual(self.refreshed, ['codex', 'codex'], 'The stale cold-start catalog is re-read')
         row, buddies, read_at = self.catalog_state()
         self.assertEqual(row['status'], 'complete')
-        self.assertEqual([p['buddy_id'] for p in buddies], ['codex:openai:sol:high'])
+        self.assertEqual([(p["provider"], p["model"], p["effort"]) for p in buddies], [("openai", "sol", "high")])
         self.assertTrue(buddies[0]['available'])
         self.assertIsNotNone(read_at, 'The confirmed re-read parks the shelf clock')
         self.expire_catalog_throttle()
@@ -742,21 +743,21 @@ class HealthRecoveryRestoreTests(BoardTestCase):
             retained = ([tuple(row) for row in db.execute("SELECT * FROM model_services ORDER BY harness,provider,model")],
                         [tuple(row) for row in db.execute("SELECT * FROM buddies ORDER BY buddy_id")])
         self.health.invalidate('dsh', self.health.get('dsh')['revision'])
-        broken = self.buddies()['dsh:fixture:alpha:max']
+        broken = self.buddies()[catalog_buddy_id('dsh:fixture:alpha:max')]
         self.assertFalse(broken['available'], 'The health failure zeroed the retained route')
         self.assertEqual(broken.get('unavailableReason'), probe_reason('launch-failed'))
         self.assertEqual(self.health.refresh('dsh', force=True)['status'], 'ready')
         buddies = self.buddies()
-        self.assertTrue(buddies['dsh:fixture:alpha:max']['available'],
+        self.assertTrue(buddies[catalog_buddy_id('dsh:fixture:alpha:max')]['available'],
                         'Recovery itself restores the retained reading, before any publication')
-        self.assertFalse(buddies['dsh:fixture:alpha:high']['available'], 'A retired effort is a catalog fact')
-        self.assertEqual(buddies['dsh:fixture:alpha:high']['unavailableReason']['code'], 'catalog.effort-retired')
-        self.assertFalse(buddies['dsh:fixture:gamma:max']['available'], 'A native unavailable declaration stays down')
+        self.assertFalse(buddies[catalog_buddy_id('dsh:fixture:alpha:high')]['available'], 'A retired effort is a catalog fact')
+        self.assertEqual(buddies[catalog_buddy_id('dsh:fixture:alpha:high')]['unavailableReason']['code'], 'catalog.effort-retired')
+        self.assertFalse(buddies[catalog_buddy_id('dsh:fixture:gamma:max')]['available'], 'A native unavailable declaration stays down')
         with self.board.store.db.read() as db:
             self.assertEqual(([tuple(row) for row in db.execute("SELECT * FROM model_services ORDER BY harness,provider,model")],
                               [tuple(row) for row in db.execute("SELECT * FROM buddies ORDER BY buddy_id")]), retained)
             self.assertEqual([row['buddy_id'] for row in DecisionCoordinator._scan_candidates(db, [], coding_only=True)[0]],
-                             ['dsh:fixture:alpha:max'])
+                             [catalog_buddy_id('dsh:fixture:alpha:max')])
 
 
 class CatalogHealthOwnershipTests(BoardTestCase):
@@ -810,13 +811,13 @@ class CatalogHealthOwnershipTests(BoardTestCase):
         from hey_my_buddy.blackboard.catalog import catalog
         from hey_my_buddy.blackboard.routing.decision import DecisionCoordinator
         buddies = self.buddies()
-        self.assertTrue(buddies['dsh:fixture:alpha:high']['available'])
-        self.assertFalse(buddies['dsh:fixture:alpha:low']['available'])
-        self.assertEqual(buddies['dsh:fixture:alpha:low']['unavailableReason']['code'], 'catalog.effort-retired')
-        self.assertFalse(buddies['dsh:fixture:beta:high']['available'])
-        self.assertEqual(buddies['dsh:fixture:beta:high']['catalogStatus'], 'unavailable')
-        self.assertEqual(buddies['dsh:fixture:beta:high']['unavailableReason']['code'], 'catalog.model-absent')
-        self.assertFalse(buddies['dsh:fixture:gamma:high']['available'], 'Native unavailable stays grounded')
+        self.assertTrue(buddies[catalog_buddy_id('dsh:fixture:alpha:high')]['available'])
+        self.assertFalse(buddies[catalog_buddy_id('dsh:fixture:alpha:low')]['available'])
+        self.assertEqual(buddies[catalog_buddy_id('dsh:fixture:alpha:low')]['unavailableReason']['code'], 'catalog.effort-retired')
+        self.assertFalse(buddies[catalog_buddy_id('dsh:fixture:beta:high')]['available'])
+        self.assertEqual(buddies[catalog_buddy_id('dsh:fixture:beta:high')]['catalogStatus'], 'unavailable')
+        self.assertEqual(buddies[catalog_buddy_id('dsh:fixture:beta:high')]['unavailableReason']['code'], 'catalog.model-absent')
+        self.assertFalse(buddies[catalog_buddy_id('dsh:fixture:gamma:high')]['available'], 'Native unavailable stays grounded')
         self.assertTrue(all(item['enabled'] for item in buddies.values()))
         self.assertEqual(set(buddies), set(self.before), 'Buddy identities survive')
         with self.board.store.db.read() as db:
@@ -824,17 +825,17 @@ class CatalogHealthOwnershipTests(BoardTestCase):
                               [tuple(row) for row in db.execute("SELECT * FROM buddies ORDER BY buddy_id")]), self.stored_before)
             candidates = [row['buddy_id'] for row in DecisionCoordinator._scan_candidates(db, [], coding_only=True)[0]]
             transitions = [row[0] for row in db.execute("SELECT kind FROM events WHERE kind LIKE 'catalog.model_%' ORDER BY seq")]
-        self.assertEqual(candidates, ['dsh:fixture:alpha:high'])
+        self.assertEqual(candidates, [catalog_buddy_id('dsh:fixture:alpha:high')])
         self.assertEqual(transitions, ['catalog.model_pending', 'catalog.model_unavailable'])
 
     def assert_not_checked_keeps_catalog_reasons(self):
         from hey_my_buddy.blackboard.catalog import catalog
         buddies = self.buddies()
-        self.assertFalse(buddies['dsh:fixture:alpha:high']['available'])
-        self.assertEqual(buddies['dsh:fixture:alpha:high']['unavailableReason'], probe_reason('not-checked'),
+        self.assertFalse(buddies[catalog_buddy_id('dsh:fixture:alpha:high')]['available'])
+        self.assertEqual(buddies[catalog_buddy_id('dsh:fixture:alpha:high')]['unavailableReason'], probe_reason('not-checked'),
                          'A NULL reason must still receive the health write')
-        self.assertEqual(buddies['dsh:fixture:alpha:low']['unavailableReason']['code'], 'catalog.effort-retired')
-        self.assertEqual(buddies['dsh:fixture:beta:high']['unavailableReason']['code'], 'catalog.model-absent')
+        self.assertEqual(buddies[catalog_buddy_id('dsh:fixture:alpha:low')]['unavailableReason']['code'], 'catalog.effort-retired')
+        self.assertEqual(buddies[catalog_buddy_id('dsh:fixture:beta:high')]['unavailableReason']['code'], 'catalog.model-absent')
 
     def test_same_harness_path_recheck_preserves_confirmed_absence_and_retired_effort(self):
         # Reproduce the in-process cache stub boundary before a normal health
@@ -856,7 +857,7 @@ class CatalogHealthOwnershipTests(BoardTestCase):
     def test_invalidate_updates_null_reason_and_preserves_catalog_reasons(self):
         revision = self.health.get('dsh')['revision']
         self.health.invalidate('dsh', revision)
-        high = self.buddies()['dsh:fixture:alpha:high']
+        high = self.buddies()[catalog_buddy_id('dsh:fixture:alpha:high')]
         self.assertFalse(high['available'])
         self.assertEqual(high.get('unavailableReason'), probe_reason('launch-failed'))
         self.assertEqual(self.health.refresh('dsh', force=True)['status'], 'ready')
@@ -866,7 +867,7 @@ class CatalogHealthOwnershipTests(BoardTestCase):
         with patch('hey_my_buddy.blackboard.service.harness_health._discover',
                    return_value={'harness': 'dsh', 'status': 'unhealthy', 'reason': probe_reason('probe-failed')}):
             self.assertNotEqual(self.health.refresh('dsh', force=True)['status'], 'ready')
-        high = self.buddies()['dsh:fixture:alpha:high']
+        high = self.buddies()[catalog_buddy_id('dsh:fixture:alpha:high')]
         self.assertFalse(high['available'])
         self.assertEqual(high.get('unavailableReason'), probe_reason('probe-failed'))
         self.assertEqual(self.health.refresh('dsh', force=True)['status'], 'ready')

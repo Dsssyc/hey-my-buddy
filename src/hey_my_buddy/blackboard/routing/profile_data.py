@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from ...json_codec import decode_strict_json
 from ...protocol.structured_schema import schema_errors
+from ..store.db import local_node_id
 from ..evaluation.models import CURRENT_CORRESPONDENCES, SERVICE_FIELDS, append_correspondence, model_view
 
 
@@ -36,9 +37,9 @@ def build_packet(connection, model_id):
     return {"model": model_view(connection, model_id), "candidates": [
         {**{key: row[key] for key in SERVICE_FIELDS}, "modelId": row["model_id"]}
         for row in connection.execute(
-            'SELECT m.* FROM (' + CURRENT_CORRESPONDENCES + ') m WHERE m.model_id<>?'
-            ' AND EXISTS(SELECT 1 FROM buddies b WHERE b.harness=m.harness AND b.provider=m.provider AND b.model=m.model)'
-            ' ORDER BY m.harness,m.provider,m.model', (model_id,))]}
+            'SELECT m.* FROM (' + CURRENT_CORRESPONDENCES + ') m WHERE m.node_id=? AND m.model_id<>?'
+            ' AND EXISTS(SELECT 1 FROM buddies b WHERE b.node_id=m.node_id AND b.harness=m.harness AND b.provider=m.provider AND b.model=m.model)'
+            ' ORDER BY m.harness,m.provider,m.model', (local_node_id(connection), model_id))]}
 
 
 def _structure_errors(value, schema, path="answer"):

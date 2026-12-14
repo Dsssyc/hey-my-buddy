@@ -510,9 +510,9 @@ class ReclamationTests(LifecycleTestCase):
                                        (clock(), task_id))
                     if attempt_state is not None:
                         connection.execute(
-                            "INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,"
+                            "INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,"
                             "execution_state,adapter,shutdown_confirmed,created_at,updated_at)"
-                            " VALUES(?,?,?,?,?,?,?,?,?)",
+                            " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?)",
                             (f'att-{index}', task_id, 1, 'fixture', attempt_state, 'command',
                              attempt_shutdown, clock(), clock()))
                 self.assertEqual(reasons(), ((['grace-period'] if reclaimed

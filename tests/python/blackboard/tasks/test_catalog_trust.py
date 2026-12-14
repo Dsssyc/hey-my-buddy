@@ -12,6 +12,7 @@ import threading
 import time
 from unittest.mock import patch
 
+from support import catalog_buddy_id
 from support import BoardTestCase, FakeClock
 from hey_my_buddy.blackboard.catalog import catalog, catalog_store
 from hey_my_buddy.errors import BoardError
@@ -63,7 +64,7 @@ class ExplicitCatalogTrustTests(BoardTestCase):
 
     def listed_buddy(self):
         listed = catalog_store.buddies(self.evaluation, {'includeUnavailable': True})
-        return next(item for item in listed['buddies'] if item['buddyId'] == 'dsh:fixture:alpha:max')
+        return next(item for item in listed['buddies'] if item['buddyId'] == catalog_buddy_id('dsh:fixture:alpha:max'))
 
 
     def test_c02_pending_model_is_still_accepted_explicitly(self):
@@ -478,11 +479,11 @@ class ExplicitCatalogTrustTests(BoardTestCase):
         self.evaluation.record_catalog(reading())
         self.evaluation.record_catalog(reading(models=()))
         snapshot = self.evaluation.snapshot({})
-        buddy = next(item for item in snapshot["buddies"] if item["buddyId"] == "dsh:fixture:alpha:max")
+        buddy = next(item for item in snapshot["buddies"] if item["buddyId"] == catalog_buddy_id("dsh:fixture:alpha:max"))
         self.assertEqual(buddy["catalogStatus"], "pending")
         self.assertEqual(buddy["pendingSince"], self.clock.value)
         listed = catalog_store.buddies(self.evaluation, {"includeUnavailable": True})
-        page = next(item for item in listed["buddies"] if item["buddyId"] == "dsh:fixture:alpha:max")
+        page = next(item for item in listed["buddies"] if item["buddyId"] == catalog_buddy_id("dsh:fixture:alpha:max"))
         self.assertEqual(page["catalogStatus"], "pending")
         self.assertEqual(page["pendingSince"], self.clock.value)
 
@@ -511,7 +512,7 @@ class ExplicitCatalogTrustTests(BoardTestCase):
         from hey_my_buddy.blackboard.routing.decision import DecisionCoordinator
         with self.board.store.db.read() as db:
             candidates = [row['buddy_id'] for row in DecisionCoordinator._scan_candidates(db, [], coding_only=True)[0]]
-        self.assertEqual(candidates, ['dsh:fixture:alpha:max'], 'A pending model stays inside the bounds')
+        self.assertEqual(candidates, [catalog_buddy_id('dsh:fixture:alpha:max')], 'A pending model stays inside the bounds')
         self.assertEqual(self.validate(), IDENTITY, 'A pending model stays acceptable explicitly')
 
     def test_pending_survives_health_failure_and_true_unavailability_is_never_restored(self):
@@ -557,7 +558,7 @@ class ExplicitCatalogTrustTests(BoardTestCase):
         from hey_my_buddy.blackboard.routing.decision import DecisionCoordinator
         with self.board.store.db.read() as db:
             candidates = [row['buddy_id'] for row in DecisionCoordinator._scan_candidates(db, [], coding_only=True)[0]]
-        self.assertEqual(candidates, ['dsh:fixture:alpha:high'])
+        self.assertEqual(candidates, [catalog_buddy_id('dsh:fixture:alpha:high')])
         if pending:
             self.assertEqual(alpha['high']['catalogStatus'], 'pending')
             self.assertEqual(alpha['high']['pendingSince'], self.clock.value)

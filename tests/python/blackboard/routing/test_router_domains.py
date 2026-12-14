@@ -2,6 +2,7 @@
 import json
 from unittest.mock import patch
 
+from support import FIXTURE_NODE_ID
 from blackboard.routing.test_decision import DecisionTestCase, BUDDY_ID, SECOND_BUDDY_ID
 from blackboard.routing.fixtures.router_tool_receipt import claim_tool_receipt
 from blackboard.tasks.test_workflow import WorkflowTestCase, NONCE
@@ -106,7 +107,7 @@ class RouterDomainTests(WorkflowTestCase):
     def test_kind_statistics_and_summary_cross_providers_but_not_efforts(self):
         from hey_my_buddy.blackboard.routing.evidence import candidate_facts
         self.seed_domains()
-        kind = {"harness": "dsh", "model": "deepseek-flash", "effort": "off"}
+        kind = {"node_id": FIXTURE_NODE_ID, "harness": "dsh", "model": "deepseek-flash", "effort": "off"}
         rows = [{"buddy_id": "first", **kind, "provider": "deepseek-official"},
                 {"buddy_id": "other-provider", **kind, "provider": "other"},
                 {"buddy_id": "other-effort", **kind, "provider": "other", "effort": "high"}]

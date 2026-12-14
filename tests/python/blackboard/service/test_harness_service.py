@@ -201,8 +201,8 @@ class HarnessServiceTests(BoardTestCase):
         from datetime import datetime, timedelta, timezone
         until = (datetime.now(timezone.utc) + timedelta(seconds=180)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
         with self.board.db.write() as db:
-            db.execute("INSERT INTO harness_health(harness,scan_after,record_json) VALUES('codex',?,?)"
-                       " ON CONFLICT(harness) DO UPDATE SET scan_after=excluded.scan_after",
+            db.execute("INSERT INTO harness_health(node_id,harness,scan_after,record_json) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'codex',?,?)"
+                       " ON CONFLICT(node_id,harness) DO UPDATE SET scan_after=excluded.scan_after",
                        (until, json.dumps({'reason': {'code': 'harness.not-checked', 'params': {'operation': 'probe'}}})))
         ready = {'harness': 'codex', 'status': 'ready', 'version': '1.2.3', 'command': ['/native/codex'],
                  'executable': '/native/codex', 'reason': None}
@@ -222,13 +222,13 @@ class HarnessServiceTests(BoardTestCase):
         base={'title':'discovery-submit','macroTaskId':'standalone','task':'fixture','cwd':str(self.directory),
               'buddy':'route','checkout':'existing','access':'read','inputs':[],'expectedSeconds':60}
         def submit(_normalized, *, prepare_buddy):
-            prepare_buddy()
+            prepare_buddy(buddy if _normalized["buddy"] != "route" else None)
             return {'admitted': True}
 
         with patch.object(self.board.workflow,'submit_normalized',side_effect=submit), patch.object(self.service.harnesses,'refresh') as refresh:
             self.assertTrue(self.call('workflow_submit',**base)['admitted'])
             refresh.assert_not_called()
-            self.assertTrue(self.call('workflow_submit',**{**base,'buddy':' / '.join(buddy.values())})['admitted'])
+            self.assertTrue(self.call('workflow_submit',**{**base,'buddy':'local / ' + ' / '.join(buddy.values())})['admitted'])
             refresh.assert_called_once_with('codex',force=True)
 
     def test_manual_path_write_uses_latest_value(self):
@@ -256,10 +256,12 @@ class HarnessServiceTests(BoardTestCase):
                     self.assertNotIn('error', result)
                     with self.board.db.read() as db:
                         from hey_my_buddy.blackboard.catalog import buddy_state
-                        row = buddy_state.get(db, 'codex:openai:gpt-6-sol:high')
+                        buddy_id = db.execute(
+                            "SELECT buddy_id FROM buddies WHERE harness='codex' AND model='gpt-6-sol'").fetchone()[0]
+                        row = buddy_state.get(db, buddy_id)
                     self.assertIsNotNone(row)
                     self.assertNotIn('decision', json.loads(row['capabilities_json']))
-                    buddy = next(item for item in self.board.evaluation.console_core()['buddies'] if item['buddyId'] == 'codex:openai:gpt-6-sol:high')
+                    buddy = next(item for item in self.board.evaluation.console_core()['buddies'] if item['buddyId'] == buddy_id)
                     self.assertIn('decision', buddy['capabilities'])
 
     def test_explicit_continuation_refreshes_unavailable_harness(self):
@@ -268,13 +270,13 @@ class HarnessServiceTests(BoardTestCase):
         })
 
         def continue_run(params, *, console_authority, prepare_buddy):
-            prepare_buddy(params)
+            prepare_buddy({"harness": "codex", "provider": "fixture", "model": "fixture", "effort": "high"})
             return {}
 
         with patch.object(self.board.workflow, 'continue_run', side_effect=continue_run), \
                 patch.object(self.service.harnesses, 'refresh') as refresh:
             self.call('workflow_continue', runId='run', requestId='boundary', input='Continue',
-                      buddy='codex / fixture / fixture / high', note='Choose this installed route')
+                      buddy='local / codex / fixture / fixture / high', note='Choose this installed route')
         refresh.assert_called_once_with('codex', force=True)
 
     def test_accounts_reports_cached_native_login_without_source_management(self):
@@ -295,7 +297,7 @@ class HarnessServiceTests(BoardTestCase):
         self.service.harnesses.catalog_refresh = self.service._refresh_harness_catalog
         old = self.service.harnesses.get('codex')
         with self.board.db.write() as db:
-            db.execute("INSERT INTO harness_health(harness,status,record_json,revision) VALUES('codex','unknown',?,1)",
+            db.execute("INSERT INTO harness_health(node_id,harness,status,record_json,revision) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'codex','unknown',?,1)",
                        (json.dumps({'reason': {'code': 'harness.not-checked', 'params': {'operation': 'probe'}}}),))
         with patch('hey_my_buddy.buddy.harnesses.registry.adapter') as native:
             self.service._refresh_harness_catalog('codex', old)

@@ -2,6 +2,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
+from support import FIXTURE_NODE_ID
 from support import BoardTestCase, seed_buddy
 from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
 from hey_my_buddy.blackboard.routing.decision import DecisionCoordinator
@@ -17,7 +18,7 @@ class WorkflowPermissionRouteTests(unittest.TestCase):
         spec = {"task": "work", "expectedSeconds": 1800, "requiredCapabilities": ["input:text", "permission:full"]}
         with patch.object(DecisionCoordinator, "_create", return_value={}) as create, \
                 patch("hey_my_buddy.blackboard.tasks.micro_task.resolve", return_value={"project": None}):
-            coordinator.route_workflow(connection, run_id="run-1", sequence=1, spec=spec,
+            coordinator.route_workflow(connection, run_id="run-1", sequence=1, target_node_id=FIXTURE_NODE_ID, spec=spec,
                                        manifest={"access": "read", "workspaceId": "ws-" + "a" * 32,
                                                  "manifestSha256": "b" * 64})
         request = create.call_args.args[1]
@@ -32,7 +33,7 @@ class WorkflowPermissionRouteTests(unittest.TestCase):
         coordinator = DecisionCoordinator.__new__(DecisionCoordinator)
         with patch.object(DecisionCoordinator, "_create", return_value={}) as create, \
                 patch("hey_my_buddy.blackboard.tasks.micro_task.resolve", return_value={"project": None}):
-            coordinator.route_workflow(connection, run_id="run-1", sequence=1,
+            coordinator.route_workflow(connection, run_id="run-1", sequence=1, target_node_id=FIXTURE_NODE_ID,
                                        spec={"task": "work", "expectedSeconds": 1800},
                                        manifest={"access": "full", "workspaceId": "ws-" + "a" * 32,
                                                  "manifestSha256": "b" * 64})

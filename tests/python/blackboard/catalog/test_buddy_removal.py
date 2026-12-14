@@ -3,6 +3,7 @@ import json
 
 from blackboard.catalog.test_catalog_trust import reading
 from blackboard.tasks.test_workflow import WorkflowTestCase
+from support import FIXTURE_NODE_ID, catalog_buddy_id
 from support import FakeClock
 from hey_my_buddy.blackboard.evaluation.models import current_model
 from hey_my_buddy.console.reads import console_snapshot_projection
@@ -10,10 +11,10 @@ from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.reasons import reason
 
 
-ALPHA_HIGH = 'dsh:fixture:alpha:high'
-ALPHA_MAX = 'dsh:fixture:alpha:max'
-BETA_HIGH = 'dsh:fixture:beta:high'
-BETA_MAX = 'dsh:fixture:beta:max'
+ALPHA_HIGH = catalog_buddy_id('dsh:fixture:alpha:high')
+ALPHA_MAX = catalog_buddy_id('dsh:fixture:alpha:max')
+BETA_HIGH = catalog_buddy_id('dsh:fixture:beta:high')
+BETA_MAX = catalog_buddy_id('dsh:fixture:beta:max')
 ALPHA_SERVICE = {'harness': 'dsh', 'provider': 'fixture', 'model': 'alpha'}
 
 
@@ -128,7 +129,7 @@ class BuddyRemovalTests(WorkflowTestCase):
 
         result = self.remove(ALPHA_MAX, ALPHA_HIGH)
         self.assertEqual(result, {'removedBuddyIds': [ALPHA_MAX, ALPHA_HIGH],
-                                  'removedModelServices': [ALPHA_SERVICE], 'duplicate': False})
+                                  'removedModelServices': [{'nodeId': FIXTURE_NODE_ID, **ALPHA_SERVICE}], 'duplicate': False})
         self.assertEqual(set(self.buddy_page()), {BETA_HIGH, BETA_MAX})
         self.assertEqual(self.history_rows(), before)
         self.assertEqual(self.b.call('workflow_get', {'runId': run_id, 'includeAudit': True}), historical_run)
@@ -153,9 +154,9 @@ class BuddyRemovalTests(WorkflowTestCase):
         with self.e.db.write() as db:
             model_id = current_model(db, *ALPHA_SERVICE.values())
             now = self.clock.value
-            db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,"
+            db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
                        " adapter,model_harness,model_provider,model_model,created_at,updated_at)"
-                       " VALUES('active',?,1,'fixture','executing','dsh','dsh','fixture','alpha',?,?)",
+                       " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'active',?,1,'fixture','executing','dsh','dsh','fixture','alpha',?,?)",
                        (execution_task, now, now))
         self.check_blocker('active-execution')
         with self.e.db.write() as db:

@@ -48,7 +48,7 @@ class Profile:
             packet = profile_data.build_packet(connection, model_id)
             reference = files.publish(self.store.directory, run_id, {"packet": packet, "outputSchema": profile_data.answer_schema()})
             document = {"kind": "profile", "profileRunId": run_id, "buddyId": settings['profile_buddy_id'],
-                        "buddy": {key: buddy[key] for key in schemas.BUDDY_FIELDS}, "routingMode": "profile",
+                        "buddy": router._identity(buddy), "routingMode": "profile",
                         "modelResponseWaitSeconds": settings['model_response_wait_seconds'], "input": reference}
             now = self.store.now()
             task_id = self.store.decisions._create_task(connection, decision_id=run_id, request_id=run_id,

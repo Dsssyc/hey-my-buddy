@@ -2,6 +2,7 @@
 from unittest.mock import patch
 
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
+from support import FIXTURE_NODE_ID
 from support import enable_fixture_buddy
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.workspace_manifest import turn_manifest
@@ -11,7 +12,7 @@ class LeadGrantTests(WorkflowTestCase):
     def params(self, **extra):
         cwd = str(self.workdir())
         return {"title": "Lead", "task": "Integrate the work", "cwd": cwd,
-                "buddy": " / ".join(BUDDY.values()), "macroTaskId": "standalone", "checkout": "existing",
+                "buddy": "local / " + " / ".join(BUDDY.values()), "macroTaskId": "standalone", "checkout": "existing",
                 "inputs": [], "access": "full", "accessNote": "Lead checks", "writeScope": ["."],
                 "expectedSeconds": 1800, "delegationAuthority": True, **extra}
 
@@ -70,7 +71,7 @@ class LeadGrantTests(WorkflowTestCase):
         board = self.board()
         submitted = self.grant(board)
         self.assertTrue(submitted["delegationAuthority"])
-        self.assertEqual(submitted["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(submitted["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         claim = self.claim(board)["claim"]
         self.assertTrue(claim["turn"]["input"]["context"]["delegationAuthority"])
         self.assertEqual(turn_manifest(self.directory, claim["turn"]["input"])["access"], "full")
@@ -114,7 +115,7 @@ class LeadGrantTests(WorkflowTestCase):
         replacement = {**BUDDY, "effort": "high"}
         continued = self.continue_run(board, current, buddy=replacement)
         self.assertTrue(continued["delegationAuthority"])
-        self.assertEqual(continued["buddy"], {**replacement, "alias": None})
+        self.assertEqual(continued["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **replacement, "alias": None})
         claimed = self.claim(board, claim_request_id="next")["claim"]
         self.assertTrue(claimed["turn"]["input"]["context"]["delegationAuthority"])
-        self.assertEqual(claimed["turn"]["input"]["context"]["buddy"], replacement)
+        self.assertEqual(claimed["turn"]["input"]["context"]["buddy"], {"nodeId": FIXTURE_NODE_ID, **replacement})

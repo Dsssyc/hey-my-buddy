@@ -342,8 +342,8 @@ def service(root):
         record = {"harness": "dsh", "status": "ready", "revision": 0,
                   "command": [sys.executable], "version": "model-free-fixture", "reason": None}
         with daemon.store.db.write() as db:
-            db.execute("INSERT INTO harness_health(harness,status,record_json) VALUES('dsh','ready',?) "
-                       "ON CONFLICT(harness) DO UPDATE SET status='ready',record_json=excluded.record_json",
+            db.execute("INSERT INTO harness_health(node_id,harness,status,record_json) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','ready',?) "
+                       "ON CONFLICT(node_id,harness) DO UPDATE SET status='ready',record_json=excluded.record_json",
                        (canonical_json(record),))
         service.harnesses.refresh = lambda name, **kwargs: service.harnesses.get(name)
         return service

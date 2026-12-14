@@ -80,7 +80,7 @@ class LifecycleTestCase(RealWorkspaceTestCase):
         return None
 
     def submit_run(self, board, params):
-        params={"macroTaskId":"standalone", "buddy":" / ".join(BUDDY.values()), "inputs":[], "expectedSeconds":1800, **params}
+        params={"macroTaskId":"standalone", "buddy":"local / " + " / ".join(BUDDY.values()), "inputs":[], "expectedSeconds":1800, **params}
         reply=board.call("workflow_submit",params)
         return {**self.view(board,reply["runId"]),**reply}
 
