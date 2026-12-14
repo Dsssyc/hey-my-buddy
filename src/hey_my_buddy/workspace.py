@@ -8,9 +8,9 @@ ignored environments and caches are excluded unless selected. This is not an OS
 sandbox or a claim that every physical file remains unchanged.
 """
 from contextlib import ExitStack, contextmanager
-from ...paths import is_absolute_path, native_path
-from ... import locking
-from ... import private_dirs, private_files
+from .paths import is_absolute_path, native_path
+from . import locking
+from . import private_dirs, private_files
 from collections import Counter
 import hashlib
 import json
@@ -23,12 +23,12 @@ import subprocess
 import stat
 import struct
 
-from ...private_dirs import directory_mode
-from ...errors import BoardError
-from ...protocol.schemas import normalize_access
-from ...protocol.service_process import service_creation_flags
-from ...protocol.owned_process import WINDOWS_COMMAND_LINE_LIMIT
-from ...protocol.workspace_manifest import project_id as manifest_project_id
+from .private_dirs import directory_mode
+from .errors import BoardError
+from .protocol.schemas import normalize_access
+from .protocol.service_process import service_creation_flags
+from .protocol.owned_process import WINDOWS_COMMAND_LINE_LIMIT
+from .protocol.workspace_manifest import project_id as manifest_project_id
 from .path_views import _bounded_path_fields
 
 _WINDOWS = os.name == "nt"

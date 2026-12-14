@@ -8,7 +8,7 @@ from pathlib import Path
 from ...errors import BoardError
 from ...json_codec import canonical_json
 from ...protocol.workspace_manifest import project_id
-from . import workspace
+from ... import workspace
 from .workspace_bindings import MANIFEST_OWNERS_CTE
 
 

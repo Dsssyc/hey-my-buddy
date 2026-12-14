@@ -17,7 +17,7 @@ from blackboard.tasks import test_scope_recovery as scope_fixtures
 from blackboard.tasks.test_workflow_real import RealWorkspaceTestCase
 
 from hey_my_buddy.blackboard.tasks import workflow as workflow_module
-from hey_my_buddy.blackboard.tasks import workspace as workspace_module
+from hey_my_buddy import workspace as workspace_module
 from hey_my_buddy.blackboard.tasks import macro_task_deletion
 from hey_my_buddy.errors import BoardError
 

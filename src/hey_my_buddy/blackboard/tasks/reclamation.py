@@ -10,7 +10,8 @@ from pathlib import Path
 from ... import private_dirs
 from ...errors import BoardError
 from ..store.db import TERMINAL_TASK_STATES
-from . import allocation_revocations, host_conclusions, workspace
+from ... import workspace
+from . import allocation_revocations, host_conclusions
 from .workspace_bindings import MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE
 
 NATIVE_RETENTION = timedelta(days=3)
@@ -394,7 +395,7 @@ def allocation_plan(store, item, *, inventory=False):
     item['reasons'].extend(item.get('references', ()))
     checkout = directory / 'checkout'
     if not item['reasons'] and workspace._path_present(checkout):
-        from .checkout_processes import allocation_created_at, require_idle_checkout
+        from ...checkout_processes import allocation_created_at, require_idle_checkout
         try:
             require_idle_checkout(checkout, allocated_at=allocation_created_at(directory))
         except BoardError as error:

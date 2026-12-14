@@ -6,7 +6,8 @@ import shutil
 from unittest.mock import patch
 
 from blackboard.tasks.workspace_lifecycle_case import LifecycleTestCase, git
-from hey_my_buddy.blackboard.tasks import macro_task_deletion, projects, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import macro_task_deletion, projects
 from hey_my_buddy.blackboard.tasks.reclamation import Reclamation
 from hey_my_buddy.errors import BoardError
 

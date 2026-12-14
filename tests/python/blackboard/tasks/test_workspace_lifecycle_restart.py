@@ -13,7 +13,7 @@ import shutil
 import unittest
 from pathlib import Path
 from blackboard.tasks.test_workflow_real import BUDDY
-from hey_my_buddy.blackboard.tasks import workspace as workspace_module
+from hey_my_buddy import workspace as workspace_module
 from hey_my_buddy.buddy.harnesses.base import ExecutionContext
 from hey_my_buddy.buddy.roles import router_input, turn_io
 from hey_my_buddy.errors import BoardError

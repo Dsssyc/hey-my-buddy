@@ -15,7 +15,8 @@ import blackboard.tasks.workspace_lifecycle_case as lifecycle_tests
 
 from hey_my_buddy.cli import main as cli
 from hey_my_buddy.protocol import transport
-from hey_my_buddy.blackboard.tasks import workflow as workflow_module, workspace as workspace_module
+from hey_my_buddy import workspace as workspace_module
+from hey_my_buddy.blackboard.tasks import workflow as workflow_module
 from hey_my_buddy.console.server import CONSOLE_OPERATIONS
 from hey_my_buddy.protocol.contracts import BuddyControl, CONTROL_NAME
 from hey_my_buddy.errors import BoardError

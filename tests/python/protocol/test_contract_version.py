@@ -62,6 +62,7 @@ def _fact_digest(schemas: dict) -> str:
         "methods": schemas,
         "callIdPattern": node_control.CALL_ID_PATTERN,
         "callIdSeparator": node_control.CALL_ID_SEPARATOR,
+        "boardIdMetadata": node_control.BOARD_ID_METADATA,
         "uuidPattern": node_control.UUID_PATTERN,
         "sha256Pattern": node_control.SHA256_PATTERN.pattern,
         "inquiryIdPattern": node_control.INQUIRY_ID_PATTERN.pattern,
@@ -69,6 +70,10 @@ def _fact_digest(schemas: dict) -> str:
         "maxControlBytes": node_control.MAX_CONTROL_BYTES,
         "maxChunkBytes": node_control.MAX_CHUNK_BYTES,
         "maxI64": node_control.MAX_I64,
+        "maxTextBytes": node_control.MAX_TEXT_BYTES,
+        "maxFactItems": node_control.MAX_FACT_ITEMS,
+        "maxSeconds": node_control.MAX_SECONDS,
+        "maxWaitMs": node_control.MAX_WAIT_MS,
     })
 
 

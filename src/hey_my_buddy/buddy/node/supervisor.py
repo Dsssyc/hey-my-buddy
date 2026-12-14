@@ -1,0 +1,230 @@
+"""Own one process per admitted execution and settle only on stop evidence."""
+from contextlib import ExitStack
+import json
+import logging
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+
+from ...errors import BoardError
+from ...json_codec import canonical_json, decode_strict_json
+from ...paths import native_path
+from ...private_dirs import ensure_private_dir, open_lock_fd, open_regular_fd
+from ...private_files import publish_bytes, read_bytes
+from ...protocol import process_identity as identities
+from ...protocol.execution import fsync_json
+from ...protocol.node_control import decode_startup
+from ...protocol.owned_process import owned_popen, transfer_job_to_child, WindowsCommandLineTooLong, WorkingDirectoryRejected
+from ...protocol.process_handle import ProcessHandle
+from .archive import publish_fact, read_fact
+from .ledger import Attempt
+
+
+_LOG = logging.getLogger(__name__)
+_STOPPED = {"identity-absent", "boot-changed", "job-empty"}
+
+
+def read_marker(directory: Path, key: Attempt):
+    try:
+        value = decode_strict_json(read_bytes(directory / "spawn.marker"))
+    except FileNotFoundError:
+        return None
+    if value["attempt"] != key.fact():
+        raise BoardError("NODE_IDENTITY_CONFLICT", "Spawn marker belongs to a different attempt")
+    return identities.validate_process_identity(value["processIdentity"])
+
+
+class Supervisor:
+    def __init__(self, root, ledger, archives, draining):
+        self.root = root
+        self.ledger = ledger
+        self.archives = archives
+        self.draining = draining
+        self.handles = {}
+        self.members = {}
+        self.source = identities._SystemSource()
+
+    def tick(self):
+        for row in self.ledger.unsettled():
+            key = Attempt.from_row(row)
+            if row["stopped"]:
+                continue
+            self._advance(key, row)
+
+    def _advance(self, key, row):
+        directory = key.directory(self.root)
+        intent = directory / "spawn.intent"
+        if not native_path(intent).exists():
+            if row["cancel_requested"]:
+                self.archives.observe_stop(key, "spawn-not-started", None)
+            elif not self.draining.is_set():
+                self._spawn(key, self.ledger.get(key))
+            return
+        identity = read_marker(directory, key)
+        if identity is None:
+            if os.name == "nt":
+                self.ledger.set_probe(key, True)
+                return
+            try:
+                gate = open_lock_fd(directory / "spawn.lock", blocking=False, create=False)
+            except BlockingIOError:
+                return
+            try:
+                # The fork inherited the gate. Once we can take it, the
+                # launcher has either written its marker or exited before exec.
+                identity = read_marker(directory, key)
+            finally:
+                os.close(gate)
+            if identity is None:
+                handle = self.handles.pop(key, None)
+                code = handle.process.wait() if handle else None
+                self.archives.observe_stop(key, "spawn-unpublished", code)
+                return
+
+        self.ledger.mark_running(key)
+        exit_code, observed = self._observe(key, identity)
+        if observed in _STOPPED:
+            # Confirmation may have arrived during the scan. Use its latest
+            # durable value before deciding whether native children are covered.
+            latest = self.ledger.get(key)
+            if self._native_stopped(key, identity, observed, latest):
+                self.archives.observe_stop(key, observed, exit_code)
+                self.handles.pop(key, None)
+                self.members.pop(key, None)
+                return
+            observed = "unknown"
+
+        self.ledger.set_probe(key, observed == "unknown")
+        launch = json.loads(read_bytes(intent))
+        now = time.monotonic()
+        if not row["cancel_requested"] and launch["budgetAt"] is not None and now >= launch["budgetAt"]:
+            self.ledger.cancel(key, {"reason": "execution-budget", "stopInitiator": "deadline",
+                                     "stopPurpose": "budget"}, default_grace=launch["graceSeconds"])
+            row = self.ledger.get(key)
+        if row["cancel_requested"] and now >= row["force_at"] and observed not in _STOPPED:
+            handle = self.handles.get(key)
+            members = handle._members if handle is not None else self.members.get(key)
+            identities.kill_verified_process_session(identity, source=self.source, members=members)
+
+    def _observe(self, key, identity):
+        handle = self.handles.get(key)
+        if handle is not None:
+            code, observed = handle.observe()
+            if observed == "gone":
+                return code, "job-empty" if handle.job is not None else "identity-absent"
+            return code, observed
+        if identity["jobName"] is None and key not in self.members:
+            self.members[key] = identities._posix_members(identity, self.source)
+        return None, identities.inspect_process_identity(identity, source=self.source, members=self.members.get(key))
+
+    def _native_stopped(self, key, identity, observed, row):
+        if observed in {"boot-changed", "job-empty"} or identity["jobName"] is not None:
+            return True
+        if not json.loads(row["progress"]).get("identityConfirmed"):
+            return True
+        binding = {name: value for name, value in key.fact().items() if name in {"taskId", "attemptId", "generation"}}
+        journal = identities.read_native_process_journal(
+            identities.native_process_journal_path(key.directory(self.root) / "files", identity), binding)
+        if journal is None:
+            return False
+        facts = [identities.stop_orphan_process(native) for native in journal["identities"]]
+        return not journal["pending"] and all(
+            fact in {"identity-absent", "boot-changed", "orphan-stopped"} for fact in facts)
+
+    def _spawn(self, key, row):
+        directory = ensure_private_dir(key.directory(self.root))
+        files = ensure_private_dir(directory / "files")
+        launch = json.loads(row["launch"])
+        inbox = self.root / "inbox" / key.board_id
+        environment = {name: value for name, value in os.environ.items()
+                       if not name.upper().startswith(("HMB_", "C2_", "C4_"))}
+        try:
+            if "startupFile" in launch:
+                launch = decode_startup(read_fact(inbox, launch["startupFile"])) | launch
+            if "envFile" in launch:
+                extras = decode_strict_json(read_fact(inbox, launch["envFile"]))
+                if not isinstance(extras, dict) or any(
+                        not name or "=" in name or "\0" in name
+                        or name.upper().startswith(("HMB_NODE_", "HMB_AGENT_CREDENTIAL", "C2_", "C4_"))
+                        or not isinstance(value, str) or "\0" in value for name, value in extras.items()):
+                    raise ValueError("invalid envFile environment")
+                environment.update(extras)
+        except (OSError, ValueError, BoardError) as error:
+            _LOG.warning("Launch material for %s was refused: %s", key.attempt_id, error)
+            self.archives.observe_stop(key, "launch-material-invalid", None)
+            return
+        job_name = f"Local\\HeyMyBuddy-{uuid.uuid4()}" if os.name == "nt" else None
+        # Children get only their attempt credential and a path to the private
+        # sink's rendezvous file. That file is replaced on every Node restart.
+        credential = directory / "execution.json"
+        fsync_json(credential, {"attempt": key.fact(), "token": row["token"],
+                                "endpointFile": str(self.root / "sink.json"), "directory": str(files)})
+        environment["HMB_NODE_EXECUTION"] = str(credential)
+        argv = launch["command"]
+        with ExitStack() as resources:
+            if os.name != "nt":
+                # The gate is inherited spawn evidence, not a state lock.
+                # No control request waits on it.
+                gate = open_lock_fd(directory / "spawn.lock")
+                resources.callback(os.close, gate)
+                startup = directory / "launch.json"
+                fsync_json(startup, {"attempt": key.fact(), "command": argv})
+                argv = [sys.executable, "-m", "hey_my_buddy.buddy.node.launch", str(startup), str(gate)]
+                ownership = {"start_new_session": True, "pass_fds": (gate,)}
+            else:
+                ownership = {"job_name": job_name, "defer_resume": True}
+            # A crash before intent may leave the log files created but no
+            # process. Reopen those empty files on safe admission recovery.
+            logs = []
+            for name in ("stdout", "stderr"):
+                descriptor = open_regular_fd(directory / f"execution.{name}.log",
+                                             os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+                resources.callback(os.close, descriptor)
+                logs.append(descriptor)
+            stdout, stderr = logs
+            if self.ledger.get(key)["cancel_requested"] or self.draining.is_set():
+                return
+            budget = launch.get("budgetSeconds")
+            fsync_json(directory / "spawn.intent", {"attempt": key.fact(), "jobName": job_name,
+                       "budgetAt": None if budget is None else time.monotonic() + budget,
+                       "graceSeconds": launch.get("graceSeconds", 5.0)}, immutable=True)
+            try:
+                process = owned_popen(argv, cwd=launch.get("cwd", str(files)), env=environment,
+                                      stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, **ownership)
+            except (OSError, WorkingDirectoryRejected, WindowsCommandLineTooLong) as error:
+                evidence = getattr(error, "owned_popen_evidence", None)
+                if evidence is not None and not evidence.shutdown_confirmed:
+                    raise
+                _LOG.warning("Execution %s could not start: %s", key.attempt_id, error)
+                self.archives.observe_stop(key, "spawn-failed", evidence.exit_code if evidence else None)
+                return
+            handle = ProcessHandle(process, log_paths={}, stop_channel="protocol")
+            self.handles[key] = handle
+            if job_name is not None:
+                identity = identities.capture_process_identity(handle)
+                fsync_json(directory / "spawn.marker", {"attempt": key.fact(), "processIdentity": identity},
+                           immutable=True)
+                transfer_job_to_child(process, handle.job)
+
+    def submit_progress(self, key, fact):
+        directory = key.directory(self.root)
+        values = {name: value for name, value in fact.items() if name not in key.fact()}
+        if "processIdentity" in values:
+            raw = read_fact(directory / "files", values["processIdentity"], limit=16384)
+            reported = identities.validate_process_identity(decode_strict_json(raw))
+            identity = read_marker(directory, key)
+            if reported != identity and (identity is None or reported["jobName"] is None
+                    or reported["jobName"] != identity["jobName"]
+                    or not identities.verify_job_member(reported, identity["jobName"])):
+                raise BoardError("NODE_IDENTITY_CONFLICT", "Execution identity does not belong to its spawn")
+            values["processIdentity"] = publish_fact(
+                directory, f'identity-{values["processIdentity"]["sha256"]}.json', raw)
+        elif values.get("identityConfirmed"):
+            raise BoardError("NODE_IDENTITY_UNCONFIRMED", "Identity confirmation requires process evidence")
+        if "progress" in values:
+            raw = read_fact(directory / "files", values["progress"])
+            values["progress"] = publish_fact(directory, f'progress-{values["progress"]["sha256"]}.json', raw)
+        self.ledger.progress(key, values)

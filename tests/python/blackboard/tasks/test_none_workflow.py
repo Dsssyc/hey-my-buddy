@@ -7,7 +7,8 @@ from unittest import mock
 
 from blackboard.tasks.test_workflow import WorkflowTestCase, BUDDY
 from blackboard.tasks.test_workflow_worker import MicroTaskWorkerTestCase
-from hey_my_buddy.blackboard.tasks import workflow, workspace, projects, macro_task_deletion
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import workflow, projects, macro_task_deletion
 from hey_my_buddy.cli.blocking import await_run
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.turn_input import NONE_TURN_INPUT_VERSION

@@ -12,7 +12,8 @@ from support import enable_fixture_buddy
 from protocol.fixtures import native_turn
 from blackboard.tasks.test_workflow_real import BUDDY, GIT_ENV, RealWorkspaceTestCase
 
-from hey_my_buddy.blackboard.tasks import workflow as workflow_module, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import workflow as workflow_module
 from hey_my_buddy.blackboard.tasks.reclamation import Reclamation
 from hey_my_buddy.errors import BoardError
 

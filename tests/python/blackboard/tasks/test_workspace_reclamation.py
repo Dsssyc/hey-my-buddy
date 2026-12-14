@@ -6,7 +6,8 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from blackboard.tasks.workspace_lifecycle_case import LifecycleTestCase, git
-from hey_my_buddy.blackboard.tasks import allocation_revocations, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import allocation_revocations
 from hey_my_buddy.protocol.workspace_manifest import turn_manifest
 from support import occupied_directory
 
@@ -282,7 +283,8 @@ class ReclamationTests(LifecycleTestCase):
         import sys
         from unittest.mock import Mock, patch
         import psutil
-        from hey_my_buddy.blackboard.tasks import checkout_processes, reclamation
+        from hey_my_buddy import checkout_processes
+        from hey_my_buddy.blackboard.tasks import reclamation
         if sys.platform == 'win32':
             self.skipTest('POSIX process cwd observation')
         intent = {'kind': 'worktree', 'cwd': str(self.repo), 'access': 'write', 'writeScope': ['.'],
@@ -336,7 +338,8 @@ class ReclamationTests(LifecycleTestCase):
     def test_windows_removal_rename_refusal_keeps_every_file_and_converges(self):
         import os
         from unittest.mock import patch
-        from hey_my_buddy.blackboard.tasks import checkout_processes, reclamation
+        from hey_my_buddy import checkout_processes
+        from hey_my_buddy.blackboard.tasks import reclamation
         board, manifest, checkout, view = self.deferred_checkout()
         directory = Path(manifest['checkoutRoot']).parent
         intact = sorted(path.relative_to(checkout) for path in checkout.rglob('*'))
@@ -386,7 +389,8 @@ class ReclamationTests(LifecycleTestCase):
 
     def test_windows_idle_probe_reports_an_occupied_orphan_allocation_without_deleting(self):
         from unittest.mock import patch
-        from hey_my_buddy.blackboard.tasks import checkout_processes, reclamation, storage
+        from hey_my_buddy import checkout_processes
+        from hey_my_buddy.blackboard.tasks import reclamation, storage
         board = self.board()
         intent = {'kind': 'worktree', 'cwd': str(self.repo), 'access': 'write', 'writeScope': ['.'],
                   'base': {'kind': 'working-tree'}, "integrator": {"role": "host"}}
@@ -415,7 +419,8 @@ class ReclamationTests(LifecycleTestCase):
     def test_reclamation_retries_after_process_exit_without_rescanning_static_blockers(self):
         from unittest.mock import patch
         import psutil
-        from hey_my_buddy.blackboard.tasks import checkout_processes, reclamation, storage
+        from hey_my_buddy import checkout_processes
+        from hey_my_buddy.blackboard.tasks import reclamation, storage
         board = self.board()
         intent = {'kind': 'worktree', 'cwd': str(self.repo), 'access': 'write', 'writeScope': ['.'],
                   'base': {'kind': 'working-tree'}, "integrator": {"role": "host"}}
@@ -1084,7 +1089,8 @@ class ReclamationTests(LifecycleTestCase):
     def test_allocation_git_process_and_removal_work_never_hold_a_database_transaction(self):
         import sqlite3
         from unittest.mock import patch
-        from hey_my_buddy.blackboard.tasks import checkout_processes, reclamation
+        from hey_my_buddy import checkout_processes
+        from hey_my_buddy.blackboard.tasks import reclamation
         board = self.board()
         intent = {'kind': 'worktree', 'cwd': str(self.repo), 'access': 'write', 'writeScope': ['.'],
                   'base': {'kind': 'working-tree'}, "integrator": {"role": "host"}}
@@ -1184,7 +1190,8 @@ class ReclamationTests(LifecycleTestCase):
     def test_allocation_internal_git_and_process_errors_are_visible(self):
         from unittest.mock import patch
         from hey_my_buddy.errors import BoardError
-        from hey_my_buddy.blackboard.tasks import checkout_processes, reclamation
+        from hey_my_buddy import checkout_processes
+        from hey_my_buddy.blackboard.tasks import reclamation
         intent = {'kind': 'worktree', 'cwd': str(self.repo), 'access': 'write', 'writeScope': ['.'],
                   'base': {'kind': 'working-tree'}, "integrator": {"role": "host"}}
         for operation, failure in (('git', BoardError('WORKSPACE_GIT_UNKNOWN', 'fixture Git unknown')),

@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from support import BoardTestCase
 from blackboard.tasks.workspace_lifecycle_case import LifecycleTestCase
-from hey_my_buddy.blackboard.tasks import allocation_revocations, storage, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import allocation_revocations, storage
 from hey_my_buddy.blackboard.tasks.reclamation import Reclamation, allocation_inventory
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path

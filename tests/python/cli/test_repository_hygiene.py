@@ -152,11 +152,6 @@ _ALLOWED_SIDE_IMPORTS = Counter([
      "hey_my_buddy.buddy.harnesses.registry", ("adapter",)),
     ("blackboard/tasks/workflow.py", "WorkflowCoordinator.interrupted_native_facts",
      "hey_my_buddy.buddy.harnesses.dsh.session_records", ("session_record_facts",)),
-    ("buddy/roles/router_input.py", "<module>", "hey_my_buddy.blackboard.tasks", ("workspace",)),
-    ("buddy/roles/turn_io.py", "seal_workspace", "hey_my_buddy.blackboard.tasks.workflow", ("workspace_module",)),
-    ("buddy/roles/turn_io.py", "verify_workspace", "hey_my_buddy.blackboard.tasks.workflow", ("workspace_module",)),
-    ("buddy/runtime/partial_outputs.py", "capture", "hey_my_buddy.blackboard.tasks.workflow", ("workspace_module",)),
-    ("buddy/runtime/partial_outputs.py", "enrich", "hey_my_buddy.blackboard.tasks.workflow", ("workspace_module",)),
 ])
 _SIDE_NAMES = {"blackboard", "buddy"}
 _DYNAMIC_IMPORTERS = {"import_module", "__import__"}

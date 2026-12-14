@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from support import BoardTestCase
 from blackboard.tasks.test_workflow_real import BUDDY, RealWorkspaceTestCase
-from hey_my_buddy.blackboard.tasks import interruption, workflow, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import interruption, workflow
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.protocol import process_identity as processes

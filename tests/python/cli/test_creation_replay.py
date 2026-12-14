@@ -13,7 +13,7 @@ from support import BoardTestCase, enable_fixture_buddy
 
 from hey_my_buddy.blackboard.store.db import DB_FILE
 from hey_my_buddy.blackboard.store.store import BoardStore
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.cli import main as cli
 from hey_my_buddy.protocol import transport
 

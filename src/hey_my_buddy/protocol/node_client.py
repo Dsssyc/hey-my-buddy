@@ -1,0 +1,402 @@
+"""Blackboard-side connections to execution nodes, independent of Board state."""
+from collections.abc import Callable, Mapping
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
+import hashlib
+import os
+from pathlib import Path
+import threading
+import time
+from tempfile import NamedTemporaryFile
+import uuid
+
+import c_two as cc
+from c_two import error as rpc_error
+
+from ..errors import BoardError
+from ..json_codec import decode_strict_json
+from ..paths import native_path
+from ..private_files import read_bytes, sync_directory
+from .node_control import (
+    BOARD_ID_METADATA, NodeControl, decode_chunk, decode_hint, decode_response, encode_envelope,
+    node_transport_failed, validate_call_id, validate_node_identity,
+)
+
+
+_ATTEMPT_FIELDS = ("boardId", "nodeId", "taskId", "attemptId", "generation")
+
+
+@dataclass(frozen=True)
+class NodeEndpoint:
+    node_id: str
+    address: str
+    ipc_root: str | None
+    name: str = "NodeControl"
+
+    @classmethod
+    def read_local(cls, path: Path):
+        try:
+            value = decode_strict_json(read_bytes(path))
+        except FileNotFoundError as error:
+            raise BoardError("NODE_ENDPOINT_MISSING", "Execution node endpoint is unavailable") from error
+        return cls(value["nodeId"], value["address"], value["ipcRoot"], value["name"])
+
+
+@dataclass(frozen=True)
+class NodeTarget:
+    token: str
+    endpoint: Callable[[], NodeEndpoint]
+
+
+@dataclass(eq=False)
+class _Continuation:
+    native: object
+    raw: object
+    close_lock: threading.Lock = field(default_factory=threading.Lock)
+    retry_at: float | None = None
+
+
+@dataclass
+class _Lease:
+    target: object
+    raw: object
+    reserved: bool = True
+
+    def stream(self, native):
+        with self.target.condition:
+            continuation = self.target._register_continuation(native, self.raw)
+            self.target.lease_count -= 1
+            self.reserved = False
+            return continuation
+
+
+class _Target:
+    def __init__(self, board_id, node_id, target, max_pending, timeout, close_timeout, backoff):
+        self.board_id = board_id
+        self.node_id = node_id
+        self.config = target
+        self.metadata = {BOARD_ID_METADATA: board_id, "token": target.token}
+        self.max_pending = max_pending
+        self.timeout = timeout
+        self.close_timeout = close_timeout
+        self.backoff = backoff
+        self.condition = threading.Condition()
+        self.runtime = cc.Runtime()
+        self.endpoint_root = None
+        self.configured = False
+        self.raw = None
+        self.subscription = None
+        self.transition = False
+        self.closed = False
+        self.lease_count = 0
+        self.continuations = set()
+        self.next_open = 0.0
+        self.delay = backoff
+        self.opened_at = 0.0
+        self.tracked = {}
+        self.observations = {}
+
+    def _slots(self):
+        return self.lease_count + len(self.continuations)
+
+    def slots(self):
+        with self.condition:
+            return self._slots()
+
+    def _register_continuation(self, native, raw):
+        continuation = _Continuation(native, raw)
+        with self.condition:
+            self.continuations.add(continuation)
+        return continuation
+
+    def release(self, continuation, *, poll=False):
+        if not continuation.close_lock.acquire(blocking=not poll):
+            return False
+        try:
+            with self.condition:
+                if continuation not in self.continuations:
+                    return True
+                if poll and continuation.retry_at > time.monotonic():
+                    return False
+                continuation.retry_at = time.monotonic() + self.backoff
+            # A timeout leaves the real Core operation held. Keep it in the
+            # slot count across proxy generations until a close proves release.
+            receipt = continuation.native.close(timeout=0 if poll else self.close_timeout)
+            if receipt["completed"]:
+                with self.condition:
+                    self.continuations.remove(continuation)
+            return receipt["completed"]
+        finally:
+            continuation.close_lock.release()
+
+    def _reap(self):
+        now = time.monotonic()
+        with self.condition:
+            due = [item for item in self.continuations if item.retry_at is not None and item.retry_at <= now]
+        for item in due:
+            self.release(item, poll=True)
+
+    @contextmanager
+    def lease(self):
+        self._reap()
+        with self.condition:
+            if self.closed:
+                raise BoardError("NODE_CLIENT_CLOSED", "Execution node client is closed")
+            # Leave one slot to establish the subscription on initial connect
+            # and reconnect. Until published, an opening also uses that slot.
+            reserve = int(self.subscription is None)
+            if self._slots() + reserve >= self.max_pending:
+                raise BoardError("NODE_CALL_CAPACITY", "Execution node client has no free call slots")
+            self.lease_count += 1
+        lease = None
+        try:
+            lease = _Lease(self, self.connection())
+            yield lease
+        except rpc_error.CCBaseError as error:
+            if lease is not None and node_transport_failed(error):
+                self.retire(lease.raw)
+            raise
+        finally:
+            with self.condition:
+                if lease is None or lease.reserved:
+                    self.lease_count -= 1
+                self.condition.notify_all()
+
+    def _back_off(self):
+        now = time.monotonic()
+        if now - self.opened_at >= max(5.0, self.delay * 2):
+            self.delay = self.backoff
+        self.next_open = now + self.delay
+        self.delay = min(self.delay * 2, 10.0)
+        self.opened_at = now
+
+    def connection(self):
+        until = time.monotonic() + self.timeout
+        with self.condition:
+            while self.transition and not self.closed:
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    raise BoardError("NODE_CONNECT_PENDING", "Execution node connection is changing")
+                self.condition.wait(remaining)
+            if self.closed:
+                raise BoardError("NODE_CLIENT_CLOSED", "Execution node client is closed")
+            if self.raw is not None:
+                return self.raw
+            if time.monotonic() < self.next_open:
+                raise BoardError("NODE_RECONNECT_BACKOFF", "Execution node is in reconnect backoff")
+            self.transition = True
+        raw = None
+        try:
+            endpoint = self.config.endpoint()
+            if endpoint.node_id != self.node_id:
+                raise BoardError("NODE_IDENTITY_MISMATCH", "Endpoint belongs to a different execution node")
+            if not self.configured:
+                self.runtime.set_local_endpoint(root=endpoint.ipc_root)
+                self.endpoint_root = endpoint.ipc_root
+                self.configured = True
+            elif self.endpoint_root != endpoint.ipc_root:
+                raise BoardError("NODE_ENDPOINT_DOMAIN_CHANGED", "Execution node changed its local IPC domain")
+            raw = self.runtime.connect(NodeControl, address=endpoint.address, name=endpoint.name, timeout=self.timeout)
+            with cc.with_call_options(raw, metadata=self.metadata) as client:
+                subscription = self._register_continuation(client.node_changed(), raw)
+            with self.condition:
+                tracked = tuple(self.tracked.items())
+            reconciled = {}
+            for key, fact in tracked:
+                reconciled[key] = self.unary(raw, "query_attempt", fact, timeout=self.timeout)
+            with self.condition:
+                if self.closed:
+                    raise BoardError("NODE_CLIENT_CLOSED", "Execution node client is closed")
+                self.raw = raw
+                self.subscription = subscription
+                self.observations.update(reconciled)
+                self.opened_at = time.monotonic()
+            return raw
+        except BaseException:
+            try:
+                if raw is not None:
+                    self._close_raw(raw)
+            finally:
+                with self.condition:
+                    self._back_off()
+            raise
+        finally:
+            with self.condition:
+                self.transition = False
+                self.condition.notify_all()
+
+    def _close_raw(self, raw):
+        with self.condition:
+            handles = [item for item in self.continuations if item.raw is raw]
+        with ExitStack() as closing:
+            closing.callback(cc.close, raw)
+            for item in handles:
+                closing.callback(self.release, item)
+
+    def retire(self, raw):
+        with self.condition:
+            if self.raw is not raw:
+                return
+            self.raw = None
+            self.subscription = None
+            self.transition = True
+            self._back_off()
+        try:
+            self._close_raw(raw)
+        finally:
+            with self.condition:
+                self.transition = False
+                self.condition.notify_all()
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            self.condition.notify_all()
+            raw = self.raw
+        if raw is not None:
+            self.retire(raw)
+        self._reap()
+        with self.condition:
+            return not self.transition and self._slots() == 0
+
+    def unary(self, raw, method, fact, *, timeout, call_id=None):
+        with cc.with_call_options(raw, timeout=timeout, metadata=self.metadata) as client:
+            operation = getattr(client, method)
+            if call_id is not None:
+                operation = cc.with_call_id(operation, call_id)
+            with encode_envelope(fact) as request, operation(request) as response:
+                result = decode_response(method, response)
+        for key in _ATTEMPT_FIELDS:
+            if key in result and result[key] != fact[key]:
+                raise BoardError("NODE_RESPONSE_BINDING", f"Execution node changed response {key}")
+        if "requestSha256" in fact and result["requestSha256"] != fact["requestSha256"]:
+            raise BoardError("NODE_RESPONSE_BINDING", "Execution node changed the dispatch digest")
+        return result
+
+    def track(self, fact):
+        key = tuple(fact[field] for field in _ATTEMPT_FIELDS)
+        with self.condition:
+            self.tracked[key] = {field: fact[field] for field in _ATTEMPT_FIELDS}
+        return key
+
+
+class NodeClient:
+    """One governed proxy and one hint subscription per target node.
+
+    The owner can retry a refused connection after backoff, query the latest
+    attempt state, and decide separately whether to retry a dispatch.
+    """
+
+    def __init__(self, board_id: str, targets: Mapping[str, NodeTarget], *, timeout=5.0,
+                 close_timeout=0.25, max_pending=16, backoff=0.1):
+        if max_pending < 2 or min(timeout, backoff) <= 0 or close_timeout < 0:
+            raise ValueError("invalid execution node client limits")
+        self.board_id = board_id
+        self.targets = {}
+        for node_id, target in targets.items():
+            validate_node_identity(board_id, node_id)
+            self.targets[node_id] = _Target(board_id, node_id, target, max_pending, timeout, close_timeout, backoff)
+
+    def _target(self, fact):
+        if fact["boardId"] != self.board_id:
+            raise ValueError("request boardId belongs to a different client")
+        return self.targets[fact["nodeId"]]
+
+    def call(self, method: str, fact: dict, *, timeout=None):
+        if method in {"dispatch_attempt", "pull_archive", "node_changed"}:
+            raise ValueError(f"use the dedicated client method for {method}")
+        target = self._target(fact)
+        with target.lease() as lease:
+            result = target.unary(lease.raw, method, fact, timeout=target.timeout if timeout is None else timeout)
+        if method == "cleanup_archive" and result["accepted"]:
+            key = tuple(fact[field] for field in _ATTEMPT_FIELDS)
+            with target.condition:
+                target.tracked.pop(key, None)
+                target.observations.pop(key, None)
+        return result
+
+    def dispatch_attempt(self, fact: dict, *, suffix=None):
+        target = self._target(fact)
+        call_id = f"{self.board_id}_{uuid.uuid4().hex if suffix is None else suffix}"
+        validate_call_id(call_id, board_id=self.board_id)
+        target.track(fact)
+        with target.lease() as lease:
+            return target.unary(lease.raw, "dispatch_attempt", fact, timeout=target.timeout, call_id=call_id)
+
+    def query_attempt(self, fact: dict):
+        target = self._target(fact)
+        key = target.track(fact)
+        result = self.call("query_attempt", fact)
+        with target.condition:
+            target.observations[key] = result
+        return result
+
+    def observations(self, node_id: str) -> list[dict]:
+        target = self.targets[node_id]
+        with target.condition:
+            return [dict(fact) for fact in target.observations.values()]
+
+    def pending_calls(self, node_id: str) -> int:
+        return self.targets[node_id].slots()
+
+    def next_change(self, node_id: str) -> int:
+        target = self.targets[node_id]
+        with target.lease() as lease:
+            raw = lease.raw
+            with target.condition:
+                subscription = target.subscription
+            if subscription is None or subscription.raw is not raw:
+                raise rpc_error.ResourceClosed("Execution node proxy was retired")
+            try:
+                delivery = next(subscription.native)
+            except StopIteration as error:
+                raise rpc_error.ResourceClosed("Execution node hint subscription closed") from error
+            with delivery.value as hint:
+                return decode_hint(hint)
+
+    @contextmanager
+    def archive_stream(self, fact: dict, *, timeout=None):
+        target = self._target(fact)
+        with target.lease() as lease:
+            raw = lease.raw
+            with cc.with_call_options(raw, timeout=timeout, metadata=target.metadata) as client:
+                with encode_envelope(fact) as request:
+                    native = client.pull_archive(request)
+                stream = lease.stream(native)
+                try:
+                    with target.condition:
+                        if target.raw is not raw:
+                            raise rpc_error.ResourceClosed("Execution node proxy was retired")
+                    yield native
+                finally:
+                    target.release(stream)
+
+    def pull_archive(self, fact: dict, destination: Path, *, timeout=None) -> Path:
+        destination = Path(destination)
+        sha256 = hashlib.sha256()
+        output = native_path(destination.absolute())
+        with NamedTemporaryFile(dir=output.parent, prefix=".node-archive-", delete=False) as file:
+            staging = Path(file.name)
+            try:
+                with self.archive_stream(fact, timeout=timeout) as stream:
+                    for expected, chunk in enumerate(stream):
+                        with chunk:
+                            seq, data = decode_chunk(chunk)
+                        if seq != expected or not data:
+                            raise BoardError("NODE_ARCHIVE_SEQUENCE", "Invalid execution archive chunk sequence")
+                        file.write(data)
+                        sha256.update(data)
+                if sha256.hexdigest() != fact["archiveSha256"]:
+                    raise BoardError("NODE_ARCHIVE_MISMATCH", "Download does not match the expected archive digest")
+                file.flush()
+                os.fsync(file.fileno())
+                file.close()
+                os.replace(staging, output)
+                sync_directory(output.parent)
+            finally:
+                staging.unlink(missing_ok=True)
+        return destination
+
+    def close(self) -> bool:
+        results = [target.close() for target in self.targets.values()]
+        return all(results)

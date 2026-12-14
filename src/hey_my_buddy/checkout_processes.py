@@ -6,11 +6,11 @@ from pathlib import Path
 
 import psutil
 
-from ...errors import BoardError
-from ...paths import native_path
-from ...process_observation import _processes
-from ...protocol.process_start import process_start
-from ...protocol.reasons import reason
+from .errors import BoardError
+from .paths import native_path
+from .process_observation import _processes
+from .protocol.process_start import process_start
+from .protocol.reasons import reason
 
 _WINDOWS = os.name == "nt"
 

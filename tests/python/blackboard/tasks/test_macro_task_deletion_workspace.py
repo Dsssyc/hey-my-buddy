@@ -10,7 +10,7 @@ from unittest.mock import patch
 from blackboard.tasks import test_workspace as workspace_tests
 from hey_my_buddy import private_dirs
 from hey_my_buddy.errors import BoardError
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.tasks import macro_task_deletion_workspace as deletion_workspace
 from hey_my_buddy.blackboard.tasks.macro_task_deletion_workspace import delete_workspaces
 from hey_my_buddy.paths import native_path
@@ -21,7 +21,7 @@ class DeletionWorkspaceTests(unittest.TestCase):
     def test_without_admitted_execution_only_old_unreadable_cwd_is_excluded(self):
         from unittest.mock import Mock
         import psutil
-        from hey_my_buddy.blackboard.tasks import checkout_processes
+        from hey_my_buddy import checkout_processes
         for age, readable, deleted in ((-60, False, True), (0, False, False),
                                       (60, False, False), (-60, True, False)):
             with self.subTest(age=age, readable=readable):

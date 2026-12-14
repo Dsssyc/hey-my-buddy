@@ -591,7 +591,7 @@ def delete(store, target: str, micro_task_count: int) -> dict:
         # opening their short write transaction. No restore can cross this fence.
         with store.db.read() as connection:
             initial_scope = _collect(connection,target,store.directory)
-        from . import workspace
+        from ... import workspace
         with ExitStack() as locks:
             for identifier in sorted({m['workspace_id'] for m in initial_scope.manifests}):
                 directory = workspace.allocation_lock_directory(store.directory,identifier)

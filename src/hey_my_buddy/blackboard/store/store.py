@@ -172,7 +172,7 @@ def _public_result_payload(payload: dict, directory: Path, result_form: str) -> 
                 if paths.get("excludedEntriesSamplesShortened"):
                     snapshot_view["excludedEntriesSamplesShortened"] = True
             manifest_view["snapshot"] = snapshot_view
-        from ..tasks.workspace import manifest_file_reference
+        from ...workspace import manifest_file_reference
 
         projected["workspaceManifest"] = manifest_view
         projected["workspaceManifestFile"] = manifest_file_reference(directory, manifest)

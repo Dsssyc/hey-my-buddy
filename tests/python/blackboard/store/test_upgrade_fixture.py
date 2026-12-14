@@ -22,7 +22,7 @@ from hey_my_buddy.blackboard.routing import router_sequence
 from hey_my_buddy.blackboard.store.db import Corruption, Database, SCHEMA_VERSION
 from hey_my_buddy.blackboard.store import upgrade as schema_upgrade
 from hey_my_buddy.blackboard.store.upgrade import UPGRADE_FLOOR_SCHEMA, upgrade_state
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.tasks.workflow import WorkflowCoordinator
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.install import upgrade
@@ -973,7 +973,8 @@ class UpgradeFixtureTests(unittest.TestCase):
                     self.assertIn(item['journal'], resources)
 
     def test_in_progress_deletion_removes_its_commands_events_and_fence(self):
-        from hey_my_buddy.blackboard.tasks import checkout_processes, macro_task_deletion
+        from hey_my_buddy import checkout_processes
+        from hey_my_buddy.blackboard.tasks import macro_task_deletion
 
         fixture, connection = self.restored()
         store = BoardStore(fixture['state'])

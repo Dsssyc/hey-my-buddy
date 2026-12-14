@@ -1,6 +1,7 @@
 """Preserve a stopped failed attempt before its durable Worker receipt is written."""
 from pathlib import Path
 
+from ... import workspace
 from ...errors import BoardError
 from ...protocol.turn_input import NONE_TURN_INPUT_VERSION
 from ...protocol.workspace_manifest import turn_manifest
@@ -23,9 +24,8 @@ def capture(context, outcome):
     if not state:
         return
     try:
-        from ...blackboard.tasks.workflow import workspace_module
         manifest = _workspace(context)
-        seal = payload.pop("workspaceSeal", None) or workspace_module().seal(
+        seal = payload.pop("workspaceSeal", None) or workspace.seal(
             Path(state), manifest, context.task_id, context.attempt_id)
         # Model output alone does not prove workspace work. Changed managed
         # files are the concrete evidence for a partial output.
@@ -45,9 +45,8 @@ def enrich(context, outcome):
     if not original or not seal:
         return False
     try:
-        from ...blackboard.tasks.workflow import workspace_module
         manifest = _workspace(context)
-        seal["cumulativePatch"] = workspace_module().cumulative_patch(manifest, seal, original)
+        seal["cumulativePatch"] = workspace.cumulative_patch(manifest, seal, original)
     except BoardError as error:
         completed_before_patch = outcome.status == "ok"
         if outcome.status == "ok":

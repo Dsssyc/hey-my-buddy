@@ -4,7 +4,8 @@ from unittest.mock import patch
 
 from blackboard.tasks import test_workflow_preparation as preparation_tests
 from blackboard.tasks.test_workflow import WorkflowTestCase
-from hey_my_buddy.blackboard.tasks import workflow as workflow_module, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import workflow as workflow_module
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
 

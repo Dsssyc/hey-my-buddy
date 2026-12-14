@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 
 from blackboard.tasks.test_workflow import WorkflowTestCase
-from hey_my_buddy.blackboard.tasks import workflow as workflow_module, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import workflow as workflow_module
 from hey_my_buddy.paths import native_path
 
 

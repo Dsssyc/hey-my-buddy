@@ -20,7 +20,7 @@ import unittest
 
 from blackboard.tasks.test_workflow_real import GIT_ENV, RealWorkspaceTestCase
 
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 
 
 class StashInventoryTestCase(RealWorkspaceTestCase):

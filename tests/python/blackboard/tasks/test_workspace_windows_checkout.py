@@ -12,7 +12,7 @@ import unittest
 
 import tempfile
 
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.errors import BoardError
 from support import occupied_directory
 

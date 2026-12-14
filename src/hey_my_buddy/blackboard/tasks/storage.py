@@ -283,7 +283,7 @@ def _allocation_reference_sets(rows, allocations, *, directories=None, on_refere
 
 
 def inspect(store) -> dict:
-    from . import workspace
+    from ... import workspace
     from ..routing import snapshot_files
     from .macro_tasks import RUN_GROUPS_SQL
     from .micro_task import ROUTING_TASKS_SQL

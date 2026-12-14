@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from blackboard.tasks import test_workflow as workflow_tests
 from blackboard.tasks import test_workflow_preparation as preparation_tests
-from hey_my_buddy.blackboard.tasks import allocation_revocations, projects, storage, workflow as workflow_module, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import allocation_revocations, projects, storage, workflow as workflow_module
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
 from support import enable_fixture_buddy

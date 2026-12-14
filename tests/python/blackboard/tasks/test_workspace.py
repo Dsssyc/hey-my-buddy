@@ -11,7 +11,8 @@ import uuid
 from unittest.mock import patch
 
 from hey_my_buddy.errors import BoardError
-from hey_my_buddy.blackboard.tasks import workspace, macro_task_deletion_workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import macro_task_deletion_workspace
 from hey_my_buddy.blackboard.store.store import BoardStore
 from hey_my_buddy.blackboard.tasks.workspace_bindings import MANIFEST_OWNERS_CTE
 from hey_my_buddy.paths import native_path

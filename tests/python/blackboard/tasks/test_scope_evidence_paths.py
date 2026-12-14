@@ -5,7 +5,7 @@ import unittest
 
 import tempfile
 from hey_my_buddy.paths import native_path
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 
 
 class ScopeEvidencePathTests(unittest.TestCase):

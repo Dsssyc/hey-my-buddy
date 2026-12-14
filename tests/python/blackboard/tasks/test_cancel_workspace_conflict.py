@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from admission import admit_board
 from blackboard.tasks.test_workflow_real import BUDDY, RealWorkspaceTestCase
-from hey_my_buddy.blackboard.tasks import workflow as workflow_module, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import workflow as workflow_module
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.workspace_manifest import turn_manifest
 from support import enable_fixture_buddy

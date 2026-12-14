@@ -6,9 +6,11 @@ decoding a request. NodeExecutionSink belongs on a private local IPC runtime.
 import codecs
 from collections.abc import Iterator
 from functools import lru_cache
+import math
 import re
 
 import c_two as cc
+from c_two import error as rpc_error
 from fastdb4py.payload import Builder, BuildPolicy, CompiledSpec, Payload
 
 from ..json_codec import canonical_json, decode_strict_json
@@ -20,8 +22,13 @@ MAX_CONTROL_BYTES = 1024 * 1024
 MAX_CHUNK_BYTES = 1024 * 1024
 CALL_ID_PATTERN = r"^[A-Za-z0-9_-]{1,128}$"
 CALL_ID_SEPARATOR = "_"
+BOARD_ID_METADATA = "board-id"
 UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 MAX_I64 = (1 << 63) - 1
+MAX_TEXT_BYTES = 16 * 1024
+MAX_FACT_ITEMS = 1024
+MAX_SECONDS = 7 * 24 * 60 * 60
+MAX_WAIT_MS = 120_000
 
 
 def _payload_spec(**entries: str) -> dict:
@@ -126,6 +133,16 @@ def decode_hint(payload: Payload) -> int:
         return field.get_u32()
 
 
+def node_transport_failed(error: rpc_error.CCBaseError) -> bool:
+    """Classify SDK transport loss separately from an individual call deadline."""
+    if isinstance(error, rpc_error.CoreError):
+        return error.category == "transport" and error.code != rpc_error.ErrorCode.CallDeadlineExceeded
+    return isinstance(error, (
+        rpc_error.ResourceNotFound, rpc_error.ResourceUnavailable, rpc_error.ResourceClosed,
+        rpc_error.ResourceRemoved, rpc_error.RouteConflict, rpc_error.IdentityMismatch,
+    ))
+
+
 def validate_call_id(call_id: str, *, board_id: str) -> None:
     """Check ownership against the authenticated board before keyed admission."""
     if not isinstance(call_id, str) or not re.fullmatch(CALL_ID_PATTERN, call_id):
@@ -133,6 +150,11 @@ def validate_call_id(call_id: str, *, board_id: str) -> None:
     prefix = f"{board_id}{CALL_ID_SEPARATOR}"
     if not call_id.startswith(prefix) or len(call_id) == len(prefix):
         raise ValueError("call_id must start with the authenticated boardId followed by '_' and a suffix")
+
+
+def validate_node_identity(board_id: str, node_id: str) -> None:
+    for field, value in (("boardId", board_id), ("nodeId", node_id)):
+        _validate_value(value, "uuid", field)
 
 
 def _record(required: dict, optional: dict | None = None) -> dict:
@@ -147,6 +169,17 @@ _SESSION = _record({"harness": "text", "sessionId": "text"})
 _SNAPSHOT = _record({"sha256": "sha256"})
 _ROUND_ANSWER = _record({**_ATTEMPT, "round": "nonnegative", "answer": _SNAPSHOT})
 _FEEDBACK = _record({"feedback": _SNAPSHOT})
+_ARCHIVE = {"receiptSha256": "sha256", "archiveSha256": "sha256", "archiveBytes": "nonnegative"}
+_STOP = {"reason": "text", "force": "bool", "graceSeconds": "seconds",
+         "stopInitiator": "text", "stopPurpose": "text"}
+_PROGRESS = {
+    "identityConfirmed": "bool", "liveEndpoint": "text", "processIdentity": _FILE,
+    "waitingReason": "text", "waitingHintSeq": "u32", "probeUnknown": "bool", "progress": _FILE,
+    "phase": "text", "message": "text",
+}
+_LAUNCH = {"command": ["argument"], "startupFile": _FILE, "cwd": "text",
+           "budgetSeconds": "seconds", "graceSeconds": "seconds", "envFile": _FILE}
+_ARCHIVE_REQUEST = _record({**_ATTEMPT, "archiveSha256": "sha256"})
 _ID_PATTERNS = {"uuid": UUID_PATTERN, "sha256": SHA256_PATTERN, "inquiryId": INQUIRY_ID_PATTERN}
 
 # JSON fields at the request and response boundary. A None side has no
@@ -154,40 +187,49 @@ _ID_PATTERNS = {"uuid": UUID_PATTERN, "sha256": SHA256_PATTERN, "inquiryId": INQ
 NODE_FACT_SCHEMAS = {
     "node_info": {
         "request": _record(_NODE),
-        "response": _record({**_NODE, "nodeAlias": "text", "capacity": "nonnegative"}),
+        "response": _record({**_NODE, "nodeAlias": "text", "capacity": "nonnegative"},
+                            {"runtimeIdentity": "text", "pid": "positive", "activeCount": "nonnegative",
+                             "platform": "text", "arch": "text"}),
     },
-    "node_stop": {"request": _record(_NODE), "response": _ACK},
+    "node_stop": {
+        "request": _record(_NODE, {"drainSeconds": "seconds", "reason": "text"}),
+        "response": _record({"accepted": "bool"}, {"activeCount": "nonnegative", "stopped": "bool"}),
+    },
     "dispatch_attempt": {
-        "request": _record({**_ATTEMPT, "requestSha256": "sha256"}),
-        "response": _record({**_ATTEMPT, "requestSha256": "sha256", "status": "text"}),
+        "request": _record({**_ATTEMPT, "requestSha256": "sha256"}, _LAUNCH),
+        "response": _record({**_ATTEMPT, "requestSha256": "sha256", "status": "text"},
+                            {**_ARCHIVE, "errorCode": "text", "retryAfterMs": "nonnegative",
+                             "stopped": "bool", "stopReason": "text"}),
     },
     "query_attempt": {
         "request": _record(_ATTEMPT),
         "response": _record(
             {**_ATTEMPT, "status": "text", "stopped": "bool"},
-            {"requestSha256": "sha256", "receiptSha256": "sha256",
-             "archiveSha256": "sha256", "archiveBytes": "nonnegative", "stopReason": "text"},
+            {**_ARCHIVE, **_PROGRESS, "requestSha256": "sha256", "stopReason": "text",
+             "cancelRequested": "bool", "exitCode": "integer"},
         ),
     },
     "cancel_attempt": {
-        "request": _record(_ATTEMPT, {"reason": "text"}),
-        "response": _ACK,
+        "request": _record(_ATTEMPT, _STOP),
+        "response": _record({"accepted": "bool"}, {"status": "text", "stopped": "bool",
+                                                   "stopReason": "text", "tombstoned": "bool"}),
     },
     "send_inquiry": {
-        "request": _record({**_ATTEMPT, "inquiryId": "inquiryId", "question": "question"}),
-        "response": _ACK,
+        "request": _record(_ATTEMPT, {"mode": ("observe", "question"), "inquiryId": "inquiryId",
+                                     "question": "question", "timeoutMs": "inquiryMs",
+                                     "waitMs": "waitMs", "observeLimit": "observeLimit"}),
+        "response": _record({"accepted": "bool"}, {"resultFile": _FILE}),
     },
-    "pull_archive": {
-        "request": _record({**_ATTEMPT, "archiveSha256": "sha256"}),
-        "response": None,
-    },
+    "pull_archive": {"request": _ARCHIVE_REQUEST, "response": None},
     "cleanup_archive": {
-        "request": _record({**_ATTEMPT, "archiveSha256": "sha256"}),
-        "response": _ACK,
+        "request": _ARCHIVE_REQUEST,
+        "response": _record({"accepted": "bool"}, {"status": "text", "alreadyCleaned": "bool"}),
     },
     "discover_harnesses": {
-        "request": _record(_NODE),
-        "response": _record({"harnesses": [_record({"harness": "text", "available": "bool"})]}),
+        "request": _record(_NODE, {"harness": "text", "manualPath": "text",
+                                  "refresh": "bool", "includeCatalog": "bool"}),
+        "response": _record({"harnesses": [_record({"harness": "text", "available": "bool"})]},
+                            {"resultFile": _FILE}),
     },
     "delete_sessions": {
         "request": _record({**_NODE, "sessions": [_SESSION]}),
@@ -195,11 +237,11 @@ NODE_FACT_SCHEMAS = {
     },
     "node_changed": {"request": None, "response": None},
     "submit_progress": {
-        "request": _record(_ATTEMPT, {"phase": "text", "message": "text", "progress": _FILE}),
+        "request": _record(_ATTEMPT, _PROGRESS),
         "response": _ACK,
     },
     "submit_result": {
-        "request": _record({**_ATTEMPT, "receipt": _FILE}),
+        "request": _record({**_ATTEMPT, "receipt": _FILE}, {"artifacts": [_FILE]}),
         "response": _ACK,
     },
     "harness_prepare": {
@@ -211,7 +253,7 @@ NODE_FACT_SCHEMAS = {
     },
     "cancel_state": {
         "request": _record(_ATTEMPT),
-        "response": _record({"cancelRequested": "bool"}, {"reason": "text"}),
+        "response": _record({"cancelRequested": "bool"}, _STOP),
     },
     "maintenance_answer": {"request": _ROUND_ANSWER, "response": _FEEDBACK},
     "profile_answer": {"request": _ROUND_ANSWER, "response": _FEEDBACK},
@@ -225,20 +267,26 @@ def _validate_value(value: object, rule: object, field: str) -> None:
     if isinstance(rule, list):
         if not isinstance(value, list):
             raise ValueError(f"{field} must be an array")
+        if len(value) > MAX_FACT_ITEMS:
+            raise ValueError(f"{field} exceeds {MAX_FACT_ITEMS} items")
         for index, item in enumerate(value):
             _validate_value(item, rule[0], f"{field}[{index}]")
         return
-    if rule in _ID_PATTERNS:
+    if isinstance(rule, tuple):
+        valid = value in rule
+    elif rule in _ID_PATTERNS:
         valid = isinstance(value, str) and re.fullmatch(_ID_PATTERNS[rule], value)
-    elif rule in ("text", "question"):
-        valid = isinstance(value, str) and bool(value) and "\0" not in value
+    elif rule in ("text", "question", "argument"):
+        valid = isinstance(value, str) and (bool(value) or rule == "argument") and "\0" not in value
         if valid:
-            raw = value.encode("utf-8")
-            if rule == "question":
-                _bounded_size(len(raw), MAX_QUESTION_BYTES, field)
-    elif rule in ("positive", "nonnegative"):
-        minimum = 1 if rule == "positive" else 0
-        valid = type(value) is int and minimum <= value <= MAX_I64
+            limit = MAX_QUESTION_BYTES if rule == "question" else MAX_TEXT_BYTES
+            _bounded_size(len(value.encode("utf-8")), limit, field)
+    elif rule in ("positive", "nonnegative", "integer", "u32", "waitMs", "inquiryMs", "observeLimit"):
+        minimum = {"positive": 1, "integer": -MAX_I64 - 1, "inquiryMs": 100, "observeLimit": 1}.get(rule, 0)
+        maximum = {"u32": 2**32 - 1, "waitMs": MAX_WAIT_MS, "inquiryMs": 5000, "observeLimit": 256}.get(rule, MAX_I64)
+        valid = type(value) is int and minimum <= value <= maximum
+    elif rule == "seconds":
+        valid = type(value) in (int, float) and 0 <= value <= MAX_SECONDS and math.isfinite(value)
     elif rule == "bool":
         valid = type(value) is bool
     else:
@@ -276,6 +324,32 @@ def decode_request(method: str, payload: Payload, *, board_id: str) -> dict:
     fact = _decode_fact(method, "request", payload)
     if fact["boardId"] != board_id:
         raise ValueError("request boardId does not match the authenticated board")
+    if method == "dispatch_attempt":
+        validate_launch(fact)
+    if method == "send_inquiry":
+        ask = fact.get("mode", "question" if "question" in fact else "observe") == "question"
+        if ask and ("inquiryId" not in fact or not fact.get("question", "").strip()):
+            raise ValueError("a question requires inquiryId and a nonblank question")
+        if not ask and "question" in fact:
+            raise ValueError("observe mode cannot carry a question")
+    return fact
+
+
+def validate_launch(fact: dict) -> None:
+    if "command" in fact:
+        if not fact["command"] or not fact["command"][0]:
+            raise ValueError("command must start with an executable")
+    elif "startupFile" not in fact:
+        raise ValueError("dispatch requires command or startupFile")
+
+
+def decode_startup(raw: bytes) -> dict:
+    _bounded_size(len(raw), MAX_CONTROL_BYTES, "startupFile")
+    fact = decode_strict_json(raw)
+    _validate_record(fact, _record({"command": ["argument"]},
+                                   {key: _LAUNCH[key] for key in ("cwd", "budgetSeconds", "graceSeconds", "envFile")}),
+                     "startupFile")
+    validate_launch(fact)
     return fact
 
 

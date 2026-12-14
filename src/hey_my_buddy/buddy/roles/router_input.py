@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 from ...errors import BoardError
-from ...blackboard.tasks import workspace
+from ... import workspace
 from ...private_dirs import directory_mode, remove_tree
 from ...paths import native_path
 from ...private_files import open_read

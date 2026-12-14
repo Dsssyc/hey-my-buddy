@@ -219,7 +219,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             self.submit(board, request_id=f"queued-{number}", macroTaskId=first["macroTaskId"], kind="worktree")
         # This case counts queued tasks; the workflow fixture uses synthetic
         # manifests, so it supplies the ownership lookup at that physical seam.
-        with patch('hey_my_buddy.blackboard.tasks.workspace.resolve_allocation',return_value=None):
+        with patch('hey_my_buddy.workspace.resolve_allocation',return_value=None):
             preview = macro_task_deletion.preview(board.store, first["macroTaskId"])
         self.assertEqual(preview["microTaskCount"], 53)
         self.assertGreaterEqual(preview["blockerTotal"], 53)
@@ -956,7 +956,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
 
 
     def test_marker_obeys_allocation_lock_and_reports_applying_cleanup_as_busy(self):
-        from hey_my_buddy.blackboard.tasks import workspace
+        from hey_my_buddy import workspace
         board = self.board()
         run = self.closed(board, 'a' * 32, macro_task='Allocation admission')
         with board.store.db.read() as db:

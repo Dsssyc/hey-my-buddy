@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 from support import FakeClock
 from blackboard.tasks.test_workflow import WorkflowTestCase
-from hey_my_buddy.blackboard.tasks import allocation_revocations, storage, workflow as workflow_module, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import allocation_revocations, storage, workflow as workflow_module
 from hey_my_buddy.blackboard.tasks.reclamation import Reclamation
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path

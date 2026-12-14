@@ -14,7 +14,7 @@ from console.test_console import ConsoleTestCase
 
 from hey_my_buddy.blackboard.tasks import macro_task_deletion
 from hey_my_buddy.blackboard.tasks import workflow as workflow_module
-from hey_my_buddy.blackboard.tasks import workspace as workspace_module
+from hey_my_buddy import workspace as workspace_module
 
 
 PHYSICAL_STAGES = (

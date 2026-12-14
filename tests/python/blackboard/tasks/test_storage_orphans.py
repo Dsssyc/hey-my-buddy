@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from blackboard.tasks.test_workflow import WorkflowTestCase
 from support import BoardTestCase, private_state_dir
-from hey_my_buddy.blackboard.tasks import storage, workflow, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import storage, workflow
 from hey_my_buddy.errors import BoardError
 
 class StorageOrphanTests(WorkflowTestCase):

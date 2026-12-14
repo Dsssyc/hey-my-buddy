@@ -1,6 +1,6 @@
 """Real-Git scope recovery: failure evidence, compare-and-swap and resealing.
 
-These tests drive the real ``hey_my_buddy.blackboard.tasks.workspace`` module, real Git checkouts and the
+These tests drive the real ``hey_my_buddy.workspace`` module, real Git checkouts and the
 real micro-task workflow transactions. Only the model process is absent: the scope
 failure, its durable evidence, the conflict record, the restore/adopt/abandon
 decision and the resealed handoff are all real. A failed site is never promoted
@@ -21,7 +21,7 @@ from protocol.fixtures import native_turn
 from blackboard.tasks.test_workflow_real import BUDDY, GIT_ENV, RealWorkspaceTestCase
 
 from hey_my_buddy.blackboard.tasks import workflow as workflow_module
-from hey_my_buddy.blackboard.tasks import workspace as workspace_module
+from hey_my_buddy import workspace as workspace_module
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
 

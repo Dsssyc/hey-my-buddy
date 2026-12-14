@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from blackboard.tasks import test_workflow as workflow_fixtures, test_workspace as workspace_fixtures
 from hey_my_buddy.errors import BoardError
-from hey_my_buddy.blackboard.tasks import macro_task_deletion as deletion, macro_tasks, worker_sessions, workflow, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import macro_task_deletion as deletion, macro_tasks, worker_sessions, workflow
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.protocol.harness_declarations import HARNESS_DECLARATIONS
 

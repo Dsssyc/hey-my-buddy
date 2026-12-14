@@ -6,7 +6,7 @@ from unittest.mock import patch
 from blackboard.tasks import workspace_lifecycle_case as lifecycle_fixtures
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
 from blackboard.tasks.test_workflow_real import RealWorkspaceTestCase
-from hey_my_buddy.blackboard.tasks import workspace as git_workspace
+from hey_my_buddy import workspace as git_workspace
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.capabilities import PERMISSION_LEVELS
 from hey_my_buddy.protocol.requests import parse_request

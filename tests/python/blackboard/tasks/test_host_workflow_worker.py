@@ -4,7 +4,7 @@ from hey_my_buddy.paths import native_path
 import json
 import subprocess
 import time
-from hey_my_buddy.blackboard.tasks.workspace import _git_command
+from hey_my_buddy.workspace import _git_command
 from pathlib import Path
 from buddy.harnesses.fixture_selection import select_fixture
 

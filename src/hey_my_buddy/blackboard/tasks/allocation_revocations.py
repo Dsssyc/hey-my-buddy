@@ -3,7 +3,8 @@ import errno
 import os
 
 from ...paths import native_path
-from . import storage, workspace
+from ... import workspace
+from . import storage
 
 
 def record(store, directory, request_id):

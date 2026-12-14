@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 from blackboard.tasks import workspace_lifecycle_case as lifecycle_fixtures
 from blackboard.tasks.test_workflow_real import BUDDY, RealWorkspaceTestCase
-from hey_my_buddy.blackboard.tasks import macro_task_deletion as deletion, projects, workspace, workflow
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import macro_task_deletion as deletion, projects, workflow
 from hey_my_buddy.blackboard.store.store import BoardStore
 from hey_my_buddy import private_dirs
 from hey_my_buddy.buddy.harnesses import registry as harness_registry

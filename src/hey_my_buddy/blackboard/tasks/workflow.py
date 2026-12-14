@@ -14,7 +14,7 @@ What the coordinator adds is durable governance around it:
 * attempt-scoped credentials that the service enforces, and console-user authority
   that only a registered console session can present.
 
-The workspace module (``hey_my_buddy.blackboard.tasks.workspace``) performs all Git/filesystem work. Preparation and sealing happen outside a database transaction;
+The workspace module (``hey_my_buddy.workspace``) performs all Git/filesystem work. Preparation and sealing happen outside a database transaction;
 immutable manifests are pinned in authoritative records afterwards. Revoking an
 unregistered allocation keeps its original allocation lock through a read-only
 reference proof and exact removal; writers of retained references share that lock.
@@ -55,7 +55,7 @@ from .workspace_bindings import (MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE, effectiv
 from ..routing.statistics import accumulate_defect, accumulate_infrastructure, accumulate_overall
 from . import macro_tasks, projects, fixes as task_fixes, work_pauses
 from . import host_conclusions
-from .path_views import MAX_OUTPUT_PATH_VIEW, _bounded_path_fields
+from ...path_views import MAX_OUTPUT_PATH_VIEW, _bounded_path_fields
 from . import micro_task
 from .micro_task import buddy_identity, buddy_view
 from ..store.db import (execution_target, local_node_id, node_by_alias,
@@ -68,8 +68,8 @@ from ..store.work import autonomous_tasks
 from ...errors import BoardError
 from ... import private_dirs
 
-from . import workspace as _workspace_module
-from .workspace import manifest_file_reference
+from ... import workspace as _workspace_module
+from ...workspace import manifest_file_reference
 
 # Errors from _requeue and its automatic-path callees: lineage, admission and
 # task/run transitions. Manual workspace reclamation is not on either path.
@@ -513,7 +513,7 @@ class WorkflowCoordinator:
                     "changedPaths": record["changedPaths"]}
         path = directory / ("cumulative-" + original + ".patch")
         from ... import private_files
-        from .workspace import _git
+        from ...workspace import _git
         try:
             raw = private_files.read_bytes(path)
         except FileNotFoundError as error:
@@ -4535,7 +4535,7 @@ class WorkflowCoordinator:
                     if inspection["attachedBranch"] is not None:
                         details["attachedBranch"] = inspection["attachedBranch"]
                 if not reasons and workspace_module()._path_present(path):
-                    from .checkout_processes import allocation_created_at, require_idle_checkout
+                    from ...checkout_processes import allocation_created_at, require_idle_checkout
                     try:
                         directory = self.board.directory / "workspaces" / plan["workspace_id"]
                         require_idle_checkout(path, allocated_at=allocation_created_at(directory))

@@ -24,6 +24,9 @@ ATTEMPT = {
 DIGEST = hashlib.sha256(b"sealed bytes").hexdigest()
 
 
+LAUNCH = {**ATTEMPT, "requestSha256": DIGEST, "command": ["python", ""]}
+
+
 def _raw_payload(spec, write):
     """Write a FastDB frame directly to exercise the receiving boundary."""
     with CompiledSpec.compile(json.dumps(spec).encode()) as compiled, Builder.create(compiled) as builder:
@@ -66,7 +69,7 @@ class NodeWireTests(unittest.TestCase):
             self.assertEqual(list(workers.map(round_trip, range(32))), list(range(32)))
 
     def test_request_and_response_boundaries(self):
-        request = {**ATTEMPT, "requestSha256": DIGEST}
+        request = LAUNCH
         for fields, message in (
             ({"generation": 0}, "generation"),
             ({"generation": True}, "generation"),
@@ -90,6 +93,24 @@ class NodeWireTests(unittest.TestCase):
         with nc.encode_envelope({**ATTEMPT, "receipt": receipt}) as payload:
             with self.assertRaisesRegex(ValueError, r"submit_result.request.receipt"):
                 nc.decode_request("submit_result", payload, board_id=BOARD_ID)
+
+    def test_launch_and_inquiry_mode_boundaries(self):
+        for fact in (
+            {**ATTEMPT, "requestSha256": DIGEST},
+            {**LAUNCH, "command": []},
+            {**LAUNCH, "command": [""]},
+            {**LAUNCH, "graceSeconds": True},
+            {**LAUNCH, "budgetSeconds": nc.MAX_SECONDS + 1},
+        ):
+            with self.subTest(fact=fact), nc.encode_envelope(fact) as request:
+                with self.assertRaises(ValueError):
+                    nc.decode_request("dispatch_attempt", request, board_id=BOARD_ID)
+        observe = {**ATTEMPT, "mode": "observe", "observeLimit": 10}
+        with nc.encode_envelope(observe) as request:
+            self.assertEqual(nc.decode_request("send_inquiry", request, board_id=BOARD_ID), observe)
+        with nc.encode_envelope({**ATTEMPT, "mode": "question"}) as request:
+            with self.assertRaisesRegex(ValueError, "inquiryId"):
+                nc.decode_request("send_inquiry", request, board_id=BOARD_ID)
 
     def test_keyed_call_id_syntax_and_board_ownership(self):
         nc.validate_call_id(f"{BOARD_ID}_op-1", board_id=BOARD_ID)
@@ -139,7 +160,7 @@ class _Node:
     def dispatch_attempt(self, request):
         fact = _incoming("dispatch_attempt", request)
         self.dispatches += 1
-        return nc.encode_envelope({**fact, "status": "accepted"})
+        return nc.encode_envelope({**ATTEMPT, "requestSha256": fact["requestSha256"], "status": "accepted"})
 
     def pull_archive(self, request):
         self.archive_request = _incoming("pull_archive", request)
@@ -215,7 +236,7 @@ class NodeLocalIPCTests(unittest.TestCase):
 
         key = f"{BOARD_ID}_dispatch"
         dispatch = cc.with_call_id(client.dispatch_attempt, key)
-        fact = {**ATTEMPT, "requestSha256": DIGEST}
+        fact = LAUNCH
         with nc.encode_envelope(fact) as request:
             with self.assertRaises(AdmissionDenied) as refused:
                 cc.with_call_id(denied.dispatch_attempt, key)(request)
@@ -224,7 +245,7 @@ class NodeLocalIPCTests(unittest.TestCase):
             self.assertEqual(node.dispatches, 0)
             for _ in range(2):
                 with dispatch(request) as response:
-                    self.assertEqual(nc.decode_response("dispatch_attempt", response), {**fact, "status": "accepted"})
+                    self.assertEqual(nc.decode_response("dispatch_attempt", response), {**ATTEMPT, "requestSha256": DIGEST, "status": "accepted"})
             with self.assertRaises(AdmissionDenied) as refused:
                 cc.with_call_id(client.dispatch_attempt, f"{OTHER_BOARD_ID}_dispatch")(request)
             self.assertEqual(refused.exception.transport_phase, "pre_dispatch")

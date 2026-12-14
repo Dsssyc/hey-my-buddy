@@ -16,7 +16,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-from hey_my_buddy.blackboard.tasks.workspace import _git_command
+from hey_my_buddy.workspace import _git_command
 
 FIXTURE = Path(__file__).resolve().parents[3] / "fixtures/upgrade-floor"
 FIXTURE_ROOT_TOKEN = "__hmb_fixture_root_6e21f754c8724c12a88250e88a0dd503__"

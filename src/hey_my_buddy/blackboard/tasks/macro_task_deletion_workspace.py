@@ -9,7 +9,8 @@ from ... import private_dirs
 from ...paths import native_path
 from ...errors import BoardError
 from ...protocol.reasons import reason
-from . import projects, workspace
+from ... import workspace
+from . import projects
 from .macro_task_deletion_progress import collect_skipped
 from .workspace_bindings import MANIFEST_OWNERS_CTE, output_record_id, output_references, repository_reference
 
@@ -406,7 +407,7 @@ def delete_workspaces(store, manifests: list[dict], artifacts: list[dict], *,
                 repository = _repository_current(manifest, candidates=project_paths.get(manifest['project_id'], ()))
                 checkout = directory / 'checkout'
                 if workspace._path_present(checkout):
-                    from .checkout_processes import allocation_created_at, require_idle_checkout
+                    from ...checkout_processes import allocation_created_at, require_idle_checkout
                     require_idle_checkout(checkout, allocated_at=allocation_created_at(directory))
                 if repository is not None:
                     reasons = workspace.deletion_remove_checkout(repository, checkout,
@@ -449,7 +450,7 @@ def delete_workspaces(store, manifests: list[dict], artifacts: list[dict], *,
                     if manifest['workspace_kind'] != 'worktree' or private_dirs.linked(checkout):
                         skipped.append(_skip('allocation', str(directory), 'OWNER_UNPROVEN', identifier))
                         continue
-                    from .checkout_processes import allocation_created_at, require_idle_checkout
+                    from ...checkout_processes import allocation_created_at, require_idle_checkout
                     require_idle_checkout(checkout, allocated_at=allocation_created_at(directory))
             # Windows cannot rename while the descendant lock is open.
             native_path(directory).rename(native_path(tomb))

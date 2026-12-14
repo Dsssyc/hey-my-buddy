@@ -21,7 +21,7 @@ from blackboard.tasks.test_workflow_real import BUDDY, GIT_ENV, RealWorkspaceTes
 import blackboard.tasks.workspace_git_fixture as git_fixtures
 from hey_my_buddy import private_dirs
 from hey_my_buddy.blackboard.tasks import workflow as workflow_module
-from hey_my_buddy.blackboard.tasks import workspace as workspace_module
+from hey_my_buddy import workspace as workspace_module
 from hey_my_buddy.protocol.workspace_manifest import record_reference, resolve_manifest
 from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.errors import BoardError
@@ -474,7 +474,7 @@ class LifecycleTestCase(RealWorkspaceTestCase):
         return board, submitted, manifest, checkout, artifact
 
     def interrupt_reclaim(self, board, view, checkout, *, missing=(), remove_git=False):
-        from hey_my_buddy.blackboard.tasks.checkout_processes import removal_sibling
+        from hey_my_buddy.checkout_processes import removal_sibling
         real_remove = private_dirs.remove_tree
         sibling = removal_sibling(checkout)
 

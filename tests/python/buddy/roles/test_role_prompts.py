@@ -94,11 +94,12 @@ class RolePromptTests(unittest.TestCase):
                 environment={"HMB_STATE_DIR": str(state)},
                 turn={"turnId": "turn", "input": {"version": 5, "executionWorkspace": workspace}},
             )
-            with mock.patch("hey_my_buddy.blackboard.tasks.workflow.workspace_module") as git:
+            with mock.patch("hey_my_buddy.buddy.roles.turn_io.workspace") as git:
                 turn_io.verify_workspace(context)
                 self.assertEqual(context.cwd, str(ordinary))
                 self.assertEqual(turn_io.seal_workspace(context), (None, None))
-                git.assert_not_called()
+                git.verify.assert_not_called()
+                git.seal.assert_not_called()
 
     def test_wrap_up_prompt_is_packaged_beside_worker_role_text(self):
         prompt = prompts.wrap_up_prompt()
