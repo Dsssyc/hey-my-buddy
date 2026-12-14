@@ -265,6 +265,7 @@ def request_private_service_stop(directory: Path, call, **params) -> dict:
 def stop_private_service(directory: Path, timeout: float = 35.0) -> None:
     """Stop the daemon attached to this exact test directory and await its locks."""
     from hey_my_buddy.protocol.transport import ServiceError, _read_endpoint, _request
+    from hey_my_buddy.cli.checks import stop_private_node
 
     directory = Path(directory).resolve()
     deadline = time.monotonic() + timeout
@@ -277,6 +278,7 @@ def stop_private_service(directory: Path, timeout: float = 35.0) -> None:
             if os.name == "nt" and observed_running and not requested:
                 raise AssertionError(f"Test service stop reply unconfirmed; preserved {directory}")
             _confirmed_private_stops.pop(directory, None)
+            stop_private_node(directory, timeout=max(0.1, deadline - time.monotonic()))
             return
         if running:
             observed_running = True
@@ -290,7 +292,13 @@ def stop_private_service(directory: Path, timeout: float = 35.0) -> None:
                     request_private_service_stop(directory,
                         lambda operation, params: _request(endpoint, operation, params, state_dir=directory),
                         drainSeconds=20, note="private test cleanup")
-                except ServiceError:
+                except ServiceError as error:
+                    if error.code == 'UPGRADE_IN_PROGRESS':
+                        reply = _request(endpoint, 'service_control', {'action': 'restart', 'drainSeconds': 0},
+                                         state_dir=directory)
+                        requested = bool(reply.get('restarting'))
+                        if requested:
+                            _confirmed_private_stops[directory] = _service_generation(endpoint)
                     # The endpoint may have disappeared during a restart. Recheck
                     # the lifetime locks and attach to its replacement if needed.
                     pass
@@ -503,6 +511,17 @@ def settle_fixture_receipt(board: "InProcessBoard", attempt_id: str, *, native_s
     return {"attempt": task["selectedAttempt"], "task": task, "committed": False, "duplicate": False}
 
 
+def prove_node_stop(board, attempt_id, *, status="interrupted", receipt_rejection=None, reason="identity-absent"):
+    """Supply the stopped Node observation to tests of Board settlement only."""
+    with board.store.db.read() as connection:
+        attempt = board.store._attempt_row(connection, attempt_id)
+    evidence = {"kind": "execution-node", "nodeId": attempt["node_id"], "generation": attempt["generation"],
+                "status": status, "execution": reason}
+    if receipt_rejection is not None:
+        evidence["receiptRejection"] = receipt_rejection
+    return board.store.recover_executions(attempt_id, stopped_evidence=evidence)
+
+
 class FixtureBoardClient(BoardClient):
     """Publish a model-free execution receipt for the in-process fixture."""
 
@@ -512,10 +531,16 @@ class FixtureBoardClient(BoardClient):
 
     def submit_result(self, attempt_id: str, generation: int, nonce: str, report: dict) -> dict:
         if set(report) == {"path", "sha256"}:
-            super().submit_result(attempt_id, generation, nonce, report)
+            self._board.call("execution_result", {"attemptId": attempt_id, "generation": generation,
+                                                  "nonce": nonce, "receipt": report})
             return settle_fixture_receipt(self._board, attempt_id)
         return self._board.call("execution_result", {"attemptId": attempt_id,
                                                      "generation": generation, "nonce": nonce, **report})
+
+    def progress(self, attempt_id, generation, nonce, message=None, *, process_identity=None, phase=None, data=None):
+        return self._board.store.execution_progress({"attemptId": attempt_id, "generation": generation, "nonce": nonce,
+                                                     "message": message, "data": data, "phase": phase,
+                                                     "processIdentity": process_identity})
 
 
 class InProcessBoard:
@@ -600,10 +625,14 @@ class InProcessBoard:
         return self.console.start()
 
     def call(self, operation: str, params: dict) -> dict:
-        if operation == "execution_result" and "receipt" not in params:
-            params = publish_result_receipt(self.directory, params)
-            call_operation(self.service, operation, params)
-            return settle_fixture_receipt(self, params["attemptId"])
+        if operation == "execution_result":
+            if "receipt" in params:
+                return self.store.execution_result_reference(params)
+            reference = publish_result_receipt(self.directory, params)
+            self.store.execution_result_reference(reference)
+            return settle_fixture_receipt(self, reference["attemptId"])
+        if operation == "execution_progress":
+            return self.store.execution_progress(params)
         return call_operation(self.service, operation, params)
 
     def console_call(self, operation: str, params: dict) -> dict:
@@ -679,8 +708,8 @@ class BoardTestCase(unittest.TestCase):
             raise ExceptionGroup(f"Test resource close failed; preserved {self.directory}", failures)
         cleanup_fixture_tree(self.directory)
 
-    def board(self, **options) -> InProcessBoard:
-        board = InProcessBoard(self.directory, **options)
+    def board(self, *, directory=None, **options) -> InProcessBoard:
+        board = InProcessBoard(directory or self.directory, **options)
         self._stack.append(board)
         return board
 
@@ -746,7 +775,7 @@ class BoardTestCase(unittest.TestCase):
             store.db.close()
 
     @contextmanager
-    def daemon(self, *, env: dict | None = None):
+    def daemon(self, *, env: dict | None = None, fixture: str | None = None):
         """Start the real daemon in a child process and wait for health."""
         from hey_my_buddy.protocol.transport import _request, _read_endpoint, ServiceError
 
@@ -756,8 +785,9 @@ class BoardTestCase(unittest.TestCase):
         environment = self.child_environment(env)
         log = open(self.directory / "test-daemon.log", "ab")
         command = [sys.executable, '-m', 'hey_my_buddy.blackboard.service.daemon']
-        if environment.get('HMB_MODEL_CATALOG_FILE'):
-            command = [sys.executable, str(Path(__file__).parent / 'blackboard/service/fixtures/daemon_with_catalog.py')]
+        if fixture or environment.get('HMB_MODEL_CATALOG_FILE'):
+            script = fixture or 'blackboard/service/fixtures/daemon_with_catalog.py'
+            command = [sys.executable, str(Path(__file__).parent / script)]
         process = subprocess.Popen(
             command,
             env=environment,

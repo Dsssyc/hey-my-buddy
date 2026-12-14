@@ -5,10 +5,12 @@ import json
 from pathlib import Path
 import secrets
 import sqlite3
+import threading
 import time
 
 from ...errors import BoardError
 from ...json_codec import canonical_json
+from ...paths import native_path
 
 
 _KEYS = ("boardId", "nodeId", "taskId", "attemptId", "generation")
@@ -87,21 +89,39 @@ class Ledger:
     def __init__(self, path: Path, node_id: str, capacity: int):
         self.path = path
         self.capacity = capacity
-        with self.connection() as db:
+        self._lock = threading.RLock()
+        db = sqlite3.connect(self.path, isolation_level=None, timeout=5, check_same_thread=False)
+        db.row_factory = sqlite3.Row
+        try:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(_SCHEMA)
             db.execute("INSERT OR IGNORE INTO node_identity VALUES (1, ?)", (node_id,))
             if db.execute("SELECT node_id FROM node_identity").fetchone()[0] != node_id:
                 raise BoardError("NODE_IDENTITY_MISMATCH", "Dispatch ledger belongs to a different execution node")
+        except BaseException:
+            db.close()
+            raise
+        self._connection = db
+
+    def close(self):
+        with self._lock:
+            db = self._connection
+            if db is None:
+                return
+            try:
+                wal = self.path.with_name(self.path.name + "-wal")
+                if native_path(wal.absolute()).exists():
+                    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                db.close()
+                self._connection = None
 
     @contextmanager
     def connection(self):
-        db = sqlite3.connect(self.path, isolation_level=None, timeout=5)
-        db.row_factory = sqlite3.Row
-        try:
-            yield db
-        finally:
-            db.close()
+        with self._lock:
+            if self._connection is None:
+                raise sqlite3.ProgrammingError("Execution Node ledger is closed")
+            yield self._connection
 
     @contextmanager
     def write(self):
@@ -134,7 +154,7 @@ class Ledger:
     def unsettled(self):
         with self.connection() as db:
             return db.execute(f"""SELECT {_COLUMNS}, status, stopped, cancel_requested,
-                                          force_at, archive_sha256 FROM dispatches
+                                          force_at, force, stop_initiator, stop_purpose, archive_sha256 FROM dispatches
                                    WHERE stopped = 0 OR status = 'cleaning'""").fetchall()
 
     @staticmethod
@@ -197,6 +217,12 @@ class Ledger:
     def mark_running(self, key: Attempt):
         with self.write() as db:
             if db.execute(f"UPDATE dispatches SET status = 'running' WHERE {_KEY} AND status = 'accepted'",
+                          key.values).rowcount:
+                self.changed(db)
+
+    def record_force(self, key: Attempt):
+        with self.write() as db:
+            if db.execute(f"UPDATE dispatches SET force=1 WHERE {_KEY} AND stopped=0 AND force=0",
                           key.values).rowcount:
                 self.changed(db)
 

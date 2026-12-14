@@ -1,0 +1,126 @@
+"""Execution Node evidence for native shutdown and Windows Job membership."""
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import unittest
+from unittest.mock import call, patch
+import uuid
+
+from hey_my_buddy.buddy.node.archive import publish_fact, read_fact
+from hey_my_buddy.buddy.node.ledger import Attempt, Ledger
+from hey_my_buddy.buddy.node.supervisor import Supervisor
+from hey_my_buddy.errors import BoardError
+from hey_my_buddy.json_codec import canonical_json, decode_strict_json
+from hey_my_buddy.private_dirs import ensure_private_dir
+from hey_my_buddy.protocol import process_identity as processes
+from hey_my_buddy.protocol.execution import fsync_json
+
+
+POSIX_ROOT = {"bootId": "linux:00000000-0000-4000-8000-000000000001",
+              "pid": 100, "startedAt": 1000, "jobName": None}
+NATIVE_PROCESSES = [POSIX_ROOT | {"pid": pid, "startedAt": 2000} for pid in (201, 202, 203)]
+WINDOWS_ROOT = {"pid": 300, "startedAt": 1339247086400000000,
+                "jobName": "Local\\HeyMyBuddy-00000000-0000-4000-8000-000000000001"}
+WINDOWS_CHILD = WINDOWS_ROOT | {"pid": 301, "startedAt": 1339247086400000001}
+IDENTITY_CONFIRMED = {"progress": '{"identityConfirmed":true}'}
+
+
+class SupervisorBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory(dir=os.environ["HMB_CHECKS_TMPDIR"]))).resolve()
+        self.key = Attempt(*(str(uuid.UUID(int=value)) for value in range(1, 5)), generation=1)
+        self.directory = self.key.directory(root)
+        self.files = ensure_private_dir(self.directory / "files")
+        self.ledger = Ledger(root / "ledger.sqlite3", self.key.node_id, capacity=1)
+        self.addCleanup(self.ledger.close)
+        self.draining = Event()
+        self.supervisor = Supervisor(root, self.ledger, None, self.draining)
+
+    def write_journal(self, root_identity, *, identities, pending):
+        binding = {"taskId": self.key.task_id, "attemptId": self.key.attempt_id, "generation": self.key.generation}
+        path = processes.native_process_journal_path(self.files, root_identity)
+        fsync_json(path, {"binding": binding, "identities": identities, "pending": pending})
+
+    def test_idle_tick_keeps_ledger_wal_open_until_close(self):
+        wal = self.ledger.path.with_name(self.ledger.path.name + "-wal")
+        self.supervisor.tick()
+        self.assertEqual(self.ledger.sequence(), 0)
+        self.assertTrue(wal.is_file())
+        self.ledger.close()
+        self.assertFalse(wal.exists())
+
+    def test_missing_posix_journal_leaves_native_shutdown_unconfirmed(self):
+        with patch.object(processes, "stop_orphan_process") as stop:
+            self.assertFalse(self.supervisor._native_stopped(
+                self.key, POSIX_ROOT, "identity-absent", IDENTITY_CONFIRMED))
+        stop.assert_not_called()
+
+    def test_pending_posix_journal_stops_recorded_processes_but_leaves_shutdown_unconfirmed(self):
+        self.write_journal(POSIX_ROOT, identities=NATIVE_PROCESSES, pending=["a" * 32])
+        with patch.object(processes, "stop_orphan_process", return_value="orphan-stopped") as stop:
+            self.assertFalse(self.supervisor._native_stopped(
+                self.key, POSIX_ROOT, "identity-absent", IDENTITY_CONFIRMED))
+        self.assertEqual(stop.call_args_list, [call(identity) for identity in NATIVE_PROCESSES])
+
+    def test_complete_posix_journal_requires_stop_evidence_for_every_recorded_process(self):
+        self.write_journal(POSIX_ROOT, identities=NATIVE_PROCESSES, pending=[])
+        for results, stopped in (
+            (("identity-absent", "boot-changed", "orphan-stopped"), True),
+            (("unknown", "boot-changed", "orphan-stopped"), False),
+        ):
+            with self.subTest(results=results), patch.object(processes, "stop_orphan_process",
+                                                            side_effect=results) as stop:
+                self.assertIs(self.supervisor._native_stopped(
+                    self.key, POSIX_ROOT, "identity-absent", IDENTITY_CONFIRMED), stopped)
+                self.assertEqual(stop.call_args_list, [call(identity) for identity in NATIVE_PROCESSES])
+
+    def test_windows_job_stop_evidence_covers_missing_pending_and_empty_journals(self):
+        for root, observed in ((POSIX_ROOT, "job-empty"), (WINDOWS_ROOT, "identity-absent")):
+            for state in ("missing", "pending", "empty"):
+                with self.subTest(observed=observed, journal=state):
+                    if state == "pending":
+                        self.write_journal(root, identities=[WINDOWS_CHILD], pending=["a" * 32])
+                    elif state == "empty":
+                        self.write_journal(root, identities=[], pending=[])
+                    with patch.object(processes, "stop_orphan_process") as stop, patch.object(
+                        processes, "read_native_process_journal", wraps=processes.read_native_process_journal,
+                    ) as read:
+                        self.assertTrue(self.supervisor._native_stopped(self.key, root, observed, IDENTITY_CONFIRMED))
+                    stop.assert_not_called()
+                    read.assert_not_called()
+
+    def begin_windows_progress(self):
+        self.ledger.dispatch(self.key, self.key.fact() | {"requestSha256": "a" * 64}, draining=self.draining)
+        fsync_json(self.directory / "spawn.marker", {"attempt": self.key.fact(), "processIdentity": WINDOWS_ROOT})
+
+    def progress_report(self, name, identity):
+        reference = publish_fact(self.files, name, canonical_json(identity).encode())
+        return self.key.fact() | {"identityConfirmed": True, "processIdentity": reference}
+
+    def test_verified_windows_job_child_confirms_spawn_marker_root(self):
+        self.begin_windows_progress()
+        report = self.progress_report("child.json", WINDOWS_CHILD)
+        with patch.object(processes, "verify_job_member", return_value=True) as verify:
+            self.supervisor.submit_progress(self.key, report)
+        verify.assert_called_once_with(WINDOWS_CHILD, WINDOWS_ROOT["jobName"])
+        progress = json.loads(self.ledger.get(self.key)["progress"])
+        self.assertIs(progress["identityConfirmed"], True)
+        self.assertEqual(decode_strict_json(read_fact(self.directory, progress["processIdentity"])), WINDOWS_ROOT)
+
+    def test_windows_progress_rejects_wrong_job_and_unverified_child(self):
+        self.begin_windows_progress()
+        different_job = WINDOWS_CHILD | {"jobName": "Local\\HeyMyBuddy-00000000-0000-4000-8000-000000000002"}
+        for name, identity, membership in (("outside", WINDOWS_CHILD, False), ("wrong-job", different_job, True)):
+            with self.subTest(name=name):
+                report = self.progress_report(f"{name}.json", identity)
+                with patch.object(processes, "verify_job_member", return_value=membership) as verify:
+                    with self.assertRaises(BoardError) as caught:
+                        self.supervisor.submit_progress(self.key, report)
+                self.assertEqual(caught.exception.code, "NODE_IDENTITY_CONFLICT")
+                if name == "outside":
+                    verify.assert_called_once_with(identity, WINDOWS_ROOT["jobName"])
+                else:
+                    verify.assert_not_called()
+                self.assertEqual(json.loads(self.ledger.get(self.key)["progress"]), {})

@@ -17,10 +17,10 @@ if __name__ == "__main__" and os.name != "nt":
 
 import argparse
 import math
-import sys
 import threading
 import time
 import secrets
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,6 @@ from ...text import configure_utf8_output
 from ...paths import native_path
 from ...errors import BoardError
 from ...protocol.capabilities import model_start_unseen
-from ...protocol.client import BoardClient
 from ...protocol import activity as activity_module
 from ...protocol import execution as execution_protocol
 from ...protocol.workspace_manifest import record_reference
@@ -431,13 +430,13 @@ class _ExecutionLive:
 
 class Execution:
     def __init__(self, claim: dict, state_dir: Path, nonce: str, *,
-                 session_record_path: str | None = None, client=None, log=None):
+                 session_record_path: str | None = None, client=None, directory=None, log=None):
         from ...protocol.rpc_config import configure_server, configure_client
         configure_server(state_dir)
         configure_client(state_dir)
         self.claim, self.state_dir, self.nonce = claim, Path(state_dir), nonce
         self.session_record_path = session_record_path
-        self.client = client or BoardClient(self.state_dir, autostart=False)
+        self.client = client
         self._log = log or (lambda message: None)
         self.control = _ExecutionControl(self)
         self._maintenance_rounds: dict[int, dict] = {}
@@ -451,8 +450,8 @@ class Execution:
         self._identity: dict | None = None
         self._next_hint_at = 0.0
         self._hint_delay = 0.25
-        self.directory = receipt_directory(self.state_dir, execution_protocol.private_adapter(claim),
-                                           claim["task"]["taskId"], claim["attempt"]["attemptId"])
+        self.directory = directory or receipt_directory(
+            self.state_dir, execution_protocol.private_adapter(claim), claim["task"]["taskId"], claim["attempt"]["attemptId"])
         self.evidence_directory = (self.state_dir / "attempts" / claim["task"]["taskId"] /
                                    claim["attempt"]["attemptId"])
         self.live = _ExecutionLive(self)
@@ -690,7 +689,8 @@ class Execution:
                             view = control.cancel_view
                             if view is None:
                                 try:
-                                    view = self.client.call('task_get', {'runId': attempt['taskId']})['task']
+                                    view = self.client.call('cancel_state', {
+                                        'attemptId': attempt['attemptId'], 'generation': attempt['generation']})
                                 except Exception:
                                     raise error
                             if view.get('cancelRequested'):
@@ -1241,25 +1241,42 @@ class _ExecutionControl(threading.Thread):
 
 def main():
     configure_utf8_output()
-    if not os.environ.get("HMB_STATE_DIR"):
-        sys.stderr.write("hey-my-buddy execution: HMB_STATE_DIR is required\n")
+    if not os.environ.get("HMB_NODE_EXECUTION"):
+        sys.stderr.write("hey-my-buddy execution: HMB_NODE_EXECUTION is required\n")
         return 2
+    from ..node.sink_client import ExecutionSinkClient, NodeExecutionClient
+    from ..node.supervisor import read_marker
+    from ..node.ledger import Attempt
+
+    sink = ExecutionSinkClient.from_environment()
     parser = argparse.ArgumentParser()
     parser.add_argument("--startup", required=True)
     args = parser.parse_args()
     from ...private_dirs import open_regular_fd
     with os.fdopen(open_regular_fd(Path(args.startup), os.O_RDONLY), 'rb') as stream:
         material = decode_strict_json(stream.read())
+    if material["binding"] != sink.binding:
+        raise BoardError("STALE_GENERATION", "Execution input belongs to another attempt")
+    if "credentialFile" in material:
+        with os.fdopen(open_regular_fd(Path(material["credentialFile"]), os.O_RDONLY), 'rb') as stream:
+            credential = decode_strict_json(stream.read())
+        expected = {key: sink.binding[key] for key in ("taskId", "attemptId", "generation")}
+        expected.update(turnId=material["claim"]["turn"]["turnId"], stateDir=material["stateDir"])
+        if any(credential[key] != value for key, value in expected.items()):
+            raise BoardError("UNAUTHORIZED", "The Worker credential belongs to another execution")
+        material["claim"]["agentCredential"] = credential["token"]
     validate_claim_turn(material["claim"])
-    execution = Execution(material["claim"], Path(material["stateDir"]), material["nonce"],
+    state = Path(material["stateDir"])
+    client = NodeExecutionClient(sink, state, execution_protocol.private_adapter(material["claim"]))
+    execution = Execution(material["claim"], state, "", client=client, directory=client.directory,
                           session_record_path=material["sessionRecordPath"],
                           log=lambda message: print(message, flush=True))
     def interrupted(_signal, _frame):
-        execution.request_stop("unknown", None, force=True, from_signal=True)
+        execution.request_stop("unknown", None, from_signal=True)
     if os.name != "nt":
         signal.signal(signal.SIGTERM, interrupted)
     for pending in _early_signals:
-        execution.request_stop("unknown", None, force=True)
+        execution.request_stop("unknown", None)
     _early_signals.clear()
     from ...private_dirs import ensure_private_dir
     ensure_private_dir(execution.directory)
@@ -1267,10 +1284,10 @@ def main():
     if os.name == "nt":
         # The marker is published before this process was resumed; it names the
         # created root (the venv forwarder), whose Job also covers this interpreter.
-        root_identity = execution_protocol.execution_root_identity(material)
+        root_identity = read_marker(sink.directory.parent, Attempt.from_fact(sink.binding))
         identity = execution_protocol.self_process_identity(root_identity["jobName"])
     else:
-        identity = execution_protocol.self_process_identity(material.get("jobName"))
+        identity = execution_protocol.self_process_identity(sink.job_name)
         root_identity = identity
     from ..roles.run_execution import set_execution_live_server
     set_execution_live_server(execution.live)
@@ -1284,6 +1301,7 @@ def main():
             execution.live.finish()
         finally:
             set_execution_live_server(None)
+            sink.close()
     return 0
 
 

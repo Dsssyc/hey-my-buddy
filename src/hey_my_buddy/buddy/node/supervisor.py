@@ -2,8 +2,10 @@
 from contextlib import ExitStack
 import json
 import logging
+import math
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -15,7 +17,10 @@ from ...paths import native_path
 from ...private_dirs import ensure_private_dir, open_lock_fd, open_regular_fd
 from ...private_files import publish_bytes, read_bytes
 from ...protocol import process_identity as identities
-from ...protocol.execution import fsync_json
+from ...protocol.execution import BUDGET, LIVE, cleanup_execution_endpoint, fsync_json, read_execution_endpoint
+from ...protocol.rpc_config import configure_client
+from ...protocol.run_identity import RunIdentity
+from ...install.entrypoints import ENTRY_MODULES
 from ...protocol.node_control import decode_startup
 from ...protocol.owned_process import owned_popen, transfer_job_to_child, WindowsCommandLineTooLong, WorkingDirectoryRejected
 from ...protocol.process_handle import ProcessHandle
@@ -38,14 +43,16 @@ def read_marker(directory: Path, key: Attempt):
 
 
 class Supervisor:
-    def __init__(self, root, ledger, archives, draining):
+    def __init__(self, root, ledger, archives, draining, *, board_state=None):
         self.root = root
         self.ledger = ledger
         self.archives = archives
         self.draining = draining
+        self.board_state = board_state
         self.handles = {}
         self.members = {}
         self.source = identities._SystemSource()
+        self.stop_sent = {}
 
     def tick(self):
         for row in self.ledger.unsettled():
@@ -86,6 +93,15 @@ class Supervisor:
 
         self.ledger.mark_running(key)
         exit_code, observed = self._observe(key, identity)
+        if exit_code is not None and observed not in _STOPPED:
+            # The creating handle can see an exited root and surviving native
+            # descendants at once. Stop the proved orphans before asking that
+            # same handle to confirm the complete ownership boundary again.
+            if identity["jobName"] is not None:
+                identities.kill_verified_process_session(identity, source=self.source)
+            else:
+                self._native_stopped(key, identity, "identity-absent", self.ledger.get(key))
+            exit_code, observed = self._observe(key, identity)
         if observed in _STOPPED:
             # Confirmation may have arrived during the scan. Use its latest
             # durable value before deciding whether native children are covered.
@@ -94,20 +110,85 @@ class Supervisor:
                 self.archives.observe_stop(key, observed, exit_code)
                 self.handles.pop(key, None)
                 self.members.pop(key, None)
+                self.stop_sent.pop(key, None)
+                (directory / "execution.json").unlink(missing_ok=True)
+                if (directory / "files" / LIVE).exists() and self.board_state is not None:
+                    try:
+                        cleanup_execution_endpoint(directory / "files", identity, state_dir=self.board_state,
+                                                   stopped_evidence=observed)
+                    except (BoardError, OSError, ValueError) as error:
+                        _LOG.warning("Live endpoint cleanup for %s failed: %s", key.attempt_id, error)
                 return
             observed = "unknown"
 
         self.ledger.set_probe(key, observed == "unknown")
         launch = json.loads(read_bytes(intent))
         now = time.monotonic()
-        if not row["cancel_requested"] and launch["budgetAt"] is not None and now >= launch["budgetAt"]:
+        budget = self._budget(key, directory / "files", launch["budgetAt"])
+        if not row["cancel_requested"] and budget is not None and now >= budget:
             self.ledger.cancel(key, {"reason": "execution-budget", "stopInitiator": "deadline",
                                      "stopPurpose": "budget"}, default_grace=launch["graceSeconds"])
             row = self.ledger.get(key)
-        if row["cancel_requested"] and now >= row["force_at"] and observed not in _STOPPED:
+        if not row["cancel_requested"]:
+            return
+        self._graceful_stop(key, identity, row)
+        if now >= row["force_at"] and observed not in _STOPPED:
+            self.ledger.record_force(key)
             handle = self.handles.get(key)
             members = handle._members if handle is not None else self.members.get(key)
             identities.kill_verified_process_session(identity, source=self.source, members=members)
+
+    @staticmethod
+    def _budget(key, directory, fallback):
+        try:
+            fact = decode_strict_json(read_bytes(directory / BUDGET))
+        except FileNotFoundError:
+            return fallback
+        binding = {name: key.fact()[name] for name in ("taskId", "attemptId", "generation")}
+        if (fact["binding"] != binding or type(fact["deadline"]) not in (int, float)
+                or not math.isfinite(fact["deadline"])):
+            raise BoardError("NODE_BUDGET_INVALID", "Execution budget is invalid or belongs to another attempt")
+        return fact["deadline"]
+
+    def live_endpoint(self, key):
+        directory = key.directory(self.root)
+        try:
+            descriptor = decode_strict_json(read_bytes(directory / "files" / LIVE))
+        except FileNotFoundError:
+            return None
+        identity = RunIdentity.from_payload(descriptor["identity"])
+        if (identity.task_id, identity.attempt_id, identity.generation, identity.invocation_id) != (
+                key.task_id, key.attempt_id, key.generation, "execution"):
+            raise BoardError("NODE_LIVE_BINDING", "Live endpoint belongs to a different execution")
+        domain = self.board_state or self.root
+        configure_client(domain)
+        return read_execution_endpoint(directory / "files", identity, state_dir=domain,
+                                       process_identity=read_marker(directory, key))
+
+    def _graceful_stop(self, key, identity, row):
+        command = (row["force_at"], row["force"])
+        if self.stop_sent.get(key) == command:
+            return
+        initiator = "pause" if row["stop_purpose"] == "pause" else row["stop_initiator"] or "unknown"
+        try:
+            client = self.live_endpoint(key)
+            if client is not None:
+                try:
+                    client.stop(initiator=initiator, grace_deadline=None if row["force"] else row["force_at"],
+                                force=bool(row["force"]))
+                finally:
+                    client.close()
+                self.stop_sent[key] = command
+                return
+        except (BoardError, OSError, ValueError):
+            pass  # The verified root can still receive a cooperative POSIX signal.
+        if (self.board_state is not None and identity["jobName"] is None
+                and identities.inspect_process_identity(identity, source=self.source) == "alive"):
+            try:
+                os.kill(identity["pid"], signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            self.stop_sent[key] = command
 
     def _observe(self, key, identity):
         handle = self.handles.get(key)
@@ -139,11 +220,23 @@ class Supervisor:
         files = ensure_private_dir(directory / "files")
         launch = json.loads(row["launch"])
         inbox = self.root / "inbox" / key.board_id
+        isolated = ("HMB_NODE_", "HMB_AGENT_CREDENTIAL", "C2_", "C4_")
+        production = "executionInput" in launch
         environment = {name: value for name, value in os.environ.items()
-                       if not name.upper().startswith(("HMB_", "C2_", "C4_"))}
+                       if not name.upper().startswith(isolated if production else ("HMB_", "C2_", "C4_"))}
         try:
             if "startupFile" in launch:
                 launch = decode_startup(read_fact(inbox, launch["startupFile"])) | launch
+            if production:
+                if self.board_state is None:
+                    raise ValueError("local execution input requires a local board")
+                startup = read_fact(inbox, launch["executionInput"], limit=8 * 1024 * 1024)
+                material = decode_strict_json(startup)
+                if material["binding"] != key.fact():
+                    raise ValueError("execution input belongs to a different attempt")
+                publish_bytes(files / "execution-input.json", startup, immutable=True)
+                launch["command"] = [sys.executable, "-m", ENTRY_MODULES['hey_my_buddy']['execution'],
+                                     "--startup", str(files / "execution-input.json")]
             if "envFile" in launch:
                 extras = decode_strict_json(read_fact(inbox, launch["envFile"]))
                 if not isinstance(extras, dict) or any(
@@ -161,7 +254,8 @@ class Supervisor:
         # sink's rendezvous file. That file is replaced on every Node restart.
         credential = directory / "execution.json"
         fsync_json(credential, {"attempt": key.fact(), "token": row["token"],
-                                "endpointFile": str(self.root / "sink.json"), "directory": str(files)})
+                                "endpointFile": str(self.root / "sink.json"), "directory": str(files),
+                                "jobName": job_name})
         environment["HMB_NODE_EXECUTION"] = str(credential)
         argv = launch["command"]
         with ExitStack() as resources:
@@ -179,8 +273,10 @@ class Supervisor:
             # A crash before intent may leave the log files created but no
             # process. Reopen those empty files on safe admission recovery.
             logs = []
+            log_directory = (ensure_private_dir(self.board_state / "attempts" / key.task_id / key.attempt_id)
+                             if production else directory)
             for name in ("stdout", "stderr"):
-                descriptor = open_regular_fd(directory / f"execution.{name}.log",
+                descriptor = open_regular_fd(log_directory / f"execution.{name}.log",
                                              os.O_WRONLY | os.O_CREAT | os.O_APPEND)
                 resources.callback(os.close, descriptor)
                 logs.append(descriptor)
@@ -220,8 +316,8 @@ class Supervisor:
                     or reported["jobName"] != identity["jobName"]
                     or not identities.verify_job_member(reported, identity["jobName"])):
                 raise BoardError("NODE_IDENTITY_CONFLICT", "Execution identity does not belong to its spawn")
-            values["processIdentity"] = publish_fact(
-                directory, f'identity-{values["processIdentity"]["sha256"]}.json', raw)
+            root = canonical_json(identity).encode()
+            values["processIdentity"] = publish_fact(directory, "identity.json", root)
         elif values.get("identityConfirmed"):
             raise BoardError("NODE_IDENTITY_UNCONFIRMED", "Identity confirmation requires process evidence")
         if "progress" in values:

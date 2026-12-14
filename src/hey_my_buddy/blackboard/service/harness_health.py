@@ -85,8 +85,9 @@ def for_provider(connection, harness: str, provider: str, *, node_id=None) -> di
 
 
 class HarnessHealth:
-    def __init__(self, board, *, catalog_refresh=None):
+    def __init__(self, board, *, catalog_refresh=None, node=None):
         self.board = board
+        self.node = node
         self.catalog_refresh = catalog_refresh
         self._locks = {name: threading.RLock() for name in HARNESSES}
         self._pending = threading.Lock()
@@ -214,10 +215,14 @@ class HarnessHealth:
                            'ON CONFLICT(node_id,harness) DO UPDATE SET revision=excluded.revision',
                            (node_id, name, generation, canonical_json({'reason': _not_checked()})))
             try:
-                record = _discover(name, old['manualPath'], environment, state_dir=self.board.directory)
+                if self.node is None:
+                    record = _discover(name, old['manualPath'], environment, state_dir=self.board.directory)
+                else:
+                    record = self.node.discover(name, manual_path=old['manualPath'],
+                                                search_path=environment.get('PATH'))['discovery']
             except Exception as error:
                 self.board.record_service_issue(f'harness-discovery:{name}', error)
-                record = {'harness': name, 'status': 'unhealthy',
+                record = {'harness': name, 'status': 'unknown' if self.node is not None else 'unhealthy',
                           'reason': make_reason('harness.probe-failed', operation='probe')}
             else:
                 self.board.clear_service_issue(f'harness-discovery:{name}')

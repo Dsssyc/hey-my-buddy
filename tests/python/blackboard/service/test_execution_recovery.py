@@ -18,15 +18,17 @@ from support import FIXTURE_CATALOG, BoardTestCase, seed_buddy, wait_for
 from blackboard.routing.fixtures.router_tool_receipt import claim_tool_receipt
 from blackboard.routing.test_router_dispatch import RouterDispatchTestCase
 from blackboard.tasks.test_workflow import WorkflowTestCase
-from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler, _RecoveredExecution
 from hey_my_buddy.blackboard.routing import router
 from hey_my_buddy.blackboard.store.store import BoardStore
+from hey_my_buddy.blackboard.tasks.inquiry import NodeInquiryChannel
 from hey_my_buddy.protocol.client import BoardClient
 from hey_my_buddy.protocol.execution import fsync_json
 from hey_my_buddy.protocol.process_identity import inspect_process_identity, kill_verified_process_session
 from hey_my_buddy.protocol.process_start import process_start
 from hey_my_buddy.protocol.run_identity import RunIdentity
 from hey_my_buddy.protocol.transport import _read_endpoint, _request
+from hey_my_buddy.protocol.local_node import attach_local_node
+from hey_my_buddy.protocol.node_client import attempt_directory
 from hey_my_buddy.private_dirs import attempt_root
 
 
@@ -111,8 +113,11 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
         self.assertTrue(reply["executionsPreserved"], reply)
         self.assertEqual(daemon.wait(timeout=25), 0)
 
-    def execution_dir(self, run_id, attempt_id):
-        return attempt_root(self.directory, "command", run_id, attempt_id)
+    def execution_dir(self, run_id, attempt_id, generation=1):
+        node = attach_local_node(self.directory)
+        self.addCleanup(node.client.close)
+        binding = node.binding | {"taskId": run_id, "attemptId": attempt_id, "generation": generation}
+        return attempt_directory(node.root, binding) / "files"
 
     def assert_retained(self, run_id, attempt_id):
         view = self.client().get(runId=run_id)
@@ -219,7 +224,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
         finally:
             release.touch()
 
-    def test_frozen_execution_is_unknown_then_forced_after_durable_stop_window(self):
+    def test_frozen_execution_is_retained_then_forced_after_durable_stop_window(self):
         identity = None
         frozen_process = None
         release = self.directory / "frozen-execution.release"
@@ -233,21 +238,13 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 daemon.kill()
                 self.assertIsNotNone(daemon.wait(timeout=10))
             with self.daemon(env={"HMB_MAX_CONCURRENT": "1"}):
-                unknown = wait_for(lambda: self._unknown(run_id), timeout=35)
-                self.assertIsNotNone(unknown, self.client().get(runId=run_id))
-                self.assertEqual(unknown["selectedAttempt"]["attemptId"], before["attemptId"])
                 self.assert_retained(run_id, before["attemptId"])
+                cancelled_at = time.monotonic()
                 self.assertTrue(self.client().cancel(runId=run_id, note="frozen private execution")["cancelRequested"])
-                forced = wait_for(lambda: self.client().get(runId=run_id)["selectedAttempt"].get("forceRequestedAt"),
-                                  timeout=35)
-                self.assertIsNotNone(forced)
-                finished = wait_for(lambda: self._finished(run_id), timeout=45)
+                finished = wait_for(lambda: self._finished(run_id), timeout=30)
                 self.assertIsNotNone(finished, self.client().get(runId=run_id))
-                attempt = finished["selectedAttempt"]
-                self.assertEqual(attempt["forceRequestedAt"], forced)
-                elapsed = (datetime.fromisoformat(attempt["finishedAt"].replace("Z", "+00:00")) -
-                           datetime.fromisoformat(forced.replace("Z", "+00:00"))).total_seconds()
-                self.assertGreaterEqual(elapsed, 7.5)
+                self.assertGreaterEqual(time.monotonic() - cancelled_at, 7.5)
+                self.assertIsNotNone(finished["selectedAttempt"]["forceRequestedAt"])
                 self.assertTrue(finished["shutdownConfirmed"])
                 self.assertEqual(inspect_process_identity(identity), "identity-absent")
         finally:
@@ -256,21 +253,12 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 self.resume_execution(identity, frozen_process)
                 wait_for(lambda: inspect_process_identity(identity) == "identity-absent", timeout=5)
                 kill_verified_process_session(identity)
-            for journal in native_path(self.directory).glob("harnesses/command/micro-tasks/*/attempts/*/native-process-journal-*.json"):
+            for journal in native_path(self.directory).glob("local-node/attempts/*/*/*/*/*/files/native-process-journal-*.json"):
                 for native in json.loads(journal.read_text(encoding="utf-8"))["identities"]:
                     kill_verified_process_session(native)
 
-    def _unknown(self, run_id):
-        view = self.client().get(runId=run_id)
-        attempt = view.get("selectedAttempt") or {}
-        if (attempt.get("executionState") == "uncertain"
-                and attempt.get("ownership") == "uncertain"
-                and any(issue["stage"] == "connection" and issue["code"] == "EXECUTION_UNKNOWN"
-                        for issue in attempt.get("issues", []))):
-            return view
-        return None
-
-    def test_bad_private_endpoint_keeps_claim_until_descriptor_is_restored(self):
+    def test_bad_private_endpoint_does_not_release_the_node_owned_attempt(self):
+        from c_two.error import ResourceExecutionError
         with self.daemon(env={"HMB_MAX_CONCURRENT": "1"}) as daemon:
             run_id, release, before = self.command("bad-endpoint")
             endpoint = self.execution_dir(run_id, before["attemptId"]) / "execution-live.json"
@@ -278,45 +266,28 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
             corrupted = json.loads(original)
             corrupted["token"] = "0" * 64 if corrupted["token"] != "0" * 64 else "1" * 64
             native_path(endpoint).write_text(json.dumps(corrupted), encoding="utf-8", newline="\n")
-            native_path(endpoint).chmod(0o600)
             self.restart(daemon)
         try:
-            with self.daemon(env={"HMB_MAX_CONCURRENT": "1"}) as daemon:
-                issue = wait_for(lambda: self._connection_issue(run_id), timeout=30)
-                self.assertIsNotNone(issue, self.client().get(runId=run_id))
-                self.assertEqual(issue["code"], "EXECUTION_UNKNOWN")
-                self.assert_retained(run_id, before["attemptId"])
-                native_path(endpoint).write_bytes(original)
-                native_path(endpoint).chmod(0o600)
-                recovered = wait_for(lambda: self._running(run_id), timeout=30)
-                self.assertIsNotNone(recovered, self.client().get(runId=run_id))
-                self.assertEqual(recovered["selectedAttempt"]["ownership"], "owned")
-                native_path(endpoint).write_bytes(b"{broken json")
-                native_path(endpoint).chmod(0o600)
-                self.restart(daemon)
             with self.daemon(env={"HMB_MAX_CONCURRENT": "1"}):
-                malformed = wait_for(lambda: self._connection_issue(run_id), timeout=30)
-                self.assertIsNotNone(malformed, self.client().get(runId=run_id))
-                self.assertEqual(malformed["code"], "EXECUTION_UNKNOWN")
+                node = attach_local_node(self.directory)
+                self.addCleanup(node.client.close)
+                fact = node.binding | {"taskId": run_id, "attemptId": before["attemptId"],
+                                       "generation": before["generation"]}
                 self.assert_retained(run_id, before["attemptId"])
+                with self.assertRaises(ResourceExecutionError):
+                    node.client.call("send_inquiry", fact | {"mode": "observe", "waitMs": 100})
+                self.assertFalse(node.client.query_attempt(fact)["stopped"])
                 native_path(endpoint).write_bytes(original)
-                native_path(endpoint).chmod(0o600)
-                reattached = wait_for(lambda: self._running(run_id), timeout=30)
-                self.assertIsNotNone(reattached, self.client().get(runId=run_id))
+                channel = NodeInquiryChannel(node, fact, turn_id=None)
+                observation = channel.observe(after_seq=0, limit=1, timeout_ms=100, fields=())
+                self.assertIn("observed", observation)
+                self.assertEqual(list(native_path(attempt_directory(node.root, fact)).glob("inquiry-*.json")), [])
                 release.touch()
                 self.assertIsNotNone(wait_for(lambda: self._finished(run_id), timeout=35))
         finally:
             if native_path(endpoint).exists():
                 native_path(endpoint).write_bytes(original)
-                native_path(endpoint).chmod(0o600)
             release.touch()
-
-    def _connection_issue(self, run_id):
-        view = self.client().get(runId=run_id)
-        for issue in (view.get("selectedAttempt") or {}).get("issues", []):
-            if issue["stage"] == "connection":
-                return issue
-        return None
 
     def offline_router(self):
         """An ACP fixture waits on a private gate before returning one legal answer."""
@@ -496,8 +467,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
             run_id = created["runId"]
             before = self.client().get(runId=run_id)["selectedAttempt"]
             self.assertIsNotNone(before["processIdentity"])
-            budget = attempt_root(self.directory, "codex", run_id,
-                                  before["attemptId"]) / "execution-budget.json"
+            budget = self.execution_dir(run_id, before["attemptId"], before["generation"]) / "execution-budget.json"
             self.assertTrue(wait_for(native_path(budget).exists, timeout=15))
             original_budget = json.loads(native_path(budget).read_text(encoding="utf-8"))
             self.restart(daemon)
@@ -540,8 +510,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 run_id = created["runId"]
                 attempt = self.client().get(runId=run_id)["selectedAttempt"]
                 identity = attempt["processIdentity"]
-                budget = attempt_root(self.directory, "codex", run_id,
-                                      attempt["attemptId"]) / "execution-budget.json"
+                budget = self.execution_dir(run_id, attempt["attemptId"], attempt["generation"]) / "execution-budget.json"
                 self.assertTrue(wait_for(native_path(budget).exists, timeout=15))
                 self.restart(daemon)
             with self.daemon(env=environment):
@@ -551,20 +520,9 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 self.assertEqual(inspect_process_identity(identity), "alive")
                 frozen_process = self.freeze_execution(identity)
                 material = json.loads(native_path(budget).read_text(encoding="utf-8"))
-                material["deadline"] = time.monotonic() - 1
+                expired_at = time.monotonic()
+                material["deadline"] = expired_at
                 fsync_json(budget, material)
-                # Publish as the execution does: an authenticated progress hint
-                # wakes the observer even when waitingReason is unchanged.
-                startup = json.loads(native_path(budget.parent / "execution-start.json").read_bytes())
-                store = BoardStore(self.directory)
-                try:
-                    with store.db.read() as db:
-                        waiting_seq = db.execute("SELECT waiting_hint_seq FROM attempts WHERE attempt_id=?",
-                                                 (attempt["attemptId"],)).fetchone()["waiting_hint_seq"]
-                finally:
-                    store.db.close()
-                self.client().progress(attempt["attemptId"], attempt["generation"], startup["nonce"],
-                                       data={"waitingReason": None, "waitingReasonSeq": waiting_seq + 1})
                 forced = wait_for(lambda: self.client().get(runId=run_id)["selectedAttempt"].get("forceRequestedAt"),
                                   timeout=35)
                 self.assertIsNotNone(forced)
@@ -573,9 +531,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 selected = final["selectedAttempt"]
                 self.assertEqual(selected["forceReason"], "deadline")
                 self.assertEqual(selected["attemptId"], attempt["attemptId"])
-                elapsed = (datetime.fromisoformat(selected["finishedAt"].replace("Z", "+00:00")) -
-                           datetime.fromisoformat(forced.replace("Z", "+00:00"))).total_seconds()
-                self.assertGreaterEqual(elapsed, 7.5)
+                self.assertGreaterEqual(time.monotonic() - expired_at, 7.5)
                 self.assertTrue(selected["shutdownConfirmed"])
                 decision = self.client().call("selection_get", {
                     "decisionId": created["decisionId"], "includeAudit": True})["decision"]
@@ -587,7 +543,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 self.resume_execution(identity, frozen_process)
                 wait_for(lambda: inspect_process_identity(identity) == "identity-absent", timeout=5)
                 kill_verified_process_session(identity)
-            for journal in native_path(self.directory).glob("harnesses/codex/micro-tasks/*/attempts/*/native-process-journal-*.json"):
+            for journal in native_path(self.directory).glob("local-node/attempts/*/*/*/*/*/files/native-process-journal-*.json"):
                 for native in json.loads(journal.read_text(encoding="utf-8"))["identities"]:
                     kill_verified_process_session(native)
 
@@ -612,8 +568,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 run_id = created["runId"]
                 self.assertTrue(wait_for(started.exists, timeout=60), created)
                 attempt = self.client().get(runId=run_id)["selectedAttempt"]
-                budget = attempt_root(self.directory, "dsh", run_id,
-                                      attempt["attemptId"]) / "execution-budget.json"
+                budget = self.execution_dir(run_id, attempt["attemptId"], attempt["generation"]) / "execution-budget.json"
                 self.restart(daemon)
             with self.daemon(env=environment):
                 attached = wait_for(lambda: self._running(run_id), timeout=30)
@@ -699,9 +654,6 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 self.assertEqual(terminal["state"], "cancelled")
                 self.assertTrue(terminal["shutdownConfirmed"])
                 self.assertEqual(terminal["selectedAttempt"]["forceReason"], "grace-expired")
-                elapsed = (datetime.fromisoformat(terminal["selectedAttempt"]["finishedAt"].replace("Z", "+00:00")) -
-                           datetime.fromisoformat(forced.replace("Z", "+00:00"))).total_seconds()
-                self.assertGreaterEqual(elapsed, 7.5)
         finally:
             worker_release.touch()
             router_release.touch()
@@ -709,112 +661,10 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 self.resume_execution(identity, frozen_process)
                 wait_for(lambda: inspect_process_identity(identity) == "identity-absent", timeout=5)
                 kill_verified_process_session(identity)
-            for journal in native_path(self.directory).glob("harnesses/dsh/micro-tasks/*/attempts/*/native-process-journal-*.json"):
+            for journal in native_path(self.directory).glob("local-node/attempts/*/*/*/*/*/files/native-process-journal-*.json"):
                 for native in json.loads(journal.read_text(encoding="utf-8"))["identities"]:
                     kill_verified_process_session(native)
 
     def _live_bridge(self, run_id):
         observed = self.client().call("inquiry_observe", {"runId": run_id, "timeoutMs": 1000})
         return observed["bridge"] if observed["bridge"]["enabled"] else None
-
-
-class ReconnectedRouterContractTests(RouterDispatchTestCase):
-    """A decision's frozen input and deadline survive observer reconstruction."""
-
-    def claimed_decision(self):
-        request = self.request()
-        claim = self.claim("router")["claim"]
-        self.assertIsNotNone(claim)
-        claim["nonce"] = "n" * 32 + "router"
-        return request, claim
-
-    def recovered_handle(self, claim):
-        task = claim["task"]
-        attempt = claim["attempt"]
-        binding = {"taskId": task["taskId"], "attemptId": attempt["attemptId"],
-                   "generation": attempt["generation"]}
-        directory = attempt_root(self.directory, claim["decisionInput"]["buddy"]["harness"],
-                                 binding["taskId"], binding["attemptId"])
-        native_path(directory).mkdir(parents=True, exist_ok=True)
-        identity = RunIdentity(task_id=binding["taskId"], attempt_id=binding["attemptId"],
-                               generation=binding["generation"], invocation_id="execution",
-                               turn_id=(claim.get("turn") or {}).get("turnId"))
-        return _RecoveredExecution(directory, binding, identity)
-
-    def test_reconstructed_router_observer_honors_original_budget(self):
-        _request, claim = self.claimed_decision()
-        handle = self.recovered_handle(claim)
-        native_path(handle.budget_path).write_text(json.dumps({"binding": handle.execution_binding,
-                                                  "deadline": time.monotonic() - 1}), encoding="utf-8", newline="\n")
-        scheduler = ExecutionScheduler(self.board_.service, live_registry=self.board_.live_registry)
-        client = Mock()
-        view = self.client.get(runId=claim["task"]["taskId"])
-        sent, forced_at, _deadline = scheduler._apply_stop(view, claim, handle, client, None, None)
-        self.assertEqual(sent, ("deadline", None, True))
-        self.assertIsNotNone(forced_at)
-        client.stop.assert_called_once_with(initiator="deadline", grace_deadline=None, force=True)
-        stored = self.client.get(runId=claim["task"]["taskId"])["selectedAttempt"]
-        self.assertEqual(stored["forceReason"], "deadline")
-        self.assertIsNotNone(stored["forceRequestedAt"])
-
-    def test_interrupted_router_waits_for_authenticated_result_then_accepts_frozen_decision(self):
-        request, claim = self.claimed_decision()
-        actor = {"attemptId": claim["attempt"]["attemptId"],
-                 "generation": claim["attempt"]["generation"], "nonce": claim["nonce"]}
-        identity = {"bootId": "macos:00000000-0000-0000-0000-000000000001", "pid": 123,
-                    "startedAt": 123250000, "jobName": None}
-        self.board_.call("execution_progress", {**actor, "processIdentity": identity})
-        with patch("hey_my_buddy.protocol.process_identity.inspect_process_identity", return_value="alive"):
-            self.board_.store.reconcile_startup()
-        pending = self.decision_row(request["decisionId"])
-        self.assertNotEqual(pending["status"], "completed")
-        self.assertEqual(self.client.get(runId=claim["task"]["taskId"])["attemptState"], "uncertain")
-        self.board_.store.execution_connection(actor["attemptId"], connected=True)
-        output = {**claim_tool_receipt(claim, 0, state_dir=self.directory), "status": "ok", "operation": "select",
-                  "usage": {"elapsedMs": 100, "toolCalls": 0},
-                  "stopEvidence": {"shutdownConfirmed": True, "native": {"shutdownConfirmed": True}},
-                  "inputVerification": {"unchanged": True, "snapshotSha256": "private-fixture-copy",
-                                        "manifestSha256": (claim["decisionInput"].get("executionWorkspace") or {}).get("manifestSha256")},
-                  "decision": {"domainNodeId": None, "taskType": "change", "buddyId": "dsh:fixture:bravo:max", "note": "The frozen legal choice",
-                               "evidence": []}}
-        settled = self.board_.call("execution_result", {**actor, "status": "ok",
-                                                         "shutdownConfirmed": True, "result": output})
-        self.assertEqual(settled["decision"]["outcome"], "answered")
-        final = self.decision_row(request["decisionId"])
-        self.assertEqual(final["status"], "completed")
-        self.assertEqual(final["buddyId"], "dsh:fixture:bravo:max")
-
-
-class ReconnectedWrapUpTests(WorkflowTestCase):
-    def test_reconstructed_observer_delivers_the_original_host_wrap_up_deadline(self):
-        board = self.board()
-        self.register(board)
-        run = self.submit(board)
-        claimed = self.claim(board)
-        claim = claimed["claim"]
-        attempt = claim["attempt"]
-        board.call("workflow_cancel", {"runId": run["runId"]})
-        durable = board.client().get(runId=run["runId"])["selectedAttempt"]
-        self.assertEqual(durable["stopInitiator"], "host")
-        self.assertIsNotNone(durable["graceDeadline"])
-
-        binding = {"taskId": claim["task"]["taskId"], "attemptId": attempt["attemptId"],
-                   "generation": attempt["generation"]}
-        location = attempt_root(self.directory, "dsh", binding["taskId"], binding["attemptId"])
-        native_path(location).mkdir(parents=True, exist_ok=True)
-        handle = _RecoveredExecution(location, binding, RunIdentity(
-            task_id=binding["taskId"], attempt_id=binding["attemptId"],
-            generation=binding["generation"], invocation_id="execution",
-            turn_id=claim["turn"]["turnId"]))
-        scheduler = ExecutionScheduler(board.service, live_registry=board.live_registry)
-        for channel in (Mock(), Mock()):
-            view = board.client().get(runId=run["runId"])
-            sent, forced_at, _deadline = scheduler._apply_stop(view, claim, handle, channel, None, None)
-            self.assertEqual(sent, ("host", durable["graceDeadline"], False))
-            self.assertIsNone(forced_at)
-            call = channel.stop.call_args.kwargs
-            self.assertEqual(call["initiator"], "host")
-            self.assertFalse(call["force"])
-            self.assertGreater(call["grace_deadline"], time.monotonic())
-        self.assertEqual(board.client().get(runId=run["runId"])["selectedAttempt"]["graceDeadline"],
-                         durable["graceDeadline"])

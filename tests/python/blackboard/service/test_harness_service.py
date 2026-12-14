@@ -161,6 +161,13 @@ class HarnessServiceTests(BoardTestCase):
         self.addCleanup(self.service.harnesses.close)
 
     def call(self, method, **params):
+        if method == 'execution_progress':
+            from hey_my_buddy.errors import BoardError
+
+            try:
+                return self.board.execution_progress(params)
+            except BoardError as error:
+                return {'error': error.payload()}
         return json.loads(getattr(self.service, method)(json.dumps({'token': 'host', **params})))
 
     def test_capabilities_reports_unknown_without_calling_a_native_cli(self):

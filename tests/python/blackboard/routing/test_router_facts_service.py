@@ -49,6 +49,11 @@ class RouterFactsServiceTests(BoardTestCase):
                 return value if value["status"] not in ("queued", "running") else None
 
             decision = wait_for(completed, timeout=30)
+            if decision["status"] != "completed":
+                logs = self.directory / "attempts" / decision["runId"]
+                detail = [(path.name, path.read_text(encoding="utf-8", errors="replace")[-4000:])
+                          for path in logs.glob("*/execution.*.log")]
+                self.fail(str({"reason": decision["reason"], "executionLogs": detail}))
             self.assertEqual(decision["status"], "completed", decision)
             packet = decision["input"]
             self.assertEqual(packet["expectedSeconds"], 1800)

@@ -249,16 +249,16 @@ class LifecycleTestCase(RealWorkspaceTestCase):
         self.assertEqual(len(report["missingPaths"]), file_count)
         self.assertEqual(len(report["unrecordedPaths"]), 2 * file_count)
         receipt_sizes = []
-        execute_result = board.service.execution_result
+        execute_result = board.store.execution_result_reference
 
         def record_receipt_size(frame):
-            receipt_sizes.append(native_path(Path(json.loads(frame)["receipt"]["path"])).stat().st_size)
+            receipt_sizes.append(native_path(Path(frame["receipt"]["path"])).stat().st_size)
             return execute_result(frame)
 
-        with mock.patch.object(board.service, "execution_result", side_effect=record_receipt_size) as called:
+        with mock.patch.object(board.store, "execution_result_reference", side_effect=record_receipt_size) as called:
             self.finish_turn(board, claimed, sealed)
         wire = called.call_args.args[0]
-        self.assertLess(len(wire.encode()), 2048)
+        self.assertLess(len(json.dumps(wire).encode()), 2048)
         if long_paths:
             self.assertLess(receipt_sizes[0], transport.MAX_MESSAGE_BYTES)
             self.assertGreater(native_path(Path(sealed["diffPath"]).with_name("output.json")).stat().st_size,
@@ -379,10 +379,8 @@ class LifecycleTestCase(RealWorkspaceTestCase):
         if import_failure:
             result['turn'] = {'invalid': 'not an importable turn'}
         board.call('execution_result', {'attemptId': attempt['attemptId'], 'generation': attempt['generation'], 'nonce': 'n' * 16, 'status': 'ok' if import_failure else 'failed', 'terminationReason': 'completed' if import_failure else 'harness-error', 'shutdownConfirmed': True, 'exitCode': 1, 'result': result})
-        # This in-process fixture has no execution process; supply the same
-        # creator stop proof that enters the service-owned cleanup path.
-        board.store.recover_executions(attempt['attemptId'],
-                                      stopped_evidence={'kind': 'creator-reaped', 'exitCode': 1})
+        private_dirs.cleanup_attempt_credentials(board.directory, 'dsh', run_id, attempt['attemptId'])
+        board.store.complete_execution_cleanup(attempt['attemptId'])
         self.assertFalse(native_path(credential).exists())
         receipt = board.call('task_result', {'runId': run_id})
         recorded = receipt['result']

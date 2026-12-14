@@ -6,6 +6,7 @@ decoding a request. NodeExecutionSink belongs on a private local IPC runtime.
 import codecs
 from collections.abc import Iterator
 from functools import lru_cache
+import hashlib
 import math
 import re
 
@@ -177,7 +178,7 @@ _PROGRESS = {
     "waitingReason": "text", "waitingHintSeq": "u32", "probeUnknown": "bool", "progress": _FILE,
     "phase": "text", "message": "text",
 }
-_LAUNCH = {"command": ["argument"], "startupFile": _FILE, "cwd": "text",
+_LAUNCH = {"command": ["argument"], "startupFile": _FILE, "executionInput": _FILE, "cwd": "text",
            "budgetSeconds": "seconds", "graceSeconds": "seconds", "envFile": _FILE}
 _ARCHIVE_REQUEST = _record({**_ATTEMPT, "archiveSha256": "sha256"})
 _ID_PATTERNS = {"uuid": UUID_PATTERN, "sha256": SHA256_PATTERN, "inquiryId": INQUIRY_ID_PATTERN}
@@ -188,11 +189,11 @@ NODE_FACT_SCHEMAS = {
     "node_info": {
         "request": _record(_NODE),
         "response": _record({**_NODE, "nodeAlias": "text", "capacity": "nonnegative"},
-                            {"runtimeIdentity": "text", "pid": "positive", "activeCount": "nonnegative",
+                            {"runtimeIdentity": "text", "runtime": "text", "pid": "positive", "activeCount": "nonnegative",
                              "platform": "text", "arch": "text"}),
     },
     "node_stop": {
-        "request": _record(_NODE, {"drainSeconds": "seconds", "reason": "text"}),
+        "request": _record(_NODE, {"drainSeconds": "seconds", "reason": "text", "requireIdle": "bool"}),
         "response": _record({"accepted": "bool"}, {"activeCount": "nonnegative", "stopped": "bool"}),
     },
     "dispatch_attempt": {
@@ -206,7 +207,7 @@ NODE_FACT_SCHEMAS = {
         "response": _record(
             {**_ATTEMPT, "status": "text", "stopped": "bool"},
             {**_ARCHIVE, **_PROGRESS, "requestSha256": "sha256", "stopReason": "text",
-             "cancelRequested": "bool", "exitCode": "integer"},
+             "cancelRequested": "bool", "stopInitiator": "text", "force": "bool", "exitCode": "integer"},
         ),
     },
     "cancel_attempt": {
@@ -217,7 +218,7 @@ NODE_FACT_SCHEMAS = {
     "send_inquiry": {
         "request": _record(_ATTEMPT, {"mode": ("observe", "question"), "inquiryId": "inquiryId",
                                      "question": "question", "timeoutMs": "inquiryMs",
-                                     "waitMs": "waitMs", "observeLimit": "observeLimit"}),
+                                     "waitMs": "waitMs", "observeLimit": "observeLimit", "fields": ["text"]}),
         "response": _record({"accepted": "bool"}, {"resultFile": _FILE}),
     },
     "pull_archive": {"request": _ARCHIVE_REQUEST, "response": None},
@@ -227,7 +228,7 @@ NODE_FACT_SCHEMAS = {
     },
     "discover_harnesses": {
         "request": _record(_NODE, {"harness": "text", "manualPath": "text",
-                                  "refresh": "bool", "includeCatalog": "bool"}),
+                                  "refresh": "bool", "includeCatalog": "bool", "searchPath": "text"}),
         "response": _record({"harnesses": [_record({"harness": "text", "available": "bool"})]},
                             {"resultFile": _FILE}),
     },
@@ -249,7 +250,7 @@ NODE_FACT_SCHEMAS = {
             {**_ATTEMPT, "commandId": "text"},
             {"retry": "bool", "failedOnly": "bool", "healthRevision": "nonnegative"},
         ),
-        "response": _record({"ready": "bool"}, {"harness": "text", "healthRevision": "nonnegative"}),
+        "response": _record({"harness": "harnessHealth"}, {"retry": "bool"}),
     },
     "cancel_state": {
         "request": _record(_ATTEMPT),
@@ -289,6 +290,8 @@ def _validate_value(value: object, rule: object, field: str) -> None:
         valid = type(value) in (int, float) and 0 <= value <= MAX_SECONDS and math.isfinite(value)
     elif rule == "bool":
         valid = type(value) is bool
+    elif rule == "harnessHealth":
+        valid = value is None or isinstance(value, dict)
     else:
         raise AssertionError(f"unknown field rule {rule!r}")
     if not valid:
@@ -336,11 +339,21 @@ def decode_request(method: str, payload: Payload, *, board_id: str) -> dict:
 
 
 def validate_launch(fact: dict) -> None:
-    if "command" in fact:
+    if "executionInput" in fact:
+        if fact.keys() & {"command", "cwd", "startupFile", "envFile", "budgetSeconds"}:
+            raise ValueError("local execution input carries its own launch material")
+        if fact["requestSha256"] != dispatch_request_digest(fact):
+            raise ValueError("local execution input does not bind the dispatch digest")
+    elif "command" in fact:
         if not fact["command"] or not fact["command"][0]:
             raise ValueError("command must start with an executable")
-    elif "startupFile" not in fact:
-        raise ValueError("dispatch requires command or startupFile")
+    elif "startupFile" not in fact and "executionInput" not in fact:
+        raise ValueError("dispatch requires launch material")
+
+
+def dispatch_request_digest(fact) -> str:
+    immutable = {name: value for name, value in fact.items() if name != "requestSha256"}
+    return hashlib.sha256(canonical_json(immutable).encode()).hexdigest()
 
 
 def decode_startup(raw: bytes) -> dict:
@@ -356,6 +369,17 @@ def decode_startup(raw: bytes) -> dict:
 def decode_response(method: str, payload: Payload) -> dict:
     """Decode and validate a unary reply from the declared resource."""
     return _decode_fact(method, "response", payload)
+
+
+def decode_sink_response(method: str, payload: Payload) -> dict:
+    from ..errors import BoardError
+
+    fact = decode_envelope(payload)
+    if set(fact) == {"error"}:
+        error = fact["error"]
+        raise BoardError(error["code"], error["message"], **error.get("details", {}))
+    _validate_record(fact, NODE_FACT_SCHEMAS[method]["response"], f"{method}.response")
+    return fact
 
 
 @cc.crm(namespace="hey.my.buddy.node", version=CONTRACT_VERSION)

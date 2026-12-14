@@ -368,7 +368,7 @@ def create(state: Path, *, runtime_identity: dict | None, plugin_commit: str | N
             _remove_generation(incoming)
         private_dirs.ensure_private_dir(incoming)
         snapshot = incoming / 'board.sqlite3'
-        # The coordinator owns both writer locks and has detached every owner.
+        # The coordinator fences the stopped Blackboard and local Execution Node.
         # Copy the stopped database verbatim so the archive preserves its bytes.
         _private_copy(state / 'board.sqlite3', snapshot)
         with closing(sqlite3.connect(snapshot)) as connection:

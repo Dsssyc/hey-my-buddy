@@ -28,7 +28,9 @@ from hey_my_buddy.protocol import rpc_config
 from hey_my_buddy.protocol.client import BoardClient
 from hey_my_buddy.protocol.contracts import BuddyControl, CONTROL_NAME, ExecutionLive
 from hey_my_buddy.protocol.process_identity import inspect_process_identity
-from hey_my_buddy.protocol.execution import read_spawn_marker
+from hey_my_buddy.buddy.node.ledger import Attempt
+from hey_my_buddy.buddy.node.supervisor import read_marker
+from hey_my_buddy.protocol.local_node import attach_local_node
 from hey_my_buddy.protocol.transport import _read_endpoint, _request
 from protocol.fixtures.ctwo_controller import BUDDY, SELF, exchange, join_exchanges, read_execution_material
 
@@ -37,7 +39,7 @@ class FixtureStatusTests(unittest.TestCase):
     def test_status_can_read_while_the_execution_retires_its_endpoint(self):
         with tempfile.TemporaryDirectory(prefix="retiring-execution-") as raw:
             root = Path(raw)
-            material = root / "state/harnesses/dsh/micro-tasks/run/attempts/attempt/execution-live.json"
+            material = root / "state/local-node/attempts/board/node/run/attempt/1/files/execution-live.json"
             material.parent.mkdir(parents=True)
             material.write_text('{"descriptor": {}}', encoding="utf-8")
             read_text = Path.read_text
@@ -168,7 +170,7 @@ class CTwoIntegrationTests(unittest.TestCase):
 
     def assert_same_connection_survives_expiry(self):
         # The live descriptor is published by the real execution process.
-        materials = list(self.state.glob("harnesses/dsh/micro-tasks/*/attempts/*/execution-live.json"))
+        materials = list(self.state.glob("local-node/attempts/*/*/*/*/*/files/execution-live.json"))
         self.assertEqual(len(materials), 1)
         material = json.loads(materials[0].read_text(encoding="utf-8"))
         query = dict(identity=material["identity"], instanceId=self.execution_descriptor.instance_id,
@@ -233,10 +235,6 @@ class CTwoIntegrationTests(unittest.TestCase):
     def test_service_reaps_killed_execution(self):
         self.exercise(kill=True)
 
-    def test_parent_identity_capture_failure_is_closed_by_execution_self_report(self):
-        self.env["HMB_C2_PARENT_CAPTURE_FAILURE"] = "1"
-        self.exercise(kill=False)
-
     def hold_startup_namespace(self):
         self.env["HMB_C2_STARTUP_GATE_ROOT"] = str(self.root)
         self.start_service()
@@ -286,9 +284,13 @@ class CTwoIntegrationTests(unittest.TestCase):
             query = canonical_json({"token": self.service_endpoint["token"], "runId": self.run_id})
             before = json.loads(peer.task_get(query))["task"]
             attempt = before["selectedAttempt"]
-            identity = self.until(lambda: read_spawn_marker(self.state, {
-                "taskId": self.run_id, "attemptId": attempt["attemptId"], "generation": attempt["generation"]}),
-                "service did not record its created execution identity")
+            node = attach_local_node(self.state)
+            self.addCleanup(node.client.close)
+            binding = node.binding | {"taskId": self.run_id, "attemptId": attempt["attemptId"],
+                                      "generation": attempt["generation"]}
+            key = Attempt.from_fact(binding)
+            identity = self.until(lambda: read_marker(key.directory(node.root), key),
+                                  "node did not record its created execution identity")
             self.assertEqual(inspect_process_identity(identity), "alive")
             cancelled = json.loads(peer.task_cancel(query))
             self.assertNotIn("error", cancelled, cancelled)

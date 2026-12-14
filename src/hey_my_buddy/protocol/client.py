@@ -67,50 +67,6 @@ class BoardClient:
             return self._call("task_observe", observe)
         return transport.wait_task(params, self.state_dir)
 
-    # -- executions ---------------------------------------------------------
-    def progress(
-        self,
-        attempt_id: str,
-        generation: int,
-        nonce: str,
-        message: str | None = None,
-        *,
-        process_identity: dict | None = None,
-        phase: str | None = None,
-        data: dict | None = None,
-    ) -> dict:
-        """Report one attempt observation.
-
-        ``data`` is the bounded structured channel; ``data.activity`` carries the
-        native-activity projection defined by ``hey_my_buddy.protocol.activity`` (see the reference).
-        A plain heartbeat must not put fabricated activity there, and a structured
-        observation with no prose ``message`` records no prose progress event.
-        """
-        params: dict = {
-            "attemptId": attempt_id,
-            "generation": generation,
-            "nonce": nonce,
-            "phase": phase,
-        }
-        if process_identity is not None:
-            params["processIdentity"] = process_identity
-        if message is not None:
-            params["message"] = message
-        if data is not None:
-            params["data"] = data
-        return self.call("execution_progress", params)
-
-    def submit_result(self, attempt_id: str, generation: int, nonce: str, receipt: dict) -> dict:
-        return self.call(
-            "execution_result",
-            {
-                "attemptId": attempt_id,
-                "generation": generation,
-                "nonce": nonce,
-                "receipt": receipt,
-            },
-        )
-
     # -- messages -----------------------------------------------------------
     def get_message(self, inquiry_id: str, **selector: Any) -> dict:
         return self.call("message_get", {**selector, "inquiryId": inquiry_id})["message"]

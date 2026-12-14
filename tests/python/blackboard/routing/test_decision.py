@@ -547,7 +547,7 @@ class DecisionFailureTests(DecisionTestCase):
         self.readonly_start.assert_not_called()
 
     def test_malformed_native_output_waits_for_stop_without_touching_the_table(self):
-        from hey_my_buddy.blackboard.tasks.interruption import _directory
+        from hey_my_buddy.private_dirs import attempt_root
         from hey_my_buddy.protocol.execution import read_execution_receipt
         board = self.board()
         self.seed(board)
@@ -558,7 +558,8 @@ class DecisionFailureTests(DecisionTestCase):
         self.assertEqual(task["attemptState"], "finalizing")
         with board.store.db.read() as connection:
             attempt = board.store._attempt_row(connection, task["selectedAttempt"]["attemptId"])
-            receipt = read_execution_receipt(_directory(board.store, attempt))
+            receipt = read_execution_receipt(attempt_root(board.directory, attempt["model_harness"],
+                                                          attempt["task_id"], attempt["attempt_id"]))
         self.assertEqual(receipt["report"]["result"]["code"], "invalid-native-result")
         self.assertFalse(receipt["report"]["shutdownConfirmed"])
 
@@ -832,25 +833,15 @@ class DecisionFailureTests(DecisionTestCase):
         first = self.request(board, request_id="interrupted-router")
         claim = admit_execution(board.client(), "n" * 32, task_id=first["runId"])["claim"]
         attempt = claim["attempt"]
-        identity = {"bootId": "macos:00000000-0000-0000-0000-000000000001", "pid": 123,
-                    "startedAt": 123250000, "jobName": None}
-        from hey_my_buddy.protocol.execution import fsync_json
-        evidence = board.directory / "attempts" / first["runId"] / attempt["attemptId"]
-        evidence.mkdir(parents=True)
-        binding = {"taskId": first["runId"], "attemptId": attempt["attemptId"], "generation": attempt["generation"]}
-        fsync_json(evidence / "spawn.intent", binding)
-        fsync_json(evidence / "spawn.marker", {**binding, "processIdentity": identity})
-        with patch("hey_my_buddy.protocol.process_identity.inspect_process_identity", return_value="alive"):
-            restarted = self.board()
+        from support import prove_node_stop
+        restarted = self.board()
         self.assertEqual(self.decision(restarted, first["decisionId"])["status"], "running")
         self.assertEqual(restarted.store.capacity_report()["totalActive"], 1)
-        with patch("hey_my_buddy.protocol.process_identity.inspect_process_identity", return_value="identity-absent"), \
-                patch.object(restarted.store.workflow, "seal_interrupted_turn", side_effect=OSError("seal unavailable")):
-            self.assertEqual(restarted.store.recover_executions(), [])
+        with patch.object(restarted.store.workflow, "seal_interrupted_turn", side_effect=OSError("seal unavailable")):
+            self.assertEqual(prove_node_stop(restarted, attempt["attemptId"]), [])
         self.assertEqual(self.decision(restarted, first["decisionId"])["status"], "running")
         self.assertEqual(restarted.store.capacity_report()["totalActive"], 1)
-        with patch("hey_my_buddy.protocol.process_identity.inspect_process_identity", return_value="identity-absent"):
-            restarted.store.recover_executions()
+        prove_node_stop(restarted, attempt["attemptId"])
         decision = self.decision(restarted, first["decisionId"])
         self.assertEqual(decision["status"], "failed")
         self.assertIsNone(decision["output"])

@@ -413,7 +413,7 @@ class PrivateDaemonDispatchTests(BoardTestCase):
             self.assertTrue(wait_for(lambda: self.native_stopped(int(pid_path.read_text(encoding="utf-8"))), timeout=10))
             self.assertTrue(wait_for(lambda: self.native_stopped(execution_pid), timeout=10))
 
-    def test_stopped_execution_is_killed_from_the_recorded_force_time(self):
+    def test_frozen_execution_is_killed_after_the_nodes_grace_window(self):
         with self.daemon(env={"HMB_MAX_CONCURRENT": "1"}):
             client = BoardClient(self.directory, autostart=False)
             run_id, started, release = self.gated("freeze-execution")
@@ -429,17 +429,17 @@ class PrivateDaemonDispatchTests(BoardTestCase):
                     frozen_process.suspend()
                 else:
                     os.kill(identity["pid"], signal.SIGSTOP)
+                cancelled_at = time.monotonic()
                 client.cancel(runId=run_id)
                 force_at = wait_for(lambda: (client.get(runId=run_id).get("selectedAttempt") or {}).get(
                     "forceRequestedAt"), timeout=15)
                 self.assertIsNotNone(force_at)
-                recorded = datetime.fromisoformat(force_at.replace("Z", "+00:00"))
                 self.assertTrue(wait_for(lambda: client.get(runId=run_id)["attemptState"] == "finished",
                                          timeout=60), client.get(runId=run_id))
                 view = client.get(runId=run_id)
                 self.assertEqual(view["state"], "cancelled")
                 self.assertTrue(view["shutdownConfirmed"])
-                elapsed = (datetime.now(timezone.utc) - recorded).total_seconds()
+                elapsed = time.monotonic() - cancelled_at
                 self.assertGreaterEqual(elapsed, 7)
                 native_pid = int((self.directory / 'freeze-execution.pid').read_text(encoding="utf-8"))
                 self.assertTrue(wait_for(lambda: self.native_stopped(native_pid), timeout=30))

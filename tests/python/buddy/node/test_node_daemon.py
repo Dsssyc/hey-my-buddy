@@ -9,15 +9,19 @@ import tarfile
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import uuid
 
 import c_two as cc
 from c_two import error as rpc_error
 
+from hey_my_buddy.buddy.node.daemon import _result_file
 from hey_my_buddy.buddy.node.ledger import Attempt
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.json_codec import decode_strict_json
+from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.protocol.execution import fsync_json
+from hey_my_buddy.protocol.local_node import configure_local_node
 from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget
 from hey_my_buddy.protocol.node_control import (
     BOARD_ID_METADATA, NodeControl, NodeExecutionSink, decode_chunk, encode_envelope, node_transport_failed,
@@ -465,6 +469,23 @@ class LocalNodeTests(unittest.TestCase):
         self.assertEqual(self.client.query_attempt(key)["status"], "running")
         self.assertEqual(self.client.pending_calls(NODE_ID), 1)
         (self.root / "release-info").touch()
+
+
+class DiscoveryResultTests(unittest.TestCase):
+    def test_discover_removes_its_result_file(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.environ["HMB_CHECKS_TMPDIR"])))
+        node = configure_local_node(state, BOARD_A, NODE_ID, "local test node", capacity=1)
+        self.addCleanup(node.client.close)
+        directory = ensure_private_dir(node.root / "boards" / BOARD_A)
+        details = {"codex": {"discovery": {"harness": "codex", "available": False}}}
+        first = _result_file(directory, "harnesses", details)
+        second = _result_file(directory, "harnesses", details)
+
+        with patch.object(node, "call", side_effect=[{"resultFile": first}, {"resultFile": second}]):
+            self.assertEqual(node.discover("codex"), details["codex"])
+            self.assertEqual(list(directory.glob("harnesses-*.json")), [Path(second["path"])])
+            self.assertEqual(node.discover("codex"), details["codex"])
+            self.assertEqual(list(directory.glob("harnesses-*.json")), [])
 
 
 if __name__ == "__main__":

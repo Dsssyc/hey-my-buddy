@@ -535,7 +535,6 @@ class LifecycleTests(WorkflowTestCase):
             ("workflow_submit", {"cwd": str(self.workdir("evil")), "macroTaskId": "standalone",
                                  "title": "forged", "task": "x", "buddy": "route", "checkout": "existing",
                                  "access": "read", "inputs": [], "expectedSeconds": 60}),
-            ("execution_progress", {}),
         ):
             with self.assertRaises(BoardError) as raised:
                 board.call(operation, {**params, "credential": credential})

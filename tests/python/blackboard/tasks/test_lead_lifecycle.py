@@ -205,6 +205,7 @@ class LeadLifecycleTests(WorkflowTestCase):
 
     def test_proven_interruption_wakes_lead_once_with_partial_output(self):
         from blackboard.store.test_interruption_recovery import IDENTITY
+        from support import prove_node_stop
         board = self.board()
         lead, claim = self.lead(board)
         child = self.owned(board, claim)
@@ -212,10 +213,8 @@ class LeadLifecycleTests(WorkflowTestCase):
         self.register(board, 'w2')
         owned = self.claim(board, 'w2', claim_request_id='claim-interrupted-owned', run_id=child['runId'])['claim']
         board.call('execution_progress', {'attemptId': owned['attempt']['attemptId'], 'generation': owned['attempt']['generation'], 'nonce': 'n' * 16, 'processIdentity': IDENTITY})
-        with patch.object(self.workspace, '_validate_output_record', return_value=None, create=True), \
-             patch('hey_my_buddy.protocol.process_identity.inspect_process_identity', return_value='boot-changed'):
-            board.store.reconcile_startup()
-            board.store.recover_executions()
+        with patch.object(self.workspace, '_validate_output_record', return_value=None, create=True):
+            prove_node_stop(board, owned['attempt']['attemptId'], reason='boot-changed')
         view = self.current(board, child)
         self.assertEqual(view['currentTurn']['state'], 'interrupted')
         self.assertEqual(view['task']['interruptionEvidence']['kind'], 'boot-changed')

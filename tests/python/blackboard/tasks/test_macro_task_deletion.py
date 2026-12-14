@@ -644,6 +644,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             )
             connection.execute("INSERT INTO attempt_interruptions VALUES(?,?,'settled',NULL)",
                                (attempt_id, "identity-absent"))
+            board.store.insert_attempt_dispatch(connection, attempt_id, 'a' * 64, {})
             task = dict(connection.execute("SELECT * FROM tasks WHERE task_id=?", (run["runId"],)).fetchone())
             workflow = dict(connection.execute("SELECT * FROM workflow_runs WHERE run_id=?", (run["runId"],)).fetchone())
             macro_activity = tuple(connection.execute(
@@ -651,29 +652,20 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             ).fetchone())
         self.assert_code("MACRO_TASK_NOT_SETTLED", macro_task_deletion.delete,
                          board.store, run["macroTaskId"], 1)
-        with patch.object(interruption.processes, "inspect_process_identity") as inspect_identity:
-            self.assertEqual(board.store.recover_executions(), [])
-            inspect_identity.assert_not_called()
-        self.assert_code("MACRO_TASK_NOT_SETTLED", macro_task_deletion.delete,
-                         board.store, run["macroTaskId"], 1)
         with board.store.db.write() as connection:
             interruption.record_identity(connection, attempt_id, identity)
-        with (
-            patch.object(interruption.processes, "inspect_process_identity", return_value="boot-changed"),
-            patch.object(board.store.workflow, "seal_interrupted_turn") as seal,
-            patch.object(board.store.decisions, "complete") as complete,
-        ):
-            with patch("hey_my_buddy.private_dirs.cleanup_attempt_credentials", side_effect=OSError("cleanup blocked")):
-                settled = board.store.recover_executions()
-            with board.store.db.read() as connection:
-                self.assertTrue(board.store._attempt_row(connection, attempt_id)["cleanup_pending"])
-            self.assertEqual(board.store.recover_executions(), [])
+        with patch.object(board.store.workflow, "seal_interrupted_turn") as seal, \
+             patch.object(board.store.decisions, "complete") as complete:
+            confirmed = board.store.confirm_execution_shutdown(attempt_id, {
+                "kind": "execution-node", "execution": "boot-changed"})
+            self.assertTrue(confirmed["committed"])
+            self.assert_code("MACRO_TASK_BUSY", macro_task_deletion.delete, board.store, run["macroTaskId"], 1)
+            board.store.record_execution_issue(attempt_id, "credential-cleanup", OSError("cleanup blocked"))
+            board.store.clear_execution_issue(attempt_id, "credential-cleanup")
+            board.store.complete_execution_cleanup(attempt_id)
             seal.assert_not_called()
             complete.assert_not_called()
         with board.store.db.read() as connection:
-            issue = connection.execute("SELECT code, message FROM execution_issues WHERE attempt_id=? AND stage='recovery'",
-                                       (attempt_id,)).fetchone()
-            self.assertEqual(len(settled), 1, dict(issue) if issue is not None else None)
             self.assertEqual(dict(connection.execute("SELECT * FROM tasks WHERE task_id=?",
                                                      (run["runId"],)).fetchone()), task)
             self.assertEqual(dict(connection.execute("SELECT * FROM workflow_runs WHERE run_id=?",

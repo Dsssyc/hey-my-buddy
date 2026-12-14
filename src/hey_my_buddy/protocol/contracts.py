@@ -105,12 +105,6 @@ class BuddyControl:
 
 
     # -- executions ---------------------------------------------------------
-    def execution_progress(self, request_json: str) -> str:
-        ...
-
-    def execution_result(self, request_json: str) -> str:
-        ...
-
     def execution_profile(self, request_json: str) -> str:
         ...
 

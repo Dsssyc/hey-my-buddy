@@ -53,18 +53,18 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
             'terminationReason': 'pause' if shutdown else None})
 
     def test_pause_fences_existing_new_work_and_restart_resume_releases_both(self):
-        board = self.board()
+        board = self.board(max_concurrent=3)
         first = self.submit(board, kind='worktree', create_macro={'title':'Pause unit','goal':'Work'})
         target = first['macroTaskId']
         paused = self.control(board, 'pause', target)
         self.assertEqual(paused, {'macroTaskId': target, 'duplicate': False})
         late = self.submit(board, kind='worktree', request_id='late', macroTaskId=target)
-        other = self.submit(board, kind='worktree', request_id='other')
+        other = self.submit(board, kind='worktree', request_id='other', model='separate-fixture-model')
         for run in (first, late):
             self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['queueReason'], 'paused')
             self.assertIsNone(self.claim(board, run_id=run['runId'])['claim'])
         self.assertIsNotNone(self.claim(board, run_id=other['runId'])['claim'])
-        restarted = self.board()
+        restarted = self.board(max_concurrent=3)
         restarted.store.reconcile_startup()
         self.assertEqual(restarted.call('workflow_get', {'macroTaskId':target})['paused']['shutdownConfirmed'], True)
         self.assertIsNotNone(restarted.call('workflow_get', {'macroTaskId':target})['paused']['pausedAt'])
@@ -489,11 +489,13 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         self.assertTrue(any(item['kind']=='partial-output' for item in view['artifacts']))
 
     def test_pause_release_before_process_creation_keeps_queued_work_and_ownership(self):
+        from support import prove_node_stop
+
         board = self.board()
         run = self.submit(board, kind='worktree')
         claim = self.claim(board)
         self.control(board, 'pause', 'run:'+run['runId'])
-        released = board.store.release_execution(claim['claim']['attempt']['attemptId'], reason='execution-process-not-created')
+        released, = prove_node_stop(board, claim['claim']['attempt']['attemptId'], status='tombstoned', reason='tombstoned')
         self.assertEqual(released['task']['state'], 'queued')
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute("SELECT state FROM workspace_reservations WHERE holder_task_id=? ORDER BY rowid DESC", (run['runId'],)).fetchone()[0], 'held')
@@ -506,10 +508,9 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         claim = self.claim(board)
         board.call('workflow_cancel', {'runId':run['runId']})
         self.control(board, 'pause', 'run:'+run['runId'])
-        scheduler = ExecutionScheduler(board.service, live_registry=board.service.live_registry)
-        view = board.call('task_get', {'runId':run['runId']})['task']
-        intent, _ = scheduler._stop_intent(view, SimpleNamespace(budget_path=self.directory/'no-budget'))
-        self.assertEqual(intent[0], 'pause')
+        with board.store.db.read() as connection:
+            attempt = board.store._attempt_row(connection, claim['claim']['attempt']['attemptId'])
+            self.assertEqual(attempt['stop_purpose'], 'pause')
         self.pause_result(board, claim)
         self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'cancelled')
         with board.store.db.read() as connection:
@@ -526,14 +527,17 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
             connection.execute("DELETE FROM events WHERE kind='macro_task.paused'")
             attempt = board.store._attempt_row(connection, claim['claim']['attempt']['attemptId'])
             self.assertEqual(attempt['stop_purpose'], 'pause')
-        scheduler = ExecutionScheduler(board.service, live_registry=board.service.live_registry)
-        view = board.call('task_get', {'runId':run['runId']})['task']
-        handle = SimpleNamespace(budget_path=self.directory/'no-budget')
-        intent, _ = scheduler._stop_intent(view, handle)
-        self.assertEqual((intent[0],intent[2]), ('pause', False))
-        with patch.object(scheduler, '_deadline', return_value=0):
-            intent, _ = scheduler._stop_intent(view, handle)
-        self.assertEqual((intent[0],intent[2],intent[3]), ('pause', True, 'pause'))
+        from unittest.mock import Mock
+        node = Mock()
+        node.client.call.return_value = {'accepted': True}
+        scheduler = ExecutionScheduler(board.service, node, live_registry=board.service.live_registry)
+        binding = {'attemptId': attempt['attempt_id']}
+        scheduler._send_stop(dict(attempt), binding)
+        fact = node.client.call.call_args.args[1]
+        self.assertEqual((fact['stopPurpose'], fact['force']), ('pause', False))
+        scheduler._send_stop(dict(attempt) | {'grace_deadline': '2020-01-01T00:00:00Z'}, binding)
+        fact = node.client.call.call_args.args[1]
+        self.assertEqual((fact['stopPurpose'], fact['force'], fact['reason']), ('pause', True, 'pause'))
 
     def test_end_overrides_pause_at_the_same_clock_instant(self):
         board = self.board()
@@ -551,10 +555,6 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
             attempt = board.store._attempt_row(connection, claim['claim']['attempt']['attemptId'])
             self.assertEqual(attempt['cancel_requested_at'], instant)
             self.assertEqual(attempt['stop_purpose'], 'end')
-        scheduler = ExecutionScheduler(board.service, live_registry=board.service.live_registry)
-        view = board.call('task_get', {'runId':run['runId']})['task']
-        intent, _ = scheduler._stop_intent(view, SimpleNamespace(budget_path=self.directory/'no-budget'))
-        self.assertEqual((intent[0],intent[2],intent[3]), ('console',True,'console-stop'))
         self.interrupted(board, claim)
         view = board.call('workflow_get', {'runId':run['runId']})
         self.assertEqual(view['state'], 'cancelled')

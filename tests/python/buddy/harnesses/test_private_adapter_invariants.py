@@ -365,25 +365,29 @@ class PrivateAdapterInvariants(unittest.TestCase):
                     "adapter": "decision", "cwd": str(fixture.cwd), "modelResponseWaitSeconds": 5}},
                     "attempt": {"taskId": task_id, "attemptId": attempt_id, "generation": 1},
                     "decisionInput": fast_document(state, task_id, buddy, [router_candidate()], wait=5)}
-                startup = receipt_directory(state, harness, task_id, attempt_id) / "execution-start.json"
+                startup = receipt_directory(state, harness, task_id, attempt_id) / "execution-input.json"
                 native_path(startup.parent).mkdir(mode=0o700, parents=True, exist_ok=True)
                 job_name = f"Local\\HeyMyBuddy-{uuid.uuid4()}" if os.name == "nt" else None
-                native_path(startup).write_text(json.dumps({"claim": claim, "stateDir": str(state),
-                    "nonce": "n" * 64,
-                    "jobName": job_name,
+                binding = {"boardId": "fixture", "nodeId": "local", "taskId": task_id,
+                           "attemptId": attempt_id, "generation": 1}
+                native_path(startup).write_text(json.dumps({"claim": claim, "stateDir": str(state), "binding": binding,
                     "sessionRecordPath": str(fixture.root / f"session-{harness}.jsonl")}), encoding="utf-8", newline="\n")
+                env["HMB_NODE_EXECUTION"] = str(startup.parent / "fixture-sink-credential.json")
                 entry = fixture.root / f"execution-entry-{harness}.py"
                 entry.write_text(
                     "import json, os, runpy\n"
                     "from pathlib import Path\n"
-                    "from hey_my_buddy.protocol import client, process_identity\n"
+                    "from hey_my_buddy.protocol import process_identity\n"
+                    "from hey_my_buddy.buddy.node import sink_client\n"
                     "from hey_my_buddy.protocol.execution import fsync_json, read_execution_receipt\n"
                     f"state = Path({str(state)!r})\n"
                     f"identity_file = Path({str(fixture.root / 'execution-identity.json')!r})\n"
                     f"delivery = Path({str(fixture.root / 'execution-result.json')!r})\n"
                     "identity_file.write_text(json.dumps({'pid': os.getpid(), "
                     "'startedAt': process_identity.process_start(os.getpid(), include_exited=True)}), encoding='utf-8', newline='\\n')\n"
-                    f"marker = state / 'attempts' / {task_id!r} / {attempt_id!r} / 'spawn.marker'\n"
+                    f"directory = Path({str(startup.parent)!r})\n"
+                    f"binding = {binding!r}\n"
+                    "marker = directory.parent / 'spawn.marker'\n"
                     f"job_name = {job_name!r}\n"
                     "if os.name == 'nt':\n"
                     "    process_record = {'pid': os.getpid(), 'startedAt': process_identity.process_start(\n"
@@ -392,8 +396,7 @@ class PrivateAdapterInvariants(unittest.TestCase):
                     "    process_record = {'bootId': process_identity.boot_id(), 'pid': os.getpid(),\n"
                     "        'startedAt': process_identity.process_start(os.getpid(), include_exited=True),\n"
                     "        'jobName': None}\n"
-                    f"fsync_json(marker, {{'taskId': {task_id!r}, 'attemptId': {attempt_id!r}, "
-                    "'generation': 1, 'processIdentity': process_record})\n"
+                    "fsync_json(marker, {'attempt': binding, 'processIdentity': process_record})\n"
                     "if os.name == 'nt':\n"
                     "    from hey_my_buddy.protocol.windows_process import WindowsAPI\n"
                     "    original_assign = WindowsAPI.assign\n"
@@ -410,22 +413,26 @@ class PrivateAdapterInvariants(unittest.TestCase):
                     "        observations.append({'identity': identity, 'rootJobMembers': members})\n"
                     f"        fsync_json(Path({str(fixture.root / 'native-job-observations.json')!r}), observations)\n"
                     "    WindowsAPI.assign = observe_assign\n"
-                    "class OfflineClient:\n"
-                    "    def __init__(self, *args, **kwargs): pass\n"
-                    "    def progress(self, *args, **kwargs): pass\n"
-                    "    def call(self, operation, params):\n"
+                    "class OfflineSink:\n"
+                    "    def __init__(self):\n"
+                    "        self.binding, self.directory, self.job_name = binding, directory, job_name\n"
+                    "    @classmethod\n"
+                    "    def from_environment(cls):\n"
+                    "        os.environ.pop('HMB_NODE_EXECUTION')\n"
+                    "        return cls()\n"
+                    "    def close(self): pass\n"
+                    "    def call(self, operation, **params):\n"
+                    "        if operation == 'submit_progress': return {'accepted': True}\n"
+                    "        if operation == 'submit_result':\n"
+                    "            receipt = read_execution_receipt(directory, binding=binding, sha256=params['receipt']['sha256'])\n"
+                    "            delivery.write_text(json.dumps(receipt['report']), encoding='utf-8', newline='\\n')\n"
+                    "            return {'accepted': True}\n"
                     "        assert operation == 'harness_prepare', operation\n"
                     "        path = Path(os.environ['HMB_HARNESS_RECORD_FILE'])\n"
                     f"        record = json.loads(path.read_text(encoding='utf-8'))[{harness!r}]\n"
                     f"        return {{'harness': {{**record, 'harness': {harness!r}, "
                     "'status': 'ready', 'revision': record.get('revision', 1)}}\n"
-                    "    def submit_result(self, attempt_id, generation, nonce, reference):\n"
-                    "        receipt = read_execution_receipt(Path(reference['path']).parent, "
-                    f"binding={{'taskId': {task_id!r}, 'attemptId': attempt_id, 'generation': generation}}, "
-                    "sha256=reference['sha256'])\n"
-                    "        assert receipt is not None\n"
-                    "        delivery.write_text(json.dumps(receipt['report']), encoding='utf-8', newline='\\n')\n"
-                    "client.BoardClient = OfflineClient\n"
+                    "sink_client.ExecutionSinkClient = OfflineSink\n"
                     "runpy.run_module('hey_my_buddy.buddy.runtime.execution', run_name='__main__')\n", encoding="utf-8", newline="\n"
                 )
                 argv = [sys.executable, str(entry), "--startup", str(startup)]

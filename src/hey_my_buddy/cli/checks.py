@@ -77,6 +77,7 @@ SANITIZED_VARIABLES = (
 
 #: A held lock with one of these names observes a live hey-my-buddy daemon.
 DAEMON_LOCK_NAMES = ("control-start.lock", "control-daemon.lock", "board-owner.lock")
+NODE_LOCK_NAMES = ("node-start.lock", "node-owner.lock")
 EVIDENCE_FILE_NAME = "teardown-evidence.json"
 CREATOR_FILE_NAME = "creator.pid"
 FIXTURE_CLEANUP_DEFERRED = "hey_my_buddy.cli.checks: fixture cleanup deferred: "
@@ -715,7 +716,7 @@ def _private_lock_paths(root: Path):
         for path in children:
             if private_dirs.linked(path):
                 continue
-            if path.name in DAEMON_LOCK_NAMES:
+            if path.name in DAEMON_LOCK_NAMES or path.name in NODE_LOCK_NAMES:
                 yield path
             if native_path(path).is_dir():
                 pending.append(path)
@@ -840,7 +841,14 @@ def _request_daemon_stop(state_dir: Path) -> bool:
     try:
         reply = _request(endpoint, "service_control", {"action": "stop", "drainSeconds": 10}, state_dir=state_dir)
         return (bool(reply.get("stopped")) and not reply.get("unresolvedAttempts")) if os.name == "nt" else True
-    except ServiceError:
+    except ServiceError as error:
+        if error.code == 'UPGRADE_IN_PROGRESS':
+            try:
+                reply = _request(endpoint, 'service_control', {'action': 'restart', 'drainSeconds': 0},
+                                 state_dir=state_dir)
+                return bool(reply.get('restarting'))
+            except ServiceError:
+                return False
         # The endpoint may already be disappearing; the lifetime locks decide.
         return False
     finally:
@@ -848,6 +856,36 @@ def _request_daemon_stop(state_dir: Path) -> bool:
         # observed state root is selected, without touching another native domain.
         if not cc.shutdown().get("completed"):
             raise RuntimeError("Private teardown RPC shutdown is unconfirmed")
+
+
+def stop_private_node(state_dir: Path, timeout=10.0) -> None:
+    """Drain a test-owned local node even if its Blackboard has exited."""
+    import sqlite3
+    from contextlib import closing
+    from ..protocol.local_node import attach_local_node, node_running, stop_local_node
+
+    if not node_running(state_dir):
+        return
+    node = attach_local_node(state_dir)
+    try:
+        database = (state_dir / "board.sqlite3").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(database, uri=True, timeout=2)) as connection:
+            attempts = connection.execute(
+                "SELECT a.task_id,a.attempt_id,a.generation FROM attempt_dispatches d"
+                " JOIN attempts a USING(attempt_id) WHERE d.node_id=? AND a.shutdown_confirmed=0",
+                (node.node_id,)).fetchall()
+        for task_id, attempt_id, generation in attempts:
+            fact = {"taskId": task_id, "attemptId": attempt_id, "generation": generation,
+                    "stopInitiator": "service", "graceSeconds": 1}
+            node.call("cancel_attempt", **fact)
+        deadline = time.monotonic() + timeout
+        while node_running(state_dir) and node.call("node_info")["activeCount"]:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Private Execution Node did not drain: {state_dir}")
+            time.sleep(0.1)
+    finally:
+        node.client.close()
+    stop_local_node(state_dir, require_idle=True, timeout=timeout)
 
 
 def request_cooperative_stop(root: Path, timeout: float = 30.0) -> list[str]:
@@ -860,6 +898,8 @@ def request_cooperative_stop(root: Path, timeout: float = 30.0) -> list[str]:
     """
     prefixes = _root_prefixes(root)
     requested: set[Path] = set()
+    nodes_requested: set[Path] = set()
+    node_problems = []
     # A suite removes its private service state only after confirming its drain.
     # Leftover daemon locks also cover a suite that lost the reply and then
     # exited: released locks alone cannot prove its detached executions stopped.
@@ -879,8 +919,19 @@ def request_cooperative_stop(root: Path, timeout: float = 30.0) -> list[str]:
             problems = []
         residue = held_locks(root)
         if not live and not residue["daemon"]:
-            return [*problems, *(f"private service stop reply unconfirmed: {state}" for state in sorted(unconfirmed))]
+            return [*problems, *node_problems,
+                    *(f"private service stop reply unconfirmed: {state}" for state in sorted(unconfirmed))]
         for path in residue["daemon"]:
+            if path.name in NODE_LOCK_NAMES:
+                state = path.parent.parent
+                if (path.parent.name == "local-node" and state not in nodes_requested
+                        and not any(lock_is_held(state / name) for name in DAEMON_LOCK_NAMES)):
+                    nodes_requested.add(state)
+                    try:
+                        stop_private_node(state, timeout=max(0.1, deadline - time.monotonic()))
+                    except Exception as error:
+                        node_problems.append(f"private Execution Node stop unconfirmed: {state}: {error}")
+                continue
             if path.parent not in requested:
                 requested.add(path.parent)
                 if os.name == "nt":
@@ -890,7 +941,8 @@ def request_cooperative_stop(root: Path, timeout: float = 30.0) -> list[str]:
                 else:
                     _request_daemon_stop(path.parent)
         if time.monotonic() >= deadline:
-            return [*problems, *(f"private service stop reply unconfirmed: {state}" for state in sorted(unconfirmed))]
+            return [*problems, *node_problems,
+                    *(f"private service stop reply unconfirmed: {state}" for state in sorted(unconfirmed))]
         time.sleep(0.1)
 
 

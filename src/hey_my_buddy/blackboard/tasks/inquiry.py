@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from ...protocol import capabilities, schemas
 from ...protocol.reasons import reason as make_reason
 from ...errors import BoardError
+from ...paths import native_path
 from ..store.store import BoardStore
 from ...protocol.inquiry import (
     BRIDGE_ERRORS,
@@ -242,6 +243,49 @@ class _ExecutionChannel:
 
     def observe(self, **kwargs):
         return LiveSnapshot.from_payload(self.channel.observe(**kwargs))
+
+
+class NodeInquiryChannel:
+    """Ask the owning node to reach the attempt's private live endpoint."""
+
+    def __init__(self, node, binding, turn_id):
+        from ...protocol.run_identity import RunIdentity
+
+        self.node = node
+        self.binding = binding
+        self.identity = RunIdentity(task_id=binding['taskId'], attempt_id=binding['attemptId'],
+                                    generation=binding['generation'], invocation_id='execution', turn_id=turn_id)
+
+    def request(self, request, *, timeout_ms):
+        return self._send({"mode": "question", "inquiryId": request.request_id,
+                           "question": request.payload.question, "timeoutMs": timeout_ms}, timeout_ms)
+
+    def observe(self, *, after_seq, limit, timeout_ms, fields):
+        return self._send({"mode": "observe", "observeLimit": limit, "waitMs": timeout_ms,
+                           "fields": list(fields)}, timeout_ms)
+
+    def _send(self, fact, timeout_ms):
+        from c_two.error import CCBaseError
+        from ...json_codec import decode_strict_json
+        from ...protocol.node_client import attempt_directory, private_node_path, read_node_fact
+
+        try:
+            response = self.node.client.call("send_inquiry", self.binding | fact, timeout=timeout_ms / 1000 + 2)
+            if "resultFile" in response:
+                root = attempt_directory(self.node.root, self.binding)
+                reference = response["resultFile"]
+                try:
+                    raw = read_node_fact(root, reference)
+                finally:
+                    native_path(private_node_path(root, reference["path"])).unlink(missing_ok=True)
+                return decode_strict_json(raw)
+        except (BoardError, CCBaseError) as error:
+            raise BoardError("LIVE_UNAVAILABLE", "Execution Node could not reach this inquiry channel") from error
+        raise BoardError("LIVE_UNAVAILABLE", "Execution Node has no live endpoint for this attempt")
+
+    def close(self, *, reason):
+        # NodeClient owns the shared connection and subscription.
+        pass
 
 
 def _mark_unavailable(store: BoardStore, task_id: str, inquiry_id: str, code: str) -> None:

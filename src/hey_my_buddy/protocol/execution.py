@@ -1,13 +1,11 @@
-"""Shared launch, private material and C-Two client for one execution."""
+"""Private execution facts and the local ExecutionLive channel."""
 from __future__ import annotations
 
 import json
 import hashlib
 import os
-import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 
 import c_two as cc
@@ -16,15 +14,12 @@ from ..private_files import publish_bytes
 from ..paths import native_path
 from ..errors import BoardError
 from ..json_codec import canonical_json, decode_strict_json
-from ..private_dirs import ensure_private_dir, attempt_root, open_regular_fd
+from ..private_dirs import open_regular_fd
 from . import rpc_config
 from .contracts import ExecutionLive
-from .process_identity import capture_process_identity, validate_process_identity, boot_id, _creation_time
-from .process_controller import launch_controller
-from .owned_process import ProcessCreationEvidence, transfer_job_to_child
+from .process_identity import validate_process_identity, boot_id, _creation_time
 from .run_identity import RunIdentity
 
-STARTUP = "execution-start.json"
 LIVE = "execution-live.json"
 RECEIPT = "result-receipt.json"
 BUDGET = "execution-budget.json"
@@ -48,119 +43,6 @@ def private_adapter(claim: dict) -> str:
     return claim["decisionInput"]["buddy"]["harness"] if adapter == "decision" else adapter
 
 
-def execution_directory(claim: dict, state_dir: Path) -> Path:
-    return attempt_root(Path(state_dir), private_adapter(claim), claim["task"]["taskId"],
-                        claim["attempt"]["attemptId"])
-
-
-def launch_execution(claim: dict, state_dir: Path, nonce: str, *,
-                     session_record_path: Path | str | None = None):
-    """Persist intent and startup before spawning an owned new-session process.
-
-    A Windows root joins its exclusively created Job while still suspended;
-    the marker is published before the child runs, and the Job's lifetime is
-    then duplicated into the created process so it survives this service. A
-    failure between the spawn and that duplicated handle stops the root on the
-    Job handle the service still holds and reports creation evidence instead of
-    returning a half-created root.
-    """
-    state_dir = Path(state_dir)
-    attempt = claim["attempt"]
-    binding = {"taskId": claim["task"]["taskId"], "attemptId": attempt["attemptId"],
-               "generation": attempt["generation"]}
-    directory = execution_directory(claim, state_dir)
-    evidence = state_dir / "attempts" / binding["taskId"] / binding["attemptId"]
-    job_name = f"Local\\HeyMyBuddy-{uuid.uuid4()}" if os.name == "nt" else None
-    handle = None
-    try:
-        ensure_private_dir(directory)
-        ensure_private_dir(evidence)
-        fsync_json(evidence / "spawn.intent", binding)
-        startup = directory / STARTUP
-        fsync_json(startup, {"claim": claim, "stateDir": str(state_dir), "nonce": nonce,
-                             "jobName": job_name,
-                             "sessionRecordPath": str(session_record_path) if session_record_path else None})
-        environment = dict(os.environ)
-        for key in ("HMB_AGENT_CREDENTIAL_FILE", "HMB_AGENT_CREDENTIAL_FD"):
-            environment.pop(key, None)
-        handle = launch_controller(
-            stop_channel="protocol",
-            prepare=lambda: ([sys.executable, "-m", "hey_my_buddy.buddy.runtime.execution",
-                              "--startup", str(startup)], str(evidence), environment),
-            log_paths={"stdout": str(evidence / "execution.stdout.log"),
-                       "stderr": str(evidence / "execution.stderr.log")},
-            **({"job_name": job_name} if job_name is not None else {}))
-        handle.execution_directory = directory
-        handle.execution_live_file = directory / LIVE
-        handle.execution_binding = binding
-        handle.budget_path = directory / BUDGET
-        handle.role_run_identity = RunIdentity(task_id=binding["taskId"],
-            attempt_id=binding["attemptId"], generation=binding["generation"],
-            invocation_id="execution", turn_id=claim["turn"]["turnId"] if "turn" in claim else None)
-        handle.process_identity = None
-        handle.process_identity = capture_process_identity(handle)
-        fsync_json(evidence / "spawn.marker", {**binding, "processIdentity": handle.process_identity})
-        if job_name is not None:
-            transfer_job_to_child(handle.process, handle.job)
-        return handle
-    except BaseException as error:
-        if handle is not None and handle.job is not None:
-            # The creation boundary reaches past the controller to the identity,
-            # the marker, the resume and the duplicated handle. A failure at any
-            # of those steps tears the root down on the root Job this service
-            # still holds, exactly like owned_popen's own failure path, and a
-            # half-created root is never handed to the scheduler.
-            try:
-                stopped, _ = handle.terminate(grace_seconds=0)
-            except OSError:
-                stopped = False
-            evidence = ProcessCreationEvidence(created=True, shutdown_confirmed=stopped,
-                                               exit_code=handle.process.returncode)
-            error.spawn_created = True
-            if not stopped:
-                failure = RuntimeError("execution root shutdown is unconfirmed after creation failure")
-                failure.owned_popen_evidence = evidence
-                failure.spawn_created = True
-                raise failure from error
-            error.owned_popen_evidence = evidence
-            raise
-        surviving_handle = handle if handle is not None else getattr(error, "execution_handle", None)
-        if surviving_handle is not None:
-            surviving_handle.execution_directory = directory
-            surviving_handle.execution_live_file = directory / LIVE
-            surviving_handle.execution_binding = binding
-            surviving_handle.budget_path = directory / BUDGET
-            surviving_handle.role_run_identity = RunIdentity(task_id=binding["taskId"],
-                attempt_id=binding["attemptId"], generation=binding["generation"],
-                invocation_id="execution", turn_id=claim["turn"]["turnId"] if "turn" in claim else None)
-            if not hasattr(surviving_handle, "process_identity"):
-                surviving_handle.process_identity = None
-        error.spawn_created = surviving_handle is not None or bool(
-            getattr(getattr(error, "owned_popen_evidence", None), "created", False))
-        error.execution_handle = surviving_handle
-        raise
-
-
-def read_spawn_marker(state_dir: Path, binding: dict) -> dict | None:
-    """Read the creator's durable root identity, bound to one attempt, at the file boundary."""
-    from ..private_dirs import open_regular_fd
-
-    path = Path(state_dir) / "attempts" / binding["taskId"] / binding["attemptId"] / "spawn.marker"
-    try:
-        descriptor = open_regular_fd(path, os.O_RDONLY)
-    except FileNotFoundError:
-        return None
-    with os.fdopen(descriptor, "rb") as stream:
-        raw = stream.read(16385)
-    if len(raw) > 16384:
-        raise BoardError("INVALID_ARGUMENT", "Execution spawn marker is too large")
-    value = decode_strict_json(raw)
-    if not isinstance(value, dict) or set(value) != {*binding, "processIdentity"} or any(
-            value[key] != item for key, item in binding.items()):
-        raise BoardError("INVALID_ARGUMENT", "Execution spawn marker has a different binding")
-    return validate_process_identity(value["processIdentity"])
-
-
 def self_process_identity(job_name: str | None) -> dict:
     """Capture this execution process's own complete identity.
 
@@ -180,22 +62,6 @@ def self_process_identity(job_name: str | None) -> dict:
             raise BoardError("PROCESS_IDENTITY_UNKNOWN", "Execution does not own its process session")
         record = {"bootId": boot_id(), "pid": pid, "startedAt": started_at, "jobName": None}
     return validate_process_identity(record)
-
-
-def execution_root_identity(startup: dict) -> dict:
-    """Read the marker-published root this execution belongs to (Windows only).
-
-    The marker is published before the created process is resumed, so a live
-    execution always finds it; its absence is a startup error, never something
-    to poll for or reconstruct from the startup material.
-    """
-    binding = {"taskId": startup["claim"]["task"]["taskId"],
-               "attemptId": startup["claim"]["attempt"]["attemptId"],
-               "generation": startup["claim"]["attempt"]["generation"]}
-    root = read_spawn_marker(Path(startup["stateDir"]), binding)
-    if root is None or root.get("jobName") is None:
-        raise BoardError("PROCESS_IDENTITY_UNKNOWN", "Execution spawn marker is missing its root")
-    return root
 
 
 def _private_json(path: Path, maximum: int = 32768) -> dict:

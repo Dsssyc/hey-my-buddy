@@ -1,6 +1,6 @@
 {
   "contractVersion": "0.80.0",
-  "sha256": "28b1fddd96811fdace024c8f2c8ab2feff521ef8613e0a3adf00841fcf4043c6",
+  "sha256": "19d3890105ab90727a92b9b86fd7d98e5a0da3ba5a97dc9f8c4a4a75bf76eb58",
   "node": {
     "astSha256": "843d05afc266f9d0f1c18ade37ff4b180611796e87b81a7001dcd4986608c4c2",
     "descriptorSha256": {
@@ -12,6 +12,6 @@
       "CHUNK_SPEC": "04ab9a085987da78ce8c0daacda0b27795e2ae47490983764431df96a3bf228b",
       "HINT_SPEC": "b00b8d4493cf57b13888016476f412a940b3dc7f12dcc77a5a602ba886b1585b"
     },
-    "factsSha256": "ba7b84869f22d64eddd2f9416a0cfa6de16fb36d02896345d54a8fffb12cd8e5"
+    "factsSha256": "9f8ef393e41d5cc81c05a489458cd330b77867a2cee6dc13ab05a58a2174e79d"
   }
 }

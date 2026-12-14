@@ -4,9 +4,10 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import threading
 import time
+import tarfile
 from tempfile import NamedTemporaryFile
 import uuid
 
@@ -16,7 +17,8 @@ from c_two import error as rpc_error
 from ..errors import BoardError
 from ..json_codec import decode_strict_json
 from ..paths import native_path
-from ..private_files import read_bytes, sync_directory
+from ..private_dirs import ensure_private_dir, linked
+from ..private_files import open_read, read_bytes, sync_directory
 from .node_control import (
     BOARD_ID_METADATA, NodeControl, decode_chunk, decode_hint, decode_response, encode_envelope,
     node_transport_failed, validate_call_id, validate_node_identity,
@@ -24,6 +26,106 @@ from .node_control import (
 
 
 _ATTEMPT_FIELDS = ("boardId", "nodeId", "taskId", "attemptId", "generation")
+
+
+def attempt_binding(fact):
+    return {field: fact[field] for field in _ATTEMPT_FIELDS}
+
+
+def attempt_directory(root, fact):
+    return root / "attempts" / Path(*(str(fact[field]) for field in _ATTEMPT_FIELDS))
+
+
+def private_node_path(root: Path, path: str) -> Path:
+    relative = Path(path)
+    if relative.is_absolute():
+        try:
+            relative = relative.relative_to(root)
+        except ValueError:
+            raise BoardError("NODE_FILE_OUTSIDE_ROOT", "Fact is outside its owning directory") from None
+    if not relative.parts or relative.drive or ".." in relative.parts:
+        raise BoardError("NODE_FILE_OUTSIDE_ROOT", "Fact is outside its owning directory")
+    parent = root
+    for part in relative.parts[:-1]:
+        parent /= part
+        if linked(parent):
+            raise BoardError("NODE_FILE_OUTSIDE_ROOT", "Fact has a linked parent")
+    return root / relative
+
+
+def read_node_fact(root, reference, *, limit=1024 * 1024):
+    with open_read(private_node_path(root, reference["path"])) as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit or hashlib.sha256(raw).hexdigest() != reference["sha256"]:
+        raise BoardError("NODE_FILE_MISMATCH", "Fact exceeds its size limit or does not match its digest")
+    return raw
+
+
+def publish_node_artifact(stream, destination, *, sha256=None):
+    """Copy and verify an immutable file without loading large evidence into memory."""
+    ensure_private_dir(destination.parent)
+    output = native_path(destination.absolute())
+    digest = hashlib.sha256()
+    with NamedTemporaryFile(dir=output.parent, prefix=".node-fact-", delete=False) as pending:
+        staging = Path(pending.name)
+        try:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+                pending.write(block)
+            actual = digest.hexdigest()
+            if sha256 is not None and actual != sha256:
+                raise BoardError("NODE_FILE_MISMATCH", "Archive member does not match its digest")
+            pending.flush()
+            os.fsync(pending.fileno())
+            pending.close()
+            try:
+                os.link(staging, output)
+                sync_directory(output.parent)
+            except FileExistsError:
+                with open_read(output) as existing:
+                    if hashlib.file_digest(existing, "sha256").hexdigest() != actual:
+                        raise BoardError("NODE_FILE_CONFLICT", "Another file occupies the immutable fact location") from None
+        finally:
+            staging.unlink(missing_ok=True)
+    return {"path": str(destination), "sha256": actual}
+
+
+def archive_member_path(path):
+    relative = PurePosixPath(path)
+    if (relative.is_absolute() or not relative.parts or ".." in relative.parts
+            or any("\\" in part or ":" in part for part in relative.parts)):
+        raise BoardError("NODE_ARCHIVE_PATH", "Archive contains an invalid member path")
+    return Path(*relative.parts)
+
+
+def unpack_execution_archive(source, destination, *, binding, request_sha256, receipt_sha256):
+    """Retain independently verified archive members under one Board-owned directory."""
+    with tarfile.open(native_path(source), "r:") as archive:
+        member = archive.next()
+        if member is None or member.name != "manifest.json" or not member.isfile() or member.size > 1024 * 1024:
+            raise BoardError("NODE_ARCHIVE_FORMAT", "Execution archive has no bounded manifest")
+        with archive.extractfile(member) as stream:
+            manifest = decode_strict_json(stream.read())
+        if (set(manifest) != {"version", "attempt", "requestSha256", "files"} or manifest["version"] != 1
+                or manifest["attempt"] != binding or manifest["requestSha256"] != request_sha256):
+            raise BoardError("NODE_ARCHIVE_BINDING", "Archive manifest belongs to another dispatch")
+        files = manifest["files"]
+        if not 1 <= len(files) <= 1025 or files[0]["sha256"] != receipt_sha256:
+            raise BoardError("NODE_ARCHIVE_RECEIPT", "Archive receipt does not match the Node observation")
+        paths = set()
+        for index, reference in enumerate(files):
+            member = archive.next()
+            entry = "receipt" if index == 0 else f"artifacts/{index}"
+            path = archive_member_path(reference["path"])
+            if (reference["entry"] != entry or member is None or member.name != entry or not member.isfile()
+                    or path in paths or (index == 0) != (path == Path("result-receipt.json"))):
+                raise BoardError("NODE_ARCHIVE_FORMAT", "Archive members disagree with the manifest")
+            paths.add(path)
+            with archive.extractfile(member) as stream:
+                publish_node_artifact(stream, private_node_path(destination, str(path)), sha256=reference["sha256"])
+        if archive.next() is not None:
+            raise BoardError("NODE_ARCHIVE_FORMAT", "Execution archive has an undeclared member")
+    return files
 
 
 @dataclass(frozen=True)
@@ -330,6 +432,13 @@ class NodeClient:
         with target.condition:
             target.observations[key] = result
         return result
+
+    def forget_attempt(self, fact):
+        target = self._target(fact)
+        key = tuple(fact[field] for field in _ATTEMPT_FIELDS)
+        with target.condition:
+            target.tracked.pop(key, None)
+            target.observations.pop(key, None)
 
     def observations(self, node_id: str) -> list[dict]:
         target = self.targets[node_id]

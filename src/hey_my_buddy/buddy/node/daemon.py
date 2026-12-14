@@ -1,6 +1,5 @@
 """Standalone local execution node. Start with --state-dir and a node-config.json."""
 from contextlib import ExitStack
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,18 +17,18 @@ from ...errors import BoardError
 from ...json_codec import canonical_json, decode_strict_json
 from ...private_dirs import ensure_private_dir, open_lock_fd
 from ...private_files import read_bytes
-from ...protocol.execution import fsync_json, read_execution_endpoint
-from ...protocol.live import InquiryPayload, LiveRequest
+from ...protocol.execution import fsync_json
+from ...protocol.client import BoardClient
+from ...protocol.live import InquiryPayload, LiveRequest, MAX_OBSERVE_LIMIT
 from ...protocol.node_control import (
     BOARD_ID_METADATA,
     MAX_CHUNK_BYTES, NodeControl, NodeExecutionSink, decode_request, encode_chunk, encode_envelope, encode_hint,
     validate_call_id, validate_node_identity,
 )
-from ...protocol.run_identity import RunIdentity
 from ...state_root import check_state_root
 from .archive import Archives, publish_fact
 from .ledger import Attempt, Ledger, archive_view, stop_view
-from .supervisor import Supervisor, read_marker
+from .supervisor import Supervisor
 
 
 def _request(method, request, board_id, node_id):
@@ -51,18 +50,26 @@ class _BoardControl:
         fact = self._decode("node_info", request)
         return encode_envelope({**fact, "nodeAlias": self.node.alias, "pid": os.getpid(),
                                 "runtimeIdentity": self.node.runtime_id, "capacity": self.node.ledger.capacity,
+                                **({"runtime": self.node.runtime} if self.node.runtime else {}),
                                 "activeCount": self.node.ledger.active_count(fact["boardId"]),
                                 "platform": platform.system(), "arch": platform.machine()})
 
     def node_stop(self, request):
         fact = self._decode("node_stop", request)
-        self.node.request_stop(fact.get("drainSeconds", 0))
+        with self.node._stop_lock:
+            active = self.node.ledger.active_count(fact["boardId"])
+            if fact.get("requireIdle") and active:
+                return encode_envelope({"accepted": False, "stopped": False, "activeCount": active})
+            self.node.request_stop(fact.get("drainSeconds", 0))
         return encode_envelope({"accepted": True, "stopped": False,
                                 "activeCount": self.node.ledger.active_count(fact["boardId"])})
 
     def dispatch_attempt(self, request):
         fact = self._decode("dispatch_attempt", request)
-        result = self.node.ledger.dispatch(Attempt.from_fact(fact), fact, draining=self.node.draining)
+        with self.node._stop_lock:
+            result = self.node.ledger.dispatch(Attempt.from_fact(fact), fact, draining=self.node.draining)
+        if result["status"] == "accepted":
+            self.node.wake.set()
         return encode_envelope(result)
 
     def query_attempt(self, request):
@@ -78,6 +85,10 @@ class _BoardControl:
             result["requestSha256"] = row["request_sha256"]
         if row["exit_code"] is not None:
             result["exitCode"] = row["exit_code"]
+        if row["stop_initiator"] is not None:
+            result["stopInitiator"] = row["stop_initiator"]
+        if row["cancel_requested"]:
+            result["force"] = bool(row["force"])
         return encode_envelope(result)
 
     def cancel_attempt(self, request):
@@ -85,7 +96,9 @@ class _BoardControl:
         key = Attempt.from_fact(fact)
         row = self.node.ledger.get(key)
         grace = json.loads(row["launch"]).get("graceSeconds", 5.0) if row and row["launch"] else 5.0
-        return encode_envelope(self.node.ledger.cancel(key, fact, default_grace=grace))
+        result = self.node.ledger.cancel(key, fact, default_grace=grace)
+        self.node.wake.set()
+        return encode_envelope(result)
 
     def pull_archive(self, request):
         fact = self._decode("pull_archive", request)
@@ -107,33 +120,25 @@ class _BoardControl:
         row = self.node.ledger.get(key)
         if row is None or row["stopped"] or not json.loads(row["progress"]).get("liveEndpoint"):
             return encode_envelope({"accepted": False})
-        directory = key.directory(self.node.root) / "files"
-        descriptor = decode_strict_json(read_bytes(directory / "execution-live.json"))
-        identity = RunIdentity.from_payload(descriptor["identity"])
-        if (identity.task_id, identity.attempt_id, identity.generation, identity.invocation_id) != (
-                key.task_id, key.attempt_id, key.generation, "execution"):
-            raise BoardError("NODE_INQUIRY_BINDING", "Live endpoint belongs to a different execution")
-        from ...protocol.rpc_config import configure_client
-
-        configure_client(self.node.root)
-        client = read_execution_endpoint(directory, identity, state_dir=self.node.root,
-                                         process_identity=read_marker(directory.parent, key))
+        client = self.node.supervisor.live_endpoint(key)
+        if client is None:
+            return encode_envelope({"accepted": False})
         try:
             if "question" in fact:
-                request = LiveRequest(identity=identity, request_id=fact["inquiryId"], kind="inquiry",
-                                      request=InquiryPayload(question_id=fact["inquiryId"], question=fact["question"]))
+                request = LiveRequest(identity=client.identity, request_id=fact["inquiryId"], kind="inquiry",
+                                      payload=InquiryPayload(question_id=fact["inquiryId"], question=fact["question"]))
                 result = client.request(request, timeout_ms=fact.get("timeoutMs", 3000))
             else:
-                result = client.observe(limit=fact.get("observeLimit"), inquiry_id=fact.get("inquiryId"),
-                                        timeout_ms=fact.get("waitMs", 3000))
+                result = client.observe(limit=fact.get("observeLimit", MAX_OBSERVE_LIMIT), inquiry_id=fact.get("inquiryId"),
+                                        timeout_ms=fact.get("waitMs", 3000), fields=fact.get("fields"))
         finally:
             client.close()
         return encode_envelope({"accepted": result["observed"],
-                                "resultFile": _result_file(directory.parent, "inquiry", result)})
+                                "resultFile": _result_file(key.directory(self.node.root), "inquiry", result)})
 
     def discover_harnesses(self, request):
         fact = self._decode("discover_harnesses", request)
-        state = ensure_private_dir(self.node.root / "boards" / fact["boardId"])
+        state = self.node.board_state or ensure_private_dir(self.node.root / "boards" / fact["boardId"])
         harnesses = []
         details = {}
         adapters = registry.adapters()
@@ -145,20 +150,31 @@ class _BoardControl:
         for name, adapter in adapters.items():
             current = None
             if fact.get("refresh") or "manualPath" in fact:
-                current = discovery.discover(name, state_dir=state, manual_path=fact.get("manualPath"))
+                environment = None
+                if "searchPath" in fact:
+                    environment = os.environ | {"PATH": fact["searchPath"]}
+                current = discovery.discover(name, state_dir=state, manual_path=fact.get("manualPath"),
+                                             environment=environment)
                 details[name] = {"discovery": current}
             available = current["available"] if current is not None else adapter.available()[0]
             if fact.get("includeCatalog") and available and adapter.model_discovery:
-                details.setdefault(name, {})["catalog"] = adapter.discover_models(state_dir=state)
+                from ...harness_selection import bound
+                if current is not None:
+                    with bound([current], environment=environment):
+                        catalog = adapter.discover_models(state_dir=state)
+                else:
+                    catalog = adapter.discover_models(state_dir=state)
+                details.setdefault(name, {})["catalog"] = catalog
             harnesses.append({"harness": name, "available": available})
         result = {"harnesses": harnesses}
         if details:
-            result["resultFile"] = _result_file(state, "harnesses", details)
+            directory = ensure_private_dir(self.node.root / "boards" / fact["boardId"])
+            result["resultFile"] = _result_file(directory, "harnesses", details)
         return encode_envelope(result)
 
     def delete_sessions(self, request):
         fact = self._decode("delete_sessions", request)
-        state = ensure_private_dir(self.node.root / "boards" / fact["boardId"])
+        state = self.node.board_state or ensure_private_dir(self.node.root / "boards" / fact["boardId"])
         grouped = {}
         for session in fact["sessions"]:
             grouped.setdefault(session["harness"], set()).add(session["sessionId"])
@@ -171,8 +187,8 @@ class _BoardControl:
 
 
 def _result_file(directory, kind, fact):
-    raw = canonical_json(fact).encode()
-    return publish_fact(directory, f"{kind}-{hashlib.sha256(raw).hexdigest()}.json", raw)
+    # Each reply owns its file until the receiving client removes it.
+    return publish_fact(directory, f"{kind}-{uuid.uuid4().hex}.json", canonical_json(fact).encode())
 
 
 class _ExecutionSink:
@@ -213,9 +229,20 @@ class _ExecutionSink:
     def _delegate(self, method, request):
         key, fact = self._decode(method, request)
         operation = self.node.execution_operations.get(method)
-        if operation is None:
-            raise BoardError("NODE_EXECUTION_OPERATION_UNBOUND", f"{method} has no local execution adapter")
-        return encode_envelope(operation(key, fact))
+        try:
+            if operation is not None:
+                result = operation(key, fact)
+            elif self.node.board_state is not None:
+                params = {name: value for name, value in fact.items() if name != "boardId"}
+                result = BoardClient(self.node.board_state, autostart=False).call({
+                    "harness_prepare": "harness_prepare", "maintenance_answer": "execution_maintenance",
+                    "profile_answer": "execution_profile",
+                }[method], params)
+            else:
+                raise BoardError("NODE_EXECUTION_OPERATION_UNBOUND", f"{method} has no local execution adapter")
+        except BoardError as error:
+            result = {"error": error.payload()}
+        return encode_envelope(result)
 
     def harness_prepare(self, request):
         return self._delegate("harness_prepare", request)
@@ -228,11 +255,17 @@ class _ExecutionSink:
 
 
 class NodeDaemon:
-    def __init__(self, root: Path, *, execution_operations=None):
+    def __init__(self, root: Path, *, board_state=None, execution_operations=None):
         self.root = root.absolute()
+        self.board_state = board_state
+        self.runtime = None
+        if board_state is not None:
+            from ...install.runtime import runtime_identity
+            self.runtime = runtime_identity()
         self.execution_operations = {} if execution_operations is None else execution_operations
         self.runtime_id = str(uuid.uuid4())
         self.draining = threading.Event()
+        self.wake = threading.Event()
         self._stop_lock = threading.RLock()
         self._detach_at = None
 
@@ -254,12 +287,9 @@ class NodeDaemon:
         if len(set(self.boards.values())) != len(self.boards):
             raise ValueError("board credentials must be distinct")
         self.ledger = Ledger(self.root / "node.sqlite3", self.node_id, capacity)
-        self.archives = Archives(self.root, self.ledger)
-        self.archives.recover()
-        self.supervisor = self._supervisor()
 
     def _supervisor(self):
-        return Supervisor(self.root, self.ledger, self.archives, self.draining)
+        return Supervisor(self.root, self.ledger, self.archives, self.draining, board_state=self.board_state)
 
     def _board_admission(self, context):
         board = context.metadata.get(BOARD_ID_METADATA)
@@ -292,6 +322,7 @@ class NodeDaemon:
             if self._detach_at is None or deadline < self._detach_at:
                 self._detach_at = deadline
             self.draining.set()
+            self.wake.set()
 
     def _register(self, resources, contract, implementation, endpoint_dir, admission):
         runtime = cc.Runtime()
@@ -322,30 +353,30 @@ class NodeDaemon:
         sink_endpoint = self.root / "sink.json"
         startup_error = self.root / "node-startup-error.json"
         with ExitStack() as resources:
-            startup_lock = open_lock_fd(self.root / "node-start.lock", blocking=False)
+            owner = open_lock_fd(self.root / "node-owner.lock", blocking=False)
+            resources.callback(os.close, owner)
+            endpoint.unlink(missing_ok=True)
+            sink_endpoint.unlink(missing_ok=True)
+            startup_error.unlink(missing_ok=True)
             try:
-                owner = open_lock_fd(self.root / "node-owner.lock", blocking=False)
-                resources.callback(os.close, owner)
-                endpoint.unlink(missing_ok=True)
-                sink_endpoint.unlink(missing_ok=True)
-                startup_error.unlink(missing_ok=True)
-                try:
-                    self._load()
-                    _, private = self._register(resources, NodeExecutionSink, _ExecutionSink(self), "exec-ipc",
-                                                self._execution_admission)
-                    registration, control = self._register(resources, NodeControl, _BoardControl(self),
-                                                           "board-ipc", self._board_admission)
-                    publisher = registration.publisher("node_changed")
-                    fsync_json(sink_endpoint, private)
-                    resources.callback(sink_endpoint.unlink, missing_ok=True)
-                    fsync_json(endpoint, {**control, "nodeId": self.node_id, "pid": os.getpid()})
-                    resources.callback(endpoint.unlink, missing_ok=True)
-                except Exception as error:
-                    fsync_json(startup_error, {"runtimeIdentity": self.runtime_id, "pid": os.getpid(),
-                                               "error": str(error)})
-                    raise
-            finally:
-                os.close(startup_lock)
+                self._load()
+                resources.callback(self.ledger.close)
+                self.archives = Archives(self.root, self.ledger)
+                self.archives.recover()
+                self.supervisor = self._supervisor()
+                _, private = self._register(resources, NodeExecutionSink, _ExecutionSink(self), "exec-ipc",
+                                            self._execution_admission)
+                registration, control = self._register(resources, NodeControl, _BoardControl(self),
+                                                       "board-ipc", self._board_admission)
+                publisher = registration.publisher("node_changed")
+                fsync_json(sink_endpoint, private)
+                resources.callback(sink_endpoint.unlink, missing_ok=True)
+                fsync_json(endpoint, {**control, "nodeId": self.node_id, "pid": os.getpid()})
+                resources.callback(endpoint.unlink, missing_ok=True)
+            except Exception as error:
+                fsync_json(startup_error, {"runtimeIdentity": self.runtime_id, "pid": os.getpid(),
+                                           "error": str(error)})
+                raise
             last = None
             while True:
                 self.supervisor.tick()
@@ -357,7 +388,8 @@ class NodeDaemon:
                 if self.draining.is_set() and (time.monotonic() >= self._detach_at
                         or not any(not row["stopped"] for row in self.ledger.unsettled())):
                     return
-                time.sleep(0.05)
+                self.wake.wait(0.05)
+                self.wake.clear()
 
 
 def main():
@@ -365,7 +397,9 @@ def main():
 
     arguments = argparse.ArgumentParser(description=__doc__)
     arguments.add_argument("--state-dir", type=Path, required=True)
-    node = NodeDaemon(arguments.parse_args().state_dir)
+    arguments.add_argument("--board-state", type=Path)
+    args = arguments.parse_args()
+    node = NodeDaemon(args.state_dir, board_state=args.board_state)
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: node.request_stop())
     node.run()

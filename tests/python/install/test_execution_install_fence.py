@@ -1,8 +1,10 @@
 """In-flight executions keep their work and receipts across an install journal fence."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 from unittest import mock
 
@@ -12,6 +14,8 @@ from install import test_install_without_upgrade as install_fixture
 from hey_my_buddy.install import runtime, upgrade
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.protocol.process_identity import inspect_process_identity
+from hey_my_buddy.protocol.local_node import attach_local_node
+from hey_my_buddy.protocol.node_client import attempt_directory
 from hey_my_buddy.private_dirs import attempt_root
 
 
@@ -47,9 +51,9 @@ class ExecutionInstallFenceTests(BoardTestCase):
         self.assertNotIn("backup", installed)
         self.assertFalse((self.directory / "upgrade.json").exists())
         self.assertEqual(observation, [(True, False)],
-                         f"execution did not retry {observed.name} while the native turn stayed gated")
+                         f"execution did not publish {observed.name} while the native turn stayed gated")
 
-    def test_result_receipt_is_retried_during_real_install_and_accepted_after_cutover(self):
+    def test_result_is_archived_during_real_install_and_settled_after_cutover(self):
         baseline = self.private_runtime("delivery-baseline", 1)
         candidate = self.private_runtime("delivery-candidate", 2)
         self.catalog_fixture()
@@ -57,8 +61,11 @@ class ExecutionInstallFenceTests(BoardTestCase):
             self.start(baseline)
             run_id, release, attempt = self.command("fenced-delivery")
             directory = attempt_root(self.directory, "command", run_id, attempt["attemptId"])
-            log = self.directory / "attempts" / run_id / attempt["attemptId"] / "execution.stdout.log"
-            observed = self.directory / "result-fence-observed"
+            node = attach_local_node(self.directory)
+            self.addCleanup(node.client.close)
+            binding = node.binding | {"taskId": run_id, "attemptId": attempt["attemptId"],
+                                      "generation": attempt["generation"]}
+            node_files = attempt_directory(node.root, binding) / "files"
             original_write = upgrade.write_journal
             held = []
 
@@ -67,13 +74,16 @@ class ExecutionInstallFenceTests(BoardTestCase):
                 if path == self.directory / "upgrade.json" and not held:
                     held.append(value["phase"])
                     release.touch()
-                    self.assertTrue(wait_for(lambda: log.exists() and
-                        "result delivery pending: UPGRADE_IN_PROGRESS" in log.read_text(encoding="utf-8"), timeout=20),
-                        "the real execution did not attempt result delivery through the fence")
-                    self.assertTrue(native_path(directory / "result-receipt.json").exists())
-                    self.assertFalse(native_path(directory / "result-delivery.json").exists())
-                    self.assertEqual(inspect_process_identity(attempt["processIdentity"]), "alive")
-                    observed.touch()
+                    def archived():
+                        current = node.client.query_attempt(binding)
+                        return current['status'] == 'archived' and current['stopped']
+                    self.assertTrue(wait_for(archived, timeout=20))
+                    self.assertTrue((node_files / 'result-receipt.json').is_file())
+                    database = (self.directory / 'board.sqlite3').as_uri() + '?mode=ro'
+                    with closing(sqlite3.connect(database, uri=True)) as db:
+                        self.assertIsNone(db.execute('SELECT result_json FROM attempts WHERE attempt_id=?',
+                                                     (attempt['attemptId'],)).fetchone()[0])
+                    self.assertEqual(inspect_process_identity(attempt["processIdentity"]), "identity-absent")
 
             with mock.patch.object(upgrade, "write_journal", side_effect=after_first_journal):
                 installed = upgrade.upgrade(self.directory)
@@ -100,12 +110,10 @@ class ExecutionInstallFenceTests(BoardTestCase):
             execution = destination / "src/hey_my_buddy/buddy/runtime/execution.py"
             text = execution.read_text(encoding="utf-8")
             if activity_refusal:
-                error = "            except BoardError as error:\n                if is_retryable(error):\n"
-                self.assertEqual(text.count(error), 1)
-                observation = ("            except BoardError as error:\n"
-                               f"                if error.code == 'UPGRADE_IN_PROGRESS' and pending.get('activity') is not None: Path({str(refused)!r}).touch()\n"
-                               "                if is_retryable(error):\n")
-                text = text.replace(error, observation, 1)
+                ack = "            self._next_hint_at = 0.0\n"
+                self.assertEqual(text.count(ack), 1)
+                observed = f"            if pending.get('activity') is not None: Path({str(refused)!r}).touch()\n"
+                text = text.replace(ack, observed + ack)
             else:
                 start = "            receipt = self.execute()\n"
                 self.assertEqual(text.count(start), 1)
@@ -134,7 +142,7 @@ class ExecutionInstallFenceTests(BoardTestCase):
             created = recovery_fixture.PrivateExecutionRecoveryTests.select_offline_router(
                 self, "fenced-router", "Choose an offline fixture buddy")
             self.assertTrue(wait_for((self.directory / "preflight.ready").exists, timeout=30), created)
-            attempt = self.client().get(runId=created["runId"])["selectedAttempt"]
+            attempt = wait_for(lambda: self.running(created["runId"]), timeout=20)["selectedAttempt"]
             self.install_at_fence(self.directory / "preflight.release", self.directory / "preflight.refused",
                                   not_started=started)
             if not wait_for(started.exists, timeout=40):
@@ -161,7 +169,7 @@ class ExecutionInstallFenceTests(BoardTestCase):
             self.assertIsNotNone(finished)
             self.assertEqual(finished["selectedAttempt"]["result"]["status"], "ok")
 
-    def test_native_activity_hint_waits_through_install_without_cancelling_turn(self):
+    def test_native_activity_reaches_node_during_install_and_projects_afterward(self):
         baseline = self.gated_runtime(activity_refusal=True)
         candidate_runtime = self.private_runtime("activity-candidate", 2)
         script, _router_started, _router_release, _candidate = recovery_fixture.PrivateExecutionRecoveryTests.offline_router(self)

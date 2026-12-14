@@ -6,13 +6,13 @@ launch and collection are injected. No framing, process discovery or PID adoptio
 All material is retained. Cooperative teardown addresses saved Popen objects.
 """
 from __future__ import annotations
-from contextlib import nullcontext
 
 import argparse
 import json
 import os
 from pathlib import Path
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -120,7 +120,7 @@ def write_fact(path, value):
 
 
 def read_execution_material(root):
-    materials = list((root / "state").glob("harnesses/dsh/micro-tasks/*/attempts/*/execution-live.json"))
+    materials = list((root / "state").glob("local-node/attempts/*/*/*/*/*/files/execution-live.json"))
     if not materials:
         return None
     try:
@@ -134,6 +134,7 @@ def read_execution_material(root):
 
 def native(root):
     """A real subprocess, with EOF as its cooperative stop boundary."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # The pipe EOF owns this fixture's graceful exit.
     entries = 0
     try:
         for line in sys.stdin:
@@ -279,43 +280,48 @@ def service(root):
     from hey_my_buddy.blackboard.service.daemon import Daemon
     from hey_my_buddy.blackboard.tasks.workflow import WorkflowCoordinator
     from hey_my_buddy.buddy.harnesses.dsh.adapter import DshAdapter
-    from hey_my_buddy.protocol import execution as launcher
+    from hey_my_buddy.install.entrypoints import ENTRY_MODULES
+    from hey_my_buddy.buddy.node.ledger import Attempt
+    from hey_my_buddy.buddy.node.supervisor import read_marker
+    from hey_my_buddy.protocol.process_identity import inspect_process_identity, process_start
 
     daemon = Daemon(root / "state")
     original = daemon.service
-    original_launch = launcher.launch_controller
-    handles = []
 
-    def launch_fixture(*, prepare, **options):
-        def prepared():
-            argv, cwd, environment = prepare()
-            startup = argv[argv.index("--startup") + 1]
-            return [sys.executable, str(SELF), "execution", "--startup", startup], cwd, environment
-        handle = original_launch(prepare=prepared, **options)
-        handles.append(handle)
-        return handle
+    def latest_attempt():
+        with daemon.store.db.read() as db:
+            row = db.execute("SELECT * FROM attempts ORDER BY created_at DESC LIMIT 1").fetchone()
+        if row is None:
+            return None, None
+        binding = daemon.node.binding | {"taskId": row['task_id'], "attemptId": row['attempt_id'],
+                                         "generation": row['generation']}
+        key = Attempt.from_fact(binding)
+        return row, read_marker(key.directory(daemon.node.root), key)
 
     def control():
         for line in sys.stdin:
             command = json.loads(line)
             if command["op"] == "status":
-                handle = handles[0] if handles else None
+                row, identity = latest_attempt()
                 material = read_execution_material(root)
-                view = (daemon.store.task_get({"runId": handle.execution_binding["taskId"]})["task"]
-                        if handle else None)
+                view = daemon.store.task_get({"runId": row['task_id']})["task"] if row else None
                 bound = bool(view and daemon.live_registry.channel_for(view))
                 native_ready = bool(list((root / "state").glob(
                     "harnesses/dsh/micro-tasks/*/attempts/*/run-*/fixture-request.json")))
                 emit({"ok": True, "execution": material["descriptor"] if material else None,
-                      "executionPid": handle.pid if handle else None,
-                      "running": handle is not None and handle.process.poll() is None,
+                      "executionPid": identity["pid"] if identity else None,
+                      "running": identity is not None and inspect_process_identity(identity) == "alive",
                       "bound": bound, "nativeReady": native_ready,
                       "reports": [json.loads(path.read_text(encoding="utf-8")) for path in
                                   (root / "state").glob("attempts/*/*/fixture-report.json")],
                       "errors": []})
             elif command["op"] in ("finish", "kill-execution"):
                 if command["op"] == "kill-execution":
-                    handles[0].process.kill()  # Saved Popen, never a discovered PID.
+                    row, identity = latest_attempt()
+                    assert row is not None and identity is not None
+                    assert inspect_process_identity(identity) == 'alive'
+                    assert process_start(identity['pid'], include_exited=False) == identity['startedAt']
+                    os.kill(identity['pid'], signal.SIGKILL)
                 else:
                     for request in (root / "state").glob("harnesses/dsh/micro-tasks/*/attempts/*/run-*/fixture-request.json"):
                         request.with_name("finish.request").touch(mode=0o600)
@@ -351,22 +357,33 @@ def service(root):
     description = DshAdapter()
     description.available = lambda: (True, None)
     thread = threading.Thread(target=control, daemon=True)
-    capture_failure = (patch.object(launcher, "capture_process_identity", side_effect=OSError("injected parent capture failure"))
-                       if os.environ.get("HMB_C2_PARENT_CAPTURE_FAILURE") else nullcontext())
-    with capture_failure, patch.object(daemon, "service", private_service), \
-         patch.object(launcher, "launch_controller", launch_fixture), \
+    with patch.object(daemon, "service", private_service), \
+         patch.dict(ENTRY_MODULES['hey_my_buddy'], {'node': 'protocol.fixtures.ctwo_controller'}), \
          patch.object(WorkflowCoordinator, "_execution_adapter", staticmethod(lambda name: description)):
         thread.start()
-        try:
-            daemon.run()
-        finally:
-            for request in (root / "state").glob("harnesses/dsh/micro-tasks/*/attempts/*/run-*/fixture-request.json"):
-                request.with_name("finish.request").touch(mode=0o600, exist_ok=True)
-            for handle in handles:
-                handle.process.wait(timeout=15)
+        daemon.run()
+
+
+def node_fixture():
+    """Inject the native stand-in into the real Node's spawned execution."""
+    from hey_my_buddy.buddy.node import daemon, supervisor
+
+    publish = supervisor.fsync_json
+
+    def launch(path, value, **kwargs):
+        if path.name == 'launch.json':
+            argv = value['command']
+            startup = argv[argv.index('--startup') + 1]
+            value = value | {'command': [sys.executable, str(SELF), 'execution', '--startup', startup]}
+        return publish(path, value, **kwargs)
+
+    with patch.object(supervisor, 'fsync_json', side_effect=launch):
+        daemon.main()
 
 
 def main():
+    if sys.argv[1:2] == ["--state-dir"]:
+        return node_fixture()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("service", "execution", "native", "namespace-lock"))
     parser.add_argument("--root", type=Path)

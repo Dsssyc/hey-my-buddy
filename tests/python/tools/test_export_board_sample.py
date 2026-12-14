@@ -491,6 +491,8 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(sample.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_schema45_exports_keep_node_bindings_and_recount_failures(self):
+        from hey_my_buddy.protocol.local_node import configure_local_node
+
         board = self.source_board()
         run, attempt = self.accepted(board, 'node-sample', kind='none')
         run_id = run['runId']
@@ -526,8 +528,11 @@ class ExportBoardSampleTests(WorkflowTestCase):
             buddy_id = source.execute(
                 'SELECT buddy_id FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=?',
                 (local_node, *service[:3])).fetchone()[0]
+        node = configure_local_node(board.directory, source_id, local_node, 'local', 1)
+        node.client.close()
         before = files(board.directory)
         output45 = export_sample(board.directory, self.directory / 'sample45')
+        self.assertFalse((output45 / 'local-node').exists())
         with closing(sqlite3.connect(output45 / DB_FILE)) as sample:
             meta = dict(sample.execute('SELECT key,value FROM meta'))
             self.assertEqual(meta['schema_version'], '45')

@@ -122,6 +122,10 @@ class _BaseResource:
                 workflow_module.WorkflowCoordinator.authorize_agent_operation(
                     self.store.workflow, operation.replace(".", "_"), params, scope
                 )
+            if operation in ("harness.prepare", "execution.profile", "execution.maintenance") and "nodeId" in params:
+                if scope.get("kind") != workflow_module.SERVICE_KIND:
+                    raise BoardError("FORBIDDEN", "Execution Node callbacks require local service authority")
+                self.store.node_callback(params)
             workflow_module.set_request_scope(scope)
             try:
                 common_cli = {"health", "capabilities", "harness.set", "quota.redetect", "runtime.info", "storage.plan", "storage.apply", "project.relocate", "worker.sessions", "service.control", "console"}
@@ -209,6 +213,7 @@ class BoardService(_BaseResource):
         runtime_directory: Path | None = None,
         automatic_discovery: bool = False,
         admission_lock: threading.RLock | None = None,
+        node=None,
     ):
         super().__init__(store)
         self.token = token
@@ -223,7 +228,7 @@ class BoardService(_BaseResource):
         from .harness_health import HarnessHealth
         self.automatic_discovery = automatic_discovery
         self._admission_lock = admission_lock or threading.RLock()
-        self.harnesses = HarnessHealth(store, catalog_refresh=self._refresh_harness_catalog)
+        self.harnesses = HarnessHealth(store, catalog_refresh=self._refresh_harness_catalog, node=node)
         # ADR-027 rule 3: explicit-buddy validation borrows this service's
         # own bounded native refresh for its single re-read of one harness.
         from ..catalog.catalog import register_catalog_reread
@@ -236,7 +241,7 @@ class BoardService(_BaseResource):
         # present it, so a caller-controlled JSON field can never bypass Host control.
         self._console_sessions: dict[str, str] = {}
         self._console_lock = threading.Lock()
-        self.execution_scheduler = None
+        self.node = node
         self.started_at = utc_now()
 
     # -- service ------------------------------------------------------------
@@ -463,7 +468,12 @@ class BoardService(_BaseResource):
         observation = catalog_store.begin(self.evaluation, harnesses=[record])
         try:
             with bound([record], environment=self.harnesses.environment()):
-                native = adapter(name).discover_models(state_dir=self.store.directory)
+                if self.node is None:
+                    native = adapter(name).discover_models(state_dir=self.store.directory)
+                else:
+                    details = self.node.discover(name, manual_path=record['manualPath'], catalog=True,
+                                                 search_path=self.harnesses.environment().get('PATH'))
+                    native = details.get('catalog', {})
                 payload = catalog.discovery_payload(native, harness=name)
             native_fact = (next((item for item in payload['discoveries'] if item['harness'] == name), None)
                            if 'discoveries' in native else None)
@@ -814,7 +824,7 @@ class BoardService(_BaseResource):
 
 
     # -- executions ---------------------------------------------------------
-    def admit_execution(self, nonce: str, task_id: str | None = None) -> dict:
+    def admit_execution(self, nonce: str | None = None, task_id: str | None = None) -> dict:
         with self._admission_lock:
             if self.control.get("stopping") or self.control.get("restart_requested"):
                 return {"claim": None, "reason": "service-stopping"}
@@ -830,22 +840,6 @@ class BoardService(_BaseResource):
                     self.harnesses.refresh(name, preflight=True)
             self.store.workflow.prepare_continuation_workspace({"taskId": task_id} if task_id else {})
             return self.store.admit_execution(nonce, task_id=task_id, local_only=True)
-
-    def execution_progress(self, request_json: str) -> str:
-        def handler(params: dict) -> dict:
-            verify = self.execution_scheduler.verify_identity if self.execution_scheduler is not None else None
-            response = self.store.execution_progress(params, verify_identity=verify)
-            if self.execution_scheduler is not None:
-                # A budget notification is an unchanged waitingReason hint with a
-                # new waitingReasonSeq: it advances the attempt's monotone barrier
-                # without adding a store event, and the budget observation still
-                # needs its wake on every accepted progress.
-                self.execution_scheduler.wake_attempt(params["attemptId"])
-            return response
-        return self._guard("execution.progress", request_json, handler)
-
-    def execution_result(self, request_json: str) -> str:
-        return self._guard("execution.result", request_json, self.store.execution_result_reference)
 
     def execution_profile(self, request_json: str) -> str:
         return self._guard("execution.profile", request_json, self.store.profile.answer)

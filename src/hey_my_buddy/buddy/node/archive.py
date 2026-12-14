@@ -11,9 +11,10 @@ from threading import Lock
 from ...errors import BoardError
 from ...json_codec import canonical_json, decode_strict_json
 from ...paths import native_path
-from ...private_dirs import linked, make_temporary_dir
+from ...private_dirs import _CREDENTIAL_FILES, attempt_root, linked, make_temporary_dir, remove_tree
 from ...private_files import open_read, publish_bytes, read_bytes, sync_directory
 from ...protocol.node_control import MAX_CONTROL_BYTES
+from ...protocol.node_client import publish_node_artifact
 from .ledger import Attempt, require_archive
 
 
@@ -52,6 +53,43 @@ def publish_fact(directory: Path, name: str, data: bytes) -> dict:
     sha256 = hashlib.sha256(data).hexdigest()
     publish_bytes(path, data, immutable=True)
     return {"path": str(path), "sha256": sha256}
+
+
+def stage_execution_artifacts(state, directory, binding, adapter, report):
+    """Bind the attempt's ordinary evidence and sealed output to its receipt."""
+    from ...protocol.workspace_manifest import read_record_reference
+
+    task_id, attempt_id = binding['taskId'], binding['attemptId']
+    evidence = state / 'attempts' / task_id / attempt_id
+    private = attempt_root(state, adapter, task_id, attempt_id)
+    paths = {evidence / name for name in ('turn-output.json', 'inquiry.results.jsonl')}
+    ordinary = [*(report.get('logPaths') or {}).values(),
+                *(item['location'] for item in report.get('artifacts', ()))]
+    for location in ordinary:
+        path = Path(location)
+        if (path.is_relative_to(evidence) or path.is_relative_to(private)) and path.name not in _CREDENTIAL_FILES:
+            paths.add(path)
+    result = report.get('result') or {}
+    for name in ('workspaceSeal', 'partialWorkspaceSeal'):
+        if name not in result:
+            continue
+        reference = result[name]
+        try:
+            record = read_record_reference(state, reference)
+        except BoardError:
+            continue  # The Blackboard validates the original report at import.
+        if record['taskId'] == task_id and record['attemptId'] == attempt_id:
+            path = fact_path(state, reference['recordFile'])
+            paths.update({path, path.with_suffix('.patch'), *path.parent.glob('cumulative-*.patch')})
+    staged = []
+    for source in sorted(paths):
+        relative = source.relative_to(state)
+        try:
+            with open_read(fact_path(state, {'path': str(relative)})) as stream:
+                staged.append(publish_node_artifact(stream, directory / 'board' / relative))
+        except FileNotFoundError:
+            continue  # Optional native evidence was never produced.
+    return staged
 
 
 class _HashedReader:
@@ -202,10 +240,11 @@ class Archives:
             if not self.ledger.begin_cleanup(key, sha256):
                 return {"accepted": True, "status": "cleaned", "alreadyCleaned": True}
             path = native_path(self._path(key))
+            remove_tree(key.directory(self.root) / "files")
             if path.exists():
                 (path / "result.tar").unlink(missing_ok=True)
                 (path / "archive.ready").unlink(missing_ok=True)
                 path.rmdir()
-                sync_directory(path.parent)
+            sync_directory(path.parent)
             self.ledger.finish_cleanup(key)
         return {"accepted": True, "status": "cleaned", "alreadyCleaned": False}

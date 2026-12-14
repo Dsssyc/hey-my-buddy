@@ -347,7 +347,7 @@ class DecisionBrowseTests(RoutingHistoryTestCase):
         before = self.state_fingerprint(board)
         head = board.store.head()
         with patch("hey_my_buddy.buddy.roles.router.DecisionAdapter.start") as adapter_start, patch(
-            "hey_my_buddy.protocol.execution.launch_execution"
+            "hey_my_buddy.buddy.node.supervisor.Supervisor._spawn"
         ) as worker_run:
             self.history(board, submitted["runId"], limit=5)
             board.call("selection_list", {"limit": 5})

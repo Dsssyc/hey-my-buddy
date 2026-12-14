@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from blackboard.tasks.test_workflow import NONCE, WorkflowTestCase
-from hey_my_buddy.blackboard.tasks import interruption
+from support import prove_node_stop
 from hey_my_buddy.buddy.harnesses.dsh.session_records import session_record_facts
 from hey_my_buddy.protocol.turn_checkpoint import input_hash
 from hey_my_buddy.blackboard.tasks.worker_sessions import deletable_sessions
@@ -23,24 +23,15 @@ IDENTITY = {"bootId": "macos:00000000-0000-0000-0000-000000000001", "pid": 123,
 
 
 class InterruptedContinuationTests(WorkflowTestCase):
-    def interrupted(self, board, claim):
+    def interrupted(self, board, claim, *, receipt_rejection=None):
         attempt = claim["claim"]["attempt"]
         attempt_id = attempt["attemptId"]
-        board.call('execution_progress', {'attemptId': attempt_id, 'generation': attempt['generation'], 'nonce': NONCE, 'processIdentity': IDENTITY})
         with board.store.db.read() as connection:
-            stored = dict(board.store._attempt_row(connection, attempt_id))
-        journal = {"path": processes.native_process_journal_path(
-            attempt_root(board.store.directory, stored["adapter"], stored["task_id"], attempt_id), IDENTITY),
-            "binding": {"taskId": stored["task_id"], "attemptId": attempt_id,
-                        "generation": stored["generation"]}}
-        if journal is not None:
-            journal_path = Path(journal["path"])
-            native_path(journal_path.parent).mkdir(parents=True, exist_ok=True)
-            processes.NativeProcessJournal(journal_path, journal["binding"])
-        with patch.object(self.workspace, "_validate_output_record", return_value=None, create=True), \
-             patch.object(interruption.processes, "inspect_process_identity", return_value="identity-absent"):
-            summary = board.store.reconcile_startup()
-        self.assertEqual(summary["interrupted"], 1)
+            stored = board.store._attempt_row(connection, attempt_id)
+            status = "cancelled" if stored["cancel_requested_at"] or stored["force_requested_at"] else "interrupted"
+        with patch.object(self.workspace, "_validate_output_record", return_value=None, create=True):
+            settled = prove_node_stop(board, attempt_id, status=status, receipt_rejection=receipt_rejection)
+        self.assertEqual(len(settled), 1)
         self.assertEqual(self.workspace.seal_calls[-1], (attempt["taskId"], attempt_id))
 
     def test_rejected_receipt_keeps_the_recovery_seal_without_publishing_it(self):
@@ -55,7 +46,7 @@ class InterruptedContinuationTests(WorkflowTestCase):
             "generation": attempt["generation"], "createdAt": board.store.now(),
             "report": {"status": "invalid-status", "result": {"turn": self.turn_record(claim)}},
         })
-        self.interrupted(board, claim)
+        self.interrupted(board, claim, receipt_rejection={"code": "INVALID_ARGUMENT", "message": "invalid-status"})
         result = board.call("task_result", {"runId": submitted["runId"]})["result"]
         self.assertEqual(result["receiptRejection"]["code"], "INVALID_ARGUMENT")
         self.assertNotIn("microTaskError", result)

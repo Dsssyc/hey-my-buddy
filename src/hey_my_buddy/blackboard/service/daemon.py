@@ -1,4 +1,4 @@
-"""Service lifecycle and direct execution scheduling."""
+"""Blackboard lifecycle and its connection to the local Execution Node."""
 from __future__ import annotations
 
 from ... import locking
@@ -21,7 +21,8 @@ from ...install import launcher, runtime
 from ..tasks import scheduling
 from ...console.server import Console
 from ...protocol.contracts import CONTROL_NAME, CONTRACT_VERSION, BuddyControl
-from ..store.db import SCHEMA_VERSION, utc_now
+from ...protocol.local_node import configure_local_node, stop_local_node
+from ..store.db import SCHEMA_VERSION, board_id, local_node, utc_now
 from ...private_files import publish_bytes, read_text
 from ...text import configure_utf8_output
 from ...errors import BoardError
@@ -74,6 +75,7 @@ class Daemon:
         self.resume_path = self.directory / "restart.resume.json"
         self.stop_path = self.directory / "stop.request.json"
         self.scheduler: ExecutionScheduler | None = None
+        self.node = None
 
     def acquire_exclusive(self) -> None:
         for name in LIFETIME_LOCKS:
@@ -107,6 +109,7 @@ class Daemon:
             console_factory=self.on_console,
             automatic_discovery=True,
             admission_lock=self._admission_lock,
+            node=self.node,
         )
 
     def run(self) -> int:
@@ -115,10 +118,16 @@ class Daemon:
         self.acquire_exclusive()
         try:
             self.store.initialize()
+            with self.store.db.read() as connection:
+                identity = board_id(connection)
+                local = local_node(connection)
+            self.node = configure_local_node(self.directory, identity, local['node_id'], local['alias'],
+                                             self.store.max_concurrent)
+            self.node.ensure()
+            self.store.local_node = self.node
             service = self.service()
             self.harnesses = service.harnesses
-            self.scheduler = ExecutionScheduler(service, live_registry=self.live_registry)
-            service.execution_scheduler = self.scheduler
+            self.scheduler = ExecutionScheduler(service, self.node, live_registry=self.live_registry)
             self.store.on_change = self._board_changed
             self.console = Console(self.store, service, runtime_identity=self.control["runtime"])
             self.console.start(issue_ticket=False)
@@ -152,7 +161,6 @@ class Daemon:
             self.cleanup()
 
     def _maintain(self) -> None:
-        next_recovery = time.monotonic() + 15
         next_reclaim = 0
         while not self.stopping.is_set():
             if time.monotonic() >= next_reclaim:
@@ -170,12 +178,6 @@ class Daemon:
                 next_reclaim = time.monotonic() + 60
             if self.stopping.wait(2):
                 break
-            if time.monotonic() >= next_recovery:
-                try:
-                    self.store.recover_executions()
-                except Exception as error:
-                    self.store.persistence_error = f"Execution recovery: {type(error).__name__}: {error}"
-                next_recovery = time.monotonic() + 15
 
     def on_stop(self, params: dict) -> dict:
         drain = int(params.get("drainSeconds", DRAIN_SECONDS_DEFAULT))
@@ -189,9 +191,18 @@ class Daemon:
         if self.scheduler is not None:
             self.scheduler.send_pending_stops()
         unresolved = self.drain(drain)
+        node_stopped = False
+        if not unresolved:
+            if self.scheduler is not None:
+                self.scheduler.stop()
+            try:
+                stop_local_node(self.directory, require_idle=True)
+                node_stopped = True
+            except BoardError as error:
+                self.store.record_service_issue("node-shutdown", error)
         self.stopping.set()
         self.store.stop_waiters()
-        return {"action": "stop", "stopped": not unresolved, "cancelledQueued": queued,
+        return {"action": "stop", "stopped": not unresolved and node_stopped, "cancelledQueued": queued,
                 "cancelRequested": active, "unresolvedAttempts": unresolved, "drainSeconds": drain}
 
     def on_restart(self, params: dict) -> dict:
@@ -274,6 +285,8 @@ class Daemon:
         self.store.stop_waiters()
         if self.scheduler is not None:
             self.scheduler.stop()
+        elif self.node is not None:
+            self.node.client.close()
         if getattr(self, '_reminders', None) is not None:
             self._reminders.thread.join()
         if getattr(self, '_router_maintenance', None) is not None:

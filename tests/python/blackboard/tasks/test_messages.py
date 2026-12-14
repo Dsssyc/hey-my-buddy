@@ -403,7 +403,7 @@ class MessageTests(WorkflowTestCase):
     def test_lead_doorbell_follows_issue_occurrences_and_await_reads_the_content(self):
         for kind in ('execution', 'service'):
             with self.subTest(kind=kind):
-                board = self.board(max_concurrent=2)
+                board = self.board(directory=self.directory / kind, max_concurrent=2)
                 lead, claim = self.lead(board, name='lead-' + kind)
                 child = self.owned(board, claim)
                 owned_claim = self.claim(board, 'w2', run_id=child['runId'])['claim']
@@ -438,7 +438,7 @@ class MessageTests(WorkflowTestCase):
         for kind in ('expected-duration', 'native-silence'):
             with self.subTest(kind=kind):
                 clock = FakeClock()
-                board = self.board(max_concurrent=2, clock=clock)
+                board = self.board(directory=self.directory / kind, max_concurrent=2, clock=clock)
                 lead, claim = self.lead(board, name='lead-' + kind)
                 child = self.owned(board, claim, expectedSeconds=10 if kind == 'expected-duration' else 600)
                 self.claim(board, 'w2', run_id=child['runId'])

@@ -1756,7 +1756,8 @@ class Database:
     def nonce_verifier(self, nonce: str) -> str:
         return hmac.new(self.secret, f"nonce:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
 
-
+    def execution_nonce(self, attempt_id: str, generation: int) -> str:
+        return hmac.new(self.secret, f"node-execution:{attempt_id}:{generation}".encode(), hashlib.sha256).hexdigest()
 
     def agent_token(self, run_id: str, attempt_id: str, generation: int) -> str:
         """Derive the attempt-scoped credential handed to a DSH child."""

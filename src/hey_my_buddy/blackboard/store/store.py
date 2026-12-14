@@ -6,6 +6,7 @@ vice versa. No transaction here spans RPC, a subprocess, an LLM call or a wait.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -31,7 +32,7 @@ from .db import (
     TERMINAL_TASK_STATES,
     TERMINATION_REASONS,
     Database,
-    local_node_id,
+    board_id, local_node_id,
     require_same_execution_target,
     utc_now,
 )
@@ -195,6 +196,7 @@ class BoardStore:
     ):
         self.directory = Path(directory)
         self.db = Database(self.directory)
+        self.local_node = None
         #: The one machine-wide concurrent-attempt ceiling (HMB_MAX_CONCURRENT).
         #: Routing/selection attempts and business attempts share it and the same
         #: per-model-service counters; there is no separate decision lane.
@@ -234,7 +236,6 @@ class BoardStore:
         with self.db.read() as connection:
             row = connection.execute("SELECT COALESCE(MAX(seq), 0) AS head FROM events").fetchone()
             self._head = int(row["head"])
-        self.reconcile_startup()
 
     def now(self) -> str:
         return self._clock()
@@ -1496,7 +1497,7 @@ class BoardStore:
             self._update_message(connection, row, actor="attempt-finished", state="unavailable", reason=reason)
 
     # -- service admission ---------------------------------------------------
-    def admit_execution(self, nonce: str, task_id: str | None = None, *, local_only=False) -> dict:
+    def admit_execution(self, nonce: str | None = None, task_id: str | None = None, *, local_only=False) -> dict:
         """Prepare dispatch outside SQLite, then admit one execution atomically."""
         params = {"taskId": task_id} if task_id is not None else {}
         self.workflow.prepare_dispatch(params)
@@ -1519,7 +1520,7 @@ class BoardStore:
                                (reason, self.now(), task["task_id"]))
 
     def _admit_in_transaction(
-        self, *, nonce: str, explicit_task: str | None, stash_facts: dict,
+        self, *, nonce: str | None, explicit_task: str | None, stash_facts: dict,
         restrict_to: str | None = None, local_only=False,
     ) -> dict:
         """The claim's one write transaction; a stash-coverage miss rolls it back.
@@ -1706,7 +1707,7 @@ class BoardStore:
                         attempt_id,
                         chosen["task_id"],
                         generation,
-                        self.db.nonce_verifier(nonce),
+                        self.db.nonce_verifier(nonce if nonce is not None else self.db.execution_nonce(attempt_id, generation)),
                         "starting",
                         "owned",
                         chosen["adapter"],
@@ -1785,9 +1786,64 @@ class BoardStore:
                         "priorSessions": turn_claim["priorSessions"],
                     }
                     response["claim"]["agentCredential"] = turn_claim["credential"]
+                if nonce is None:
+                    self._freeze_node_dispatch(connection, response["claim"])
                 head = self._head_of(connection)
         self._notify(head)
         return response
+
+    def _freeze_node_dispatch(self, connection, claim):
+        from ...private_dirs import attempt_root, ensure_private_dir
+        from ...private_files import publish_bytes
+        from ...protocol.execution import fsync_json, private_adapter
+        from ...protocol.local_node import node_root
+        from ...protocol.node_control import dispatch_request_digest
+
+        attempt = claim["attempt"]
+        binding = {"boardId": board_id(connection), "nodeId": attempt["nodeId"],
+                   "taskId": claim["task"]["taskId"], "attemptId": attempt["attemptId"],
+                   "generation": attempt["generation"]}
+        material = {"binding": binding, "stateDir": str(self.directory),
+                    "claim": {key: value for key, value in claim.items() if key != "agentCredential"},
+                    "sessionRecordPath": claim["sessionRecordPath"]}
+        if "agentCredential" in claim:
+            directory = ensure_private_dir(attempt_root(self.directory, private_adapter(claim),
+                                                        binding["taskId"], binding["attemptId"]))
+            path = directory / "agent-credential.json"
+            fsync_json(path, {"token": claim["agentCredential"], "taskId": binding["taskId"],
+                              "attemptId": binding["attemptId"], "generation": binding["generation"],
+                              "turnId": claim["turn"]["turnId"], "stateDir": str(self.directory)}, immutable=True)
+            material["credentialFile"] = str(path)
+        inbox = ensure_private_dir(node_root(self.directory) / "inbox" / binding["boardId"])
+        content = canonical_json(material).encode()
+        name = binding["attemptId"] + ".input.json"
+        publish_bytes(inbox / name, content, immutable=True)
+        launch = {"executionInput": {"path": name, "sha256": hashlib.sha256(content).hexdigest()},
+                  "graceSeconds": 8.0}
+        self.insert_attempt_dispatch(connection, binding["attemptId"],
+                                     dispatch_request_digest(binding | launch), launch)
+
+    def dispatch_snapshots(self, node_id):
+        with self.db.read() as connection:
+            return [dict(row) for row in connection.execute(
+                "SELECT a.*, d.request_sha256, d.input_ref_json, d.dispatch_state, d.retry_after,"
+                " d.current_call_id, d.receipt_sha256, d.archive_sha256, t.turn_id"
+                " FROM attempt_dispatches d JOIN attempts a USING(attempt_id)"
+                " LEFT JOIN workflow_turns t USING(attempt_id)"
+                " WHERE d.node_id=? AND (a.execution_state!='finished' OR a.cleanup_pending=1"
+                " OR a.shutdown_confirmed=0) ORDER BY a.created_at,a.attempt_id", (node_id,))]
+
+    def node_callback(self, params):
+        """Reconstitute the attempt verifier after authenticated Node forwarding."""
+        node_id = params.pop("nodeId")
+        task_id = params.pop("taskId")
+        with self.db.read() as connection:
+            attempt = self._attempt_row(connection, params["attemptId"])
+            if (node_id != local_node_id(connection) or attempt["node_id"] != node_id
+                    or attempt["task_id"] != task_id or self.attempt_dispatch(connection, attempt["attempt_id"]) is None):
+                raise BoardError("UNAUTHORIZED", "Callback does not belong to this Execution Node")
+        params["nonce"] = self.db.execution_nonce(params["attemptId"], params["generation"])
+        return params
 
     def _verify_artifacts(self, artifacts: list) -> list[dict]:
         """Validate and hash claimed artifacts outside any database transaction."""
@@ -1916,7 +1972,7 @@ class BoardStore:
             effectiveAttemptId=current,
         )
 
-    def execution_progress(self, params: dict, *, verify_identity=None) -> dict:
+    def execution_progress(self, params: dict) -> dict:
         schemas.reject_unknown(
             params, {"attemptId", "generation", "nonce", "message", "phase", "data", "processIdentity"}, "execution.progress"
         )
@@ -1968,20 +2024,8 @@ class BoardStore:
             identity_changed = False
             if process_identity is not None:
                 previous_identity = self._process_identity(connection, attempt["attempt_id"])
-                if verify_identity is not None:
-                    from ..tasks.interruption import marker_identity
-                    # The verified report is recorded as the attempt's root: the
-                    # SQLite row never holds the interpreter inside a forwarder.
-                    root = previous_identity
-                    if root is None:
-                        root = marker_identity(self, attempt)
-                    verified = verify_identity(attempt["attempt_id"], process_identity, root)
-                    if verified is None:
-                        raise BoardError("UNAUTHORIZED", "Execution identity differs from the service-owned process")
-                else:
-                    verified = process_identity
-                if previous_identity != verified:
-                    self._record_process_identity(connection, attempt["attempt_id"], verified)
+                if previous_identity != process_identity:
+                    self._record_process_identity(connection, attempt["attempt_id"], process_identity)
                     identity_changed = True
                 if attempt["identity_confirmed_at"] is None:
                     connection.execute("UPDATE attempts SET identity_confirmed_at=? WHERE attempt_id=?",
@@ -2042,6 +2086,32 @@ class BoardStore:
             head = self._head_of(connection)
         self._notify(head)
         return {"recorded": True, "head": head, "activity": activity_state}
+
+    def project_node_progress(self, binding, *, identity, data, endpoint, probe_unknown):
+        attempt_id = binding["attemptId"]
+        with self.db.read() as connection:
+            attempt = self._attempt_row(connection, attempt_id)
+            self._require_effective_attempt(connection, attempt)
+            if attempt["execution_state"] in ("finished", "finalizing"):
+                return
+        if identity is not None or data:
+            self.execution_progress({"attemptId": attempt_id, "generation": binding["generation"],
+                                     "nonce": self.db.execution_nonce(attempt_id, binding["generation"]),
+                                     "phase": "executing" if identity is not None else None,
+                                     "processIdentity": identity, "data": data})
+        if probe_unknown or endpoint is not None or identity is not None:
+            self.execution_connection(attempt_id, connected=not probe_unknown)
+
+    def require_archive_attempt(self, binding, request_sha256):
+        with self.db.read() as connection:
+            attempt = self._attempt_row(connection, binding["attemptId"])
+            dispatch = self.attempt_dispatch(connection, attempt["attempt_id"])
+            self._require_effective_attempt(connection, attempt)
+            if (binding != {"boardId": board_id(connection), "nodeId": attempt["node_id"],
+                            "taskId": attempt["task_id"], "attemptId": attempt["attempt_id"],
+                            "generation": attempt["generation"]}
+                    or dispatch is None or dispatch["request_sha256"] != request_sha256):
+                raise BoardError("NODE_ARCHIVE_BINDING", "Archive does not bind the authoritative attempt")
 
     def execution_result_reference(self, params: dict) -> dict:
         """Read an authenticated attempt's fixed private receipt at the RPC boundary."""
@@ -2683,8 +2753,8 @@ class BoardStore:
             self.workflow.owned_event(connection, task_id=task_id, kind=kind, seq=seq, now=now)
         return True
 
-    def release_execution(self, attempt_id: str, *, reason: str) -> dict:
-        """Release a dispatch when its creator proves no execution process was created."""
+    def release_execution(self, attempt_id: str, *, reason: str, stop_evidence=None) -> dict:
+        """Release a dispatch with evidence that its execution never started."""
         release_reason = {"code": reason, "params": {}}
         seal_stash = self.workflow.collect_result_stash_facts({"attemptId": attempt_id})
         with self.db.write() as connection:
@@ -2702,9 +2772,9 @@ class BoardStore:
                 " revision=revision+1 WHERE attempt_id=?",
                 (now, now, attempt["attempt_id"]),
             )
+            proof = stop_evidence or {"kind": "process-not-created"}
             connection.execute("INSERT INTO attempt_shutdown_evidence VALUES(?,?,?,?)",
-                (attempt_id, "process-not-created", canonical_json({"kind": "process-not-created",
-                 "receiptShutdownConfirmed": None}), now))
+                (attempt_id, proof["kind"], canonical_json({**proof, "receiptShutdownConfirmed": None}), now))
             task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
             micro_task = self.workflow._run_optional(connection, task["task_id"])
             cancelled = (task["state"] == "cancelling" or attempt["cancel_requested_at"] is not None
@@ -2741,8 +2811,8 @@ class BoardStore:
             task_row = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
             head = self._head_of(connection)
         self._notify(head)
-        from ..tasks.interruption import _cleanup_dead_material
-        _cleanup_dead_material(self, dict(attempt), None, "process-not-created")
+        if stop_evidence is None:
+            self.complete_execution_cleanup(attempt_id)
         return {"task": self._task_view(task_row), "released": True}
 
     # -- messages ------------------------------------------------------------
@@ -2944,29 +3014,11 @@ class BoardStore:
         from ..tasks.interruption import record_identity
         record_identity(connection, attempt_id, record)
 
-    def recover_executions(self, attempt_id: str | None = None, *, process_identity: dict | None = None,
-                           stopped_evidence: dict | None = None) -> list[dict]:
-        from ..tasks.interruption import recover, record_identity
+    def recover_executions(self, attempt_id: str, *, stopped_evidence: dict) -> list[dict]:
+        from ..tasks.interruption import recover
+
         with self._recovery_lock:
-            if process_identity is not None:
-                with self.db.write() as connection:
-                    record_identity(connection, attempt_id, process_identity)
             return recover(self, attempt_id=attempt_id, stopped_evidence=stopped_evidence)
-
-    def execution_identity_confirmed(self, attempt_id: str) -> bool:
-        with self.db.read() as connection:
-            return self._attempt_row(connection, attempt_id)["identity_confirmed_at"] is not None
-
-    def execution_observations(self) -> list[dict]:
-        """Immutable bindings needed to observe pre-existing executions, without credentials."""
-        with self.db.read() as connection:
-            return [{"attempt": self._attempt_view(row, include_result=False),
-                     "task": {"taskId": row["task_id"], "spec": {"adapter": row["adapter"]}},
-                     "harness": row["model_harness"], "turnId": row["turn_id"],
-                     "processIdentity": self._process_identity(connection, row["attempt_id"])}
-                    for row in connection.execute(
-                        "SELECT a.*,t.turn_id FROM attempts a LEFT JOIN workflow_turns t ON t.attempt_id=a.attempt_id"
-                        " WHERE a.execution_state!='finished' ORDER BY a.created_at,a.attempt_id")]
 
     def execution_connection(self, attempt_id: str, *, connected: bool) -> bool:
         """Project an authenticated long call, or the absence of one, without settling work."""
@@ -3057,7 +3109,7 @@ class BoardStore:
             head = self._head_of(connection)
         if summary["uncertain"] or head:
             self._notify(head)
-        summary["interrupted"] = len(self.recover_executions())
+        summary["interrupted"] = 0
         return summary
 
     def resource_claims(self, *, states: tuple[str, ...] = ("held", "retained")) -> list[dict]:

@@ -264,7 +264,13 @@ def _require_unused_storage(store, connection, scope, target):
 
 
 def _busy(connection, scope):
-    return any(row['state'] == 'applying' for row in _rows(connection, 'workspace_cleanup_plans', 'run_id', scope.runs))
+    if any(row['state'] == 'applying' for row in _rows(connection, 'workspace_cleanup_plans', 'run_id', scope.runs)):
+        return True
+    return connection.execute(
+        "SELECT 1 FROM attempt_dispatches d JOIN attempts a USING(attempt_id)"
+        " WHERE a.shutdown_confirmed=1 AND a.cleanup_pending=1"
+        " AND a.attempt_id IN (SELECT value FROM json_each(?)) LIMIT 1", (_ids(scope.attempts),),
+    ).fetchone() is not None
 
 
 def _summary(row, scope, *, duplicate):
@@ -326,7 +332,7 @@ def preview(store, target: str) -> dict:
         deletion = _record(connection, target)
         scope = _collect(connection, target, store.directory)
         if deletion is None and _busy(connection, scope):
-            raise BoardError('MACRO_TASK_BUSY', 'A workspace cleanup is applying', macroTaskId=target)
+            raise BoardError('MACRO_TASK_BUSY', 'Cleanup is in progress for this macro task', macroTaskId=target)
         if deletion is None:
             scope.sessions = worker_sessions.deletable_sessions(store,scope.tasks,connection=connection)
             shared = _storage_in_use(store,connection,scope)
@@ -361,6 +367,12 @@ def _delete_sessions(store, scope):
         local = local_node_id(connection)
     if any(node_id != local for node_id, _ in grouped):
         raise BoardError("INVALID_STATE", "Native session deletion requires its execution node")
+    if store.local_node is not None:
+        sessions = [{"harness": harness, "sessionId": session_id}
+                    for (_, harness), identifiers in sorted(grouped.items()) for session_id in sorted(identifiers)]
+        for offset in range(0, len(sessions), 1024):
+            store.local_node.call("delete_sessions", sessions=sessions[offset:offset + 1024])
+        return []
     for (_node_id, harness), ids in grouped.items():
         adapter(harness).delete_sessions(sorted(ids), state_dir=store.directory)
     return []
@@ -613,7 +625,7 @@ def delete(store, target: str, micro_task_count: int) -> dict:
                     if len(scope.runs) != micro_task_count:
                         raise BoardError('REVISION_CONFLICT','The micro task count changed',microTaskCount=len(scope.runs))
                     if _busy(connection,scope):
-                        raise BoardError('MACRO_TASK_BUSY','A workspace cleanup is applying',macroTaskId=target)
+                        raise BoardError('MACRO_TASK_BUSY','Cleanup is in progress for this macro task',macroTaskId=target)
                     blockers = _blockers(store,connection,scope)
                     if blockers:
                         raise BoardError('MACRO_TASK_NOT_SETTLED','The macro task is not settled',macroTaskId=target,
