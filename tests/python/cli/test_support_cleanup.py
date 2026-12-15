@@ -162,6 +162,43 @@ class FixtureCleanupTests(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, "shutdown unconfirmed"):
                         support.assert_private_processes_gone(root)
 
+    def test_windows_deferred_fixture_cleanup_clears_only_confirmed_unlocked_daemon_marker(self):
+        from contextlib import redirect_stderr
+        import io
+        from hey_my_buddy.cli import checks
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            confirmed = root / "confirmed"
+            unconfirmed = root / "unconfirmed"
+            node_busy = root / "node-busy"
+            for state in (confirmed, unconfirmed, node_busy):
+                state.mkdir()
+                (state / "control-daemon.lock").touch()
+            (node_busy / "local-node").mkdir()
+            (node_busy / "local-node" / "node-owner.lock").touch()
+            blocked = OSError("mapped extension still unloading")
+            blocked.winerror = 5
+            checks.mark_fixture_stop_confirmed(confirmed)
+            checks.mark_fixture_stop_confirmed(node_busy)
+            try:
+                with (patch.object(checks, "_fixture_temp_root", root),
+                      patch.object(checks, "os", wraps=os) as native,
+                      patch.object(checks, "remove_private_test_root", side_effect=blocked),
+                      patch.object(checks, "lock_is_held",
+                                   side_effect=lambda p: p == node_busy / "local-node" / "node-owner.lock"),
+                      redirect_stderr(io.StringIO())):
+                    native.name = "nt"
+                    checks.cleanup_fixture_tree(confirmed)
+                    checks.cleanup_fixture_tree(unconfirmed)
+                    checks.cleanup_fixture_tree(node_busy)
+                self.assertFalse((confirmed / "control-daemon.lock").exists())
+                self.assertTrue((unconfirmed / "control-daemon.lock").exists())
+                self.assertTrue((node_busy / "control-daemon.lock").exists())
+            finally:
+                checks._confirmed_fixture_stops.discard(confirmed)
+                checks._confirmed_fixture_stops.discard(node_busy)
+
     def test_windows_released_locks_do_not_replace_an_unconfirmed_drain(self):
         from hey_my_buddy.protocol.transport import ServiceError
 

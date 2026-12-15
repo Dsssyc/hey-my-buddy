@@ -265,7 +265,7 @@ def request_private_service_stop(directory: Path, call, **params) -> dict:
 def stop_private_service(directory: Path, timeout: float = 35.0) -> None:
     """Stop the daemon attached to this exact test directory and await its locks."""
     from hey_my_buddy.protocol.transport import ServiceError, _read_endpoint, _request
-    from hey_my_buddy.cli.checks import stop_private_node
+    from hey_my_buddy.cli.checks import mark_fixture_stop_confirmed, stop_private_node
 
     directory = Path(directory).resolve()
     deadline = time.monotonic() + timeout
@@ -277,8 +277,10 @@ def stop_private_service(directory: Path, timeout: float = 35.0) -> None:
         if not starting and not running:
             if os.name == "nt" and observed_running and not requested:
                 raise AssertionError(f"Test service stop reply unconfirmed; preserved {directory}")
-            _confirmed_private_stops.pop(directory, None)
+            confirmed = _confirmed_private_stops.pop(directory, None) is not None or requested
             stop_private_node(directory, timeout=max(0.1, deadline - time.monotonic()))
+            if confirmed:
+                mark_fixture_stop_confirmed(directory)
             return
         if running:
             observed_running = True

@@ -87,6 +87,12 @@ FIXTURE_CLEANUP_DEFERRED = "hey_my_buddy.cli.checks: fixture cleanup deferred: "
 _windows_suite_children: dict[Path, list[ProcessHandle]] = {}
 _windows_spawn_problems: dict[Path, list[str]] = {}
 _fixture_temp_root: Path | None = None
+_confirmed_fixture_stops: set[Path] = set()
+
+
+def mark_fixture_stop_confirmed(directory: Path) -> None:
+    """Record a state root whose cooperative stop reply and lock drain completed."""
+    _confirmed_fixture_stops.add(Path(directory).resolve())
 
 
 class FixtureTemporaryDirectory(tempfile.TemporaryDirectory):
@@ -117,7 +123,21 @@ def cleanup_fixture_tree(directory: Path) -> None:
                 or _fixture_temp_root is None
                 or not directory.resolve().is_relative_to(_fixture_temp_root)):
             raise
+        if os.name == "nt":
+            resolved = directory.resolve()
+            for state in list(_confirmed_fixture_stops):
+                if state.is_relative_to(resolved):
+                    _confirmed_fixture_stops.discard(state)
+                    locks = (*(state / name for name in DAEMON_LOCK_NAMES),
+                             *(state / "local-node" / name for name in NODE_LOCK_NAMES))
+                    if not any(lock_is_held(lock) for lock in locks):
+                        (state / "control-daemon.lock").unlink(missing_ok=True)
         print(f"{FIXTURE_CLEANUP_DEFERRED}{directory}: {error}", file=sys.stderr)
+    else:
+        resolved = directory.resolve()
+        for state in list(_confirmed_fixture_stops):
+            if state.is_relative_to(resolved):
+                _confirmed_fixture_stops.discard(state)
 
 
 class _SuiteWindowsAPI(WindowsAPI):

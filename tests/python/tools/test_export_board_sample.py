@@ -16,7 +16,7 @@ from blackboard.tasks.test_workflow import WorkflowTestCase
 from blackboard.store.upgrade_fixture import load_fixture
 from console.test_console import Browser
 from support import (InProcessBoard, write_catalog_fixture, _child_environment, wait_for, enable_fixture_buddy,
-                     native_exists, native_is_file, native_read_bytes, native_write_bytes)
+                     stop_private_service, native_exists, native_is_file, native_read_bytes, native_write_bytes)
 from private_acl import assert_private_path
 from hey_my_buddy.blackboard.catalog.catalog import new_buddy_id
 from hey_my_buddy.blackboard.store.db import DB_FILE, SCHEMA_VERSION, SECRET_KEY, Database
@@ -1136,5 +1136,9 @@ class ExportBoardSampleTests(WorkflowTestCase):
                 self.assertEqual(_request(endpoint, 'task_get', {'runId': run['runId']},
                                           state_dir=board.directory)['task']['runId'], run['runId'])
             finally:
-                process.terminate()
-                process.wait(timeout=20)
+                try:
+                    stop_private_service(board.directory, timeout=20)
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                    process.wait(timeout=20)
