@@ -71,12 +71,14 @@ class DshNoToolTests(unittest.TestCase):
             "HOME": self.environment["HOME"], "USERPROFILE": self.environment["HOME"],
             "DSH_HOME": self.environment["DSH_HOME"]}))
 
-    def select(self, *answers: str, delay: tuple[str, float] | None = None) -> None:
+    def select(self, *answers: str, delay: tuple[str, float] | None = None,
+               extra: tuple[str, ...] = ()) -> None:
         """Point the harness record at the fake agent with these final answers."""
         command = [sys.executable, str(FAKE_AGENT), "--log", str(self.log),
                    "--fixture-root", str(self.root), "--prompt-mode", "final"]
         if delay is not None:
             command += ["--delay", f"{delay[0]}:{delay[1]}"]
+        command += list(extra)
         command += [name for answer in answers for name in ("--final-answer", answer)]
         self.record.write_text(json.dumps({"dsh": {"status": "ready", "command": command}}), encoding="utf-8", newline="\n")
 
@@ -124,6 +126,19 @@ class FastRegisteredSeamTests(DshNoToolTests):
         self.assertIn("tool-web", evidence["disabledRows"])
         self.assertTrue(evidence["streamEof"])
         self.assertGreaterEqual(evidence["eventCount"], 1)
+
+    def test_capture_retains_dsh_0_3_tool_registry_native_row(self):
+        inventory = ("tool-agent-team", "tool-bash", "tool-registry-native", "tool-registry-ptc", "tool-web")
+        self.select('{"choice":"a"}', extra=("--inventory-output", "\n".join("- id: " + row for row in inventory)))
+        _, _, outcome = self.invoke(capture=True)
+        self.assertEqual(outcome.status, "ok", outcome.to_report())
+        disabled = outcome.result["nativeEvidence"]["disabledRows"]
+        self.assertNotIn("tool-registry-native", disabled)
+        self.assertNotIn("tool-executor-native", disabled)
+        self.assertEqual(
+            disabled,
+            ["tool-agent-team", "tool-bash", "tool-registry-ptc", "tool-web", "mcp-resources", "plan-mode"],
+        )
 
     def test_one_correction_runs_a_second_session_on_the_same_process(self):
         self.select("not json", '{"choice":"a"}')

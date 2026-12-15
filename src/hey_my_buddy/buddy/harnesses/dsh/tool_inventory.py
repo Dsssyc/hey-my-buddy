@@ -21,7 +21,7 @@ _STR = "tag:yaml.org,2002:str"
 
 
 def tool_rows(raw: bytes) -> tuple[str, ...] | None:
-    """Recognize DSH CLI 0.2.2-rc.1's entry sequence, including nested groups.
+    """Recognize DSH CLI 0.2.2-rc.1 and 0.3.0-rc.2's entry sequence, including nested groups.
 
     Compose nodes, never construct objects: custom tags such as !!js stay inert
     and plugin config is skipped. A new entry shape is unknown, never empty.
