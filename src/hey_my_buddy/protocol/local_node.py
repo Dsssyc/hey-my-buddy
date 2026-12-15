@@ -85,13 +85,14 @@ class LocalNode:
         return decode_strict_json(raw)[name]
 
     def ensure(self, *, timeout=20.0):
-        if node_running(self.state) and (self.root / "node.json").exists():
+        endpoint = native_path(self.root / "node.json")
+        if node_running(self.state) and endpoint.exists():
             return
         deadline = time.monotonic() + timeout
         with _fence(self.root / "node-start.lock", deadline):
             child = None
             if not node_running(self.state):
-                (self.root / "node.json").unlink(missing_ok=True)
+                endpoint.unlink(missing_ok=True)
                 with os.fdopen(open_regular_fd(self.root / "node.log", os.O_CREAT | os.O_APPEND | os.O_WRONLY), 'ab') as log:
                     child = independent_service_popen(
                         [sys.executable, "-m", ENTRY_MODULES['hey_my_buddy']['node'],
@@ -100,7 +101,7 @@ class LocalNode:
                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
                     threading.Thread(target=child.wait, name="local-node-reaper", daemon=True).start()
             while time.monotonic() < deadline:
-                if node_running(self.state) and (self.root / "node.json").exists():
+                if node_running(self.state) and endpoint.exists():
                     return
                 if child is not None and child.poll() is not None:
                     break
@@ -132,7 +133,7 @@ def attach_local_node(state: Path) -> LocalNode:
 def stop_local_node(state: Path, *, require_idle: bool, timeout=15.0) -> None:
     """Detach only by authenticated request, then acquire the lifetime lock."""
     root = node_root(state)
-    if not root.exists():
+    if not native_path(root).exists():
         return
     deadline = time.monotonic() + timeout
     with _fence(root / "node-start.lock", deadline):

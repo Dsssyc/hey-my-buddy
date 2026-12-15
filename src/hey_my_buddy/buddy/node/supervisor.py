@@ -111,8 +111,8 @@ class Supervisor:
                 self.handles.pop(key, None)
                 self.members.pop(key, None)
                 self.stop_sent.pop(key, None)
-                (directory / "execution.json").unlink(missing_ok=True)
-                if (directory / "files" / LIVE).exists() and self.board_state is not None:
+                native_path(directory / "execution.json").unlink(missing_ok=True)
+                if native_path(directory / "files" / LIVE).exists() and self.board_state is not None:
                     try:
                         cleanup_execution_endpoint(directory / "files", identity, state_dir=self.board_state,
                                                    stopped_evidence=observed)
@@ -122,15 +122,21 @@ class Supervisor:
             observed = "unknown"
 
         self.ledger.set_probe(key, observed == "unknown")
-        launch = json.loads(read_bytes(intent))
-        now = time.monotonic()
-        budget = self._budget(key, directory / "files", launch["budgetAt"])
-        if not row["cancel_requested"] and budget is not None and now >= budget:
-            self.ledger.cancel(key, {"reason": "execution-budget", "stopInitiator": "deadline",
-                                     "stopPurpose": "budget"}, default_grace=launch["graceSeconds"])
-            row = self.ledger.get(key)
+        if not row["cancel_requested"]:
+            launch = json.loads(read_bytes(intent))
+            now = time.monotonic()
+            try:
+                budget = self._budget(key, directory / "files", launch["budgetAt"])
+            except (OSError, ValueError, BoardError) as error:
+                _LOG.warning("Execution budget for %s is invalid or unreadable: %s", key.attempt_id, error)
+                budget = launch["budgetAt"]
+            if budget is not None and now >= budget:
+                self.ledger.cancel(key, {"reason": "execution-budget", "stopInitiator": "deadline",
+                                         "stopPurpose": "budget"}, default_grace=launch["graceSeconds"])
+                row = self.ledger.get(key)
         if not row["cancel_requested"]:
             return
+        now = time.monotonic()
         self._graceful_stop(key, identity, row)
         if now >= row["force_at"] and observed not in _STOPPED:
             self.ledger.record_force(key)
@@ -297,13 +303,35 @@ class Supervisor:
                 _LOG.warning("Execution %s could not start: %s", key.attempt_id, error)
                 self.archives.observe_stop(key, "spawn-failed", evidence.exit_code if evidence else None)
                 return
-            handle = ProcessHandle(process, log_paths={}, stop_channel="protocol")
+            try:
+                handle = ProcessHandle(process, log_paths={}, stop_channel="protocol")
+            except BaseException as error:
+                evidence = getattr(error, "owned_popen_evidence", None)
+                if evidence is not None and evidence.shutdown_confirmed:
+                    _LOG.warning("Execution %s failed during handle setup: %s", key.attempt_id, error)
+                    self.archives.observe_stop(key, "spawn-failed", evidence.exit_code)
+                    return
+                self.ledger.set_probe(key, True)
+                raise
             self.handles[key] = handle
             if job_name is not None:
-                identity = identities.capture_process_identity(handle)
-                fsync_json(directory / "spawn.marker", {"attempt": key.fact(), "processIdentity": identity},
-                           immutable=True)
-                transfer_job_to_child(process, handle.job)
+                try:
+                    identity = identities.capture_process_identity(handle)
+                    fsync_json(directory / "spawn.marker", {"attempt": key.fact(), "processIdentity": identity},
+                               immutable=True)
+                    transfer_job_to_child(process, handle.job)
+                except Exception as error:
+                    self.handles.pop(key, None)
+                    try:
+                        stopped, _ = handle.terminate(grace_seconds=0)
+                    except Exception:
+                        stopped = False
+                    if stopped:
+                        _LOG.warning("Execution %s failed before Windows Job handoff: %s", key.attempt_id, error)
+                        self.archives.observe_stop(key, "spawn-failed", process.returncode)
+                        return
+                    self.ledger.set_probe(key, True)
+                    raise
 
     def submit_progress(self, key, fact):
         directory = key.directory(self.root)

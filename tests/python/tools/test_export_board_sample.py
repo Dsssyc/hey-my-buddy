@@ -1075,70 +1075,72 @@ class ExportBoardSampleTests(WorkflowTestCase):
         with (self.directory / 'writer-daemon.log').open('wb') as log:
             process = subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=log, start_new_session=True)
-            self.children = getattr(self, 'children', [])
-            self.children.append(process)
+
+        def stop_writer():
             try:
-                self.assertTrue(wait_for(lambda: (control / 'ready').exists()
-                                         and _read_endpoint(board.directory) is not None, 15),
-                                'Private writing service did not start')
-                endpoint = _read_endpoint(board.directory)
-                _request(endpoint, 'health', {}, state_dir=board.directory)
-                namespace = export_sample.__globals__
-                original_rows = namespace['_rows']
-                original_select = namespace['_select']
-                original_create_schema = namespace['_create_schema']
-                readers = []
-
-                def wait_commit(version):
-                    (control / f'write-{version}').touch()
-                    self.assertTrue(wait_for(lambda: (control / f'committed-{version}').exists()
-                                             or (control / 'error').exists(), 10),
-                                    'Service writer was blocked by the exporter')
-                    self.assertFalse((control / 'error').exists(),
-                                     (control / 'error').read_text() if (control / 'error').exists() else '')
-
-                def interleave_rows(connection, table, column, values):
-                    rows = original_rows(connection, table, column, values)
-                    if table == 'tasks':
-                        # The task row is already read, but the events query has
-                        # not run. Commit across that gap to expose torn reads.
-                        wait_commit(1)
-                    return rows
-
-                def capture_reader(reader, source_schema, excluded):
-                    readers.append(reader)
-                    return original_select(reader, source_schema, excluded)
-
-                def create_destination(connection, version, definitions):
-                    self.assertEqual(len(readers), 1)
-                    with self.assertRaises(sqlite3.ProgrammingError):
-                        readers[0].execute('SELECT 1')
-                    wait_commit(2)
-                    original_create_schema(connection, version, definitions)
-
-                with patch.dict(namespace, {'_rows': interleave_rows, '_select': capture_reader,
-                                            '_create_schema': create_destination}):
-                    output = export_sample(board.directory, self.directory / 'sample')
-                with closing(sqlite3.connect(output / DB_FILE)) as connection:
-                    self.assertEqual(connection.execute('SELECT acceptance_note FROM tasks').fetchone()[0],
-                                     'fixture-version-0')
-                    self.assertEqual(connection.execute('SELECT title FROM workflow_runs').fetchone()[0],
-                                     'fixture-version-0')
-                    self.assertEqual(connection.execute(
-                        "SELECT COUNT(*) FROM events WHERE kind='fixture.concurrent_write'").fetchone()[0], 0)
-                    self.assertEqual(connection.execute('PRAGMA foreign_key_check').fetchall(), [])
-                    self.assertEqual(connection.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
-                with closing(sqlite3.connect((board.directory / DB_FILE).as_uri() + '?mode=ro', uri=True)) as connection:
-                    self.assertEqual(connection.execute('SELECT acceptance_note FROM tasks').fetchone()[0],
-                                     'fixture-version-2')
-                    self.assertEqual(connection.execute(
-                        "SELECT COUNT(*) FROM events WHERE kind='fixture.concurrent_write'").fetchone()[0], 2)
-                self.assertEqual(_request(endpoint, 'task_get', {'runId': run['runId']},
-                                          state_dir=board.directory)['task']['runId'], run['runId'])
+                stop_private_service(board.directory, timeout=20)
             finally:
                 try:
-                    stop_private_service(board.directory, timeout=20)
-                finally:
-                    if process.poll() is None:
-                        process.terminate()
                     process.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                    process.wait(timeout=10)
+
+        self.addCleanup(stop_writer)
+        self.assertTrue(wait_for(lambda: (control / 'ready').exists()
+                                 and _read_endpoint(board.directory) is not None, 15),
+                        'Private writing service did not start')
+        endpoint = _read_endpoint(board.directory)
+        _request(endpoint, 'health', {}, state_dir=board.directory)
+        namespace = export_sample.__globals__
+        original_rows = namespace['_rows']
+        original_select = namespace['_select']
+        original_create_schema = namespace['_create_schema']
+        readers = []
+
+        def wait_commit(version):
+            (control / f'write-{version}').touch()
+            self.assertTrue(wait_for(lambda: (control / f'committed-{version}').exists()
+                                     or (control / 'error').exists(), 10),
+                            'Service writer was blocked by the exporter')
+            self.assertFalse((control / 'error').exists(),
+                             (control / 'error').read_text() if (control / 'error').exists() else '')
+
+        def interleave_rows(connection, table, column, values):
+            rows = original_rows(connection, table, column, values)
+            if table == 'tasks':
+                # The task row is already read, but the events query has
+                # not run. Commit across that gap to expose torn reads.
+                wait_commit(1)
+            return rows
+
+        def capture_reader(reader, source_schema, excluded):
+            readers.append(reader)
+            return original_select(reader, source_schema, excluded)
+
+        def create_destination(connection, version, definitions):
+            self.assertEqual(len(readers), 1)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                readers[0].execute('SELECT 1')
+            wait_commit(2)
+            original_create_schema(connection, version, definitions)
+
+        with patch.dict(namespace, {'_rows': interleave_rows, '_select': capture_reader,
+                                    '_create_schema': create_destination}):
+            output = export_sample(board.directory, self.directory / 'sample')
+        with closing(sqlite3.connect(output / DB_FILE)) as connection:
+            self.assertEqual(connection.execute('SELECT acceptance_note FROM tasks').fetchone()[0],
+                             'fixture-version-0')
+            self.assertEqual(connection.execute('SELECT title FROM workflow_runs').fetchone()[0],
+                             'fixture-version-0')
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM events WHERE kind='fixture.concurrent_write'").fetchone()[0], 0)
+            self.assertEqual(connection.execute('PRAGMA foreign_key_check').fetchall(), [])
+            self.assertEqual(connection.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+        with closing(sqlite3.connect((board.directory / DB_FILE).as_uri() + '?mode=ro', uri=True)) as connection:
+            self.assertEqual(connection.execute('SELECT acceptance_note FROM tasks').fetchone()[0],
+                             'fixture-version-2')
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM events WHERE kind='fixture.concurrent_write'").fetchone()[0], 2)
+        self.assertEqual(_request(endpoint, 'task_get', {'runId': run['runId']},
+                                  state_dir=board.directory)['task']['runId'], run['runId'])

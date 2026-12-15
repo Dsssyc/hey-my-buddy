@@ -131,7 +131,7 @@ def cleanup_fixture_tree(directory: Path) -> None:
                     locks = (*(state / name for name in DAEMON_LOCK_NAMES),
                              *(state / "local-node" / name for name in NODE_LOCK_NAMES))
                     if not any(lock_is_held(lock) for lock in locks):
-                        (state / "control-daemon.lock").unlink(missing_ok=True)
+                        native_path(state / "control-daemon.lock").unlink(missing_ok=True)
         print(f"{FIXTURE_CLEANUP_DEFERRED}{directory}: {error}", file=sys.stderr)
     else:
         resolved = directory.resolve()
@@ -878,6 +878,20 @@ def _request_daemon_stop(state_dir: Path) -> bool:
             raise RuntimeError("Private teardown RPC shutdown is unconfirmed")
 
 
+def _assert_node_dispatches_stopped(state_dir: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+    from ..protocol.local_node import node_root
+
+    ledger = native_path(node_root(state_dir) / "node.sqlite3")
+    if not ledger.exists():
+        return
+    with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True, timeout=2)) as connection:
+        unstopped = connection.execute("SELECT COUNT(*) FROM dispatches WHERE stopped=0").fetchone()[0]
+    if unstopped:
+        raise RuntimeError(f"Private Execution Node has {unstopped} unstopped dispatch(es): {state_dir}")
+
+
 def stop_private_node(state_dir: Path, timeout=10.0) -> None:
     """Drain a test-owned local node even if its Blackboard has exited."""
     import sqlite3
@@ -885,6 +899,7 @@ def stop_private_node(state_dir: Path, timeout=10.0) -> None:
     from ..protocol.local_node import attach_local_node, node_running, stop_local_node
 
     if not node_running(state_dir):
+        _assert_node_dispatches_stopped(state_dir)
         return
     node = attach_local_node(state_dir)
     try:
@@ -906,6 +921,7 @@ def stop_private_node(state_dir: Path, timeout=10.0) -> None:
     finally:
         node.client.close()
     stop_local_node(state_dir, require_idle=True, timeout=timeout)
+    _assert_node_dispatches_stopped(state_dir)
 
 
 def request_cooperative_stop(root: Path, timeout: float = 30.0) -> list[str]:
@@ -939,6 +955,11 @@ def request_cooperative_stop(root: Path, timeout: float = 30.0) -> list[str]:
             problems = []
         residue = held_locks(root)
         if not live and not residue["daemon"]:
+            for state in sorted(requested - nodes_requested):
+                try:
+                    stop_private_node(state, timeout=max(0.1, deadline - time.monotonic()))
+                except Exception as error:
+                    node_problems.append(f"private Execution Node stop unconfirmed: {state}: {error}")
             return [*problems, *node_problems,
                     *(f"private service stop reply unconfirmed: {state}" for state in sorted(unconfirmed))]
         for path in residue["daemon"]:

@@ -170,3 +170,51 @@ class SupervisorBoundaryTests(unittest.TestCase):
         self.assertEqual(closed_at_unlink, [True])
         self.assertFalse(destination.exists())
         self.assertEqual(list(self.files.glob(".node-fact-*")), [])
+
+    def test_corrupt_budget_file_does_not_crash_supervisor_or_block_cancellation(self):
+        from hey_my_buddy.protocol.execution import BUDGET
+
+        self.begin_windows_progress()
+        fsync_json(self.directory / "spawn.intent", {
+            "attempt": self.key.fact(), "jobName": WINDOWS_ROOT["jobName"],
+            "budgetAt": None, "graceSeconds": 5.0,
+        }, immutable=True)
+        (self.files / BUDGET).write_text("{corrupt-json", encoding="utf-8")
+        with patch.object(self.supervisor, "_observe", return_value=(None, "alive")), \
+                patch.object(self.supervisor, "_graceful_stop") as graceful:
+            self.supervisor.tick()
+            graceful.assert_not_called()
+            self.ledger.cancel(self.key, {"reason": "host-cancel", "stopInitiator": "host"}, default_grace=5.0)
+            self.supervisor.tick()
+            graceful.assert_called_once()
+
+    def test_windows_post_popen_handoff_failure_reaps_child_and_observes_spawn_failed(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        import hey_my_buddy.buddy.node.supervisor as supervisor_mod
+
+        archives = MagicMock()
+        self.supervisor.archives = archives
+        self.ledger.dispatch(self.key, self.key.fact() | {"requestSha256": "a" * 64, "command": ["echo"]},
+                             draining=self.draining)
+        fake_process = MagicMock(returncode=1)
+        fake_handle = MagicMock(job=object())
+        fake_handle.terminate.return_value = (True, None)
+        fake_os = SimpleNamespace(name="nt", environ=os.environ, O_WRONLY=os.O_WRONLY,
+                                  O_CREAT=os.O_CREAT, O_APPEND=os.O_APPEND, close=os.close)
+        with patch.object(supervisor_mod, "os", fake_os), \
+                patch.object(supervisor_mod, "owned_popen", return_value=fake_process), \
+                patch.object(supervisor_mod, "ProcessHandle", return_value=fake_handle), \
+                patch.object(processes, "capture_process_identity", return_value=WINDOWS_ROOT), \
+                patch.object(supervisor_mod, "transfer_job_to_child", side_effect=OSError("handoff failed")):
+            self.supervisor._spawn(self.key, self.ledger.get(self.key))
+        fake_handle.terminate.assert_called_once_with(grace_seconds=0)
+        archives.observe_stop.assert_called_once_with(self.key, "spawn-failed", 1)
+        self.assertNotIn(self.key, self.supervisor.handles)
+
+    def test_cleanup_execution_endpoint_accepts_job_empty_stop_evidence(self):
+        from hey_my_buddy.protocol.execution import cleanup_execution_endpoint
+
+        result = cleanup_execution_endpoint(self.files, WINDOWS_ROOT, state_dir=self.directory,
+                                            stopped_evidence="job-empty")
+        self.assertEqual(result, {"status": "already-absent", "reason": None})

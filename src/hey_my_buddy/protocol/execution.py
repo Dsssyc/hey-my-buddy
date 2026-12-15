@@ -261,7 +261,7 @@ def cleanup_execution_endpoint(directory: Path, process_identity: dict, *, state
                                stopped_evidence: str) -> dict:
     """Reap an endpoint after the caller has verified the execution is gone."""
     expected = validate_process_identity(process_identity)
-    if stopped_evidence not in ("boot-changed", "identity-absent", "creator-reaped"):
+    if stopped_evidence not in ("boot-changed", "identity-absent", "creator-reaped", "job-empty"):
         return {"status": "unverified", "reason": "execution-still-present-or-unknown"}
     path = Path(directory) / LIVE
     try:
