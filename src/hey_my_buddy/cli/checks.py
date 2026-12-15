@@ -883,10 +883,10 @@ def _assert_node_dispatches_stopped(state_dir: Path) -> None:
     from contextlib import closing
     from ..protocol.local_node import node_root
 
-    ledger = native_path(node_root(state_dir) / "node.sqlite3")
-    if not ledger.exists():
+    ledger = node_root(state_dir) / "node.sqlite3"
+    if not native_path(ledger).exists():
         return
-    with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True, timeout=2)) as connection:
+    with closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as connection:
         unstopped = connection.execute("SELECT COUNT(*) FROM dispatches WHERE stopped=0").fetchone()[0]
     if unstopped:
         raise RuntimeError(f"Private Execution Node has {unstopped} unstopped dispatch(es): {state_dir}")

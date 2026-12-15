@@ -21,6 +21,7 @@ from hey_my_buddy.errors import BoardError
 from hey_my_buddy.json_codec import decode_strict_json
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import ensure_private_dir
+from hey_my_buddy.private_files import read_bytes
 from hey_my_buddy.protocol.execution import fsync_json
 from hey_my_buddy.protocol.local_node import configure_local_node
 from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget
@@ -62,9 +63,11 @@ class LocalNodeTests(unittest.TestCase):
             if self.process.poll() is not None:
                 self.fail((self.root / "daemon.log").read_text())
             endpoint = self.root / "node.json"
-            if not endpoint.exists():
+            try:
+                raw = read_bytes(endpoint)
+            except FileNotFoundError:
                 return None
-            info = decode_strict_json(endpoint.read_bytes())
+            info = decode_strict_json(raw)
             return info if info["runtimeIdentity"] != self.epoch else None
 
         info = self.until(started)
