@@ -112,6 +112,7 @@ class _BoardControl:
             result = self.node.archives.cleanup(Attempt.from_fact(fact), fact["archiveSha256"])
         except BoardError as error:
             raise cc.error.ResourceExecutionError(str(error), details={"error_code": error.code}) from error
+        self.node.wake.set()
         return encode_envelope(result)
 
     def send_inquiry(self, request):
@@ -205,11 +206,13 @@ class _ExecutionSink:
     def submit_progress(self, request):
         key, fact = self._decode("submit_progress", request)
         self.node.supervisor.submit_progress(key, fact)
+        self.node.wake.set()
         return encode_envelope({"accepted": True})
 
     def submit_result(self, request):
         key, fact = self._decode("submit_result", request)
         self.node.archives.submit(key, fact["receipt"], fact.get("artifacts", []))
+        self.node.wake.set()
         return encode_envelope({"accepted": True})
 
     def cancel_state(self, request):
@@ -379,17 +382,20 @@ class NodeDaemon:
                 raise
             last = None
             while True:
+                self.wake.clear()
                 self.supervisor.tick()
                 seq = self.ledger.sequence()
                 if seq != last:
                     with encode_hint(seq) as hint:
                         publisher.publish(hint)
                     last = seq
-                if self.draining.is_set() and (time.monotonic() >= self._detach_at
-                        or not any(not row["stopped"] for row in self.ledger.unsettled())):
+                active = any(not row["stopped"] for row in self.ledger.unsettled())
+                if self.draining.is_set() and (time.monotonic() >= self._detach_at or not active):
                     return
-                self.wake.wait(0.05)
-                self.wake.clear()
+                timeout = 0.05 if active else 5.0
+                if self.draining.is_set():
+                    timeout = min(timeout, max(0.0, self._detach_at - time.monotonic()))
+                self.wake.wait(timeout)
 
 
 def main():
