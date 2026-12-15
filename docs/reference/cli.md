@@ -52,14 +52,14 @@ The service derives creation identity from project and title. Repeating creation
 
 ### Submit
 
-`submit` supplies `cwd`, an existing `macroTaskId` or literal `"standalone"`, title, brief, buddy choice, checkout choice, access and expected duration explicitly. `buddy` is `"route"` or a complete recorded catalog buddy name. A Git checkout is `"worktree"` or `"existing"`, captures the current working tree and requires `inputs`, including an explicit empty array. Git `write` or `full` also requires nonempty `writeScope`; `read` forbids it. `checkout: "none"` works directly in `cwd` and forbids both path arrays. `full` requires a single-line `accessNote`; other levels forbid it. Expected duration only drives reminders and routing input.
+`submit` supplies `cwd`, an existing `macroTaskId` or literal `"standalone"`, title, brief, buddy choice, checkout choice, access and expected duration explicitly. `buddy` is `"route"` or a catalog buddy’s complete name `nodeAlias / harness / provider / model / effort` or saved buddy alias. `executionTarget` defaults to `"local"`; it can also be a recorded node alias or `nodeId`. The service binds that node before applying pins or resolving the named buddy. A Git checkout is `"worktree"` or `"existing"`, captures the current working tree and requires `inputs`, including an explicit empty array. Git `write` or `full` also requires nonempty `writeScope`; `read` forbids it. `checkout: "none"` works directly in `cwd` and forbids both path arrays. `full` requires a single-line `accessNote`; other levels forbid it. Expected duration only drives reminders and routing input.
 
 ```sh
 "$HMB" submit '{"cwd":"/abs/repo","macroTaskId":"<macroTaskId>","title":"Repair journal recovery","task":"Repair journal recovery in src/journal.py, run the focused checks and return the fixed output. Stop if a necessary change is outside scope.","buddy":"route","checkout":"worktree","access":"write","writeScope":["src/journal.py"],"inputs":[],"expectedSeconds":1800}'
 "$HMB" submit '{"cwd":"/abs/research","macroTaskId":"standalone","title":"Check the argument","task":"Review the supplied argument and return specific counterexamples.","buddy":"route","checkout":"none","access":"read","expectedSeconds":900}'
 ```
 
-Use `fixes` only for repair of an accepted micro task. Explicitly authorized `delegationAuthority: true` requires full access and a named buddy. The service derives submission identity from macro task (or project for standalone work), title and brief. A repeated key returns the existing run with `alreadyExists` and its actual authorization and execution selection; it does not apply new settings. Change the title to redo it.
+Use `fixes` only for repair of an accepted micro task. Explicitly authorized `delegationAuthority: true` requires full access and a named buddy. The service derives submission identity from macro task (or project for standalone work), title and brief. A repeated key for the same node returns the existing run with `alreadyExists` and its actual authorization and execution selection. A different valid execution target for that key returns `CONFLICT`. Change the title to redo it.
 
 ### Await and get
 

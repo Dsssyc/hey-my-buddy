@@ -51,12 +51,12 @@ describe("timeline drawings follow recorded facts", () => {
     cleanup(); track([execution({ resultStatus: "cancelled", terminationReason: "pause", uncertain: true, shutdownConfirmed: false })]);
     expect(slot("pause-end-mark")).toBeNull();
   });
-  it("looks up settled bar colours by all four parts of each historical buddy", () => {
+  it("looks up settled bar colours by all recorded parts of each historical buddy", () => {
     const buddy = execution().buddy!;
     const identities = [buddy, { ...buddy, harness: "other-harness" }, { ...buddy, provider: "other-provider" },
       { ...buddy, model: "other-model" }, { ...buddy, effort: "other-effort" }];
     const buddyColors = new Map(identities.map((identity, index) => [buddyColorKey(identity), ["#6d7ec0", "#9f8aae", "#4b93ba", "#8c87b4", "#5a8cb4"][index]!]));
-    expect(buddyColorKey(null)).toBe("[null,null,null,null]");
+    expect(buddyColorKey(null)).toBe("[null,null,null,null,null]");
     expect(buddyColors.size).toBe(5);
     track(identities.map((identity, index) => execution({ spanId: "historical-" + index, buddy: identity })), { buddyColors });
     expect([...document.querySelectorAll<SVGElement>('[data-slot=execution-bar]')].map(bar => bar.style.fill)).toEqual(["rgb(109, 126, 192)", "rgb(159, 138, 174)", "rgb(75, 147, 186)", "rgb(140, 135, 180)", "rgb(90, 140, 180)"]);

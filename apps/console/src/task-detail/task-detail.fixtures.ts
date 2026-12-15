@@ -15,6 +15,7 @@ import type { Audit, Basis, Buddy, Inquiries, Inquiry, ResultTurn, RoutingEntry,
 export const CODEX = { alias: null, harness: "codex", provider: "openai", model: "gpt-6.1-sol", effort: "high" };
 export const OPUS = { alias: null, harness: "claude", provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
 const ROUTER: Buddy = { harness: "codex", provider: "openai", model: "gpt-6-luna", effort: "high" };
+export const LOCAL_TARGET = { nodeId: "node-local", alias: "local", isLocal: true };
 export const HOST = { role: "host" as const };
 
 export function inputFailure(known = true, version: 1 | 2 = 2): InputFailure {
@@ -42,7 +43,7 @@ export function task(overrides: Record<string, unknown> = {}): Task {
     spec: {},
     revision: 5, createdAt: at("10:00"), updatedAt: at("11:00"), acceptedAt: null, reviewRejectedAt: null, reviewRejectionNote: null,
     activeAttemptId: null, selectedAttemptId: "att-2", resultAvailable: true, shutdownConfirmed: true,
-    lineage: { kind: "micro-task", parentRunId: null, rootRunId: "m1", rootLeadRunId: null,
+    lineage: { kind: "micro-task", executionTarget: LOCAL_TARGET, parentRunId: null, rootRunId: "m1", rootLeadRunId: null,
       project: { id: "p1", kind: "git", label: "hey-my-buddy", path: "~/projects/hey-my-buddy" }, buddy: OPUS },
     workflow: { state: "delivered", awaitingHost: false, checkout: "worktree", projectKind: "git", revision: 9, title: "微任务详情", macroTaskId: "macro-1" },
     selectedAttempt: { attemptId: "att-2", executionState: "finished", issues: [], startedAt: at("10:42"), finishedAt: at("11:00"), error: null, shutdownConfirmed: true, tokenUsage: null,
@@ -69,7 +70,7 @@ export const NO_BASIS: Basis = { constraints: {}, requiredCapabilities: [], cand
 export function workflow(overrides: Partial<Workflow> = {}): Workflow {
   const turns = [turn(2), turn(1)];
   return {
-    runId: "m1", taskRevision: 9, state: "delivered", checkout: "worktree", projectKind: "git", unsealedChanges: false, buddy: OPUS, delegationAuthority: false,
+    executionTarget: LOCAL_TARGET, runId: "m1", taskRevision: 9, state: "delivered", checkout: "worktree", projectKind: "git", unsealedChanges: false, buddy: OPUS, delegationAuthority: false,
     routing: { status: "completed", decisionId: "decision-1", source: "model-selection", basis: NO_BASIS },
     turns, currentTurn: result(2, "第二轮：详情页已经按回合重做。", ["浏览器检查还要补两项"]),
     activeRequest: null,

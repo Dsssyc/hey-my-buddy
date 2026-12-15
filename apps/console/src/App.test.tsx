@@ -7,16 +7,16 @@ import type { Snapshot } from "./types";
 import { modelFacts } from "./buddies/model-fixtures";
 import { levelSwitch, listed, pane, selectModel } from "./buddies/page.testing";
 
-const FLASH = "dsh / deepseek-official / deepseek-flash";
+const FLASH = "local / dsh / deepseek-official / deepseek-flash";
 
 const initial = (): Snapshot => { const snapshot: Snapshot = ({
-  csrfToken: "fixture-csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
+  executionNodes: [], csrfToken: "fixture-csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
   consoleSession: { id: "fixture-session" },
 
   configuration: { explorationEvery: 5, routerBuddyIds: ["flash-off"], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null,
   },
   buddies: [
-    { effortRank: null,
+    { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null,
       buddyId: "flash-off",
       alias: null,
       harness: "dsh",
@@ -37,7 +37,7 @@ const initial = (): Snapshot => { const snapshot: Snapshot = ({
 
   decisions: [],
 
-  modelServiceConcurrency: [{ harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 0 }],
+  modelServiceConcurrency: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 0 }],
   tasks: { pendingCount: 0 },
   capabilities: { selection: false },
 }); return { ...snapshot, ...modelFacts(snapshot.buddies) }; };

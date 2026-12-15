@@ -34,7 +34,7 @@ export function makeDraft(snapshot: Snapshot): Draft {
     // The draft carries the user limit settings only; occupancy is observation
     // and is dropped here so no publication path can ever emit it.
     modelServiceConcurrency: snapshot.modelServiceConcurrency.map(
-      ({ harness, provider, model, limit }) => ({ harness, provider, model, limit }),
+      ({ nodeId, harness, provider, model, limit }) => ({ nodeId, harness, provider, model, limit }),
     ),
   });
 }
@@ -112,7 +112,7 @@ export function withHistory<T extends UserRows>(
   if (!entries) return source;
   // A draft never carries occupancy, so retained model service entries join as settings.
   const retainedSettings = entries.modelServiceConcurrency?.map(
-    ({ harness, provider, model, limit }) => ({ harness, provider, model, limit }),
+    ({ nodeId, harness, provider, model, limit }) => ({ nodeId, harness, provider, model, limit }),
   );
   return {
     ...source,
@@ -138,7 +138,7 @@ export function historyView<T extends UserRows>(
 
 /**
  * Sets one model service's concurrent-task limit, identified by the exact
- * harness/provider/model tuple of any of its effort variants. The setting
+ * nodeId/harness/provider/model tuple of any of its effort variants. The setting
  * exists independently of availability and is keyed once per model service.
  */
 export function setConcurrencyLimit(
@@ -150,7 +150,7 @@ export function setConcurrencyLimit(
   const exists = draft.modelServiceConcurrency.some((entry) => modelServiceKey(entry) === key);
   const modelServiceConcurrency = exists
     ? draft.modelServiceConcurrency.map((entry) => (modelServiceKey(entry) === key ? { ...entry, limit } : entry))
-    : [...draft.modelServiceConcurrency, { harness: modelService.harness, provider: modelService.provider, model: modelService.model, limit }];
+    : [...draft.modelServiceConcurrency, { nodeId: modelService.nodeId, harness: modelService.harness, provider: modelService.provider, model: modelService.model, limit }];
   return { ...draft, modelServiceConcurrency };
 }
 
@@ -167,7 +167,7 @@ export function modelServiceConcurrencyChanges(
     const limit = concurrencyLimit(entry.limit);
     const old = before.get(modelServiceKey(entry));
     if (limit === null || (old && old.limit === limit)) continue;
-    changed.push({ harness: entry.harness, provider: entry.provider, model: entry.model, limit });
+    changed.push({ nodeId: entry.nodeId, harness: entry.harness, provider: entry.provider, model: entry.model, limit });
   }
   return changed.sort(byModelService);
 }
@@ -185,6 +185,7 @@ export type UserPolicyPublication = {
     "routerBuddyIds" | "routerRetryIntervalSeconds" | "explorationEvery" | "defaultRoutingMode" | "modelResponseWaitSeconds" | "maintenanceBuddyId" | "maintenanceIntervalSeconds" | "profileBuddyId">>;
   /** Limit patches per model service; the board refuses any `active` occupancy here. */
   modelServiceConcurrency?: ModelServiceConcurrencySetting[];
+  nodeSettings?: { nodeId: string; alias: string }[];
 };
 
 type UserEditable = Pick<
@@ -307,7 +308,7 @@ function fingerprint(draft: UserEditable): string {
       profileBuddyId: draft.configuration.profileBuddyId,
     } : null,
     modelServiceConcurrency: [...draft.modelServiceConcurrency]
-      .map(({ harness, provider, model, limit }) => ({ key: modelServiceKey({ harness, provider, model }), limit }))
+      .map(({ nodeId, harness, provider, model, limit }) => ({ key: modelServiceKey({ nodeId, harness, provider, model }), limit }))
       .sort((a, b) => a.key.localeCompare(b.key)),
   });
 }
@@ -344,7 +345,7 @@ type RebaseConflictKind = "changed" | "unread";
 type RebaseConflict = {
   kind: RebaseConflictKind;
   field: "alias" | "enabled" | "preference" | "modelCorrespondence" | "configuration" | "defaultRoutingMode" | "modelResponseWaitSeconds" | "routerRetryIntervalSeconds" | "explorationEvery" | "modelServiceConcurrency" | "maintenanceBuddyId" | "maintenanceIntervalSeconds" | "profileBuddyId";
-  /** The buddy id, or the `harness/provider/model` of a model service field. */
+  /** The buddy id, or the `nodeId/harness/provider/model` of a model service field. */
   buddyId: string;
   message: string;
 };
@@ -371,7 +372,7 @@ const FIELD_NAMES: Record<RebaseConflict["field"], string> = {
   get modelServiceConcurrency() { return i18n.t("console:concurrencyLimit"); },
 };
 
-const modelServiceText = (modelService: ModelService) => `${modelService.harness}/${modelService.provider}/${modelService.model}`;
+const modelServiceText = (modelService: ModelService) => `${modelService.nodeId}/${modelService.harness}/${modelService.provider}/${modelService.model}`;
 
 function conflictSubject(field: RebaseConflict["field"], buddyId: string): string {
   if (field === "configuration") return buddyId ? i18n.t("console:routerListForBuddy", { v0: buddyId }) : i18n.t("console:routerList");
@@ -490,7 +491,7 @@ export function rebaseDraft(
     fail("changed", "configuration", "", i18n.t("console:settingsNeedUpgrading"));
   }
 
-  // Model service concurrency limits: the key is the exact harness/provider/model
+  // Model service concurrency limits: the key is the exact nodeId/harness/provider/model
   // tuple, so effort variants and occupancy never take part in the comparison.
   const mergedConcurrency = new Map<string, ModelServiceConcurrencySetting>();
   for (const entry of draft.modelServiceConcurrency) {

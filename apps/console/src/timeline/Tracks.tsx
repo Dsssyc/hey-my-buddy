@@ -58,7 +58,7 @@ function spanReadoutParts(span: TimelineSpan, nowMs: number, row?: TimelineRow):
   const reminders = span.reminders;
   return [head, start === null ? null : clockTime(start), end === null ? null : clockTime(end),
     start !== null && end !== null && end >= start ? formatDuration(end - start) : null,
-    span.buddy ? { buddy: span.buddy, name: [span.buddy.harness, span.buddy.provider, span.buddy.model, span.buddy.effort].map(value => value ?? i18n.t("tasks:unknown")).join(" / ") } : buddyLabel(null),
+    span.buddy ? { buddy: span.buddy, name: [span.buddy.nodeAlias, ...[span.buddy.harness, span.buddy.provider, span.buddy.model, span.buddy.effort].map(value => value ?? i18n.t("tasks:unknown"))].filter(Boolean).join(" / ") } : buddyLabel(null),
     outcome === "unknown" ? i18n.t("tasks:drawing.stopUnconfirmed") : outcomeLabel(span, outcome),
     span.kind === "execution" && span.terminationReason === "pause"
       ? i18n.t("taskDetail:termination.pause") : null,
@@ -272,7 +272,7 @@ const TrackView = memo(function Track({ row, spans, events, scale, nowMs, onOpen
   });
   const lightInk = (span: TimelineSpan) => buddyUsesLightInk(buddyColors.get(buddyColorKey(span.buddy))!);
   // Execution reads do not record effort; the mark identifies harness/provider/model.
-  const differentBuddy = (span: TimelineSpan) => (["harness", "provider", "model"] as const)
+  const differentBuddy = (span: TimelineSpan) => (["nodeId", "harness", "provider", "model"] as const)
     .some(field => (span.buddy?.[field] ?? null) !== (row.buddy?.[field] ?? null));
   const crosses = positioned.filter(item => item.span.kind === "execution" && item.outcome === "failed")
     .map(item => ({ item, left: item.end - item.start >= 14 ? item.end - 10 : item.end + 8 }));

@@ -13,6 +13,7 @@ import { modelServiceKey, modelServices } from "../console-data";
 import { formatList, formatNumber } from "../i18n/format";
 import { ReasonMessage } from "../i18n/ReasonMessage";
 import { Message } from "../i18n/Message";
+import { matchesModelService } from "../buddy-display";
 import { BuddyIdentityName } from "../components/AliasTag";
 import { UnderlineNav } from "../components/UnderlineNav";
 import type { EvaluationStatistics, KindEvaluation, Model, Snapshot } from "../types";
@@ -37,7 +38,7 @@ function ActionButton({ lock, description, disabled = false, children, onClick, 
   return <Hint text={lock} description={description}><span className="inline-flex" tabIndex={lock ? 0 : undefined}><Button variant={variant} size="sm" aria-description={description ?? (typeof lock === "string" ? lock : undefined)} disabled={!!lock || disabled} onClick={onClick}>{children}</Button></span></Hint>;
 }
 
-/** Evaluation is shared by provider; profiles are shared by every use of the model. */
+/** Evaluation is shared across nodes and providers; profiles are shared by every use of the model. */
 export function EvaluationView({ snapshot, editor, api, refresh, mutationsAvailable, location, onNavigate, hidden }: {
   snapshot: Snapshot; editor: Editor; api: ConsoleApi; refresh: () => Promise<Snapshot | null>; mutationsAvailable: boolean;
   location: BuddyLocation; onNavigate: (location: BuddyLocation) => void; hidden: boolean;
@@ -65,7 +66,13 @@ export function EvaluationView({ snapshot, editor, api, refresh, mutationsAvaila
   }
   const previous = new Set([...evaluations.values()].flatMap(row => row.previousGroups.map(group => key({ ...row, modelId: group.modelId }))));
   const current = [...evaluations.values()].filter(row => !previous.has(key(row)));
-  const rows = current.filter(row => (all || using.get(key(row))?.some(buddy => buddy.enabled)) && `${row.harness} ${row.modelDisplayName} ${row.effort} ${row.modelNames.filter(name => name.harness === row.harness).map(name => name.model).join(" ")}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const rows = current.filter(row => {
+    const buddies = using.get(key(row)) ?? [];
+    const recordedNames = row.modelNames.filter(name => name.harness === row.harness).map(name => name.model);
+    const text = [row.harness, row.modelDisplayName, row.effort, ...recordedNames].join(" ").toLowerCase();
+    return (all || buddies.some(buddy => buddy.enabled))
+      && (text.includes(query.trim().toLowerCase()) || buddies.some(buddy => matchesModelService(buddy, query)));
+  });
   const explicit = location.view === "evaluation" ? location.evaluation : undefined;
   const selected = explicit ? evaluations.get(key(explicit)) : rows.find(row => key(row) === lastSelection) ?? rows[0];
   const selectedModel = data.models.find(row => row.modelId === selected?.modelId);

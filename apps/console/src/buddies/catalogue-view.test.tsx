@@ -16,13 +16,13 @@ import {
  * while it reads unavailable buddies or when a read or a discovery fails.
  */
 
-const sonnet = { harness: "claude", provider: "anthropic", model: "claude-sonnet-5" };
-const sol = { harness: "codex", provider: "openai", model: "gpt-6-sol" };
-const SONNET = "claude / anthropic / claude-sonnet-5";
-const SOL = "codex / openai / gpt-6-sol";
+const sonnet = { nodeId: "node-local", harness: "claude", provider: "anthropic", model: "claude-sonnet-5" };
+const sol = { nodeId: "node-local", harness: "codex", provider: "openai", model: "gpt-6-sol" };
+const SONNET = "local / claude / anthropic / claude-sonnet-5";
+const SOL = "local / codex / openai / gpt-6-sol";
 
 function buddy(modelService: typeof sonnet, effort: string, extra: Partial<Buddy> = {}): Buddy {
-  return { effortRank: null,
+  return { nodeAlias: "local", isLocal: true, effortRank: null,
     buddyId: `${modelService.harness}:${modelService.provider}:${modelService.model}:${effort}`, alias: null, ...modelService, effort,
     available: true, enabled: false, capabilities: [], contextWindow: null, description: "", source: "catalog:fixture", ...extra,
   };
@@ -30,7 +30,7 @@ function buddy(modelService: typeof sonnet, effort: string, extra: Partial<Buddy
 
 function snapshot(extra: Partial<Snapshot> = {}): Snapshot & { harnesses: HarnessHealth[] } {
   const state: Snapshot & { harnesses: HarnessHealth[] } = {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
+    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review", modelResponseWaitSeconds: 60, profileBuddyId: null },
     buddies: [buddy(sonnet, "medium", { enabled: true }), buddy(sonnet, "high"), buddy(sol, "medium"), buddy(sol, "low")],
@@ -248,7 +248,7 @@ describe("a session that cannot write", () => {
 });
 
 describe("what the view says about its own reads", () => {
-  const retired = buddy({ harness: "claude", provider: "anthropic", model: "claude-old" }, "high", { available: false, unavailableReason: { code: "catalog.native-unavailable", params: {} } });
+  const retired = buddy({ nodeId: "node-local", harness: "claude", provider: "anthropic", model: "claude-old" }, "high", { available: false, unavailableReason: { code: "catalog.native-unavailable", params: {} } });
 
   it("says that it is reading unavailable buddies, and shows them when the read ends", async () => {
     const state = snapshot({ unavailableBuddyCount: 1 });
@@ -290,7 +290,7 @@ describe("what the view says about its own reads", () => {
 
   it("says where the list of unavailable buddies was cut", async () => {
     const state = snapshot({ unavailableBuddyCount: 700 });
-    const many = Array.from({ length: 600 }, (_, index) => buddy({ harness: "claude", provider: "anthropic", model: "claude-old" }, `e${index}`,
+    const many = Array.from({ length: 600 }, (_, index) => buddy({ nodeId: "node-local", harness: "claude", provider: "anthropic", model: "claude-old" }, `e${index}`,
       { available: false, unavailableReason: { code: "catalog.native-unavailable", params: {} } }));
     const f = fixture(state, { buddy_list: () => ({ ...page(many, state), nextCursor: "more" }) });
     const user = userEvent.setup();
@@ -352,7 +352,7 @@ describe("the inline model drawer", () => {
     expect(effortCell("high").getAttribute("aria-pressed")).toBe("true");
     expect(levelSwitch("high").getAttribute("aria-checked")).toBe("false");
     expect(within(pane()).queryByRole("group", { name: "medium" })).toBeNull();
-    expect(within(pane()).queryByText("claude / anthropic / claude-sonnet-5 /", { exact: false })).toBeNull();
+    expect(within(pane()).queryByText("local / claude / anthropic / claude-sonnet-5 /", { exact: false })).toBeNull();
     expect(within(level("high")).getByText("计入评价")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "未保存的修改" })).toBeNull();
     expect(f.command).not.toHaveBeenCalled();
@@ -467,7 +467,7 @@ describe("model-keyed evaluation links", () => {
       expect(within(detail).queryByText(text)).toBeNull();
     }
     await user.click(screen.getByRole("link", { name: "模型" }));
-    await selectModel(user, "codex / partner / gpt-6-sol", "Codex");
+    await selectModel(user, "local / codex / partner / gpt-6-sol", "Codex");
     expect(pane().querySelector("[data-slot=buddy-samples]")!.textContent).toBe("4 次");
     expect(pane().querySelector("[data-slot=buddy-infrastructure-failures]")).toBeNull();
     const partnerLink = within(pane()).getByRole("link", { name: "4 次" });

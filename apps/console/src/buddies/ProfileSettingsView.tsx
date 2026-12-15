@@ -1,5 +1,6 @@
-import { modelServiceSearchText } from "../buddy-display";
-import { BuddyName } from "../components/AliasTag";
+import { completeBuddyName } from "../buddy-name";
+import { matchesModelService } from "../buddy-display";
+import { BuddyName, useBuddies } from "../components/AliasTag";
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -44,12 +45,13 @@ function ToolOutcome({ tool, maximum }: { tool: ProfileToolSummary; maximum: num
 }
 
 function RunDetail({ run }: { run: ProfileRun }) {
+  const buddy = useBuddies().find(entry => entry.buddyId === run.buddyId) ?? run.buddy;
   const { t } = useTranslation("buddies");
   const attempts = run.usage?.attempts ?? [];
   const maximum = Math.max(1, ...attempts.map(attempt => routerUsageTotal(attempt.tokenUsage) ?? 0));
   const tools = run.toolSummary;
   return <div className="space-y-5 pb-5 pt-4 text-xs">
-    <p className="font-mono text-ink2 wrap-anywhere"><BuddyName buddy={run.buddy}>{[run.buddy.harness, run.buddy.provider, run.buddy.model, run.buddy.effort].join(" / ")}</BuddyName></p>
+    <p className="font-mono text-ink2 wrap-anywhere"><BuddyName buddy={buddy}>{completeBuddyName(buddy)}</BuddyName></p>
     {run.reason && <p className="border-l-2 border-fail bg-fail/10 px-4 py-3 text-fail" role="alert"><RouterFailure failure={run.reason} /></p>}
     <div>
       <h4 className="mb-2 font-medium">{t("routerProfiles.toolOutcomes")}</h4>
@@ -125,7 +127,7 @@ export function ProfileSettingsView({ snapshot, editor, profileRunId }: { snapsh
     <RouterSection name={t("routerWork.settings")}>
       <div className="router-settings">
         <RouterField name={t("routerProfiles.buddy")} help={t("profile.dataFlow")} unsaved={dirty ? t("unsaved") : undefined} className="xl:col-span-4">
-          <div className="flex min-w-0 flex-wrap items-center gap-3"><span className="min-w-0 font-mono text-xs wrap-anywhere">{selected ? <BuddyName buddy={selected}>{[selected.harness, selected.provider, selected.model, selected.effort].join(" / ")}</BuddyName> : config?.profileBuddyId ?? t("profile.none")}</span>
+          <div className="flex min-w-0 flex-wrap items-center gap-3"><span className="min-w-0 font-mono text-xs wrap-anywhere">{selected ? <BuddyName buddy={selected}>{completeBuddyName(selected)}</BuddyName> : config?.profileBuddyId ?? t("profile.none")}</span>
             <Hint text={locked}><Button variant="outline" size="sm" disabled={!!locked} onClick={() => setChoosing(true)}>{t("profile.choose")}</Button></Hint>
             {!config?.profileBuddyId && <span className="text-xs text-ink2">{t("routerWork.notSet")}</span>}
             {snapshot.configuration?.profileUnavailableReason && config?.profileBuddyId && config.profileBuddyId === snapshot.configuration.profileBuddyId && <span role="status" className="text-xs text-ink2">{<ReasonMessage reason={snapshot.configuration.profileUnavailableReason} />}</span>}
@@ -139,8 +141,8 @@ export function ProfileSettingsView({ snapshot, editor, profileRunId }: { snapsh
       <Input type="search" aria-label={t("profile.search")} value={query} onChange={event => setQuery(event.target.value)} />
       <ScrollArea className="h-72"><ul className="divide-y divide-line">
         <li><button disabled={!!locked} className="w-full px-2 py-3 text-left transition-colors duration-150 hover:bg-sunk motion-reduce:transition-none" onClick={() => { change({ profileBuddyId: null }); setChoosing(false); }}>{t("profile.none")}</button></li>
-        {candidates.filter(buddy => modelServiceSearchText(buddy).includes(query.trim().toLowerCase())).map(buddy => <li key={buddy.buddyId}>
-          <button disabled={!!locked} className="w-full px-2 py-3 text-left font-mono text-xs wrap-anywhere transition-colors duration-150 hover:bg-sunk motion-reduce:transition-none" onClick={() => { change({ profileBuddyId: buddy.buddyId }); setChoosing(false); }}><BuddyName buddy={buddy}>{[buddy.harness, buddy.provider, buddy.model, buddy.effort].join(" / ")}</BuddyName></button>
+        {candidates.filter(buddy => matchesModelService(buddy, query)).map(buddy => <li key={buddy.buddyId}>
+          <button disabled={!!locked} className="w-full px-2 py-3 text-left font-mono text-xs wrap-anywhere transition-colors duration-150 hover:bg-sunk motion-reduce:transition-none" onClick={() => { change({ profileBuddyId: buddy.buddyId }); setChoosing(false); }}><BuddyName buddy={buddy}>{completeBuddyName(buddy)}</BuddyName></button>
         </li>)}
         {candidates.length === 0 && <li className="px-2 py-3 text-xs text-ink3">{t("profile.noCandidates")}</li>}
       </ul></ScrollArea>

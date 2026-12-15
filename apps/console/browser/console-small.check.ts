@@ -11,7 +11,7 @@ import { open, test } from "./preview";
  */
 const macro = "macro-11111111-1111-4111-8111-111111111111";
 const leads = "macro-22222222-2222-4222-8222-222222222222";
-const MODEL = "codex / openai / gpt-5-codex";
+const MODEL = "local / codex / openai / gpt-5-codex";
 const captures = fileURLToPath(new URL("../../../tmp/console-small", import.meta.url));
 
 const token = (page: Page, name: string) => page.evaluate(value => {
@@ -172,7 +172,7 @@ test.describe("a turn without a checkout", () => {
       await open(page, `#tasks/macro-77777777-7777-4777-8777-777777777777/preview-run-none-${access}/2`);
       const band = page.locator('[data-slot=detail-band]').first();
       await expect(band).toBeVisible();
-      await expect(band).toContainText("codex / openai / gpt-5-codex / high");
+      await expect(band).toContainText("local / codex / openai / gpt-5-codex / high");
       await expect(band).toContainText("未记录路由");
       if (theme === "dark") {
         mkdirSync(captures, { recursive: true });

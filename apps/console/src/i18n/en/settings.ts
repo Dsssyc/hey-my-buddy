@@ -1,6 +1,17 @@
 import type zh from "../zh/settings";
 
 export default {
+  "nodes.title": "Execution nodes",
+  "nodes.local": "Local node",
+  "nodes.alias": "Alias",
+  "nodes.save": "Save alias",
+  "nodes.disconnected": "Reconnect to edit the alias.",
+  "nodes.emptyAlias": "Enter an alias.",
+  "nodes.unchanged": "This alias is already saved.",
+  "nodes.saving": "Saving…",
+  "nodes.aliasConflict": "Another execution node already uses that alias.",
+  "nodes.notFound": "This execution node is no longer recorded on the blackboard.",
+  "nodes.invalidAlias": "Enter a valid alias of up to 64 characters. Choose another name if the alias is reserved.",
   title: "Settings", theme: "Theme", language: "Language", light: "Light", dark: "Dark", system: "System", browser: "Browser", chinese: "中文", english: "English",
   access: {
     title: "Access", allowAuthorized: "Allow only authorized browsers",

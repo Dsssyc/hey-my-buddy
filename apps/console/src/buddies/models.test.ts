@@ -14,7 +14,7 @@ import { harnessBlocks, harnessStateText, listedModels, modelIdentity, reasonTex
 const t = i18n.getFixedT(null, "buddies");
 
 function buddy(harness: string, provider: string, model: string, effort: string, extra: Partial<Buddy> = {}): Buddy {
-  return { effortRank: null,
+  return { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null,
     buddyId: `${harness}:${provider}:${model}:${effort}`, alias: null, harness, provider, model, effort,
     available: true, enabled: false, capabilities: [], contextWindow: null, description: "", source: "catalog:fixture", ...extra,
   };
@@ -34,10 +34,10 @@ function buddies(): Buddy[] {
 
 function snapshot(list: Buddy[] = buddies()): Snapshot {
   return {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "s" },
+    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "s" },
 
     configuration: null, buddies: list, preferences: [],  models: [], modelCorrespondences: [], decisions: [],
-    modelServiceConcurrency: [{ harness: "dsh", provider: "deepseek-official", model: "flash", limit: 3, active: 1 }],
+    modelServiceConcurrency: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "flash", limit: 3, active: 1 }],
     tasks: { pendingCount: 0 }, capabilities: {},
   };
 }
@@ -62,34 +62,34 @@ describe("which models are listed", () => {
     listedModels(buddies(), { query: "", enabledOnly: false, showUnavailable: false, ...filters }).map(modelIdentity);
 
   it("hides a model none of whose buddies is available until the filter asks for it", () => {
-    expect(names({})).toEqual(["codex / openai / sol", "dsh / deepseek-official / flash", "dsh / second-provider / pro"]);
-    expect(names({ showUnavailable: true })).toContain("claude / anthropic / opus");
+    expect(names({})).toEqual(["local / codex / openai / sol", "local / dsh / deepseek-official / flash", "local / dsh / second-provider / pro"]);
+    expect(names({ showUnavailable: true })).toContain("local / claude / anthropic / opus");
   });
 
   it("keeps the models with an enabled buddy among those shown", () => {
-    expect(names({ enabledOnly: true })).toEqual(["dsh / deepseek-official / flash"]);
+    expect(names({ enabledOnly: true })).toEqual(["local / dsh / deepseek-official / flash"]);
     // The unavailable model's enabled buddy counts once unavailable buddies are shown.
-    expect(names({ enabledOnly: true, showUnavailable: true })).toEqual(["claude / anthropic / opus", "dsh / deepseek-official / flash"]);
+    expect(names({ enabledOnly: true, showUnavailable: true })).toEqual(["local / claude / anthropic / opus", "local / dsh / deepseek-official / flash"]);
   });
 
   it("searches aliases and complete identities as well as the model id", () => {
     const list = [buddy("codex", "openai", "sol", "high", { alias: "Directory Display high" })];
     expect(listedModels(list, { query: "directory display high", enabledOnly: false, showUnavailable: false }).map(modelIdentity))
-      .toEqual(["codex / openai / sol"]);
+      .toEqual(["local / codex / openai / sol"]);
     expect(listedModels(list, { query: "sol", enabledOnly: false, showUnavailable: false })[0].name).toBe("sol");
   });
 
   it("searches the alias, the model, the provider, the harness and the harness's name without regard to case", () => {
-    expect(names({ query: "  SOL " })).toEqual(["codex / openai / sol"]);
-    expect(names({ query: "second-prov" })).toEqual(["dsh / second-provider / pro"]);
-    expect(names({ query: "claude code", showUnavailable: true })).toEqual(["claude / anthropic / opus"]);
+    expect(names({ query: "  SOL " })).toEqual(["local / codex / openai / sol"]);
+    expect(names({ query: "second-prov" })).toEqual(["local / dsh / second-provider / pro"]);
+    expect(names({ query: "claude code", showUnavailable: true })).toEqual(["local / claude / anthropic / opus"]);
     expect(names({ query: "nothing-like-this" })).toEqual([]);
   });
 
   it("finds Antigravity models by harness without matching other Gemini services", () => {
     const list = [buddy("antigravity", "antigravity", "gemini", "high"), buddy("codex", "other", "gemini", "high")];
     expect(listedModels(list, { query: "  Antigravity ", enabledOnly: false, showUnavailable: false }).map(modelIdentity))
-      .toEqual(["antigravity / antigravity / gemini"]);
+      .toEqual(["local / antigravity / antigravity / gemini"]);
   });
 });
 
@@ -129,7 +129,7 @@ describe("the table's blocks", () => {
 
   it("reads the limit from the draft and the occupancy from what is published, unknown when unreported", () => {
     const recorded = snapshot();
-    const data = { ...historyView(recorded, null), modelServiceConcurrency: [{ harness: "dsh", provider: "deepseek-official", model: "flash", limit: 7 }] };
+    const data = { ...historyView(recorded, null), modelServiceConcurrency: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "flash", limit: 7 }] };
     const dsh = blocks({ recorded, data }).find(block => block.harness === "dsh")!;
     const flash = dsh.models.find(model => model.modelService.buddies[0].model === "flash")!;
     expect([flash.limit, flash.occupancy]).toEqual([7, 1]);
@@ -155,9 +155,9 @@ describe("the table's blocks", () => {
 
   it("marks a model as new when this page discovered it", () => {
     const recorded = snapshot(buddies());
-    const fresh = JSON.stringify(["dsh", "second-provider", "pro"]);
+    const fresh = JSON.stringify(["node-local", "dsh", "second-provider", "pro"]);
     const marked = blocks({ recorded, fresh: [fresh] }).flatMap(block => block.models).filter(model => model.fresh).map(model => modelIdentity(model.modelService));
-    expect(marked).toEqual(["dsh / second-provider / pro"]);
+    expect(marked).toEqual(["local / dsh / second-provider / pro"]);
   });
 });
 

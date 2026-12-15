@@ -63,7 +63,7 @@ The console's task page groups macro tasks and standalone micro tasks by source 
 
 A macro task's time statistics distinguish total span, execution occupancy (the union of valid execution intervals) and cumulative execution time (including concurrency). Queue, routing and Host wait time are excluded from execution totals. Active execution extends to the read timestamp; missing, invalid or unconfirmed endings are counted as incomplete and omitted from execution duration, without inventing a lower bound. Filters and truncation remain visible scope limitations.
 
-The preview helper `tests/probes/macro_task_console_preview.py` serves synthetic read-only fixtures and denies mutations, without connecting to the daily service or calling a model.
+The preview helper `tests/probes/macro_task_console_preview.py` serves synthetic fixtures and applies supported Console actions to case-local in-memory records. It runs without a real service or a model.
 
 ## Schema and verification
 

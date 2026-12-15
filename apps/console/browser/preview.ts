@@ -26,7 +26,10 @@ export const test = base.extend({
 export async function open(page: Page, hash: string): Promise<void> {
   const response = await page.goto(hash);
   expect(response?.headers()["x-hey-my-buddy-preview"]).toBe("synthetic-fixture-data");
-  await page.getByRole("navigation").first().waitFor();
+  const navigation = page.getByRole("navigation").first();
+  const startupError = page.locator('main > p[role="alert"]');
+  await navigation.or(startupError).first().waitFor();
+  if (await startupError.isVisible()) throw new Error(`Synthetic console startup failed: ${await startupError.innerText()}`);
 }
 
 /** Expand the detail's full timeline before interacting with its slices or ruler. */

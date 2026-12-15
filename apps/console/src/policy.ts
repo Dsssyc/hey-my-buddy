@@ -204,7 +204,7 @@ export function blockingIssues(baseline: Draft, draft: Draft): PolicyIssue[] {
     for (const target of draft.configuration.routerBuddyIds) {
       const buddy = buddies.get(target);
       const refusal = !buddy ? i18n.t("console:noLongerInTheCurrentCatalog")
-        : [buddy.harness, buddy.provider, buddy.model, buddy.effort].some(value => !value?.trim())
+        : [buddy.nodeAlias, buddy.harness, buddy.provider, buddy.model, buddy.effort].some(value => !value?.trim())
           ? i18n.t("console:incompleteBuddyIdentity") : null;
       if (refusal) issues.push({ buddyId: target, label: labelOf(buddy, target),
         message: sentence("console:cannotSaveTheRouterList", { v0: nameOf(buddy, target), v1: refusal }) });

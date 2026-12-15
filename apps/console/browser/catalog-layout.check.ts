@@ -2,8 +2,8 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import type { Buddy, Snapshot } from "../src/types";
 import { expectNoSidewaysScroll, expectWholeAndApart, open, screenshots, settle, test } from "./preview";
 
-const CODEX = "codex / openai / gpt-5-codex";
-const OPUS = "claude / anthropic / claude-opus-5-5";
+const CODEX = "local / codex / openai / gpt-5-codex";
+const OPUS = "local / claude / anthropic / claude-opus-5-5";
 const frame = async (target: Locator) => (await target.boundingBox())!;
 
 /** Five ordered efforts exercise overflow without changing the shared synthetic preview. */
@@ -159,7 +159,9 @@ for (const theme of ["dark", "light"] as const) {
     });
 
     test("deep-links to a model service and focuses its selected buddy", async ({ page }) => {
-      const key = encodeURIComponent(JSON.stringify(["codex", "openai", "gpt-5-codex"]));
+      const snapshot = await (await page.request.get("/api/console")).json() as Snapshot;
+      const nodeId = snapshot.executionNodes.find(node => node.isLocal)!.nodeId;
+      const key = encodeURIComponent(JSON.stringify([nodeId, "codex", "openai", "gpt-5-codex"]));
       await open(page, `#buddies/models/model/${key}`);
       const drawer = page.getByRole("region", { name: CODEX, exact: true });
       await expect(drawer).toBeVisible();
@@ -271,8 +273,8 @@ for (const theme of ["dark", "light"] as const) {
     test("keeps the pending timestamp with service controls and puts range errors and notices underneath", async ({ page }) => {
       await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
       await open(page, "#buddies/models");
-      await page.getByRole("button", { name: "zcode / zai / glm-5", exact: true }).click();
-      const drawer = page.getByRole("region", { name: "zcode / zai / glm-5", exact: true });
+      await page.getByRole("button", { name: "local / zcode / zai / glm-5", exact: true }).click();
+      const drawer = page.getByRole("region", { name: "local / zcode / zai / glm-5", exact: true });
       const line = drawer.locator("[data-slot=model-service-line]");
       await expect(line.locator("time")).toHaveCount(1);
       const [timestamp, meter] = [await frame(line.locator("time")), await frame(line.getByRole("meter"))];

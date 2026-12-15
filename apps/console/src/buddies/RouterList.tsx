@@ -15,7 +15,7 @@ import { RecordRegion } from "./RecordRegion";
 import { QuantBarDisclosure } from "./QuantBar";
 import { RouterFailure } from "./RouterFailure";
 import { buddyHash } from "./navigation";
-import { buddyQuad } from "./roles";
+import { completeBuddyName } from "../buddy-name";
 import type { RouterLine, RouterStatus } from "./roles";
 
 /** The DOM id of one buddy's line in the list, so that an address can land on it. */
@@ -94,14 +94,14 @@ export function RouterList({ lines, buddies, mode, locked, note, records, unsave
           <th className="pr-4 font-normal">{t("roles.records.routers.lastError")}</th><th />
         </tr></thead>
         <tbody>{lines.map(({ buddyId, buddy, status }, index) => {
-          const name = buddy ? accessibleBuddyName(buddyQuad(buddy), named(buddy))! : buddyId;
+          const name = buddy ? accessibleBuddyName(completeBuddyName(buddy), named(buddy))! : buddyId;
           const record = records?.find(row => row.buddyId === buddyId);
           const answerHint = record ? t("routerWork.answerHint", { answered: record.answeredCount ?? t("roles.records.unknown"), missing: record.noAnswerCount ?? t("roles.records.unknown"), consecutive: record.consecutiveNoAnswers ?? t("roles.records.unknown") }) : none;
           return <tr key={buddyId} id={routerLineId(buddyId)} tabIndex={-1} aria-label={name} className="outline-none focus-visible:bg-sunk">
             <td className="pr-3 text-right text-ink3 tabular-nums">{index + 1}</td>
             <td className="pr-4 font-mono">{buddy
               ? <a href={buddyHash({ view: "models", target: buddyId })} className="rounded-sm whitespace-nowrap outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                onClick={event => { event.preventDefault(); onShow(buddyId); }}><BuddyName buddy={buddy}>{[buddy.harness, buddy.provider, buddy.model, buddy.effort].join(" / ")}</BuddyName></a>
+                onClick={event => { event.preventDefault(); onShow(buddyId); }}><BuddyName buddy={buddy}>{completeBuddyName(buddy)}</BuddyName></a>
               : <span>{name}</span>}</td>
             <td className="pr-4">{status && <Standing status={status} />}</td>
             <td className="pr-4">{record ? <QuantBarDisclosure label={`${name}: ${answerHint}`} maximum={maximum}

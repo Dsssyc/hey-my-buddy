@@ -6,20 +6,22 @@ import type { MacroTaskTimeline } from "../src/macro-task-types";
 import { open, test } from "./preview";
 
 const macro = "macro-11111111-1111-4111-8111-111111111111";
-const identity = { harness: "codex", provider: "openai", model: "gpt-5-codex", effort: "high" };
-const name = "codex / openai / gpt-5-codex / high";
+const identity = { nodeAlias: "local", harness: "codex", provider: "openai", model: "gpt-5-codex", effort: "high" };
+const name = "local / codex / openai / gpt-5-codex / high";
 for (const locale of ["zh-CN", "en-US"]) for (const theme of ["dark", "light"]) test.describe(`alias sentences ${locale} ${theme}`, () => {
   test.use({ locale, viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" });
   test("places tags inside a routing reason and preferred-buddy tooltip and keeps readout names stable", async ({ page }) => {
     const zh = locale === "zh-CN";
     let alias: string | null = "Review desk";
     let buddyId = "";
+    let nodeId = "";
     await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
     await page.route("**/api/console", async route => {
       const response = await route.fetch();
       const snapshot: Snapshot = await response.json();
       const buddy = snapshot.buddies.find(buddy => buddy.model === identity.model && buddy.effort === identity.effort)!;
       buddyId = buddy.buddyId;
+      nodeId = buddy.nodeId;
       buddy.alias = alias;
       await route.fulfill({ response, json: snapshot });
     });
@@ -28,7 +30,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const theme of ["dark", "light"]) 
       const timeline: MacroTaskTimeline = await response.json();
       for (const span of timeline.spans) if (span.buddy?.model === identity.model) span.buddy.effort = identity.effort;
       for (const span of timeline.spans) if (span.kind === "routing" && span.routing) {
-        span.routing.reason = { code: "alias.conflict", params: { conflictingBuddy: identity } };
+        span.routing.reason = { code: "alias.conflict", params: { conflictingBuddy: { ...identity, nodeId } } };
         span.routing.note = null;
       }
       await route.fulfill({ response, json: timeline });

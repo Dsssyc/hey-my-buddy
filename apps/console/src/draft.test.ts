@@ -19,7 +19,7 @@ import { blockingIssues } from "./policy";
 import type { HistoryEntries } from "./draft";
 import type { Draft, Buddy, Snapshot } from "./types";
 
-const flash = { effortRank: null,
+const flash = { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null,
   buddyId: "flash-off",
   alias: null,
   harness: "dsh",
@@ -33,7 +33,7 @@ const flash = { effortRank: null,
   description: "",
   source: "catalog",
 } satisfies Buddy;
-const flashModelService = { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash" };
+const flashModelService = { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash" };
 /** A buddy that is still enabled but no longer listed by the catalog. */
 const retired = {
   ...flash,
@@ -52,7 +52,7 @@ const snapshot = {
   },
 
   modelServiceConcurrency: [
-    { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 1 },
+    { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 1 },
   ],
 } as unknown as Snapshot;
 
@@ -321,7 +321,7 @@ describe("model modelService concurrency", () => {
   const flashLimit = (draft: Draft): number | null =>
     draft.modelServiceConcurrency.find((entry) => entry.model === "deepseek-flash")?.limit ?? null;
   const entry = (limit: number) => ({
-    harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit, active: 0,
+    nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit, active: 0,
   });
   const basedAt = () => makeDraft(snapshot);
   const tableAt = (limit: number) =>
@@ -333,11 +333,11 @@ describe("model modelService concurrency", () => {
     expect(modelServiceConcurrencyChanges(baseline, baseline)).toEqual([]);
     const draft = setConcurrencyLimit(baseline, flash, 6);
     expect(modelServiceConcurrencyChanges(baseline, draft)).toEqual([
-      { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 6 },
+      { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 6 },
     ]);
     const patch = publication(baseline, draft, "c");
     expect(patch.modelServiceConcurrency).toEqual([
-      { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 6 },
+      { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 6 },
     ]);
     const wire = JSON.stringify(patch);
     // Occupancy is observation and the buddy identity never rides along.
@@ -542,5 +542,17 @@ describe("unavailable Router settings in the editor", () => {
     expect(body.params.configuration).toEqual({ routerBuddyIds: ["chosen"], defaultRoutingMode: "fast", modelResponseWaitSeconds: 120 });
     expect(body.params.configuration).not.toHaveProperty("fastRouterBuddyId");
     expect(body.params.configuration).not.toHaveProperty("reviewRouterBuddyId");
+  });
+});
+
+it("publishes model service changes for only the named execution node", () => {
+  const other = { ...flashModelService, nodeId: "node-other" };
+  const baseline = makeDraft({ ...snapshot, modelServiceConcurrency: [
+    ...snapshot.modelServiceConcurrency, { ...other, limit: 2, active: 0 },
+  ] });
+  const draft = stageModelCorrespondence(setConcurrencyLimit(baseline, other, 6), { ...other, action: "map", modelId: "other-model" });
+  expect(publication(baseline, draft, "node-policy")).toMatchObject({
+    modelServiceConcurrency: [{ ...other, limit: 6 }],
+    modelCorrespondenceChanges: [{ ...other, action: "map", modelId: "other-model" }],
   });
 });

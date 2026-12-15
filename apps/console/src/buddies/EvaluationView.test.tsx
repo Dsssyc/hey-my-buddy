@@ -54,7 +54,7 @@ describe("evaluation navigation and gates", () => {
   });
   it("keeps names and search within the selected harness when a model is shared", async () => {
     const data = state();
-    data.kindEvaluations![0].modelNames.push({ harness: "codex", provider: "other", model: "different-harness-name" });
+    data.kindEvaluations![0].modelNames.push({ nodeId: "node-local", harness: "codex", provider: "other", model: "different-harness-name" });
     const f = fixture(data); await open(f);
     const names = document.querySelector<HTMLElement>('[data-slot="evaluation-names"]')!;
     expect(names.textContent).toContain("claude-sonnet-5");
@@ -85,7 +85,7 @@ describe("evaluation navigation and gates", () => {
     const f = fixture(data, { profile_start: params => { starts.push(params.modelId); return { status: "running", profileRunId: `run-${params.modelId}`, runId: `task-${params.modelId}`, buddyId: MEDIUM_ID }; } });
     await open(f); await userEvent.click(within(list()).getByRole("button", { name: "批量构建" }));
     const dialog = screen.getByRole("dialog", { name: "确认构建画像" });
-    expect(dialog.querySelector("[data-slot=dialog-description]")?.textContent).toContain("claude / anthropic / claude-sonnet-5 / medium");
+    expect(dialog.querySelector("[data-slot=dialog-description]")?.textContent).toContain("local / claude / anthropic / claude-sonnet-5 / medium");
     const models = within(dialog).getAllByRole("listitem").map(item => item.textContent!);
     expect(new Set(models).size).toBe(models.length);
     expect(within(dialog).getByText(`为以上每个模型各构建一次，共 ${models.length} 次。`)).toBeTruthy();
@@ -163,7 +163,7 @@ describe("evaluation correspondence drafts", () => {
     expect(within(list()).getByRole("button", { name: "批量构建" })).toHaveProperty("disabled", true);
     await userEvent.click(screen.getByRole("button", { name: /^保存$/ }));
     await waitFor(() => expect(f.published).toHaveLength(1));
-    expect(f.published[0].modelCorrespondenceChanges).toEqual([{ harness: "claude", provider: "anthropic", model: "sonnet-latest", action: "generation", displayName: "claude-sonnet-5" }]);
+    expect(f.published[0].modelCorrespondenceChanges).toEqual([{ nodeId: "node-local", harness: "claude", provider: "anthropic", model: "sonnet-latest", action: "generation", displayName: "claude-sonnet-5" }]);
   });
   it("confirms a mapping, cancels it without a draft, and preserves the recorded undo identity", async () => {
     const data = state(); const correspondence = data.modelCorrespondences.find(row => row.modelId === identity.modelId)!;
@@ -184,7 +184,7 @@ describe("evaluation correspondence drafts", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "记入修改" }));
     await userEvent.click(screen.getByRole("button", { name: /^保存$/ }));
     await waitFor(() => expect(f.published).toHaveLength(1));
-    expect(f.published[0].modelCorrespondenceChanges).toEqual([{ harness: correspondence.harness, provider: correspondence.provider, model: correspondence.model, action: "undo", correspondenceId: correspondence.correspondenceId }]);
+    expect(f.published[0].modelCorrespondenceChanges).toEqual([{ nodeId: "node-local", harness: correspondence.harness, provider: correspondence.provider, model: correspondence.model, action: "undo", correspondenceId: correspondence.correspondenceId }]);
     expect(f.operations).toEqual(["user_policy_publish"]);
   });
   it("blocks every action in a read-only session and never starts work on mount", async () => {

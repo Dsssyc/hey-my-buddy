@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Hint } from "@/components/hint";
 import { UnsavedMark } from "@/components/ui/state-mark";
+import { modelServiceName } from "../buddy-name";
 import { modelServiceKey } from "../console-data";
 import { stageModelCorrespondence } from "../draft";
 import { formatList } from "../i18n/format";
@@ -33,7 +34,8 @@ export function EvaluationNames({ evaluation, data, editor }: { evaluation: Kind
   }
   function confirm() {
     if (lock || !entry || !intent || intent.action === "undo" && !entry.canUndo || intent.action === "map" && !target) return;
-    const service = { harness: entry.harness, provider: entry.provider, model: entry.model };
+    const { nodeId, harness, provider, model } = entry;
+    const service = { nodeId, harness, provider, model };
     const change: ModelCorrespondenceChange = intent.action === "undo" ? { ...service, action: "undo", correspondenceId: entry.correspondenceId }
       : intent.action === "map" ? { ...service, action: "map", modelId: target }
         : { ...service, action: "generation", displayName: data.models.find(row => row.modelId === entry.modelId)!.displayName };
@@ -53,7 +55,9 @@ export function EvaluationNames({ evaluation, data, editor }: { evaluation: Kind
       <DialogDescription>{intent?.explanation && entry ? t(`evaluation.explain.${intent.action}`, { name: entry.model, target: data.models.find(row => row.modelId === target)?.displayName ?? "" }) : t("evaluation.chooseName")}</DialogDescription>
       {!intent?.explanation && <fieldset className="space-y-2"><legend className="sr-only">{t("evaluation.chooseName")}</legend>{choices.map(row => <label key={modelServiceKey(row)} className="flex items-center gap-3 py-2 text-sm">
         <input type="radio" name="evaluation-name" checked={intent?.key === modelServiceKey(row)} onChange={() => setIntent(value => value && ({ ...value, key: modelServiceKey(row), correspondenceId: row.correspondenceId }))} />
-        <span>{row.model}{choices.filter(other => other.model === row.model).length > 1 ? ` · ${row.provider}` : ""}</span>
+        <span>{choices.some(other => other !== row && other.model === row.model)
+          ? modelServiceName({ ...row, nodeAlias: data.executionNodes.find(node => node.nodeId === row.nodeId)?.alias })
+          : row.model}</span>
       </label>)}</fieldset>}
       {intent?.action === "map" && <label className="space-y-2 text-xs"><span>{t("evaluation.targetModel")}</span><select aria-label={t("evaluation.targetModel")} className="h-9 w-full border bg-card px-2 text-sm" value={target} onChange={event => setTarget(event.target.value)}>
         <option value="">{t("evaluation.chooseModel")}</option>{data.models.filter(row => row.modelId !== evaluation.modelId).map(row => <option key={row.modelId} value={row.modelId}>{row.displayName}{data.models.some(other => other.modelId !== row.modelId && other.displayName === row.displayName) ? ` · ${row.modelId}` : ""}</option>)}

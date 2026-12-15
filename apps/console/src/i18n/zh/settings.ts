@@ -1,4 +1,15 @@
 export default {
+  "nodes.title": "执行节点",
+  "nodes.local": "本机",
+  "nodes.alias": "别名",
+  "nodes.save": "保存别名",
+  "nodes.disconnected": "重新连接后可编辑别名。",
+  "nodes.emptyAlias": "请输入别名。",
+  "nodes.unchanged": "此别名已保存。",
+  "nodes.saving": "正在保存…",
+  "nodes.aliasConflict": "该别名已被另一执行节点使用。",
+  "nodes.notFound": "该执行节点已不在黑板中。",
+  "nodes.invalidAlias": "请输入最多 64 个字符的有效别名。保留名称需换用其他别名。",
   title: "设置", theme: "主题", language: "语言", light: "浅色", dark: "深色", system: "跟随系统", browser: "跟随浏览器", chinese: "中文", english: "English",
   access: {
     title: "访问", allowAuthorized: "只允许已授权的浏览器",

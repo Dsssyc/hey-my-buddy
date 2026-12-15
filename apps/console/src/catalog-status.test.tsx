@@ -21,7 +21,7 @@ const earlyMissing = "2026-10-07T01:23:45Z";
 const lateMissing = "2026-10-07T03:00:00Z";
 const early = formatDateTime(Date.parse(earlyMissing));
 const late = formatDateTime(Date.parse(lateMissing));
-const model = (name: string) => `dsh / deepseek-official / ${name}`;
+const model = (name: string) => `local / dsh / deepseek-official / ${name}`;
 /** The inline row that holds a model's name and whatever is said about its state. */
 const nameCell = (name: string) => modelRow(model(name));
 
@@ -33,7 +33,7 @@ const nameCell = (name: string) => modelRow(model(name));
  * a time, and a retired unavailable model service.
  */
 function catalog(): Buddy[] {
-  const base = { effortRank: null,
+  const base = { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null,
     harness: "dsh", provider: "deepseek-official", capabilities: ["execution:dsh", "decision"],
     contextWindow: null, source: "catalog:fixture", description: "",
   };
@@ -62,7 +62,7 @@ function fixture() {
   const buddies = catalog();
   const live = buddies.filter(p => p.available);
   const state: Snapshot = {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
+    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [flashOff], routerRetryIntervalSeconds: 600,
       defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null },

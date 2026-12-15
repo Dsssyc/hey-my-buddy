@@ -17,10 +17,10 @@ import { modelServiceKey } from "../console-data";
  * user. Geometry is checked in a real browser.
  */
 
-const sonnet = { harness: "claude", provider: "anthropic", model: "claude-sonnet-5" };
-const sol = { harness: "codex", provider: "openai", model: "gpt-6-sol" };
-const flash = { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash" };
-const glm = { harness: "zcode", provider: "zhipu", model: "glm-5" };
+const sonnet = { nodeId: "node-local", harness: "claude", provider: "anthropic", model: "claude-sonnet-5" };
+const sol = { nodeId: "node-local", harness: "codex", provider: "openai", model: "gpt-6-sol" };
+const flash = { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash" };
+const glm = { nodeId: "node-local", harness: "zcode", provider: "zhipu", model: "glm-5" };
 
 const mediumId = "claude:anthropic:claude-sonnet-5:medium";
 const highId = "claude:anthropic:claude-sonnet-5:high";
@@ -28,14 +28,14 @@ const solMediumId = "codex:openai:gpt-6-sol:medium";
 const flashMaxId = "dsh:deepseek-official:deepseek-flash:max";
 const glmId = "zcode:zhipu:glm-5:default";
 const CHECKED_AT = "2026-09-29T09:30:00.000Z";
-const SONNET = "claude / anthropic / claude-sonnet-5";
-const SOL = "codex / openai / gpt-6-sol";
-const GLM = "zcode / zhipu / glm-5";
+const SONNET = "local / claude / anthropic / claude-sonnet-5";
+const SOL = "local / codex / openai / gpt-6-sol";
+const GLM = "local / zcode / zhipu / glm-5";
 const modelsRegion = () => screen.queryByRole("region", { name: "模型" });
 
 function buddy(entry: Partial<Buddy> & Pick<Buddy, "buddyId" | "alias" | "harness" | "provider" | "model" | "effort">): Buddy {
   return {
-    effortRank: null, available: true, enabled: false, capabilities: [], contextWindow: null,
+    nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null, available: true, enabled: false, capabilities: [], contextWindow: null,
     description: "", source: "catalog:fixture", ...entry,
   };
 }
@@ -43,15 +43,15 @@ function buddy(entry: Partial<Buddy> & Pick<Buddy, "buddyId" | "alias" | "harnes
 /** One enabled model service per harness plus an offline model service hidden by default. */
 function buddies(): Buddy[] {
   return [
-    buddy({ effortRank: null, buddyId: mediumId, alias: null, ...sonnet, effort: "medium",
+    buddy({ nodeAlias: "local", isLocal: true, effortRank: null, buddyId: mediumId, alias: null, ...sonnet, effort: "medium",
       enabled: true, capabilities: ["execution:claude", "routing:fast", "decision"], contextWindow: 200_000 }),
-    buddy({ effortRank: null, buddyId: highId, alias: null, ...sonnet, effort: "high",
+    buddy({ nodeAlias: "local", isLocal: true, effortRank: null, buddyId: highId, alias: null, ...sonnet, effort: "high",
       capabilities: ["execution:claude", "decision"], contextWindow: 200_000 }),
-    buddy({ effortRank: null, buddyId: solMediumId, alias: null, ...sol, effort: "medium",
+    buddy({ nodeAlias: "local", isLocal: true, effortRank: null, buddyId: solMediumId, alias: null, ...sol, effort: "medium",
       enabled: true, capabilities: ["execution:codex"] }),
-    buddy({ effortRank: null, buddyId: flashMaxId, alias: null, ...flash, effort: "max",
+    buddy({ nodeAlias: "local", isLocal: true, effortRank: null, buddyId: flashMaxId, alias: null, ...flash, effort: "max",
       enabled: true, capabilities: ["execution:dsh", "routing:fast"] }),
-    buddy({ buddyId: glmId, alias: null, ...glm, effort: "default", available: false,
+    buddy({ nodeAlias: "local", isLocal: true, buddyId: glmId, alias: null, ...glm, effort: "default", available: false,
       unavailableReason: { code: "harness.not-found", params: {} } }),
   ];
 }
@@ -80,7 +80,7 @@ type SnapshotWithHarnesses = Snapshot & { harnesses: HarnessHealth[] };
 
 function snapshot(routerBuddyId: string | null = solMediumId): SnapshotWithHarnesses {
   const base: Snapshot = {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
+    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: routerBuddyId ? [routerBuddyId] : [], routerRetryIntervalSeconds: 600,
@@ -413,7 +413,7 @@ describe("deep links", () => {
     await screen.findByRole("region", { name: "模型" });
     await user.click(screen.getByRole("link", { name: "查看环境" }));
     await waitFor(() => expect(document.activeElement).toBe(document.getElementById("harness-title-zcode")));
-    expect(f.command).not.toHaveBeenCalled();
+    expect(f.command.mock.calls.every(([operation]) => operation === "buddy_list")).toBe(true);
   });
 });
 

@@ -168,7 +168,7 @@ test.describe("evaluation actions", () => {
     await open(page, CODEX_HIGH);
     await page.locator('[data-slot="evaluation-list"]').getByRole("button", { name: "Build profiles" }).click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog).toContainText("dsh / deepseek-partner / deepseek-flash / max");
+    await expect(dialog).toContainText("local / dsh / deepseek-partner / deepseek-flash / max");
     await expect(dialog).toContainText("glm-5");
     expect(starts).toEqual([]);
     await dialog.getByRole("button", { name: "Cancel" }).click();

@@ -1,6 +1,6 @@
 # hey-my-buddy
 
-Agent buddies share delegated work through one blackboard: a Host buddy delegates a micro task and accepts its result, a Router buddy may choose the Worker buddy for it, Worker buddies execute its turns, and every fact they exchange is recorded on the blackboard. [ADR-013](docs/decisions/013-buddy-roles-and-blackboard-terminology.md) records why these terms were chosen. [ADR-021](docs/decisions/021-router-buddy-planes-and-routing-evidence.md) adds a buddy's identity, the Router's three planes, the routing knowledge terms and the macro task and micro task terms; its status says how much of that is implemented. [ADR-026](docs/decisions/026-delegation-authority.md) adds the Lead buddy and delegation authority. [ADR-027](docs/decisions/027-model-catalog-trust.md) adds the model catalog and its pending state.
+Agent buddies share delegated work through one blackboard: a Host buddy delegates a micro task and accepts its result, a Router buddy may choose the Worker buddy for it, Worker buddies execute its turns, and every fact they exchange is recorded on the blackboard. [ADR-013](docs/decisions/013-buddy-roles-and-blackboard-terminology.md) records why these terms were chosen. [ADR-021](docs/decisions/021-router-buddy-planes-and-routing-evidence.md) adds a buddy's identity, the Router's three planes, the routing knowledge terms and the macro task and micro task terms; its status says how much of that is implemented. [ADR-026](docs/decisions/026-delegation-authority.md) adds the Lead buddy and delegation authority. [ADR-027](docs/decisions/027-model-catalog-trust.md) adds the model catalog and its pending state. [ADR-038](docs/decisions/038-execution-nodes-and-cross-machine-delegation.md) adds execution nodes, the five-tuple buddy identity and explicit execution targets; its status says how much of that is implemented.
 
 ## Language
 
@@ -13,6 +13,10 @@ _Avoid_: Buddy
 **黑板 / blackboard**:
 The single shared record of micro tasks, turns, requests, results and decisions, together with the mechanical rules that admit, queue and fence work on it. It makes no judgment about the work and never directs a buddy. English code and records call one blackboard's stored record a board (`board.sqlite3`); Chinese text calls it 黑板 as well.
 _Avoid_: Buddy, Buddy service; `看板` (for a blackboard or what it stores)
+
+**执行节点 / execution node**:
+The service on one participating machine (including the blackboard's own machine) that owns harness discovery, local execution capacity, checkouts, per-attempt execution processes, real stop evidence and result archives on that machine, reached through the named `NodeControl` contract. Every execution node carries an immutable `nodeId` and a user-editable `nodeAlias` (default `local` on the blackboard's own machine).
+_Avoid_: worker node, agent node, 执行器 / executor (for the node service)
 
 **状态目录 / state directory**:
 The private directory where one blackboard keeps its data on disk. It lies under the user's home by default; `HMB_STATE_DIR` selects another one.
@@ -32,15 +36,15 @@ _Avoid_: `看板` (not the same word as page; it named both a page and a stored 
 ### Buddies and roles
 
 **buddy**:
-A participant, normally an agent, that acts on the blackboard in the Host, Worker or Router role. A buddy is identified by its harness, provider, model and reasoning effort, for example `dsh / deepseek-official / deepseek-flash / off`; anything of that shape is a buddy, and one run of it is an execution of that buddy. Buddies are peers in standing and interact only through the blackboard.
+A participant, normally an agent, that acts on the blackboard in the Host, Worker or Router role. A buddy is identified by its execution node, harness, provider, model and reasoning effort, for example `local / dsh / deepseek-official / deepseek-flash / off`; anything of that shape is a buddy, and one run of it is an execution of that buddy. Buddies are peers in standing and interact only through the blackboard.
 _Avoid_: Buddy (for the product or the blackboard), peer Buddy; configuration, profile, model or template (for a buddy); 伙伴 (Chinese text keeps the word buddy, as it keeps Host, Worker, Router and harness)
 
-**四元组 / complete name**:
-A buddy's four parts written together as `harness / provider / model / effort`, for example `claude / anthropic / fable-5.2 / max`; it names exactly one buddy wherever a buddy is named.
-_Avoid_: 四段名字, 完整名字, four-part name, full name
+**五元组 / complete name**:
+A buddy's five parts written together as `nodeAlias / harness / provider / model / effort`, for example `local / claude / anthropic / fable-5.2 / max`; it names exactly one buddy wherever a buddy is named.
+_Avoid_: 四元组, 四段名字, 五段名字, 完整名字, four-part name, five-part name, full name
 
 **别名 / alias**:
-A short name the user gives one buddy, for example Claudea. Wherever the user names a buddy the alias stands for that buddy's complete name, and text for a Host writes it in square brackets after the complete name, `claude / anthropic / fable-5.2 / max [Claudea]`. Records keep the buddy, never the alias, so renaming an alias changes no history. Decided by the developer on 2026-11-10.
+A short name the user gives one buddy, for example Claudea. Wherever the user names a buddy the alias stands for that buddy's complete name, and text for a Host writes it in square brackets after the complete name, `local / claude / anthropic / fable-5.2 / max [Claudea]`. Records keep the buddy's immutable `buddyId` and `nodeId`, never the buddy alias or node alias, so renaming either changes no history. Decided by the developer on 2026-11-10.
 _Avoid_: label, nickname
 
 **同型 buddy / buddy kind**:
@@ -48,7 +52,7 @@ The harness, model and reasoning effort of a buddy, without its provider. Buddie
 _Avoid_: buddy model, 型号 (for the kind; 型号 reads as a model)
 
 **推理强度 / reasoning effort**:
-The fourth part of a buddy's identity: how much reasoning the harness asks of the model. A harness offers it in values such as `off`, `high` and `max`, and each value of a model is a different buddy. Each harness names and grades its efforts in its own way, so two harnesses' values are not comparable even when they share a name.
+The fifth part of a buddy's identity: how much reasoning the harness asks of the model. A harness offers it in values such as `off`, `high` and `max`, and each value of a model is a different buddy. Each harness names and grades its efforts in its own way, so two harnesses' values are not comparable even when they share a name.
 _Avoid_: 思考强度, 档位, 思考档位 (档位 names a permission level), effort level, thinking level
 
 **角色 / role**:
@@ -88,7 +92,11 @@ The Router's plane that classifies finished micro tasks into the domain tree and
 The Router's plane that builds model profiles from public sources. The console names it by its work alone, 画像 / Profiles, without the word plane.
 
 **路由边界 / routing bounds**:
-The legal candidates a Router may choose from: the published, enabled and available buddies that satisfy the micro task's required capabilities and the user's pins and exclusions. The blackboard checks a Router's choice against these bounds only, never its judgment.
+The legal candidates a Router may choose from: the published, enabled and available buddies on the micro task's frozen execution target that satisfy its required capabilities and the user's pins and exclusions within that target. The blackboard checks a Router's choice against these bounds only, never its judgment.
+
+**执行目标 / execution target**:
+The execution node a Host authorizes a micro task to run on (`executionTarget` on `submit`). It defaults to `"local"` (the blackboard's own execution node) or names one explicit paired execution node; routing bounds freeze the execution target before evaluating pins, aliases or candidates, so remote buddies never enter a `"local"` micro task's candidates.
+_Avoid_: target alone (which names the acceptance integration target), 目标机器 / target machine (as the contract term)
 
 **路由计算 / routing calculation**:
 One run of the Router buddy that chooses the Worker buddy for one micro task within its routing bounds. The blackboard records it as an execution of its own, with a state, usage and a detail. When the bounds leave a single candidate or the Host names the buddy, no routing calculation runs.
@@ -144,7 +152,7 @@ One concrete language model, whoever provides it. Providers, communities and use
 The blackboard's record of which model each model service's name stands for. Equal names under different providers are one model; a different name is a model of its own until a correspondence joins it to another, suggested by the profile plane or set by the user. A change, including marking that a name now stands for a newer model, holds from the moment it is made.
 
 **模型服务 / model service**:
-One provider's service of one model. The blackboard knows a provider only by the name a harness gives it, so it identifies a model service by harness, provider and model, for example `dsh / deepseek-official / deepseek-flash`; a buddy is a model service used through that harness at one reasoning effort.
+One provider's service of one model. The blackboard knows a provider only by the name a harness gives it, so it identifies a model service by `(nodeId, harness, provider, model)`, for example `local / dsh / deepseek-official / deepseek-flash`; a buddy is a model service used through that harness at one reasoning effort. Buddy kind evaluation and model profiles remain shared across execution nodes.
 _Avoid_: family, 模型家族 (a model family is commonly a series of several models); model (for one provider's service of it)
 
 **提供方 / provider**:
@@ -184,11 +192,11 @@ A new routing decision for the same micro task, without starting another micro t
 _Avoid_: 重派, 换 buddy (for the routing step itself)
 
 **模型目录 / model catalog**:
-The blackboard's record of the models and reasoning efforts a harness reported it can provide, and so of which buddies exist in that harness. It is a reading taken at one moment, not a fact about the harness: a buddy whose model is missing from a later reading is pending, still usable, until a further reading confirms the absence.
+The blackboard's record of the models and reasoning efforts a harness reported it can provide, and so of which buddies exist in that harness. Each catalog belongs to one `(nodeId, harness)`. It is a reading taken at one moment, not a fact about the harness: a buddy whose model is missing from a later reading is pending, still usable, until a further reading confirms the absence.
 _Avoid_: model list (for the blackboard's record; the model list is what the harness itself returns)
 
 **执行进程 / execution process**:
-The process the service starts for one attempt, carrying it from start to result: it runs the Worker or Router buddy's harness or the plain command, owns the processes started for that run, keeps the attempt's result receipt and delivers it to the blackboard, and outlives a restart of the service. Its liveness and state are not a buddy's.
+The process an execution node starts for one attempt, carrying it from start to result: it runs the Worker or Router buddy's harness or the plain command, owns the processes started for that run, keeps the attempt's result receipt and submits it to its local execution node to archive for the blackboard, and outlives restarts of both the blackboard and the execution node. Its liveness and state are not a buddy's.
 _Avoid_: run controller, Worker runtime, Worker (for this process)
 
 ### Work

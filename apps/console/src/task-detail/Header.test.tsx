@@ -75,6 +75,17 @@ for (const language of ["zh", "en"] as const) describe(`micro task state in ${la
     expect(reason(null)).toBe(expected.unknown);
   });
 
+  it("shows the frozen target in the task metadata", async () => {
+    await i18n.changeLanguage(language);
+    const { container } = render(<TooltipProvider><Header view={parseTask(task(), "m1")}
+      workflow={null} endMs={Date.parse(at("11:05"))} error="" busy={false}
+      onRefresh={vi.fn()} onOpenRun={vi.fn()} onBack={vi.fn()} /></TooltipProvider>);
+    const target = container.querySelector('[data-slot="execution-target"]')!;
+    expect(target.closest("dl")).toBeTruthy();
+    expect(target.querySelector("dt")?.textContent).toBe(language === "zh" ? "执行目标" : "Execution target");
+    expect(target.querySelector("dd")?.textContent).toBe(language === "zh" ? "local · 本机" : "local · Local node");
+  });
+
   it.each([false, true])("shows the queued pause with matching stop evidence motion (%s)", async shutdownConfirmed => {
     await i18n.changeLanguage(language);
     const view = render(<TooltipProvider><Header view={parseTask(task({ state: "queued", queueReason: "paused", shutdownConfirmed }), "m1")}

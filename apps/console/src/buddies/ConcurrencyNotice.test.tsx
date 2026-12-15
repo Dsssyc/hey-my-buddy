@@ -5,7 +5,7 @@ import { App } from "../App";
 import i18n from "i18next";
 import { fixture, snapshot } from "./roles.testing";
 
-const MODEL = "claude / anthropic / claude-sonnet-5";
+const MODEL = "local / claude / anthropic / claude-sonnet-5";
 const languages = [
   {
     language: "zh", limit: "并发上限",

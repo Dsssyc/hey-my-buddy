@@ -20,3 +20,28 @@ export function catalogPending(
 export function effortText(effort: string | null | undefined): string {
   return (effort ?? "").trim();
 }
+
+/** The recorded parts of a buddy's identity and its display aliases. */
+export type BuddyIdentity = {
+  nodeId?: string | null;
+  nodeAlias?: string | null;
+  harness?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  alias?: string | null;
+};
+
+export function buddyNameParts(buddy: BuddyIdentity | null | undefined): string[] {
+  return buddy ? [buddy.nodeAlias, buddy.harness, buddy.provider, buddy.model, buddy.effort]
+    .filter((part): part is string => Boolean(part)) : [];
+}
+
+export function completeBuddyName(buddy: BuddyIdentity | null | undefined): string | null {
+  return buddyNameParts(buddy).join(" / ") || null;
+}
+
+export function modelServiceName(service: { nodeAlias?: string; harness: string; provider: string; model: string }): string {
+  const { nodeAlias, harness, provider, model } = service;
+  return buddyNameParts({ nodeAlias, harness, provider, model }).join(" / ");
+}

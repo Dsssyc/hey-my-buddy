@@ -112,7 +112,7 @@ export function historySourceKey(snapshot: Snapshot): string {
     preferences: snapshot.preferences,
     models: snapshot.models,
     modelCorrespondences: snapshot.modelCorrespondences,
-    modelServiceConcurrency: snapshot.modelServiceConcurrency.map(({ harness, provider, model, limit }) => [harness, provider, model, limit]),
+    modelServiceConcurrency: snapshot.modelServiceConcurrency.map(({ nodeId, harness, provider, model, limit }) => [nodeId, harness, provider, model, limit]),
     configuration: snapshot.configuration,
     unavailableBuddyCount: snapshot.unavailableBuddyCount,
   });

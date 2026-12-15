@@ -1,8 +1,8 @@
 import { expect } from "@playwright/test";
 import { TOOLBAR_ITEMS, contrastOf, expectNoSidewaysScroll, expectTextUncut, expectWholeAndApart, open, settle, test } from "./preview";
 
-const FLASH = "dsh / deepseek-official / deepseek-flash";
-const CODEX = "codex / openai / gpt-5-codex";
+const FLASH = "local / dsh / deepseek-official / deepseek-flash";
+const CODEX = "local / codex / openai / gpt-5-codex";
 
 const languages = [
   { locale: "zh-CN", catalog: "模型", unsaved: "未保存的修改", settings: "设置", check: "检测", checked: "已检测 Codex：已找到", cooling: "冷却中", clear: "开放重试", unavailable: /^显示不可用/ },
@@ -110,7 +110,7 @@ for (const { locale, catalog, unsaved, settings, check, checked, cooling, clear,
       test("keeps ordinary model rows compact and cooling inline", async ({ page }, testInfo) => {
         await open(page, "#buddies/models");
         const cooled = page.getByRole("button", { name: FLASH, exact: true }).locator("..");
-        const ordinary = page.getByRole("button", { name: "dsh / deepseek-partner / deepseek-flash", exact: true }).locator("..");
+        const ordinary = page.getByRole("button", { name: "local / dsh / deepseek-partner / deepseek-flash", exact: true }).locator("..");
         await expect(cooled.locator("[data-slot=cooling-status]")).toHaveCount(0);
         await expect(cooled.locator("[data-slot=model-provider]")).toHaveText("deepseek-official");
         await expect(ordinary.locator("[data-slot=model-provider]")).toHaveText("deepseek-partner");

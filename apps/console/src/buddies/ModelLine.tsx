@@ -6,7 +6,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { Hint } from "@/components/hint";
 import { CollapsibleTrigger } from "@/components/ui/collapsible";
 import { UnsavedMark } from "@/components/ui/state-mark";
-import { concurrencyEntryFor, MODEL_SERVICE_CONCURRENCY_DEFAULT } from "../console-data";
+import { concurrencyEntryFor, modelServiceKey, MODEL_SERVICE_CONCURRENCY_DEFAULT } from "../console-data";
 import type { ConsoleView, Snapshot } from "../types";
 import { modelIdentity, reasonTexts, pendingHint } from "./models";
 import type { ModelRow } from "./models";
@@ -19,9 +19,9 @@ export function ModelLine({ row, harnessState, data, recorded, expanded, onSelec
   const member = row.modelService.buddies[0];
   const enabled = row.chips.filter(chip => chip.buddy.enabled);
   const changed = row.chips.some(chip => chip.unsaved)
-    || !!data.modelCorrespondenceChanges?.some(entry => entry.harness === member.harness && entry.provider === member.provider && entry.model === member.model)
+    || !!data.modelCorrespondenceChanges?.some(entry => modelServiceKey(entry) === row.key)
     || !Object.is(row.limit, concurrencyEntryFor(recorded.modelServiceConcurrency, member)?.limit ?? MODEL_SERVICE_CONCURRENCY_DEFAULT);
-  const modelId = data.modelCorrespondences.find(entry => entry.harness === member.harness && entry.provider === member.provider && entry.model === member.model)?.modelId;
+  const modelId = data.modelCorrespondences.find(entry => modelServiceKey(entry) === row.key)?.modelId;
   const noProfile = enabled.length > 0 && !data.models.find(model => model.modelId === modelId)?.profile;
   const occupancy = row.occupancy === null ? t("models.occupancyUnknown") : t("models.occupancy", { active: row.occupancy, limit: row.limit });
   return <div data-slot="model-row" className="border-t">
@@ -32,6 +32,7 @@ export function ModelLine({ row, harnessState, data, recorded, expanded, onSelec
         <span className={cn("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1", !enabled.length && "text-ink3")}>
           <span className="wrap-anywhere font-medium">{member.model}</span>
           {showProvider && <span data-slot="model-provider" className="text-xs text-ink3">{member.provider}</span>}
+          {data.executionNodes.length > 1 && <span className="text-xs text-ink3">{member.nodeAlias}</span>}
           {!row.available && !harnessState && <Hint text={row.reasons.length ? <ReasonMessages reasons={row.reasons} /> : undefined} description={reasonTexts(row.reasons, t).join(" · ") || undefined}>
             <span className="text-xs text-ink3">{t("models.unavailable")}</span>
           </Hint>}

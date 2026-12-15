@@ -5,7 +5,7 @@ import { Section } from "./parts";
 import { actorText, stopActorText } from "../actor";
 import { eventDetails, eventName } from "../macro-task-display";
 import { Facts, Fold, Moment, Pane, PaneTitle } from "./parts";
-import { quad } from "./names";
+import { completeBuddyName } from "../buddy-name";
 import type { Step } from "./steps";
 import type { Context } from "./types";
 
@@ -25,7 +25,7 @@ export function EventPane({ step, ctx }: { step: Step; ctx: Context }) {
     <PaneTitle title={title}>{event?.actor && <span>{actorText(event.actor)}</span>}<Moment at={step.at} itemKey={step.key} label={title} /></PaneTitle>}>
     <Section name={t("event.facts")}>
       {step.kind === "handoff"
-        ? <Facts items={[[t("event.from"), <BuddyName buddy={step.from}>{quad(step.from) ?? unrecorded}</BuddyName>, true], [t("event.to"), <BuddyName buddy={step.to}>{quad(step.to) ?? unrecorded}</BuddyName>, true]]} />
+        ? <Facts items={[[t("event.from"), <BuddyName buddy={step.from}>{completeBuddyName(step.from) ?? unrecorded}</BuddyName>, true], [t("event.to"), <BuddyName buddy={step.to}>{completeBuddyName(step.to) ?? unrecorded}</BuddyName>, true]]} />
         : <Facts items={[
           ...(stopped ? [[t("event.stoppedBy"), stopActorText(stopped)] as [string, string]] : []),
           ...(note ? [[t("event.details"), <Fold key="note" text={note} />] as [string, ReactNode]] : []),

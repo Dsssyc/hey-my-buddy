@@ -26,7 +26,7 @@ import {
 } from "./policy";
 import type { Buddy, Snapshot } from "./types";
 
-const worker: Buddy = { effortRank: null,
+const worker: Buddy = { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null,
   buddyId: "dsh:deepseek-official:deepseek-flash:off",
   alias: null,
   harness: "dsh",
@@ -59,7 +59,7 @@ const otherHarness: Buddy = { ...worker, buddyId: "zcode:bigmodel-api:glm:high",
 
 function snapshot(buddies: Buddy[] = [worker], extra: Partial<Snapshot> = {}): Snapshot {
   return {
-    csrfToken: "csrf", eventCursor: 0,
+    executionNodes: [], csrfToken: "csrf", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [worker.buddyId], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
@@ -295,7 +295,7 @@ describe("model concurrency limits", () => {
     for (const limit of [0, Number.MAX_SAFE_INTEGER + 1, 2.5]) {
       const invalid = {
         ...baseline,
-        modelServiceConcurrency: [{ harness: worker.harness, provider: worker.provider, model: worker.model, limit }],
+        modelServiceConcurrency: [{ nodeId: "node-local", harness: worker.harness, provider: worker.provider, model: worker.model, limit }],
       };
       const issues = blockingIssues(baseline, invalid);
       expect(issues).toHaveLength(1);
@@ -310,7 +310,7 @@ describe("model concurrency limits", () => {
     expect(blockingIssues(retiredBase, raised)).toEqual([]);
     const patch = publication(retiredBase, raised, "c");
     expect(patch.modelServiceConcurrency).toEqual([
-      { harness: retired.harness, provider: retired.provider, model: retired.model, limit: 33 },
+      { nodeId: "node-local", harness: retired.harness, provider: retired.provider, model: retired.model, limit: 33 },
     ]);
   });
 });

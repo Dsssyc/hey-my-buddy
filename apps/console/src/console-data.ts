@@ -1,7 +1,7 @@
 import type { ModelService, ModelServiceConcurrencyEntry, Preference, Buddy, Task } from "./types";
 import { catalogPending } from "./buddy-name";
 
-export const modelServiceKey = (p: ModelService) => JSON.stringify([p.harness, p.provider, p.model]);
+export const modelServiceKey = (p: ModelService) => JSON.stringify([p.nodeId, p.harness, p.provider, p.model]);
 
 /**
  * The model service's aggregated pending fact (ADR-027 §6): pending is a model-identity
@@ -19,7 +19,7 @@ export function modelServicePending(buddies: Buddy[]): { pending: boolean; since
 }
 /**
  * ADR-011 shared model service concurrency: one user-owned concurrent-task
- * limit per exact harness/provider/model tuple. All effort variants, routing
+ * limit per execution node, harness, provider and model. All effort variants, routing
  * decisions and execution attempts of the model service share the count; the default is 2 and
  * the accepted range is positive JavaScript safe integers.
  */
@@ -47,7 +47,7 @@ export function concurrencyLimit(value: unknown): number | null {
 export function isModelServiceConcurrencyEntry(value: unknown): value is ModelServiceConcurrencyEntry {
   if (typeof value !== "object" || value === null) return false;
   const entry = value as Record<string, unknown>;
-  return ["harness", "provider", "model"].every(key => typeof entry[key] === "string" && entry[key] !== "")
+  return ["nodeId", "harness", "provider", "model"].every(key => typeof entry[key] === "string" && entry[key] !== "")
     && concurrencyLimit(entry.limit) !== null
     && typeof entry.active === "number" && Number.isSafeInteger(entry.active) && entry.active >= 0;
 }

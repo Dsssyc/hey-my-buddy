@@ -7,7 +7,7 @@ import type { TimelineBuddy, TimelineEvent, TimelineRow, TimelineSpan } from "./
 
 /** Stable identity for an execution buddy's palette colour. */
 export function buddyColorKey(buddy: TimelineBuddy | null): string {
-  return JSON.stringify([buddy?.harness ?? null, buddy?.provider ?? null, buddy?.model ?? null, buddy?.effort ?? null]);
+  return JSON.stringify([buddy?.nodeId ?? null, buddy?.harness ?? null, buddy?.provider ?? null, buddy?.model ?? null, buddy?.effort ?? null]);
 }
 
 /** The same recorded event has one name on the timeline and in its detail. */

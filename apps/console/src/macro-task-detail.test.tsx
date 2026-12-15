@@ -1,3 +1,4 @@
+import { LOCAL_TARGET } from "./task-detail/task-detail.fixtures";
 import { act, cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import type { RenderOptions } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -16,7 +17,7 @@ function render(ui: ReactElement, options?: RenderOptions) {
 
 function snapshotFixture(): Snapshot {
   return {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "session-a" },
+    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "session-a" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies: [], preferences: [], models: [], modelCorrespondences: [], decisions: [],
@@ -29,7 +30,7 @@ function taskFixture(runId: string): Task {
   const base: Task = { runId, task: `目标 ${runId}`, state: "completed", owner: "fixture", cwd: `/worktrees/${runId}`,
     revision: 1, createdAt: "2026-09-26T01:12:00Z", updatedAt: "2026-09-26T01:12:00Z", acceptedAt: null, reviewRejectedAt: null, reviewRejectionNote: null,
     resultAvailable: true, shutdownConfirmed: true,
-    lineage: { kind: "micro-task", parentRunId: null, rootRunId: runId, rootLeadRunId: runId === "r3" ? "r2" : null,
+    lineage: { kind: "micro-task", executionTarget: LOCAL_TARGET, parentRunId: null, rootRunId: runId, rootLeadRunId: runId === "r3" ? "r2" : null,
       project: { kind: "git" as const, id: "p1", label: "hey-my-buddy", path: "~/projects/hey-my-buddy" },
       buddy: { harness: "zcode", provider: "bigmodel-api", model: "glm-5", effort: "high" }, routingTask: null } };
   // Every micro task of the macro task has a collaboration record; r2 waits for its Host.
@@ -39,7 +40,7 @@ function taskFixture(runId: string): Task {
 
 /** The compact collaboration record as `workflow_get` sends it. */
 function workflowFixture(task: Task) {
-  return { checkout: "worktree", project: { kind: "git" }, runId: task.runId, revision: 1, state: task.workflow!.state, buddy: null, delegationAuthority: false,
+  return { executionTarget: LOCAL_TARGET, checkout: "worktree", project: { kind: "git" }, runId: task.runId, revision: 1, state: task.workflow!.state, buddy: null, delegationAuthority: false,
     routing: null, turns: [], currentTurn: null, activeRequest: null, requests: [], counts: { turns: 0, openRequests: 0 },
     ownedMicroTasks: task.runId === "r2" ? [{ runId: "r3" }] : [], workspaceConflicts: [],
     artifacts: [], integrations: [], finalArtifactId: null, hostConclusion: null, shutdown: null, workspace: { path: task.cwd },

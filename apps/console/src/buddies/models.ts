@@ -1,8 +1,9 @@
 import { formatDateTime } from "../i18n/format";
 import type { Reason } from "../reason";
 import { reasonText } from "../i18n/reason";
+import { modelServiceName } from "../buddy-name";
 import type { TFunction } from "i18next";
-import { modelServiceSearchText, harnessGroups } from "../buddy-display";
+import { matchesModelService, harnessGroups } from "../buddy-display";
 import { MODEL_SERVICE_CONCURRENCY_DEFAULT, concurrencyEntryFor, modelServicePending, modelServices } from "../console-data";
 import type { ModelServiceGroup } from "../console-data";
 import { effortText } from "../buddy-name";
@@ -57,12 +58,11 @@ type ModelFilters = { query: string; enabledOnly: boolean; showUnavailable: bool
  * and 显示不可用 adds the models that have no available buddy at all.
  */
 export function listedModels(buddies: Buddy[], { query, enabledOnly, showUnavailable }: ModelFilters): ModelServiceGroup[] {
-  const needle = query.trim().toLowerCase();
   return modelServices(buddies).filter(modelService => {
     const shown = showUnavailable ? modelService.buddies : modelService.buddies.filter(buddy => buddy.available);
     return shown.length > 0
       && (!enabledOnly || shown.some(buddy => buddy.enabled))
-      && (!needle || modelService.buddies.some(buddy => modelServiceSearchText(buddy).includes(needle)));
+      && modelService.buddies.some(buddy => matchesModelService(buddy, query));
   });
 }
 
@@ -143,9 +143,10 @@ export function reasonTexts(reasons: Reason[], _t: TFunction<"buddies">, harness
   return [...new Set(reasons.filter(reason => !harnessSaid || !reason.code.startsWith("harness.")).map(reason => reasonText(reason)))];
 }
 
-/** The complete name without the effort: `harness / provider / model`. */
+/** The catalog title of a model service. */
 export function modelIdentity(modelService: { harness: string; provider: string; buddies: Buddy[] }): string {
-  return `${modelService.harness} / ${modelService.provider} / ${modelService.buddies[0].model}`;
+  const { nodeAlias, harness, provider, model } = modelService.buddies[0];
+  return modelServiceName({ nodeAlias, harness, provider, model });
 }
 
 /** Missing from the latest read remains usable until the one-hour recheck. */

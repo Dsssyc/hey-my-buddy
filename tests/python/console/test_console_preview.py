@@ -62,6 +62,77 @@ class LeadStopPreviewTests(unittest.TestCase):
         self.assertIsNone(harnesses['zcode']['permissionsVerifiedVersion'])
         self.assertNotIn('web', harnesses['zcode'].get('permissions', {}))
 
+    def test_preview_projects_execution_node_identity(self):
+        snapshot = preview.console_snapshot('normal', True)
+        local, = snapshot['executionNodes']
+        self.assertEqual(local['nodeId'], preview.EXECUTION_NODE_ID)
+        self.assertEqual(local['alias'], 'local')
+        self.assertTrue(local['isLocal'])
+        for buddy in snapshot['buddies']:
+            self.assertEqual((buddy['nodeId'], buddy['nodeAlias'], buddy['isLocal']),
+                             (local['nodeId'], local['alias'], True))
+        for row in snapshot['modelServiceConcurrency'] + snapshot['modelCorrespondences']:
+            self.assertEqual(row['nodeId'], local['nodeId'])
+        target = {key: local[key] for key in ('nodeId', 'alias', 'isLocal')}
+        run = preview.task_view(preview.FIXTURES['runs']['preview-run-a1'])
+        self.assertEqual(run['lineage']['executionTarget'], target)
+        workflow = preview.command_result('normal', 'workflow_get', {'runId': 'preview-run-a1'})
+        self.assertEqual(workflow['executionTarget'], target)
+
+    def test_preview_policy_publishes_node_scoped_changes_and_replays_receipts(self):
+        state = preview.PreviewState()
+        before = preview.console_snapshot('normal', True, state)
+        service = {'nodeId': preview.EXECUTION_NODE_ID, 'harness': 'codex', 'provider': 'openai', 'model': 'gpt-5-codex'}
+        rename = {'nodeId': preview.EXECUTION_NODE_ID, 'alias': 'Workshop'}
+        patch = {'commandId': 'preview-policy-1', 'nodeSettings': [rename],
+                 'modelServiceConcurrency': [{**service, 'limit': 6}],
+                 'modelCorrespondenceChanges': [{**service, 'action': 'map', 'modelId': preview.MODEL_IDS['gpt-5-mini']}]}
+        self.addCleanup(lambda: state.policy_db.close() if state.policy_db is not None else None)
+        result = preview.command_result('normal', 'user_policy_publish', patch, state)
+        self.assertTrue(result['published'])
+        self.assertFalse(result['duplicate'])
+        self.assertEqual(result['counts']['nodeSettings'], 1)
+        self.assertEqual(result['counts']['modelServiceConcurrency'], 1)
+        self.assertEqual(result['counts']['modelCorrespondenceChanges'], 1)
+        replay = preview.command_result('normal', 'user_policy_publish', patch, state)
+        self.assertEqual(replay, {**result, 'duplicate': True})
+
+        after = preview.console_snapshot('normal', True, state)
+        self.assertEqual(after['eventCursor'], before['eventCursor'] + 1)
+        node, = after['executionNodes']
+        self.assertEqual((node['nodeId'], node['alias']), (rename['nodeId'], rename['alias']))
+        self.assertEqual({row['nodeAlias'] for row in after['buddies']}, {rename['alias']})
+        page = preview.command_result('normal', 'buddy_list', {}, state)
+        limit = next(row for row in page['modelServiceConcurrency'] if all(row[key] == value for key, value in service.items()))
+        self.assertEqual(limit['limit'], 6)
+        correspondence = next(row for row in page['modelCorrespondences'] if all(row[key] == value for key, value in service.items()))
+        self.assertEqual(correspondence['modelId'], preview.MODEL_IDS['gpt-5-mini'])
+        workflow = preview.command_result('normal', 'workflow_get', {'runId': 'preview-run-a1'}, state)
+        self.assertEqual(workflow['executionTarget'], {**rename, 'isLocal': True})
+        self.assertEqual(workflow['task']['lineage']['executionTarget'], workflow['executionTarget'])
+
+        for field, entry in (('modelServiceConcurrency', {'limit': 7}),
+                             ('modelCorrespondenceChanges', {'action': 'generation', 'displayName': 'Another model'})):
+            with self.subTest(field=field), self.assertRaises(preview.PreviewError) as refused:
+                preview.command_result('normal', 'user_policy_publish',
+                                       {'commandId': 'invalid-policy',
+                                        'nodeSettings': [{**rename, 'alias': 'Other alias'}],
+                                        field: [{**{key: service[key] for key in ('harness', 'provider', 'model')}, **entry}]},
+                                       state)
+            self.assertEqual(refused.exception.code, 'INVALID_ARGUMENT')
+        self.assertEqual(preview.console_snapshot('normal', True, state)['executionNodes'], after['executionNodes'])
+        self.assertEqual(preview.console_snapshot('normal', True)['executionNodes'], before['executionNodes'])
+
+        preview.command_result('normal', 'user_policy_publish', {
+            'commandId': 'preview-policy-undo',
+            'modelCorrespondenceChanges': [{**service, 'action': 'undo',
+                                            'correspondenceId': correspondence['correspondenceId']}],
+        }, state)
+        restored = preview.command_result('normal', 'buddy_list', {}, state)
+        mapping = next(row for row in restored['modelCorrespondences']
+                       if all(row[key] == value for key, value in service.items()))
+        self.assertEqual(mapping['modelId'], preview.MODEL_IDS['gpt-5-codex'])
+
     def test_model_profile_preview_uses_current_snapshot_and_command_shapes(self):
         snapshot = preview.console_snapshot('normal', True)
         self.assertNotIn('modelServiceNotes', snapshot)
@@ -78,7 +149,7 @@ class LeadStopPreviewTests(unittest.TestCase):
                          {'same-name', 'profile', 'user'})
         for row in snapshot['modelCorrespondences']:
             self.assertIn(row['modelId'], models)
-            self.assertIn({key: row[key] for key in ('harness', 'provider', 'model')},
+            self.assertIn({key: row[key] for key in ('nodeId', 'harness', 'provider', 'model')},
                           models[row['modelId']]['names'])
             if row['source'] == 'profile':
                 self.assertTrue(row['evidenceUrl'].startswith('https://'))

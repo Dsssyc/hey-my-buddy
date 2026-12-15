@@ -7,7 +7,7 @@ import { formatDuration } from "../i18n/format";
 import { Hint } from "@/components/hint";
 import { BasisFold } from "./facts";
 import { Band, Fold, Section, MomentRange, Pane, PaneTitle } from "./parts";
-import { quad } from "./names";
+import { completeBuddyName } from "../buddy-name";
 import { parseTokenUsage } from "./parse";
 import type { ContentTabs } from "./parts";
 import type { Step } from "./steps";
@@ -44,7 +44,7 @@ export function RoutingPane({ step, ctx, tabs, session }: { step: Step; ctx: Con
       <MomentRange start={step.at} end={span.endAt} itemKey={step.key} label={t("step.routing")}/>
       {step.ms !== null && <b className="text-sm font-normal text-foreground tabular-nums">{formatDuration(step.ms, "fine")}</b>}
     </PaneTitle>}>
-    <Band role={entry?.routerIndex != null && !notCalled ? t("routing.routerPosition", { n: entry.routerIndex + 1 }) : "Router"} identity={notCalled ? undefined : entry?.routerBuddy ? <BuddyName buddy={entry.routerBuddy}>{quad(entry.routerBuddy)}</BuddyName> : <span className="font-sans text-ink3">{unrecorded}</span>}
+    <Band role={entry?.routerIndex != null && !notCalled ? t("routing.routerPosition", { n: entry.routerIndex + 1 }) : "Router"} identity={notCalled ? undefined : entry?.routerBuddy ? <BuddyName buddy={entry.routerBuddy}>{completeBuddyName(entry.routerBuddy)}</BuddyName> : <span className="font-sans text-ink3">{unrecorded}</span>}
       end={notCalled ? t("routing.notCalled") : mode ? t(`routing.mode.${mode}`) : unrecorded}
       second={<span className="inline-flex flex-wrap gap-x-3.5">
         <Usage usage={parseTokenUsage(span.tokenUsage)} />
@@ -53,8 +53,8 @@ export function RoutingPane({ step, ctx, tabs, session }: { step: Step; ctx: Con
       </span>} />
     <ExecutionIssues attempt={attempt} />
     <Section name={t("routing.chosen")}><div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-      <span className="font-mono text-xs"><BuddyName buddy={span.routing?.selectedBuddy}>{quad(span.routing?.selectedBuddy) ?? unrecorded}</BuddyName></span>
-      {entry?.exploration.quota && entry.exploration.reselected && <Hint text={<Message ns="taskDetail" id="routing.preferredBuddy" values={{ buddy: <BuddyIdentityName buddy={preferred} empty={unrecorded} /> }} />} description={t("routing.preferredBuddy", { buddy: accessibleBuddyName(quad(preferred), preferred) ?? unrecorded })}>
+      <span className="font-mono text-xs"><BuddyName buddy={span.routing?.selectedBuddy}>{completeBuddyName(span.routing?.selectedBuddy) ?? unrecorded}</BuddyName></span>
+      {entry?.exploration.quota && entry.exploration.reselected && <Hint text={<Message ns="taskDetail" id="routing.preferredBuddy" values={{ buddy: <BuddyIdentityName buddy={preferred} empty={unrecorded} /> }} />} description={t("routing.preferredBuddy", { buddy: accessibleBuddyName(completeBuddyName(preferred), preferred) ?? unrecorded })}>
         <span tabIndex={0} className="border border-border px-1.5 py-0.5 text-xs text-ink2 focus-visible:outline focus-visible:outline-ring">{t("routing.exploration")}</span>
       </Hint>}
     </div></Section>

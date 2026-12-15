@@ -10,11 +10,11 @@ import { listed, modelRow, pane, selectModel } from "./buddies/page.testing";
 const flashOff = "dsh:deepseek-official:deepseek-flash:off";
 const flashHigh = "dsh:deepseek-official:deepseek-flash:high";
 const retiredMax = "dsh:deepseek-official:retired-model:max";
-const FLASH = "dsh / deepseek-official / deepseek-flash";
-const RETIRED = "dsh / deepseek-official / retired-model";
+const FLASH = "local / dsh / deepseek-official / deepseek-flash";
+const RETIRED = "local / dsh / deepseek-official / retired-model";
 
 function catalog(): Buddy[] {
-  const base = { effortRank: null,
+  const base = { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null,
     harness: "dsh", provider: "deepseek-official", capabilities: ["execution:dsh", "decision"],
     contextWindow: null, source: "catalog:fixture", description: "",
   };
@@ -29,18 +29,18 @@ function catalog(): Buddy[] {
 }
 
 const flashEntry: ModelServiceConcurrencyEntry = {
-  harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 1,
+  nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 1,
 };
 const retiredEntry: ModelServiceConcurrencyEntry = {
-  harness: "dsh", provider: "deepseek-official", model: "retired-model", limit: 3, active: 0,
+  nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "retired-model", limit: 3, active: 0,
 };
 
-type LimitPatch = { harness: string; provider: string; model: string; limit: number };
+type LimitPatch = { nodeId: string; harness: string; provider: string; model: string; limit: number };
 
 function fixture(options: { discoveryLimit?: number } = {}) {
   const buddies = catalog();
   let state: Snapshot = {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
+    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [flashOff], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies,
@@ -77,7 +77,7 @@ function fixture(options: { discoveryLimit?: number } = {}) {
       // carry another writer's concurrency limit for the flash model service.
       state = { ...state,
         ...(options.discoveryLimit !== undefined
-          ? { modelServiceConcurrency: applyLimits([{ harness: "dsh", provider: "deepseek-official",
+          ? { modelServiceConcurrency: applyLimits([{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official",
               model: "deepseek-flash", limit: options.discoveryLimit }]) }
           : {}) };
       return {};
@@ -154,7 +154,7 @@ describe("a model's concurrency", () => {
     await screen.findByText("设置已保存");
     expect(f.published).toHaveLength(1);
     expect(f.published[0].modelServiceConcurrency).toEqual([
-      { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 6 },
+      { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 6 },
     ]);
     const wire = JSON.stringify(f.published[0]);
     expect(wire).not.toContain("active");
@@ -233,7 +233,7 @@ describe("a model's concurrency", () => {
     await user.click(screen.getByRole("button", { name: "保存" }));
     await screen.findByText("设置已保存");
     expect(f.published[0].modelServiceConcurrency).toEqual([
-      { harness: "dsh", provider: "deepseek-official", model: "retired-model", limit: 4 },
+      { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "retired-model", limit: 4 },
     ]);
   });
 
@@ -249,7 +249,7 @@ describe("a model's concurrency", () => {
     expect(concurrencyInput()).toHaveProperty("value", "6");
     await user.click(screen.getByRole("button", { name: "保存" }));
     await screen.findByText("设置已保存");
-    expect(f.published[0].modelServiceConcurrency).toEqual([{ harness: "dsh", provider: "deepseek-official",
+    expect(f.published[0].modelServiceConcurrency).toEqual([{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official",
       model: "deepseek-flash", limit: 6 }]);
   });
 });

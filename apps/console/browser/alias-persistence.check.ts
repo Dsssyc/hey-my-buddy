@@ -7,7 +7,7 @@ import { expectNoSidewaysScroll, expectWholeAndApart, expectTextUncut, open, tes
 test.use({ headless: true });
 
 const captures = fileURLToPath(new URL("../../../tmp/alias-fixes/captures", import.meta.url));
-const model = "codex / openai / gpt-5-codex";
+const model = "local / codex / openai / gpt-5-codex";
 for (const locale of ["zh-CN", "en-US"]) for (const theme of ["dark", "light"]) for (const width of [1440, 390]) {
   test.describe(`saved aliases ${locale} ${theme} ${width}`, () => {
     test.use({ locale, viewport: { width, height: 1000 }, reducedMotion: "reduce" });

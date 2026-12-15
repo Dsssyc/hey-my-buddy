@@ -6,7 +6,7 @@ import { open, settle, test, expectNoSidewaysScroll } from "./preview";
 
 test.use({ headless: true });
 
-const model = "codex / openai / gpt-5-codex";
+const model = "local / codex / openai / gpt-5-codex";
 for (const locale of ["zh-CN", "en-US"]) for (const theme of ["light", "dark"]) for (const width of [1440, 390]) {
   test.describe(`aliases ${locale} ${theme} ${width}`, () => {
     test.use({ locale, viewport: { width, height: 1000 }, reducedMotion: "reduce" });
@@ -34,7 +34,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const theme of ["light", "dark"]) 
         published.push(patch);
         if (patch.alias === "duplicate") {
           await route.fulfill({ status: 200, json: { ok: false, error: { code: "INVALID_ARGUMENT", message: "refused", details: {
-            buddyId: targetId, conflictingBuddyId: "opaque:hashed-id", reason: { code: "alias.conflict", params: { conflictingBuddy: { harness: "claude", provider: "anthropic", model: "claude-opus-5-5", effort: "high" } } },
+            buddyId: targetId, conflictingBuddyId: "opaque:hashed-id", reason: { code: "alias.conflict", params: { conflictingBuddy: { nodeAlias: "local", harness: "claude", provider: "anthropic", model: "claude-opus-5-5", effort: "high" } } },
           } } } });
         } else {
           alias = patch.alias;
@@ -94,7 +94,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const theme of ["light", "dark"]) 
       await field.fill("duplicate");
       await page.getByRole("button", { name: saveName, exact: true }).click();
       const error = drawer.locator('[data-slot=alias-error]');
-      await expect(error).toHaveText(zh ? "这个别名已被 claude / anthropic / claude-opus-5-5 / high 使用。" : "This alias is already used by claude / anthropic / claude-opus-5-5 / high.");
+      await expect(error).toHaveText(zh ? "这个别名已被 local / claude / anthropic / claude-opus-5-5 / high 使用。" : "This alias is already used by local / claude / anthropic / claude-opus-5-5 / high.");
       const errorBox = (await error.boundingBox())!;
       const fieldBox = (await field.boundingBox())!;
       const noteBox = (await drawer.getByRole("textbox", { name: zh ? "high 的偏好理由" : "Reason for the preference of high", exact: true }).boundingBox())!;
@@ -102,7 +102,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const theme of ["light", "dark"]) 
       expect(errorBox.x).toBe(fieldBox.x);
       expect(Math.abs(errorBox.width - noteBox.width)).toBeLessThanOrEqual(1);
       const words = error.locator('[data-slot=buddy-name] > .whitespace-nowrap');
-      await expect(words).toHaveCount(4);
+      await expect(words).toHaveCount(5);
       expect(await words.evaluateAll(nodes => nodes.every(node => {
         const range = document.createRange(); range.selectNodeContents(node);
         return new Set([...range.getClientRects()].filter(rect => rect.width > 0).map(rect => rect.y)).size === 1;

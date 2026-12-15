@@ -20,10 +20,10 @@ for (const buddyId of ["codex:team-remote:model-rev:max", "codex:team-remote:mod
     bases: {}, inquiries: null, asked: {}, timeline: recorded, row: recorded.rows[0], nowMs: Date.parse(at("11:30")), open: vi.fn() };
   render(<BuddyNamesProvider buddies={[preferred]}><TooltipProvider delayDuration={0}><RoutingPane step={step} ctx={ctx} /></TooltipProvider></BuddyNamesProvider>);
   const mark = screen.getByText("探索", { exact: true });
-  expect(mark.getAttribute("aria-description")).toBe("首选：codex / team/remote / model:rev / max [Review desk]");
+  expect(mark.getAttribute("aria-description")).toBe("首选：local / codex / team/remote / model:rev / max [Review desk]");
   await userEvent.setup().hover(mark);
   const tooltip = await screen.findByRole("tooltip");
-  expect(tooltip.textContent).toContain("codex / team/remote / model:rev / maxReview desk");
+  expect(tooltip.textContent).toContain("local / codex / team/remote / model:rev / maxReview desk");
   expect(tooltip.textContent).not.toMatch(/[\[\]]/);
   expect(tooltip.querySelector('[data-slot=alias-tag]')?.textContent).toBe("Review desk");
 });

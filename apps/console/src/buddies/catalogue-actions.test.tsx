@@ -406,7 +406,7 @@ describe("entering the view", () => {
         mutationsAvailable location={{ view: "models" }} onNavigate={() => {}} hidden={!active} actions={actions} /></TooltipProvider>;
     }
     const { rerender } = render(<View active />);
-    await user.click(screen.getByRole("button", { name: "claude / anthropic / claude-sonnet-5" }));
+    await user.click(screen.getByRole("button", { name: "local / claude / anthropic / claude-sonnet-5" }));
     expect(document.querySelector("[data-slot=harness-details]")).toBeNull();
     expect(document.querySelector("[data-slot=model-drawer]")).toBeTruthy();
     rerender(<View active={false} />);

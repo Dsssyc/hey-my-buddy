@@ -6,7 +6,7 @@ import { FILTER_DEBOUNCE_MS, MAX_QUERY_CHARS, MAX_QUERY_TERMS, boundBuddyQuery, 
 import type { Buddy, BuddyPage, Snapshot } from "./types";
 
 function buddy(buddyId: string): Buddy {
-  return { effortRank: null, buddyId, alias: null, harness: "dsh", provider: "deepseek-official", model: buddyId,
+  return { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null, buddyId, alias: null, harness: "dsh", provider: "deepseek-official", model: buddyId,
     effort: "off", available: true, enabled: true, capabilities: [], contextWindow: null,
     description: "", source: "fixture" };
 }
@@ -74,7 +74,7 @@ describe("bounded retained model history", () => {
 
 
   it("does not render an old retained page during the cursor-change render", () => {
-    const visible = { eventCursor: 8, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", consoleSession: { id: "session" },
+    const visible = { executionNodes: [], eventCursor: 8, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", consoleSession: { id: "session" },
       buddies: [], preferences: [], models: [], modelCorrespondences: [],
       modelServiceConcurrency: [], configuration: null, decisions: [], tasks: { pendingCount: 0 }, capabilities: {} } as Snapshot;
     const { api } = fakeApi(() => page([]));
@@ -112,7 +112,7 @@ describe("bounded retained model history", () => {
 
   it("rejects a retained page with an unsafe model service limit", async () => {
     const { api } = fakeApi(() => ({ ...page(["retired"]), modelServiceConcurrency: [
-      { harness: "dsh", provider: "deepseek-official", model: "retired", limit: Number.MAX_SAFE_INTEGER + 1, active: 0 },
+      { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "retired", limit: Number.MAX_SAFE_INTEGER + 1, active: 0 },
     ] }));
     const { result } = renderHook(() => useBuddyHistory(api, "csrf", "stable",
       { query: "", harness: "", enabled: true }));

@@ -38,7 +38,7 @@ function deferred<T>() {
 }
 
 describe("the Router list", () => {
-  it("lists the buddies in the order they serve, each with its number, its four parts and where it stands", async () => {
+  it("lists the buddies in the order they serve, each with its number, its five parts and where it stands", async () => {
     const f = fixture(snapshot({
       routers: [MEDIUM_ID, FLASH_ID, SOL_ID, HIGH_ID],
       routingHealth: health({
@@ -101,7 +101,7 @@ describe("the Router list", () => {
     expect(within(line(MEDIUM)).getByRole("link", { name: MEDIUM })).toBeTruthy();
   });
 
-  it("goes to the model of a buddy when its four parts are chosen", async () => {
+  it("goes to the model of a buddy when its five parts are chosen", async () => {
     const f = fixture(snapshot({ routers: [MEDIUM_ID] }));
     const user = userEvent.setup();
     await openRoles(f);
@@ -109,7 +109,7 @@ describe("the Router list", () => {
     expect(link.getAttribute("href")).toBe(`#buddies/models/buddy/${encodeURIComponent(MEDIUM_ID)}`);
     await user.click(link);
     expect(window.location.hash).toBe(`#buddies/models/buddy/${encodeURIComponent(MEDIUM_ID)}`);
-    await waitFor(() => expect(modelButton("claude / anthropic / claude-sonnet-5").getAttribute("aria-expanded")).toBe("true"));
+    await waitFor(() => expect(modelButton("local / claude / anthropic / claude-sonnet-5").getAttribute("aria-expanded")).toBe("true"));
   });
 
   it("says that there is no Router yet and how to add one, and draws no list", async () => {
@@ -309,7 +309,7 @@ describe("adding to the list", () => {
     expect(queryDraftBar()).toBeNull();
   });
 
-  it("narrows the list to the buddies whose four parts contain what is typed, wherever it is", async () => {
+  it("narrows the list to the buddies whose five parts contain what is typed, wherever it is", async () => {
     const f = fixture(snapshot());
     const user = userEvent.setup();
     await openRoles(f);
@@ -469,7 +469,7 @@ describe("what leaves the roles view out of use", () => {
     window.location.hash = "#buddies/models";
     render(<App suppliedApi={f.api} />);
     await screen.findByRole("region", { name: "模型" });
-    await selectModel(user, "claude / anthropic / claude-sonnet-5", "Claude Code");
+    await selectModel(user, "local / claude / anthropic / claude-sonnet-5", "Claude Code");
     await user.click(within(levelPreference("medium")).getByRole("radio", { name: "优先" }));
     await user.click(saveButton());
     await screen.findByText("设置已保存");

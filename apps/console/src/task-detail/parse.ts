@@ -2,7 +2,7 @@ import i18n from "i18next";
 import { z } from "zod";
 import { ApiError } from "../api";
 import { parseActor } from "../actor";
-import { blockingTaskSchema } from "../types";
+import { blockingTaskSchema, executionTargetSchema } from "../types";
 import { isReason } from "../reason";
 import type { Reason } from "../reason";
 import { parseInputFailure } from "./input-failure";
@@ -77,6 +77,7 @@ function actor(value: unknown, what: string): Actor {
 }
 
 const selectedBuddySchema = z.object({
+  nodeId: z.string().optional(), nodeAlias: z.string().optional(),
   harness: z.string(), provider: z.string(), model: z.string(), effort: z.string(), alias: z.string().nullable(),
 }).strict();
 
@@ -86,9 +87,17 @@ function parseSelectedBuddy(value: unknown, what: string): RoutingEntry["selecte
   return parsed.success ? parsed.data : refuse(what);
 }
 
+function parseExecutionTarget(value: unknown, what: string) {
+  const parsed = executionTargetSchema.safeParse(value);
+  return parsed.success ? parsed.data : refuse(what);
+}
+
 function parseBuddy(value: unknown, what: string): Buddy | null {
   const buddy = recOrNull(value, what);
   return buddy && {
+    ...(buddy.nodeId === undefined ? {} : { nodeId: str(buddy.nodeId, what) }),
+    ...(buddy.nodeAlias === undefined ? {} : { nodeAlias: str(buddy.nodeAlias, what) }),
+    ...(buddy.alias === undefined ? {} : { alias: strOrNull(buddy.alias, what) }),
     harness: str(buddy.harness, what), provider: str(buddy.provider, what),
     model: str(buddy.model, what), effort: str(buddy.effort, what),
   };
@@ -98,7 +107,7 @@ function parseBuddy(value: unknown, what: string): Buddy | null {
 function partialBuddy(value: unknown, what: string): Partial<Buddy> {
   const buddy = rec(value, what);
   const part = (key: keyof Buddy) => (buddy[key] === undefined || buddy[key] === null ? {} : { [key]: str(buddy[key], what) });
-  return { ...part("harness"), ...part("provider"), ...part("model"), ...part("effort") };
+  return { ...part("nodeId"), ...part("nodeAlias"), ...part("harness"), ...part("provider"), ...part("model"), ...part("effort") };
 }
 
 /**
@@ -303,7 +312,8 @@ function parseBounds(source: Rec, what: string): Omit<Basis, "preferences"> {
     }) : [],
     overloadedModelServices: basis ? list(basis.overloadedModelServices, what).map(item => {
       const service = rec(item, what);
-      return { harness: str(service.harness, what), provider: str(service.provider, what), model: str(service.model, what),
+      return { ...(service.nodeId === undefined ? {} : { nodeId: str(service.nodeId, what) }),
+        harness: str(service.harness, what), provider: str(service.provider, what), model: str(service.model, what),
         nativeCode: str(service.nativeCode, what), turnId: str(service.turnId, what) };
     }) : [],
     cooling: basis ? list(basis.coolingBuddies, what).map(item => {
@@ -337,6 +347,7 @@ export function parseWorkflow(value: unknown, runId: string): Workflow {
   const project = rec(workflow.project, "workflow.project");
   const taskSummary = rec(workflow.task, "workflow.task");
   return {
+    executionTarget: parseExecutionTarget(workflow.executionTarget, "workflow.executionTarget"),
     runId, taskRevision: int(taskSummary.revision, "workflow.task.revision"), state: str(workflow.state, "workflow.state"),
     blockingTask: parseBlockingTask(workflow.blockingTask, "workflow.blockingTask"),
     buddy: parseBuddy(workflow.buddy, "workflow.buddy"),
@@ -592,6 +603,7 @@ const LINEAGE_KINDS = ["micro-task"] as const;
 function parseLineage(value: unknown): Rec {
   const lineage = rec(value, "task.lineage");
   oneOf(lineage.kind, LINEAGE_KINDS, "task.lineage.kind");
+  parseExecutionTarget(lineage.executionTarget, "task.lineage.executionTarget");
   for (const key of ["parentRunId", "rootRunId", "rootLeadRunId"]) {
     if (lineage[key] === undefined) refuse(`task.lineage.${key}`);
     strOrNull(lineage[key], `task.lineage.${key}`);

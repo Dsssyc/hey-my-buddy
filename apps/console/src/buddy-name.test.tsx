@@ -11,7 +11,7 @@ const flashOffId = "dsh:deepseek-official:deepseek-flash:off";
 const proMaxId = "dsh:deepseek-official:deepseek-v4-pro:max";
 
 /** Current catalogue identities carry a nullable user alias. */
-const flashOff: Buddy = { effortRank: null,
+const flashOff: Buddy = { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null,
   buddyId: flashOffId,
   alias: null,
   harness: "dsh",
@@ -36,7 +36,7 @@ const proMax: Buddy = {
 
 function catalogSnapshot(): Snapshot {
   return {
-    csrfToken: "fixture-csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
+    executionNodes: [], csrfToken: "fixture-csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [proMaxId], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null,
@@ -83,13 +83,13 @@ describe("the catalogue's names", () => {
     render(<App suppliedApi={api} />);
     await listed(2, 2);
     // A row shows the model's own id, the effort part of the complete name is the chip.
-    expect(modelButton("dsh / deepseek-official / deepseek-flash").textContent).toContain("deepseek-flash");
-    expect(modelButton("dsh / deepseek-official / deepseek-v4-pro").textContent).toContain("deepseek-v4-pro");
+    expect(modelButton("local / dsh / deepseek-official / deepseek-flash").textContent).toContain("deepseek-flash");
+    expect(modelButton("local / dsh / deepseek-official / deepseek-v4-pro").textContent).toContain("deepseek-v4-pro");
     // `off` keeps its native name on the chip, exactly like `max`.
-    expect(chip("dsh / deepseek-official / deepseek-flash", "off").textContent).toBe("off");
-    expect(chip("dsh / deepseek-official / deepseek-v4-pro", "max").textContent).toBe("max");
+    expect(chip("local / dsh / deepseek-official / deepseek-flash", "off").textContent).toBe("off");
+    expect(chip("local / dsh / deepseek-official / deepseek-v4-pro", "max").textContent).toBe("max");
     expect(screen.queryByText("非思考")).toBeNull();
-    await user.click(modelButton("dsh / deepseek-official / deepseek-v4-pro"));
-    expect(within(pane("dsh / deepseek-official / deepseek-v4-pro")).getByRole("group", { name: "max" })).toBeTruthy();
+    await user.click(modelButton("local / dsh / deepseek-official / deepseek-v4-pro"));
+    expect(within(pane("local / dsh / deepseek-official / deepseek-v4-pro")).getByRole("group", { name: "max" })).toBeTruthy();
   });
 });

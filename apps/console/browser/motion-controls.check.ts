@@ -2,7 +2,7 @@ import { expect, type Locator } from "@playwright/test";
 import { open, settle, test } from "./preview";
 
 const macro = "macro-11111111-1111-4111-8111-111111111111";
-const codex = "codex / openai / gpt-5-codex";
+const codex = "local / codex / openai / gpt-5-codex";
 
 async function inkSwitch(tab: Locator) {
   return tab.evaluate(async node => {

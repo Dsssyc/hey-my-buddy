@@ -21,9 +21,9 @@ import type {
  * in words instead of colour, and the settings page that carries none of this.
  */
 
-const sonnet = { harness: "claude", provider: "anthropic", model: "claude-sonnet-5" };
-const sol = { harness: "codex", provider: "openai", model: "gpt-6-sol" };
-const glm = { harness: "zcode", provider: "zhipu", model: "glm-5" };
+const sonnet = { nodeId: "node-local", harness: "claude", provider: "anthropic", model: "claude-sonnet-5" };
+const sol = { nodeId: "node-local", harness: "codex", provider: "openai", model: "gpt-6-sol" };
+const glm = { nodeId: "node-local", harness: "zcode", provider: "zhipu", model: "glm-5" };
 
 const mediumId = "claude:anthropic:claude-sonnet-5:medium";
 const highId = "claude:anthropic:claude-sonnet-5:high";
@@ -32,13 +32,13 @@ const solLowId = "codex:openai:gpt-6-sol:low";
 const glmId = "zcode:zhipu:glm-5:default";
 
 /** The rows are named by the first three parts of a buddy's identity. */
-const SONNET = "claude / anthropic / claude-sonnet-5";
-const SOL = "codex / openai / gpt-6-sol";
-const GLM = "zcode / zhipu / glm-5";
+const SONNET = "local / claude / anthropic / claude-sonnet-5";
+const SOL = "local / codex / openai / gpt-6-sol";
+const GLM = "local / zcode / zhipu / glm-5";
 
 function buddy(entry: Partial<Buddy> & Pick<Buddy, "buddyId" | "alias" | "harness" | "provider" | "model" | "effort">): Buddy {
   return {
-    effortRank: null, available: true, enabled: false, capabilities: [], contextWindow: null,
+    nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null, available: true, enabled: false, capabilities: [], contextWindow: null,
     description: "", source: "catalog:fixture", ...entry,
   };
 }
@@ -46,15 +46,15 @@ function buddy(entry: Partial<Buddy> & Pick<Buddy, "buddyId" | "alias" | "harnes
 /** Three harnesses: one available model service, one all-disabled model service, one offline model service. */
 function buddies(): Buddy[] {
   return [
-    buddy({ effortRank: null, buddyId: mediumId, alias: null, ...sonnet, effort: "medium",
+    buddy({ nodeAlias: "local", isLocal: true, effortRank: null, buddyId: mediumId, alias: null, ...sonnet, effort: "medium",
       enabled: true, capabilities: ["execution:claude", "routing:fast", "decision"], contextWindow: 200_000 }),
-    buddy({ effortRank: null, buddyId: highId, alias: null, ...sonnet, effort: "high",
+    buddy({ nodeAlias: "local", isLocal: true, effortRank: null, buddyId: highId, alias: null, ...sonnet, effort: "high",
       capabilities: ["execution:claude", "decision"], contextWindow: 200_000 }),
-    buddy({ effortRank: null, buddyId: solMediumId, alias: null, ...sol, effort: "medium",
+    buddy({ nodeAlias: "local", isLocal: true, effortRank: null, buddyId: solMediumId, alias: null, ...sol, effort: "medium",
       capabilities: ["execution:codex"] }),
-    buddy({ effortRank: null, buddyId: solLowId, alias: null, ...sol, effort: "low",
+    buddy({ nodeAlias: "local", isLocal: true, effortRank: null, buddyId: solLowId, alias: null, ...sol, effort: "low",
       capabilities: ["execution:codex"] }),
-    buddy({ buddyId: glmId, alias: null, ...glm, effort: "default", available: false,
+    buddy({ nodeAlias: "local", isLocal: true, buddyId: glmId, alias: null, ...glm, effort: "default", available: false,
       unavailableReason: { code: "harness.not-found", params: {} } }),
   ];
 }
@@ -82,7 +82,7 @@ type HarnessSnapshot = Snapshot & { harnesses: HarnessHealth[] };
 
 function snapshot(options: Options = {}): HarnessSnapshot {
   const base: Snapshot = {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
+    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: options.routerBuddyId === undefined ? [mediumId] : options.routerBuddyId === null ? [] : [options.routerBuddyId],
@@ -377,7 +377,7 @@ describe("the settings page", () => {
     await user.click(await screen.findByRole("link", { name: "设置" }));
     const themes = screen.getByRole("radiogroup", { name: "主题" });
     const settings = screen.getByRole("heading", { name: "主题" }).closest("[data-slot=settings-page]")!;
-    expect(settings.querySelectorAll("[data-slot=settings-section]")).toHaveLength(6);
+    expect(settings.querySelectorAll("[data-slot=settings-section]")).toHaveLength(7);
     expect(screen.getByRole("region", { name: "存储" }).getAttribute("data-slot")).toBe("settings-section");
     expect(within(themes).getAllByRole("radio").map(radio => radio.textContent))
       .toEqual(["跟随系统", "浅色", "深色"]);

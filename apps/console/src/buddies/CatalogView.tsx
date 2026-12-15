@@ -35,7 +35,7 @@ import type { useHarnessActions } from "./use-harness-actions";
 const liveT = i18n.getFixedT(null, "buddies");
 const removalResultSchema = z.object({
   removedBuddyIds: z.array(z.string()).min(1),
-  removedModelServices: z.array(z.object({ harness: z.string(), provider: z.string(), model: z.string() })),
+  removedModelServices: z.array(z.object({ nodeId: z.string(), harness: z.string(), provider: z.string(), model: z.string() })),
   duplicate: z.boolean(),
 });
 

@@ -3,7 +3,7 @@ import enCommon from "../src/i18n/en/common";
 import zhCommon from "../src/i18n/zh/common";
 import { contrastOf, expectNoSidewaysScroll, expectTextUncut, expectWholeAndApart, open, test } from "./preview";
 
-const MODEL = "codex / openai / gpt-5-codex";
+const MODEL = "local / codex / openai / gpt-5-codex";
 const languages = [
   { locale: "zh-CN", copy: zhCommon.concurrencyNotice, limit: "并发上限" },
   { locale: "en-US", copy: enCommon.concurrencyNotice, limit: "Concurrency limit" },

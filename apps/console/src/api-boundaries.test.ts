@@ -12,7 +12,7 @@ const unsafe = Number.MAX_SAFE_INTEGER + 1;
 const date = "Fri, 09 Oct 2026 18:05:00 GMT"; // Date.parse, rather than ISO-only validation.
 const configuration = { explorationEvery: 5, routerBuddyIds: [" head ", "head"], routerRetryIntervalSeconds: 1,
   defaultRoutingMode: "fast", modelResponseWaitSeconds: 30, profileBuddyId: null };
-const snapshot = { csrfToken: "", runtimeIdentity: "runtime-one", eventCursor: 0, consoleSession: { id: " session " }, configuration,
+const snapshot = { executionNodes: [], csrfToken: "", runtimeIdentity: "runtime-one", eventCursor: 0, consoleSession: { id: " session " }, configuration,
   buddies: [], preferences: [], models: [], modelCorrespondences: [], modelServiceConcurrency: [], tasks: { pendingCount: 0 } };
 
 // Keep undefined, NaN and unsafe integers intact at the parser boundary.
@@ -57,7 +57,7 @@ describe("authenticated snapshot read boundaries", () => {
         code: "INVALID_RESPONSE", message: i18n.t(`common:error.${error}`),
       });
     }
-    for (const key of ["eventCursor", "csrfToken", "configuration", "buddies", "preferences", "models", "modelCorrespondences", "modelServiceConcurrency", "tasks"]) {
+    for (const key of ["eventCursor", "csrfToken", "configuration", "executionNodes", "buddies", "preferences", "models", "modelCorrespondences", "modelServiceConcurrency", "tasks"]) {
       await expect(apiFor(without(snapshot, key)).snapshot()).rejects.toMatchObject({
         code: "INVALID_RESPONSE", message: i18n.t("common:error.snapshot"),
       });
@@ -68,18 +68,18 @@ describe("authenticated snapshot read boundaries", () => {
       await expect(apiFor({ ...snapshot, eventCursor: count }).snapshot()).rejects.toHaveProperty("code", "INVALID_RESPONSE");
       await expect(apiFor({ ...snapshot, tasks: { pendingCount: count } }).snapshot()).rejects.toHaveProperty("code", "INVALID_RESPONSE");
     }
-    const entry = { harness: "dsh", provider: "fixture", model: "alpha", limit: Number.MAX_SAFE_INTEGER, active: 1 };
+    const entry = { nodeId: "node-local", harness: "dsh", provider: "fixture", model: "alpha", limit: Number.MAX_SAFE_INTEGER, active: 1 };
     for (const limit of [0, Number.MAX_SAFE_INTEGER + 1, 1.5, "33", null]) {
       await expect(apiFor({ ...snapshot, modelServiceConcurrency: [{ ...entry, limit }] }).snapshot())
         .rejects.toHaveProperty("code", "INVALID_RESPONSE");
     }
-    const value = { ...snapshot, eventCursor: Number.MAX_SAFE_INTEGER, buddies: [null],
+    const value = { ...snapshot, eventCursor: Number.MAX_SAFE_INTEGER, buddies: [],
       modelServiceConcurrency: [entry], tasks: { pendingCount: Number.MAX_SAFE_INTEGER } };
     await expect(apiFor(value).snapshot()).resolves.toMatchObject(value);
   });
 
   it("validates model profiles and correspondences before rendering", async () => {
-    const service = { harness: "dsh", provider: "fixture", model: "alpha" };
+    const service = { nodeId: "node-local", harness: "dsh", provider: "fixture", model: "alpha" };
     const model = { modelId: "alpha", displayName: "Alpha", names: [service],
       profile: { positioning: "Fast model", builtAt: "2026-11-01T00:00:00Z", profileRunId: "run",
         claims: [{ polarity: "strength", claim: "Fast", sourceUrl: "https://example.org/model",
@@ -119,9 +119,9 @@ describe("kind evaluation history boundary", () => {
   const statistics = { samples: 0, successes: 0, failures: 0, firstPasses: 0, reworkRounds: 0,
     firstPassRate: null, failureRate: null, medianDeliverySeconds: null, usage };
   const group = { modelId: "older-group", modelDisplayName: "Earlier Sol",
-    names: [{ harness: "codex", provider: "openai", model: "sol", since: "2026-10-20T10:00:00Z" }] };
+    names: [{ nodeId: "node-local", harness: "codex", provider: "openai", model: "sol", since: "2026-10-20T10:00:00Z" }] };
   const evaluation = { harness: "codex", modelId: "current-group", modelDisplayName: "Current Sol",
-    modelNames: [{ harness: "codex", provider: "openai", model: "sol" }], effort: "high",
+    modelNames: [{ nodeId: "node-local", harness: "codex", provider: "openai", model: "sol" }], effort: "high",
     previousGroups: [group], summary: null,
     statistics: { overall: statistics, byDomain: {}, byDomainTaskType: {}, infrastructureFailures: [] } };
   it("keeps the earlier group and requires its model identity and connecting names", () => {
@@ -137,7 +137,7 @@ describe("kind evaluation history boundary", () => {
 
 describe("profile tool summary boundary", () => {
   const run = { profileRunId: "run", taskId: "task", buddyId: "buddy",
-    buddy: { harness: "dsh", provider: "fixture", model: "alpha", effort: "high" },
+    buddy: { nodeId: "node-local", harness: "dsh", provider: "fixture", model: "alpha", effort: "high" },
     state: "completed", reason: null, startedAt: "2026-11-01T00:00:00Z", finishedAt: null,
     correctionRounds: 0, usage: null };
   const tool = { toolName: "web_fetch", calls: 2, failed: 2, unknown: 0 };

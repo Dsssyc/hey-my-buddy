@@ -380,6 +380,24 @@ class ConsoleSecurityTests(ConsoleTestCase):
             status = 413
         self.assertEqual(status, 413)
 
+    def test_console_renames_the_local_execution_node(self):
+        board = self.board()
+        _, browser = self.open_console(board)
+        snapshot = browser.bootstrap()
+        node, = snapshot["executionNodes"]
+        self.assertTrue(node["isLocal"])
+        self.assertEqual(node["alias"], "local")
+        status, _headers, data = browser.command(
+            "user_policy_publish",
+            {"commandId": "rename-local-node", "nodeSettings": [{"nodeId": node["nodeId"], "alias": "Workshop"}]},
+            csrf=snapshot["csrfToken"],
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data)["result"]["counts"]["nodeSettings"], 1)
+        renamed, = browser.bootstrap()["executionNodes"]
+        self.assertEqual((renamed["nodeId"], renamed["alias"], renamed["isLocal"]),
+                         (node["nodeId"], "Workshop", True))
+
     def test_commands_use_the_same_validated_operations(self):
         board = self.board()
         submitted = board.submit_execution(**{
@@ -991,6 +1009,17 @@ class ConsoleMacroTaskTests(ConsoleTestCase, WorkflowTestCase):
         self.assertEqual(status, 200, body[:300])
         timeline = json.loads(body)
         self.assertEqual([row["runId"] for row in timeline["rows"]], [first["runId"]])
+        target = {"nodeId": FIXTURE_NODE_ID, "alias": "local", "isLocal": True}
+        self.assertEqual(timeline["rows"][0]["executionTarget"], target)
+        status, _headers, body = browser.get(f"/api/tasks/{first['runId']}")
+        self.assertEqual(status, 200, body[:300])
+        task = json.loads(body)
+        self.assertEqual(task["lineage"]["executionTarget"], target)
+        self.assertEqual(task["lineage"]["buddy"]["nodeId"], target["nodeId"])
+        status, _headers, body = browser.command("workflow_get", {"runId": first["runId"]},
+                                                 csrf=browser.bootstrap()["csrfToken"])
+        self.assertEqual(status, 200, body[:300])
+        self.assertEqual(json.loads(body)["result"]["executionTarget"], target)
         encoded = f"/api/macro-tasks/run%3A{loose['runId']}/timeline"
         status, _headers, body = browser.get(encoded)
         self.assertEqual(status, 200, body[:300])

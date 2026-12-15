@@ -66,7 +66,7 @@ for (const theme of ["dark", "light"] as const) for (const locale of ["zh-CN", "
       await page.route("**/api/console", async route => {
         const response = await route.fetch();
         const snapshot: Snapshot = await response.json();
-        snapshot.modelServiceConcurrency = reported;
+        snapshot.modelServiceConcurrency = reported.map(entry => ({ ...entry, nodeId: snapshot.executionNodes.find(node => node.isLocal)!.nodeId }));
         await route.fulfill({ response, json: snapshot });
       });
       await open(page, "#buddies/models");
@@ -78,7 +78,7 @@ for (const theme of ["dark", "light"] as const) for (const locale of ["zh-CN", "
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 1000 });
         for (const entry of reported) {
-          const row = page.getByRole("button", { name: `${entry.harness} / ${entry.provider} / ${entry.model}`, exact: true });
+          const row = page.getByRole("button", { name: `local / ${entry.harness} / ${entry.provider} / ${entry.model}`, exact: true });
           const label = locale === "zh-CN" ? `占用 ${entry.active} / ${entry.limit}` : `In use ${entry.active} / ${entry.limit}`;
           const occupancy = row.getByLabel(label, { exact: true });
           await expect(occupancy).toHaveText(`${entry.active} / ${entry.limit}`);
@@ -99,7 +99,7 @@ for (const theme of ["dark", "light"] as const) for (const locale of ["zh-CN", "
           await expect(meter.locator(":scope > span")).toHaveCSS("background-color", await occupancy.evaluate(node => getComputedStyle(node).color));
           await expectTextUncut(occupancy);
         }
-        const unknown = page.getByRole("button", { name: "codex / openai / gpt-5-mini", exact: true })
+        const unknown = page.getByRole("button", { name: "local / codex / openai / gpt-5-mini", exact: true })
           .getByLabel(locale === "zh-CN" ? "占用未知" : "In use: unknown", { exact: true });
         await expect(unknown).toHaveText("—");
         await expect(unknown.locator('[data-slot="model-occupancy-meter"]')).toHaveCount(0);

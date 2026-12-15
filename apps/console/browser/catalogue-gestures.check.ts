@@ -13,7 +13,7 @@ const languages = [
   { locale: "zh-CN", settings: "设置", catalog: "模型", fold: /^(展开|收起) / },
   { locale: "en-US", settings: "settings", catalog: "Models", fold: /^(Fold|Unfold) / },
 ];
-const CODEX = "codex / openai / gpt-5-codex";
+const CODEX = "local / codex / openai / gpt-5-codex";
 
 const head = (page: Page, name: string) => page.locator(`[data-slot=harness-section][aria-label="${name}"] [data-slot=harness-header]`);
 
