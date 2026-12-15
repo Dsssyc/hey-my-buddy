@@ -605,6 +605,38 @@ class FastSeamTests(NativeRunCase):
                 self.assertEqual(disabled, expected_disabled)
                 self.assertTrue(all(row["disabled"] is True for row in patch[2:]))
 
+    def test_dsh_0_3_tool_registry_native_row_is_retained_while_other_new_rows_are_disabled(self):
+        # DSH CLI 0.3.0-rc.2 replaced tool-executor-native with tool-registry-native
+        # and added tool-registry-ptc and tool-agent-team. Only tool-registry-native
+        # (and tool-web in web scope) may remain enabled; absent 0.2.x ids must not
+        # be emitted into the launch patch.
+        inventory = (
+            "tool-agent-team", "tool-bash", "tool-fs", "tool-fs-search", "tool-goal",
+            "tool-jobs", "tool-plugin-manager", "tool-pwsh", "tool-registry-native",
+            "tool-registry-ptc", "tool-result-pruner", "tool-skill", "tool-subagent",
+            "tool-subagent-control", "tool-subagent-fork", "tool-todo", "tool-web",
+            "tool-workflow",
+        )
+        for scope, retained in (("web", {"tool-web", "tool-registry-native"}),
+                                ("none", {"tool-registry-native"})):
+            with self.subTest(scope=scope):
+                self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}',
+                                         "--inventory-output", "\n".join("- id: " + row for row in inventory)]
+                request = self.fast_request("prompt", scope=scope)
+                result = run(request, observer=lambda _f: FEEDBACK_CONTINUE,
+                             services=None, cancelled=lambda: False)
+                self.assertEqual(result.end.status, "ok", result.end.message)
+                patch = json.loads(native_path(Path(request.private_state.invocation_root) /
+                                               "dsh-launch-patch.json").read_text())
+                disabled_list = [row["id"] for row in patch[2:]]
+                self.assertNotIn("tool-registry-native", disabled_list)
+                self.assertNotIn("tool-executor-native", disabled_list)
+                self.assertIn("tool-registry-ptc", disabled_list)
+                self.assertIn("tool-agent-team", disabled_list)
+                expected_disabled = set(inventory) - retained | {native_run.MCP_RESOURCES_ROW, native_run.PLAN_MODE_ROW}
+                self.assertEqual(set(disabled_list), expected_disabled)
+                self.assertTrue(all(row["disabled"] is True for row in patch[2:]))
+
     def test_inventory_failure_blocks_web_but_none_runs_with_a_versioned_reason_and_no_dump_leak(self):
         for arguments, reason in ((["--inventory-failure"], "dsh-tool-inventory-unreadable"),
                                    (["--inventory-output", "private: synthetic-private-secret"],

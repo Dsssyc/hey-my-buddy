@@ -131,20 +131,27 @@ PLAN_MODE_ROW = "plan-mode"
 #: ``read_mcp_resource`` from the built-in ``@deepseek-ai/dsh-mcp-resources``
 #: (verified with ``--dump-config``, probes note 2026-11-19).
 MCP_RESOURCES_ROW = "mcp-resources"
-#: The executor row every no-preset scope keeps: DSH CLI 0.2.2-rc.1 refuses the
-#: turn before any model activity when no executor row remains ("The selected
-#: tool executor is unavailable. Load an executor in this composition before
-#: running the agent."; isolated reproduction 2026-11-09). The row is the CLI's
-#: internal tool-running component, not a model-facing tool, so keeping it
-#: leaves the none scope with every tool row still disabled.
-EXECUTOR_ROW = "tool-executor-native"
-#: The web scope keeps the web tools and the native executor row; DSH CLI
+#: The internal tool-runtime row every no-preset scope keeps: DSH CLI 0.2.2-rc.1
+#: names it ``tool-executor-native`` and refuses a turn before model activity
+#: when it is disabled ("The selected tool executor is unavailable. Load an
+#: executor in this composition before running the agent."; isolated
+#: reproduction 2026-11-09); DSH CLI 0.3.0-rc.2 replaces it with
+#: ``tool-registry-native`` and refuses with "The selected tool registry is
+#: unavailable. Load a native or PTC tool registry in this composition before
+#: running the agent." (isolated reproduction 2026-12-15). Neither row is a
+#: model-facing tool, and the launch patch only disables rows present in the
+#: installed profile's inventory, so keeping both leaves every model-facing tool
+#: row disabled on both generations.
+TOOL_RUNTIME_ROWS = frozenset({"tool-executor-native", "tool-registry-native"})
+#: The web scope keeps the web tools and the native runtime row; DSH CLI
 #: 0.2.2-rc.1's working_directory also changes the session's working directory,
 #: which this plane never needs. This combination passed the native web probe,
-#: the board's judgment included, on DSH CLI 0.2.2-rc.1 (2026-11-07). Newly
-#: discovered rows are disabled, including disabled defaults.
-WEB_SCOPE_RETAINED_ROWS = frozenset({"tool-web", EXECUTOR_ROW})
-NONE_SCOPE_RETAINED_ROWS: frozenset[str] = frozenset({EXECUTOR_ROW})
+#: the board's judgment included, on DSH CLI 0.2.2-rc.1 (2026-11-07), and
+#: loopback request inspection on DSH CLI 0.3.0-rc.2 (2026-12-15) confirmed only
+#: ``web_fetch`` and ``web_search`` are exposed. Newly discovered rows are
+#: disabled, including disabled defaults.
+WEB_SCOPE_RETAINED_ROWS = frozenset({"tool-web"}) | TOOL_RUNTIME_ROWS
+NONE_SCOPE_RETAINED_ROWS: frozenset[str] = TOOL_RUNTIME_ROWS
 _INVENTORY_REASONS = {UNREADABLE: "dsh-tool-inventory-unreadable",
                       UNRECOGNIZED: "dsh-tool-inventory-format-unrecognized"}
 # -- the private session record's launch constants ------------------------------------

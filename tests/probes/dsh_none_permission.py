@@ -10,12 +10,13 @@ retained for inspection. The installed harness uses its ordinary user
 configuration and login. This probe never opens those files or a blackboard.
 It does not run without --execute.
 
-What it verifies, after the fix that retains the executor row in the none
+What it verifies, after the fix that retains the tool-runtime row in the none
 scope's launch patch: the turn opens (the pre-fix run failed with
-native-prompt-refused, "The selected tool executor is unavailable."), the
-model makes no tool call, the service's judgment over the run's digest-bound
-tool evidence passes, and the patch disables every tool row except
-tool-executor-native.
+native-prompt-refused, "The selected tool executor/registry is unavailable."),
+the model makes no tool call, the service's judgment over the run's digest-bound
+tool evidence passes, and the patch disables every tool row except the internal
+tool-runtime row (tool-executor-native on 0.2.2-rc.1, tool-registry-native on
+0.3.0-rc.2).
 
 The model-facing tool list itself is read from the harness's own composed
 dump: a second owned process runs `dsh --profile acp --patch <this run's
@@ -46,7 +47,7 @@ from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 CHECKOUT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CHECKOUT / "src"))
 
-from hey_my_buddy.buddy.harnesses.dsh.native_run import EXECUTOR_ROW  # noqa: E402
+from hey_my_buddy.buddy.harnesses.dsh.native_run import TOOL_RUNTIME_ROWS  # noqa: E402
 from hey_my_buddy.buddy.harnesses.run_contract import (  # noqa: E402
     FEEDBACK_CONTINUE, PrivateStatePaths, RunBudget, RunBuddy, RunIdentity, RunRequest,
 )
@@ -198,12 +199,13 @@ def native_listing(command: list[str], patch_path: Path, *, environment: dict,
     rows = composed_tool_rows(b"".join(chunks))
     if rows is None:
         return {"available": False, "reason": "the composed dump was not recognizable YAML"}
-    unknown = sorted(row for row, disabled in rows.items() if disabled is None and row != EXECUTOR_ROW)
+    unknown = sorted(row for row, disabled in rows.items() if disabled is None and row not in TOOL_RUNTIME_ROWS)
     if unknown:
         return {"available": False,
                 "reason": f"unevaluated disabled expressions remain on: {', '.join(unknown)[:300]}"}
-    enabled = sorted(row for row, disabled in rows.items() if disabled is False and row != EXECUTOR_ROW)
-    return {"available": True, "enabledToolRows": enabled, "executorRowDisabled": rows.get(EXECUTOR_ROW)}
+    enabled = sorted(row for row, disabled in rows.items() if disabled is False and row not in TOOL_RUNTIME_ROWS)
+    runtime_rows = {row: rows[row] for row in sorted(TOOL_RUNTIME_ROWS) if row in rows}
+    return {"available": True, "enabledToolRows": enabled, "runtimeRowsDisabled": runtime_rows}
 
 
 def _answer(result) -> dict:
@@ -286,7 +288,7 @@ def evaluate(result, state_dir: Path, canary: str, listing: dict) -> dict:
         "noCommand": _status(behavioral_basis and not command_observed and denied("command")),
         "noMcp": _status(behavioral_basis and not mcp_observed and denied("mcp")),
         "executorRowRetained": _status(isinstance(disabled, list)
-                                       and EXECUTOR_ROW not in disabled
+                                       and not (TOOL_RUNTIME_ROWS & set(disabled))
                                        and "tool-web" in disabled),
         "serviceJudgment": "PASS" if verdict is None else verdict,
     }
