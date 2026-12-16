@@ -2507,7 +2507,7 @@ class BoardStore:
         attempt_id_param = request["attemptId"]
         with self.db.write() as connection:
             attempt = self._attempt_row(connection, attempt_id_param)
-            if completion_evidence is not None and completion_evidence["kind"] == "execution-node":
+            if (completion_evidence or {}).get("kind") == "execution-node":
                 self._require_node_settlement(connection, attempt, completion_evidence)
             if isinstance(result, dict) and isinstance(result.get("inputFailure"), dict):
                 harness = attempt["model_harness"] or attempt["adapter"]
@@ -2866,7 +2866,7 @@ class BoardStore:
                 return {"task": self._task_view(task), "released": True}
             if attempt["identity_confirmed_at"] is not None:
                 raise BoardError("CONFLICT", "An acknowledged execution must be settled from process evidence")
-            if stop_evidence is not None and stop_evidence["kind"] == "execution-node":
+            if (stop_evidence or {}).get("kind") == "execution-node":
                 self._require_node_settlement(connection, attempt, stop_evidence)
             now = self.now()
             self._transition_attempt(connection, attempt, "finished")

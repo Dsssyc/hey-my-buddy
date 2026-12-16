@@ -1257,6 +1257,9 @@ def main():
         material = decode_strict_json(stream.read())
     if material["binding"] != sink.binding:
         raise BoardError("STALE_GENERATION", "Execution input belongs to another attempt")
+    remote = material.get("remote", False)
+    if not isinstance(remote, bool):
+        raise BoardError("INVALID_ARGUMENT", "Execution input remote flag must be a boolean")
     if "credentialFile" in material:
         with os.fdopen(open_regular_fd(Path(material["credentialFile"]), os.O_RDONLY), 'rb') as stream:
             credential = decode_strict_json(stream.read())
@@ -1265,7 +1268,7 @@ def main():
         if any(credential[key] != value for key, value in expected.items()):
             raise BoardError("UNAUTHORIZED", "The Worker credential belongs to another execution")
         material["claim"]["agentCredential"] = credential["token"]
-    validate_claim_turn(material["claim"], require_credential=not material["remote"])
+    validate_claim_turn(material["claim"], require_credential=not remote)
     state = Path(material["stateDir"])
     client = NodeExecutionClient(sink)
     execution = Execution(material["claim"], state, "", client=client, directory=client.directory,

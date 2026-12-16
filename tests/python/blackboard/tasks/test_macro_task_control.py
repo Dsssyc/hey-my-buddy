@@ -528,14 +528,18 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
             attempt = board.store._attempt_row(connection, claim['claim']['attempt']['attemptId'])
             self.assertEqual(attempt['stop_purpose'], 'pause')
         from unittest.mock import Mock
+        ledger_id = '00000000-0000-4000-8000-000000000001'
+        board.store.bind_node_ledger(attempt['node_id'], ledger_id)
         node = Mock()
-        node.client.call.return_value = {'accepted': True}
+        node.client.call.return_value = {'accepted': True, 'ledgerId': ledger_id}
         scheduler = ExecutionScheduler(board.service, node, live_registry=board.service.live_registry)
         binding = {'attemptId': attempt['attempt_id']}
-        scheduler._send_stop(dict(attempt), binding)
+        dispatch = dict(attempt) | {'ledger_id': ledger_id}
+        scheduler._send_stop(dispatch, binding)
         fact = node.client.call.call_args.args[1]
+        self.assertEqual(fact['ledgerId'], ledger_id)
         self.assertEqual((fact['stopPurpose'], fact['force']), ('pause', False))
-        scheduler._send_stop(dict(attempt) | {'grace_deadline': '2020-01-01T00:00:00Z'}, binding)
+        scheduler._send_stop(dispatch | {'grace_deadline': '2020-01-01T00:00:00Z'}, binding)
         fact = node.client.call.call_args.args[1]
         self.assertEqual((fact['stopPurpose'], fact['force'], fact['reason']), ('pause', True, 'pause'))
 

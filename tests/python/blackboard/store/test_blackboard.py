@@ -640,12 +640,16 @@ class TestLifecycle(BoardTestCase):
             self.assertTrue(result["resultAvailable"])
             self.assertEqual(native_path(artifact).read_text(encoding="utf-8").strip(), "durable")
             stdout_artifacts = [
-                entry["location"] for entry in result["artifacts"] if entry["location"].endswith("runner.stdout.log")
+                Path(entry["location"]) for entry in result["artifacts"]
+                if Path(entry["location"]).name == "runner.stdout.log"
             ]
             self.assertEqual(len(stdout_artifacts), 1, "the runner log is registered as a verified artifact")
+            attempt_directory = self.directory / "attempts" / run_id / attempt_id
+            archived_log = stdout_artifacts[0].resolve()
+            self.assertTrue(archived_log.is_relative_to((attempt_directory / "node-result").resolve()), archived_log)
             self.assertEqual(
-                Path(stdout_artifacts[0]).resolve(),
-                Path(os.path.realpath(self.directory / "attempts" / run_id / attempt_id / "runner.stdout.log")),
+                native_path(archived_log).read_bytes(),
+                native_path(attempt_directory / "runner.stdout.log").read_bytes(),
             )
             self.assertTrue(result["result"]["processState"]["shutdownConfirmed"])
 
