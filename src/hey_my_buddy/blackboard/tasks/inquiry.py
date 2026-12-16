@@ -283,7 +283,7 @@ class NodeInquiryChannel:
         from c_two.error import CCBaseError
         try:
             return self.node.client.call("send_inquiry", self.binding | fact, timeout=timeout_ms / 1000 + 2)
-        except (BoardError, CCBaseError) as error:
+        except (BoardError, CCBaseError, OSError) as error:
             raise BoardError("LIVE_UNAVAILABLE", "Execution Node could not reach this inquiry channel") from error
 
     def close(self, *, reason):

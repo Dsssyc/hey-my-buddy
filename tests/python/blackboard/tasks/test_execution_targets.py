@@ -223,6 +223,20 @@ class ExecutionTargetTests(WorkflowTestCase):
         self.assertEqual(blocked["reason"], "model-capacity")
         self.assertEqual(self.store.capacity_report()["totalActive"], 0)
 
+        independent = {**self.reading["providers"][0]["models"][0], "id": "independent-model"}
+        reading = {**self.reading, "providers": [
+            {**self.reading["providers"][0], "models": [*self.reading["providers"][0]["models"], independent]},
+        ]}
+        result = self.board_.evaluation.record_catalog(reading)
+        other_buddy = next(item for item in result["buddies"] if item["model"] == independent["id"]
+                           and item["effort"] == "off")
+        self.publish("independent-enabled", buddySettings=[{"buddyId": other_buddy["buddyId"], "enabled": True}])
+        other = self.submit_target(title="Independent local", buddy=NAME.replace(BUDDY["model"], independent["id"]),
+                                   cwd=str(self.workdir("independent-local")))
+        other_claim = self.board_.service.admit_execution("a" * 32, task_id=other["runId"])
+        self.assertIsNotNone(other_claim["claim"])
+        self.finish_turn(self.board_, other_claim, seal=False, nonce="a" * 32)
+
         group = self.board_.console_call("quota_group_create", {
             "requestId": "create-independent", "name": "Independent remote", "concurrencyLimit": 1,
         })["groupId"]
@@ -237,6 +251,22 @@ class ExecutionTargetTests(WorkflowTestCase):
         self.assertEqual(per_node[REMOTE], (group, 1))
         self.assertNotEqual(per_node[FIXTURE_NODE_ID][0], group)
         self.assertEqual(per_node[FIXTURE_NODE_ID][1], 1)
+
+    def test_remote_rejection_blocks_local_admission_until_shared_cooling_clears(self):
+        from hey_my_buddy.blackboard.routing import quota_routing
+
+        task = self.submit_target(title="Local during remote cooling", buddy=NAME)
+        with self.store.db.write() as db:
+            quota_routing.record_rejection(db, BUDDY["harness"], BUDDY["provider"], {},
+                                           model=BUDDY["model"], node_id=REMOTE, now=self.store.now())
+        held = self.board_.service.admit_execution(task_id=task["runId"])
+        self.assertEqual(held["reason"], "quota-cooling")
+        self.assertIsNone(held["claim"])
+        with self.store.db.write() as db:
+            quota_routing.clear_on_success(db, BUDDY["harness"], BUDDY["provider"],
+                                           model=BUDDY["model"], started_at="2099-01-01T00:00:00.000Z")
+            self.assertIsNone(quota_routing.cooling(db, BUDDY | {"nodeId": REMOTE}, now=self.store.now()))
+        self.assertIsNotNone(self.board_.service.admit_execution(task_id=task["runId"])["claim"])
 
     def test_group_join_shares_quota_and_cooling_across_providers(self):
         from hey_my_buddy.blackboard.routing import quota_routing

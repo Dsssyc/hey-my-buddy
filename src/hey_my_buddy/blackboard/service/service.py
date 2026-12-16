@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import os
 import threading
@@ -230,6 +231,7 @@ class BoardService(_BaseResource):
         automatic_discovery: bool = False,
         admission_lock: threading.RLock | None = None,
         node=None,
+        nodes=None,
         network=None,
     ):
         super().__init__(store)
@@ -238,6 +240,7 @@ class BoardService(_BaseResource):
         self.control = control
         self.on_stop = on_stop
         self.network = network
+        self.nodes = nodes
         self._node_settings_lock = threading.Lock()
         self._local_node_stop_lock = threading.Lock()
         self.on_restart = on_restart
@@ -248,7 +251,7 @@ class BoardService(_BaseResource):
         from .harness_health import HarnessHealth
         self.automatic_discovery = automatic_discovery
         self._admission_lock = admission_lock or threading.RLock()
-        self.harnesses = HarnessHealth(store, catalog_refresh=self._refresh_harness_catalog, node=node)
+        self.harnesses = HarnessHealth(store, catalog_refresh=self._refresh_harness_catalog, node=nodes.local if nodes is not None else node, nodes=nodes)
         # ADR-027 rule 3: explicit-buddy validation borrows this service's
         # own bounded native refresh for its single re-read of one harness.
         from ..catalog.catalog import register_catalog_reread
@@ -321,13 +324,16 @@ class BoardService(_BaseResource):
             from ...buddy.harnesses.registry import local_capabilities
             from .harness_health import HARNESSES
             from ...harness_selection import bound
-            if params.get('refresh',False):
+            selected = self._catalog_node(params.get('nodeId'))
+            node_id = selected['node_id'] if selected else None
+            remote = selected is not None and not selected['is_local']
+            if params.get('refresh', False):
                 for name in [params['harness']] if params.get('harness') else HARNESSES:
-                    self.harnesses.refresh(name, force=True)
-            elif self.automatic_discovery and not self.store.upgrading():
+                    self.harnesses.refresh(name, force=True, node_id=node_id)
+            elif not remote and self.automatic_discovery and not self.store.upgrading():
                 self.harnesses.kick()
-            records = self.harnesses.all()
-            with bound(records) if self.automatic_discovery or params.get('refresh') else nullcontext():
+            records = self.harnesses.all(node_id=node_id)
+            with bound(records) if remote or self.automatic_discovery or params.get('refresh') else nullcontext():
                 report, capabilities = capability_report(), local_capabilities()
             for record in records:
                 if self.automatic_discovery or record['revision']:
@@ -478,42 +484,68 @@ class BoardService(_BaseResource):
     def user_policy_publish(self, request_json: str) -> str:
         return self._guard("user.policy.publish", request_json, self.evaluation.user_policy_publish)
 
-    def _refresh_harness_catalog(self, name, record, catalog_scan_claimed=False):
+    def _catalog_node(self, node_id):
+        if node_id is None:
+            return None
+        record = self.store.node_record(node_id)
+        if record['trust_state'] != 'active':
+            raise BoardError('NODE_REVOKED', 'Execution node is not trusted', nodeId=node_id)
+        return record
+
+    def _refresh_harness_catalog(self, name, record, catalog_scan_claimed=False, *, node_id=None, native=None):
         from ...protocol.reasons import reason
         from ..catalog import catalog, catalog_store
         from ...buddy.harnesses.registry import adapter
         from ...harness_selection import bound
-        if self.harnesses.get(name)['revision'] != record['revision']:
+        if node_id is not None and native is None:
+            if self._catalog_node(node_id)['is_local']:
+                node_id = None
+            else:
+                self.harnesses.refresh(name, force=True, catalog_scan_claimed=catalog_scan_claimed, node_id=node_id)
+                return
+        if self.harnesses.get(name, node_id=node_id)['revision'] != record['revision']:
             return
-        observation = catalog_store.begin(self.evaluation, harnesses=[record])
         try:
-            with bound([record], environment=self.harnesses.environment()):
-                if self.node is None:
-                    native = adapter(name).discover_models(state_dir=self.store.directory)
-                else:
-                    details = self.node.discover(name, manual_path=record['manualPath'], catalog=True,
-                                                 search_path=self.harnesses.environment().get('PATH'))
-                    native = details.get('catalog', {})
-                payload = catalog.discovery_payload(native, harness=name)
+            if native is None:
+                observation = catalog_store.begin(self.evaluation, harnesses=[record], node_id=node_id)
+                with bound([record], environment=self.harnesses.environment()):
+                    if self.node is None:
+                        native = adapter(name).discover_models(state_dir=self.store.directory)
+                    else:
+                        details = self.harnesses.node.discover(name, manual_path=record['manualPath'], include_catalog=True,
+                                                            search_path=self.harnesses.environment().get('PATH'))
+                        native = details.get('catalog', {})
+            else:
+                observation = None
+            payload = catalog.discovery_payload(native, harness=name)
             native_fact = (next((item for item in payload['discoveries'] if item['harness'] == name), None)
                            if 'discoveries' in native else None)
             if native_fact is None:
                 raise BoardError('CATALOG_INVALID', 'Native discovery omitted its harness observation', harness=name)
             payload['discoveries'] = [native_fact]
-            catalog_store.record(self.evaluation, payload, observation['sequence'], health_generation=(name, record['revision']))
-        except BoardError as error:
-            if error.code != 'UPGRADE_IN_PROGRESS':
+            if observation is None:
+                observation = catalog_store.begin(self.evaluation, harnesses=[record], node_id=node_id)
+            catalog_store.record(self.evaluation, payload, observation['sequence'],
+                                 health_generation=(name, record['revision']), node_id=node_id)
+        except (BoardError, rpc_error.CCBaseError) as error:
+            if node_id is None and getattr(error, 'code', None) != 'UPGRADE_IN_PROGRESS':
                 self.harnesses.invalidate(name, record['revision'],
-                                          cause=reason('catalog.discovery-failed', harness=name, errorCode=error.code))
+                                          cause=reason('catalog.discovery-failed', harness=name, errorCode=str(error.code)))
+            elif node_id is not None:
+                self.store.record_service_issue(f'harness-catalog:{node_id}:{name}', error)
+        else:
+            if node_id is not None:
+                self.store.clear_service_issue(f'harness-catalog:{node_id}:{name}')
 
-    def _reread_catalog_for_validation(self, name):
+    def _reread_catalog_for_validation(self, name, *, node_id=None):
         """One bounded re-read through the service's ordinary refresh path."""
-        self.harnesses.refresh(name, force=True, catalog_scan_claimed=True)
+        self.harnesses.refresh(name, force=True, catalog_scan_claimed=True, node_id=node_id)
 
     def harness_set(self, request_json: str) -> str:
         def handler(params):
             name = params['harness']
-            return {'harness': self.harnesses.set_path(name, params['path'])}
+            self._catalog_node(params.get('nodeId'))
+            return {'harness': self.harnesses.set_path(name, params['path'], node_id=params.get('nodeId'))}
         return self._guard('harness.set', request_json, handler)
 
     def accounts(self, request_json: str) -> str:
@@ -630,16 +662,6 @@ class BoardService(_BaseResource):
             raise BoardError("C4_UNAVAILABLE", "Board networking requires the Board daemon")
         return self.network
 
-    def _remote_node_call(self, node_id, route, token, method, **fields):
-        client = self._require_node_network().remote_node_client(node_id, route, token)
-        try:
-            return client.call(method, {"boardId": self.node.board_id, "nodeId": node_id, **fields})
-        except rpc_error.CCBaseError as error:
-            raise BoardError("NODE_CONTROL_UNAVAILABLE", f"Could not complete {method} on the execution node",
-                             nodeId=node_id, transportCode=getattr(error, "code", None)) from None
-        finally:
-            client.close()
-
     def node_pair(self, request_json: str) -> str:
         def handler(params):
             node_id = params["nodeId"]
@@ -650,23 +672,32 @@ class BoardService(_BaseResource):
                 raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be paired")
             if params.get("boardId", identity) != identity:
                 raise BoardError("INVALID_ARGUMENT", "Pairing credentials belong to another Board")
-            info = self._remote_node_call(node_id, params["relayRoute"], params["token"], "node_info")
+            self._require_node_network()
+            candidate = self.nodes.candidate(node_id, params["relayRoute"], params["token"])
+            try:
+                info = candidate.call("node_info")
+            finally:
+                candidate.client.close()
             if params.get("ledgerId") not in (None, info["ledgerId"]):
                 raise BoardError("NODE_LEDGER_MISMATCH", "Pairing credentials name a different dispatch ledger")
             with self._node_settings_lock:
-                return self.store.pair_node(params, info)
+                result = self.store.pair_node(params, info)
+                self.nodes.forget(node_id, current=(params["relayRoute"], params["token"]))
+                return result
         return self._guard("node.pair", request_json, handler)
 
     def node_revoke(self, request_json: str) -> str:
         def handler(params):
             with self._node_settings_lock:
-                return self.store.revoke_node(params["nodeId"])
+                try:
+                    return self.store.revoke_node(params["nodeId"])
+                finally:
+                    if self.nodes is not None:
+                        self.nodes.forget(params["nodeId"])
         return self._guard("node.revoke", request_json, handler)
 
     def node_stop(self, request_json: str) -> str:
         def handler(params):
-            from ...protocol.c4_relay import node_credential_path, read_private_json
-
             node_id = params["nodeId"]
             fields = {"requireIdle": params.get("requireIdle", False), "drainSeconds": params.get("drainSeconds", 0)}
             row = self.store.node_record(node_id)
@@ -686,12 +717,8 @@ class BoardService(_BaseResource):
                         if not accepted:
                             self.control["local_node_stop_requested"] = False
             else:
-                try:
-                    credential = read_private_json(node_credential_path(self.store.directory, node_id))
-                except FileNotFoundError:
-                    raise BoardError("NODE_UNPAIRED", "Execution node credentials are unavailable", nodeId=node_id) from None
-                reply = self._remote_node_call(node_id, credential["relayRoute"], credential["token"],
-                                               "node_stop", **fields)
+                self._require_node_network()
+                reply = self.nodes.get(node_id).call("node_stop", **fields)
             return {"nodeId": node_id, **reply}
         return self._guard("node.stop", request_json, handler)
 
@@ -748,12 +775,29 @@ class BoardService(_BaseResource):
         def handler(params: dict) -> dict:
             from ..catalog import catalog, catalog_store
 
-            schemas.reject_unknown(params, set(), "model.catalog.refresh")
-            if self.automatic_discovery:
+            schemas.reject_unknown(params, {"nodeId"}, "model.catalog.refresh")
+            node_id = schemas.optional_string(params, "nodeId", max_length=36)
+            self._catalog_node(node_id)
+            if self.automatic_discovery or node_id is not None:
                 from .harness_health import HARNESSES
-                for name in HARNESSES:
-                    self.harnesses.refresh(name, force=True)
-                return catalog_store.response(self.evaluation)
+
+                def refresh(selected):
+                    for name in HARNESSES:
+                        self.harnesses.refresh(name, force=True, node_id=selected)
+
+                if node_id is not None or self.nodes is None:
+                    refresh(node_id)
+                else:
+                    remote_ids = [item for item in self.nodes.active_ids() if item != self.nodes.local.node_id]
+                    if remote_ids:
+                        with ThreadPoolExecutor(max_workers=len(remote_ids)) as executor:
+                            pending = [executor.submit(refresh, remote) for remote in remote_ids]
+                            refresh(None)
+                            for probe in pending:
+                                probe.result()
+                    else:
+                        refresh(None)
+                return catalog_store.response(self.evaluation, node_id=node_id)
             from ...harness_selection import bound
             observation = catalog_store.begin(self.evaluation)
             with bound(observation['harnesses']):
@@ -962,21 +1006,21 @@ class BoardService(_BaseResource):
 
     # -- executions ---------------------------------------------------------
     def admit_execution(self, nonce: str | None = None, task_id: str | None = None) -> dict:
+        if self.automatic_discovery:
+            # Refresh the queued harness before admission freezes its continuation.
+            with self.store.db.read() as db:
+                names = {row[0] for row in db.execute(
+                    "SELECT DISTINCT t.adapter FROM tasks t JOIN workflow_runs r ON r.run_id=t.task_id"
+                    " WHERE t.state='queued' AND r.target_node_id=?"
+                    " AND t.queue_reason IN ('awaiting-execution','capacity','awaiting-buddy-validation')",
+                    (local_node_id(db),))}
+            for name in sorted(names & set(HARNESS_NAMES)):
+                self.harnesses.refresh(name, preflight=True)
         with self._admission_lock:
             if self.control.get("stopping") or self.control.get("restart_requested"):
                 return {"claim": None, "reason": "service-stopping"}
             if self.control.get("local_node_stop_requested"):
                 return {"claim": None, "reason": "node-stopping"}
-            if self.automatic_discovery:
-                # Refresh the queued harness before admission freezes its continuation.
-                with self.store.db.read() as db:
-                    names = {row[0] for row in db.execute(
-                        "SELECT DISTINCT t.adapter FROM tasks t JOIN workflow_runs r ON r.run_id=t.task_id"
-                        " WHERE t.state='queued' AND r.target_node_id=?"
-                        " AND t.queue_reason IN ('awaiting-execution','capacity','awaiting-buddy-validation')",
-                        (local_node_id(db),))}
-                for name in sorted(names & set(HARNESS_NAMES)):
-                    self.harnesses.refresh(name, preflight=True)
             self.store.workflow.prepare_continuation_workspace({"taskId": task_id} if task_id else {})
             return self.store.admit_execution(nonce, task_id=task_id, local_only=True)
 

@@ -5,13 +5,17 @@ from contextlib import ExitStack, closing
 from datetime import datetime, timedelta
 import hashlib
 import threading
+import uuid
 from pathlib import Path
 
 from ... import private_dirs
 from ...errors import BoardError
-from ..store.db import TERMINAL_TASK_STATES
+from ..store.db import TERMINAL_TASK_STATES, local_node_id
+from ...json_codec import canonical_json
 from ... import workspace
 from . import allocation_revocations, host_conclusions
+from .macro_task_deletion_guard import reject_deleting_run
+from .macro_task_deletion_workspace import cleanup_node_workspace, remote_allocation
 from .workspace_bindings import MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE
 
 NATIVE_RETENTION = timedelta(days=3)
@@ -37,6 +41,85 @@ def workspace_candidates(store, task_ids=None) -> list[str]:
         if task_ids is None:
             return [row['run_id'] for row in connection.execute(query)]
         return [task_id for task_id in task_ids if connection.execute(query + ' AND r.run_id=?', (task_id,)).fetchone()]
+
+
+def _remote_workspace(connection, run_id):
+    return connection.execute(
+        f"WITH manifest_owners AS ({MANIFEST_OWNERS_CTE}), run_bindings AS ({RUN_BINDINGS_CTE})"
+        " SELECT o.*,r.target_node_id AS node_id,"
+        " EXISTS (SELECT 1 FROM workflow_turns wt JOIN attempts a USING(attempt_id)"
+        " WHERE wt.workspace_id=o.workspace_id AND a.node_id=r.target_node_id) AS admitted_on_node"
+        " FROM workflow_runs r JOIN run_bindings b USING(run_id)"
+        " JOIN manifest_owners current ON current.workspace_id=b.workspace_id"
+        " AND current.manifest_sha256=b.manifest_sha256"
+        " JOIN manifest_owners o ON o.owner_run_id=COALESCE(current.owner_run_id,r.run_id)"
+        " AND o.workspace_kind='worktree' AND o.checkout_root=current.checkout_root"
+        " WHERE r.run_id=? ORDER BY (o.workspace_id=current.workspace_id) DESC, o.workspace_id LIMIT 1", (run_id,),
+    ).fetchone()
+
+
+def _reclaim_workspace(store, run_id):
+    with store.db.read() as db:
+        owner = _remote_workspace(db, run_id)
+        remote = owner is not None and remote_allocation(store.directory, local_node_id(db), dict(owner))
+    if not remote:
+        return store.workflow._reclaim_checkout(run_id=run_id)
+
+    with store.db.write() as db:
+        reject_deleting_run(db, run_id)
+        current = _remote_workspace(db, run_id)
+        if current is None or dict(current) != dict(owner):
+            return {"removed": False, "reasons": ["workspace-changed"]}
+        workspace_id, path = owner['workspace_id'], owner['checkout_root']
+        plan = db.execute("SELECT * FROM workspace_cleanup_plans WHERE run_id=? AND path=? ORDER BY rowid DESC LIMIT 1",
+                          (run_id, path)).fetchone()
+        if plan is not None and plan['state'] == 'applied':
+            return {"removed": True}
+        run = store.workflow._run_row(db, run_id)
+        task = db.execute("SELECT * FROM tasks WHERE task_id=?", (run_id,)).fetchone()
+        reasons, evidence, retention = store.workflow._cleanup_reasons(db, run, task, None,
+                                                                         checkout_root=path, workspace_id=workspace_id)
+        if reasons:
+            return {"removed": False, "reasons": reasons}
+        plan_id = plan["plan_id"] if plan is not None else "cln-" + uuid.uuid4().hex
+        if plan is None or plan["state"] != "applying":
+            evidence["workspace"] = {"nodeId": owner["node_id"], "workspaceId": workspace_id,
+                                     "path": path, "kind": "worktree"}
+            db.execute(
+                "INSERT INTO workspace_cleanup_plans(plan_id,run_id,workspace_id,path,kind,state,"
+                "evidence_json,retention_json,created_at) VALUES(?,?,?,?,'worktree','applying',?,?,?)"
+                " ON CONFLICT(plan_id) DO UPDATE SET workspace_id=excluded.workspace_id, kind=excluded.kind,"
+                " state='applying', evidence_json=excluded.evidence_json, retention_json=excluded.retention_json,"
+                " reasons_json='[]', revision=revision+1",
+                (plan_id, run_id, workspace_id, path, canonical_json(evidence), canonical_json(retention), store.now()),
+            )
+            store._append_event(db, "workflow.cleanup_applying", task_id=run_id, payload={"planId": plan_id, "reasons": []})
+        head = store._head_of(db)
+    store._notify(head)
+
+    try:
+        cleanup_node_workspace(store, owner["node_id"], workspace_id)
+    except BoardError as error:
+        if error.code in ("C4_UNAVAILABLE", "NODE_REVOKED", "NODE_UNPAIRED", "NODE_CONTROL_UNAVAILABLE",
+                          "NODE_CLIENT_CLOSED", "NODE_CONNECT_PENDING", "NODE_RECONNECT_BACKOFF",
+                          "NODE_CALL_CAPACITY", "NODE_WORKSPACE_CLEANUP_PENDING"):
+            return {"removed": False, "reasons": [error.code], "planId": plan_id}
+        raise
+
+    with store.db.write() as db:
+        now = store.now()
+        # Only the transaction that moves the journal forward publishes the result.
+        changed = db.execute("UPDATE workspace_cleanup_plans SET state='applied',applied_at=?,result_json=?,"
+                             "revision=revision+1 WHERE plan_id=? AND state='applying'",
+                             (now, canonical_json({"alreadyRemoved": False}), plan_id))
+        if changed.rowcount:
+            store.workflow._release_reservations(db, run_id, now)
+            db.execute("UPDATE workflow_runs SET updated_at=? WHERE run_id=?", (now, run_id))
+            store._append_event(db, "workflow.cleanup_applied", task_id=run_id,
+                                payload={"planId": plan_id, "path": path, "alreadyRemoved": False})
+        head = store._head_of(db)
+    store._notify(head)
+    return {"removed": True, "planId": plan_id, "path": path}
 
 
 def _finished_at(connection, run):
@@ -551,7 +634,7 @@ class Reclamation:
             if stopping():
                 return
             try:
-                result = store.workflow._reclaim_checkout(run_id=run_id)
+                result = _reclaim_workspace(store, run_id)
                 if result.get('removed'):
                     self._workspaces.discard(run_id)
                 if 'repository-not-found' in result.get('reasons', ()):

@@ -76,7 +76,7 @@ class _CatalogRereadFlight:
         self.finished = threading.Event()
 
 
-_catalog_reread_flights: dict[tuple[str, str], _CatalogRereadFlight] = {}
+_catalog_reread_flights: dict[tuple[str, str, str], _CatalogRereadFlight] = {}
 
 
 def register_catalog_reread(directory: Path | str, hook: Callable[[str], None] | None) -> None:
@@ -87,25 +87,26 @@ def register_catalog_reread(directory: Path | str, hook: Callable[[str], None] |
 
 
 def coordinate_catalog_reread(directory: Path | str, harness: str, *, reader: Callable[[], None],
-                              wait: bool, timeout: float | None = None) -> str:
+                              wait: bool, timeout: float | None = None, node_id=None) -> str:
     """Claim or join one bounded harness read shared by validation and health."""
     from ..store.db import Database
     from ..service.harness_health import SCAN_SECONDS, _later
     if timeout is None:
         timeout = CATALOG_REREAD_JOIN_SECONDS
-    key = (str(directory), harness)
     with _catalog_reread_gate:
         with closing(Database(directory)) as database, database.write() as db:
+            node_id = local_node_id(db) if node_id is None else node_id
+            key = (str(directory), node_id, harness)
             flight = _catalog_reread_flights.get(key)
             joined = flight is not None
             if flight is None:
-                row = db.execute('SELECT scan_after FROM harness_health WHERE node_id=? AND harness=?', (local_node_id(db), harness)).fetchone()
+                row = db.execute('SELECT scan_after FROM harness_health WHERE node_id=? AND harness=?', (node_id, harness)).fetchone()
                 window = _parse_time(row['scan_after']) if row else None
                 if window is not None and datetime.now(timezone.utc) < window:
                     return 'window'
                 db.execute('INSERT INTO harness_health(node_id,harness,scan_after,record_json) VALUES(?,?,?,?) '
                            'ON CONFLICT(node_id,harness) DO UPDATE SET scan_after=excluded.scan_after',
-                           (local_node_id(db), harness, _later(SCAN_SECONDS),
+                           (node_id, harness, _later(SCAN_SECONDS),
                             canonical_json({'reason': reason('harness.not-checked', operation='probe')})))
                 flight = _CatalogRereadFlight()
                 _catalog_reread_flights[key] = flight
@@ -354,31 +355,48 @@ def discovery_available() -> bool:
     return any(item.model_discovery and item.discovery_available()[0] for item in adapters().values())
 
 
-def discover(*, directory: Path, harnesses: list[dict]) -> dict:
-    override = _override()
+def discover(*, directory: Path, harnesses: list[dict], node_id=None, nodes=None) -> dict:
+    from c_two.error import CCBaseError
+    from ..store.db import Database
+
+    local = True
+    if node_id is not None:
+        with closing(Database(directory)) as database, database.read() as db:
+            local = node_id == local_node_id(db)
+    override = _override() if local else None
     if override is not None:
         return override
     from ...buddy.harnesses.registry import adapters
     providers, warnings, sources, versions, discoveries = [], [], [], [], []
+    health = {record['harness']: record for record in harnesses}
     for name, instance in adapters().items():
-        if not instance.model_discovery:
+        if not instance.model_discovery or name not in health:
             continue
         from ...harness_selection import bound
-        selected_health = next(item for item in harnesses if item['harness'] == name)
+        selected_health = health[name]
         try:
-            environment = dict(os.environ)
-            with bound([selected_health], environment=environment):
-                usable, _availability_detail = instance.discovery_available()
-                if not usable:
-                    unavailable = selected_health["reason"]
-                    warnings.append({"harness": name, "reason": unavailable})
-                    discoveries.append({"harness": name, "status": "unknown", "accountStatus": "unknown",
-                                        "reason": unavailable})
-                    continue
-                payload = instance.discover_models(state_dir=directory)
+            if local:
+                environment = dict(os.environ)
+                with bound([selected_health], environment=environment):
+                    usable, _availability_detail = instance.discovery_available()
+                    if not usable:
+                        unavailable = selected_health["reason"]
+                        warnings.append({"harness": name, "reason": unavailable})
+                        discoveries.append({"harness": name, "status": "unknown", "accountStatus": "unknown",
+                                            "reason": unavailable})
+                        continue
+                    payload = instance.discover_models(state_dir=directory)
+            else:
+                if nodes is None:
+                    raise BoardError("C4_UNAVAILABLE", "Board networking is unavailable", nodeId=node_id)
+                details = nodes.get(node_id).discover(
+                    name, manual_path=selected_health.get("manualPath"), refresh=True, include_catalog=True)
+                if details["discovery"]["status"] != "ready" or "catalog" not in details:
+                    raise BoardError("CATALOG_UNAVAILABLE", "Execution node supplied no ready catalog", nodeId=node_id)
+                payload = details["catalog"]
             payload = discovery_payload(payload, harness=name)
-        except BoardError as error:
-            failure = reason("catalog.discovery-failed", harness=name, errorCode=error.code)
+        except (BoardError, CCBaseError) as error:
+            failure = reason("catalog.discovery-failed", harness=name, errorCode=str(error.code))
             warnings.append({"harness": name, "reason": failure})
             discoveries.append({"harness": name, "status": "unknown", "accountStatus": "unknown", "reason": failure})
             continue
@@ -426,7 +444,7 @@ def validate_buddy(buddy: dict, *, directory: Path, node_id=None) -> dict:
     instance = adapter(selected["harness"])
     if not instance.model_discovery:
         raise BoardError("UNSUPPORTED_HARNESS", "This harness does not declare a model execution catalog")
-    payload = _override()
+    payload = _override() if node_id is None else None
     if node_id is None and payload is not None:
         return _check_recorded(selected, CatalogView(payload), pending_efforts=None)
     from ..store.db import Database
@@ -436,7 +454,7 @@ def validate_buddy(buddy: dict, *, directory: Path, node_id=None) -> dict:
     if node_id is not None:
         with closing(Database(directory)) as database, database.read() as db:
             is_local = node_id == local_node_id(db)
-        if is_local and payload is not None:
+        if is_local and (payload := _override()) is not None:
             return _check_recorded(selected, CatalogView(payload), pending_efforts=None)
     else:
         is_local = True
@@ -482,7 +500,7 @@ def validate_buddy(buddy: dict, *, directory: Path, node_id=None) -> dict:
             reread_issue = {"code": error.code if isinstance(error, BoardError) else type(error).__name__,
                             "message": str(error)}
 
-    coordinate_catalog_reread(directory, selected["harness"], reader=run_reread, wait=True)
+    coordinate_catalog_reread(directory, selected["harness"], reader=run_reread, wait=True, node_id=node_id)
     # Every outcome re-judges on the facts as they are now recorded. The open
     # window and the bounded join timeout suppress only a second native read:
     # a catalog another caller legally published after this caller's first

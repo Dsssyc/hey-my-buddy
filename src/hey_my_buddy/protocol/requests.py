@@ -97,6 +97,7 @@ Note = Annotated[str, Field(json_schema_extra={"x-maxUtf8Bytes": MAX_NOTE_BYTES}
 RunId = Annotated[str, AfterValidator(_identifier)]
 Digest = Annotated[str, AfterValidator(_sha256)]
 Cwd = Annotated[str, AfterValidator(_cwd)]
+NodeId = Annotated[str, Field(pattern=r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
 AbsolutePath = Annotated[str, AfterValidator(_absolute_path)]
 RelativePath = Annotated[str, AfterValidator(_relative_path)]
 BuddyName = Annotated[str, AfterValidator(_buddy)]
@@ -404,6 +405,7 @@ class LeadListRequest(Request):
 
 class HarnessesRequest(Request):
     """Read current harness availability and capabilities."""
+    nodeId: NodeId | None = None
     includeUnavailable: bool | None = None
     refresh: bool | None = None
     harness: Harness | None = None
@@ -412,7 +414,9 @@ class HarnessesRequest(Request):
 class HarnessSetRequest(Request):
     """Select one harness executable, or null to restore automatic detection."""
     harness: Harness
-    path: AbsolutePath | None = Field(description="Absolute executable path, or null for automatic detection")
+    nodeId: NodeId | None = None
+    path: Annotated[str, Field(min_length=1, max_length=4096)] | None = Field(
+        description="Absolute executable path on the selected node, or null for automatic detection")
     nullable_fields: ClassVar[frozenset[str]] = frozenset({"path"})
 
 
@@ -548,7 +552,6 @@ class RelocateRequest(Request):
     cwd: Cwd = Field(description="Directory in the moved Git project; its existing marker identifies it")
 
 
-NodeId = Annotated[str, Field(pattern=r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
 NodeToken = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 RelayId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 NetworkText = Annotated[str, AfterValidator(lambda value: _bounded(value, 4096))]

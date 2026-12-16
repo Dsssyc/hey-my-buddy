@@ -9,6 +9,7 @@ from ... import private_dirs
 from ...paths import native_path
 from ...errors import BoardError
 from ...protocol.reasons import reason
+from ..store.db import local_node_id
 from ... import workspace
 from . import projects
 from .macro_task_deletion_progress import collect_skipped
@@ -37,12 +38,47 @@ def _skip(kind: str, path: str, code: str, workspace_id: str | None = None) -> d
             "reason": reason(_SKIP_CODES[code])}
 
 
-def _repository_current(manifest: dict, *, candidates=()) -> Path | None:
+def remote_allocation(state, local_id, manifest):
+    if manifest['workspace_kind'] != 'worktree' or manifest.get('node_id', local_id) == local_id:
+        return False
+    # During the production admission gate a submission can stage a checkout
+    # on the Board before any execution on its target node.
+    staged = str(state.resolve() / 'workspaces' / manifest['workspace_id'] / 'checkout')
+    return manifest.get('admitted_on_node', True) or manifest['checkout_root'] != staged
+
+
+def cleanup_node_workspace(store, node_id, workspace_id):
+    if store.node_pool is None:
+        raise BoardError("C4_UNAVAILABLE", "Workspace cleanup requires its execution node", nodeId=node_id)
+    reply = store.node_pool.get(node_id).call("cleanup_workspace", workspaceId=workspace_id)
+    if not reply["accepted"] or not reply["cleaned"]:
+        raise BoardError("NODE_WORKSPACE_CLEANUP_PENDING", "Execution node has not confirmed workspace cleanup",
+                         nodeId=node_id, workspaceId=workspace_id)
+    return reply
+
+
+def _repository_current(manifest: dict, *, candidates=(), remote=False) -> Path | None:
     # The locator's original-checkout rule and its candidate retained/input
     # proof are also the deletion rules. All values here are SQL owner facts.
+    if remote:
+        for candidate in candidates:
+            repository = workspace.repository_at(candidate)
+            if repository is not None and workspace.read_project_id(repository) == manifest['project_id']:
+                return Path(repository)
+        return None
     reference = repository_reference(manifest)
     repository = workspace.locate_repository(reference, candidates=candidates, repair=False)
     return Path(repository) if repository is not None else None
+
+
+def board_repository_paths(connection, identifier, *, remote=False):
+    if not remote:
+        return projects.known_repository_paths(connection, identifier)
+    # The current project location is a Board fact. Historical checkout
+    # publications can carry paths from the execution node.
+    row = connection.execute("SELECT path FROM projects WHERE project_id=? AND kind='git'",
+                             (identifier,)).fetchone()
+    return (row['path'],) if row is not None else ()
 
 
 def _fixed_refs(manifest: dict) -> dict[str, str]:
@@ -226,13 +262,14 @@ def _remove_foreign_output_directory(directory: Path, names: set[str], identifie
     return []
 
 
-def _delete_foreign_outputs(store, by_id, artifacts, owned_runs, project_paths) -> list[dict]:
-    """Remove a borrower's exact output while the workspace owner remains."""
+def _delete_retained_outputs(store, by_id, artifacts, owned_runs, project_paths, remote_ids) -> list[dict]:
+    """Remove exact Board files for borrowed and remotely owned outputs."""
     state = store.directory.resolve()
     scope_ids = json.dumps(sorted(owned_runs))
     skipped = []
     planned: dict[Path, tuple[str, set[str]]] = {}
     with store.db.read() as connection:
+        local = local_node_id(connection)
         external = [dict(row) for row in connection.execute(
             "SELECT * FROM workflow_artifacts WHERE run_id NOT IN (SELECT value FROM json_each(?))"
             " AND kind IN ('output','resolved-output','partial-output','abandoned-site')",
@@ -244,12 +281,14 @@ def _delete_foreign_outputs(store, by_id, artifacts, owned_runs, project_paths) 
             if artifact['kind'] not in ('output', 'resolved-output', 'partial-output', 'abandoned-site'):
                 continue
             identifier = artifact['output_workspace_id']
-            if identifier in by_id:
+            if identifier in by_id and identifier not in remote_ids:
                 continue
             ref = output_references(artifact)[0]
             owner = connection.execute(
                 f'WITH manifest_owners AS ({MANIFEST_OWNERS_CTE})'
-                ' SELECT o.*,COALESCE(m.project_id,r.standalone_project_id) AS project_id'
+                ' SELECT o.*,r.target_node_id AS node_id,COALESCE(m.project_id,r.standalone_project_id) AS project_id,'
+                ' EXISTS (SELECT 1 FROM workflow_turns wt JOIN attempts a USING(attempt_id)'
+                ' WHERE wt.workspace_id=o.workspace_id AND a.node_id=r.target_node_id) AS admitted_on_node'
                 ' FROM manifest_owners o JOIN workflow_runs r ON r.run_id=o.owner_run_id'
                 ' LEFT JOIN macro_tasks m ON m.macro_task_id=r.macro_task_id'
                 ' WHERE o.workspace_id=? AND o.manifest_sha256=?',
@@ -258,7 +297,8 @@ def _delete_foreign_outputs(store, by_id, artifacts, owned_runs, project_paths) 
                 skipped.append(_skip('ref', ref, 'REF_UNPROVEN', identifier))
                 continue
             owner = dict(owner)
-            if not _state_owner_proven(connection, state, owner):
+            remote = remote_allocation(state, local, owner)
+            if not remote and not _state_owner_proven(connection, state, owner):
                 skipped.append(_skip('allocation', str(state / 'workspaces' / identifier),
                                      'OWNER_UNPROVEN', identifier))
                 continue
@@ -298,16 +338,18 @@ def _delete_foreign_outputs(store, by_id, artifacts, owned_runs, project_paths) 
                 skipped.append(_skip('allocation', str(directory), 'OWNER_UNPROVEN', identifier))
                 continue
             project_id = owner['project_id']
-            if project_id not in project_paths:
-                project_paths[project_id] = projects.known_repository_paths(connection, project_id)
-            repository = _repository_current(owner, candidates=project_paths[project_id])
-            if repository is None:
+            key = project_id, remote
+            if key not in project_paths:
+                project_paths[key] = board_repository_paths(connection, project_id, remote=remote)
+            repository = _repository_current(owner, candidates=project_paths[key], remote=remote)
+            if repository is None and not remote:
                 skipped.append(_skip('ref', ref, 'DEPENDENCY_RETAINED', identifier))
                 continue
-            ref_skips = _delete_exact_refs(repository, identifier, bound)
-            skipped.extend(ref_skips)
-            if ref_skips:
-                continue
+            if repository is not None:
+                ref_skips = _delete_exact_refs(repository, identifier, bound)
+                skipped.extend(ref_skips)
+                if ref_skips:
+                    continue
             own_names = set(names)
             if artifact['kind'] in ('output', 'partial-output', 'resolved-output'):
                 own_names.add(f'cumulative-{initial_commit}.patch')
@@ -377,19 +419,23 @@ def delete_workspaces(store, manifests: list[dict], artifacts: list[dict], *,
                 raise BoardError('WORKSPACE_CONFLICT', 'Conflicting retained workspace owners')
             by_id[identifier] = manifest
         with store.db.read() as connection:
+            local = local_node_id(connection)
+            remote_ids = {identifier for identifier, owner in by_id.items() if remote_allocation(state, local, owner)}
             for identifier, owner in by_id.items():
+                if identifier in remote_ids:
+                    continue
                 if not _state_owner_proven(connection, state, owner):
                     skipped.append(_skip('allocation', str(state / 'workspaces' / identifier),
                                          'OWNER_UNPROVEN', identifier))
         if skipped:
             return skipped
-        skipped.extend(_delete_foreign_outputs(store, by_id, artifacts, owned_runs, project_paths))
+        skipped.extend(_delete_retained_outputs(store, by_id, artifacts, owned_runs, project_paths, remote_ids))
         if skipped:
             return skipped
         expected = _expected_refs(by_id, artifacts)
         blocked_roots = {}
         for identifier, manifest in sorted(by_id.items()):
-            if manifest['workspace_kind'] != 'worktree':
+            if manifest['workspace_kind'] != 'worktree' or identifier in remote_ids:
                 continue
             root = manifest['checkout_root']
             directory = state / 'workspaces' / identifier
@@ -404,7 +450,7 @@ def delete_workspaces(store, manifests: list[dict], artifacts: list[dict], *,
                 blocked_roots[root] = identifier
                 continue
             with workspace._lock(directory, create=False):
-                repository = _repository_current(manifest, candidates=project_paths.get(manifest['project_id'], ()))
+                repository = _repository_current(manifest, candidates=project_paths.get((manifest['project_id'], False), ()))
                 checkout = directory / 'checkout'
                 if workspace._path_present(checkout):
                     from ...checkout_processes import allocation_created_at, require_idle_checkout
@@ -423,17 +469,21 @@ def delete_workspaces(store, manifests: list[dict], artifacts: list[dict], *,
         for identifier, manifest in sorted(by_id.items()):
             directory = state / 'workspaces' / identifier
             root = manifest['checkout_root']
-            if root in blocked_roots:
+            remote = identifier in remote_ids
+            if not remote and root in blocked_roots:
                 if identifier != blocked_roots[root] and workspace._path_present(directory):
                     skipped.append(_skip('allocation', str(directory), 'DEPENDENCY_RETAINED', identifier))
                 continue
-            repository = _repository_current(manifest, candidates=project_paths.get(manifest['project_id'], ()))
+            repository = _repository_current(manifest, candidates=project_paths.get((manifest['project_id'], remote), ()),
+                                             remote=remote)
             if repository is not None:
                 ref_skips = _delete_refs(repository, identifier, expected[identifier])
                 skipped.extend(ref_skips)
                 if ref_skips or _refs(repository, identifier):
                     skipped.append(_skip('allocation', str(directory), 'DEPENDENCY_RETAINED', identifier))
                     continue
+            if remote:
+                continue
             if not workspace._path_present(directory):
                 _remove_tombstone(state, identifier)
                 continue

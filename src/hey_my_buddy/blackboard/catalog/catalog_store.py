@@ -63,6 +63,8 @@ def begin(evaluation, *, harnesses=None, node_id=None):
     from ..service.harness_health import read_health
     with evaluation.db.write() as db:
         node_id = local_node_id(db) if node_id is None else node_id
+        if not evaluation.board.node_is_active(node_id, connection=db):
+            raise BoardError('NODE_REVOKED', 'Execution node is not trusted', nodeId=node_id)
         records = harnesses if harnesses is not None else [read_health(db, name, node_id=node_id) for name in HARNESS_NAMES]
         sequence = db.execute('SELECT COALESCE(MAX(sequence),0)+1 FROM catalog_current WHERE node_id=?', (node_id,)).fetchone()[0]
         for record in records:
@@ -141,10 +143,10 @@ def _response(db, *, applied, stale, node_id):
             'appliedHarnesses': applied, 'staleHarnesses': stale}
 
 
-def response(evaluation):
+def response(evaluation, *, node_id=None):
     """Read the current refresh reply after native health refreshes finish."""
     with evaluation.db.read() as db:
-        return _response(db, applied=[], stale=[], node_id=local_node_id(db))
+        return _response(db, applied=[], stale=[], node_id=local_node_id(db) if node_id is None else node_id)
 
 
 def default_quota_group(db, harness, provider, model, now):
@@ -181,6 +183,8 @@ def record(evaluation, discovered, sequence=None, *, health_generation=None, nod
         node_id = local_node_id(db) if node_id is None else node_id
         if (evaluation.board.directory / 'upgrade.json').exists():
             raise BoardError('UPGRADE_IN_PROGRESS', 'Catalog publication is fenced until upgrade verification finishes')
+        if not evaluation.board.node_is_active(node_id, connection=db):
+            raise BoardError('NODE_REVOKED', 'Execution node is not trusted', nodeId=node_id)
         if health_generation is not None:
             name, generation = health_generation
             health = db.execute('SELECT revision,status FROM harness_health WHERE node_id=? AND harness=?', (node_id, name,)).fetchone()

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from blackboard.quota_support import seed_model_service
 from blackboard.tasks.test_workflow import WorkflowTestCase
 from support import macro_summaries
-from hey_my_buddy.blackboard.tasks import interruption, macro_task_deletion, macro_tasks, worker_sessions
+from hey_my_buddy.blackboard.tasks import interruption, macro_task_deletion, macro_tasks, reclamation, storage, worker_sessions
 from hey_my_buddy.buddy.harnesses import registry as harness_registry
 from hey_my_buddy.private_dirs import micro_task_root
 from hey_my_buddy.errors import BoardError
@@ -800,6 +800,93 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         self.assertEqual(calls, [[session_id], [session_id]])
         with board.store.db.read() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='macro_task.deleted'").fetchone()[0], 0)
+
+    def test_remote_native_deletion_is_retryable_and_releases_storage_lock_during_rpc(self):
+        board = self.board()
+        run = self.submit(board, request_id="remote-owner", kind="none", access="read",
+                          create_macro={"title": "Remote owner", "goal": "Settle the session"})
+        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_conclude", {"runId": run["runId"], "note": "Ready for deletion"})
+        remote = "00000000-0000-4000-8000-000000000045"
+        session = {"harness": "codex", "sessionId": "remote-session"}
+        now = board.store.now()
+        with board.store.db.write() as db:
+            db.execute("INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at)"
+                       " VALUES(?,'remote','win32','AMD64',?,?)", (remote, now, now))
+            db.execute("INSERT INTO harness_health(node_id,harness,status) VALUES(?,'codex','ready')", (remote,))
+            result = {"result": {"nativeSession": session | {"captured": True, "storageOwner": "harness-user-store",
+                                                             "resumeMode": "initial"},
+                                 "nativeCheckpoint": {"version": 1, "sessionId": session["sessionId"],
+                                                      "taskId": run["runId"], "attemptId": "remote-attempt"}}}
+            db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                       "adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at)"
+                       " VALUES(?,'remote-attempt',?,1,'fixture','finished','codex',1,?,'archived-report-v1',?,?)",
+                       (remote, run["runId"], json.dumps(result), now, now))
+        online = False
+
+        def connect(node_id):
+            self.assertEqual(node_id, remote)
+            with storage.locked(board.store), board.store.db.write() as db:
+                self.assertIsNotNone(db.execute("SELECT 1 FROM macro_task_deletions").fetchone())
+            if not online:
+                raise BoardError("C4_UNAVAILABLE", "Remote relay is offline")
+            return SimpleNamespace(call=delete)
+
+        def delete(method, **fields):
+            self.assertEqual(method, "delete_sessions")
+            self.assertEqual(fields["sessions"], [session])
+            return {"deleted": [session]}
+
+        board.store.node_pool = SimpleNamespace(get=connect)
+        first = macro_task_deletion.delete(board.store, run["macroTaskId"], 1)
+        self.assertEqual(first["state"], "deleting")
+        self.assertEqual(first["failures"][0]["reason"]["params"].get("errorCode"), "C4_UNAVAILABLE", first)
+        with board.store.db.read() as db:
+            self.assertIsNotNone(db.execute("SELECT 1 FROM attempts WHERE attempt_id='remote-attempt'").fetchone())
+        online = True
+        final = macro_task_deletion.delete(board.store, run["macroTaskId"], 1)
+        self.assertEqual(final["state"], "deleted", final)
+        self.assertEqual(final["deletionId"], first["deletionId"])
+
+    def test_remote_workspace_cleanup_journals_pending_and_never_opens_remote_checkout(self):
+        board = self.board()
+        run = self.submit(board, request_id="remote-workspace", kind="worktree",
+                          create_macro={"title": "Remote workspace", "goal": "Settle the checkout"})
+        run_id = run["runId"]
+        board.call("workflow_cancel", {"runId": run_id})
+        with patch.object(board.store.workflow, "_reclaim_checkout", return_value={"removed": False}):
+            board.call("workflow_conclude", {"runId": run_id, "note": "Ready for cleanup"})
+        remote = "00000000-0000-4000-8000-000000000045"
+        remote_root = "C:/Node/workspace/checkout"
+        now = board.store.now()
+        with board.store.db.write() as db:
+            db.execute("INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at)"
+                       " VALUES(?,'remote','win32','AMD64',?,?)", (remote, now, now))
+            db.execute("UPDATE workflow_runs SET target_node_id=? WHERE run_id=?", (remote, run_id))
+            db.execute("UPDATE workflow_artifacts SET checkout_root=? WHERE run_id=? AND kind='input'",
+                       (remote_root, run_id))
+            workspace_id = db.execute("SELECT workspace_id FROM workflow_artifacts WHERE run_id=? AND kind='input'",
+                                      (run_id,)).fetchone()[0]
+        accepted = False
+
+        def cleanup(method, **fields):
+            self.assertEqual((method, fields), ("cleanup_workspace", {"workspaceId": workspace_id}))
+            with storage.locked(board.store), board.store.db.write() as db:
+                self.assertEqual(db.execute("SELECT state FROM workspace_cleanup_plans WHERE run_id=?",
+                                            (run_id,)).fetchone()[0], "applying")
+            return {"accepted": accepted, "cleaned": accepted}
+
+        board.store.node_pool = SimpleNamespace(get=lambda node_id: SimpleNamespace(call=cleanup))
+        with patch.object(board.store.workflow, "_reclaim_checkout", side_effect=AssertionError("used local checkout")):
+            pending = reclamation._reclaim_workspace(board.store, run_id)
+            self.assertEqual(pending["reasons"], ["NODE_WORKSPACE_CLEANUP_PENDING"])
+            accepted = True
+            settled = reclamation._reclaim_workspace(board.store, run_id)
+        self.assertTrue(settled["removed"])
+        self.assertEqual(settled["planId"], pending["planId"])
+        with board.store.db.read() as db:
+            self.assertEqual(db.execute("SELECT state FROM workspace_cleanup_plans WHERE plan_id=?",
+                                        (settled["planId"],)).fetchone()[0], "applied")
 
     def test_native_session_reused_by_other_run_refuses_deletion(self):
         board = self.board()

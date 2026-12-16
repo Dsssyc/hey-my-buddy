@@ -142,7 +142,7 @@ class CatalogRefreshServiceTests(BoardTestCase):
             hook("dsh")
         finally:
             self.service.harnesses.refresh = refresh
-        self.assertEqual(calls, [("dsh", {"force": True, "catalog_scan_claimed": True})],
+        self.assertEqual(calls, [("dsh", {"force": True, "catalog_scan_claimed": True, "node_id": None})],
                          "A reread hook uses the claimed scan window")
 
 

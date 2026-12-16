@@ -197,6 +197,7 @@ class BoardStore:
         self.directory = Path(directory)
         self.db = Database(self.directory)
         self.local_node = None
+        self.node_pool = None
         #: The one machine-wide concurrent-attempt ceiling (HMB_MAX_CONCURRENT).
         #: Routing/selection attempts and business attempts share it and the same
         #: per-model-service counters; there is no separate decision lane.
@@ -905,8 +906,10 @@ class BoardStore:
         if self._node_at_capacity(connection, node_id):
             return scheduling.REASON_TOTAL_CAPACITY
         model_service = scheduling.model_service(spec)
-        if model_service is not None and self._quota_group_at_capacity(connection, (node_id, *model_service)):
-            return scheduling.REASON_MODEL_CAPACITY
+        if model_service is not None:
+            blocker = self._quota_group_blocker(connection, (node_id, *model_service))
+            if blocker is not None:
+                return blocker
         return "cwd-overlap" if self._overlapping_claim(connection, spec["cwd"], exclude_task=exclude_task) else None
 
     def _node_at_capacity(self, connection, node_id):
@@ -925,13 +928,21 @@ class BoardStore:
         limit = group["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT
         return self._model_active_counts(connection).get(group["group_id"], 0) >= limit
 
+    def _quota_group_blocker(self, connection, model_service):
+        from ..routing.quota_routing import cooling
+
+        if self._quota_group_at_capacity(connection, model_service):
+            return scheduling.REASON_MODEL_CAPACITY
+        buddy = dict(zip(("nodeId", "harness", "provider", "model"), model_service, strict=True))
+        if cooling(connection, buddy, now=self.now()) is not None:
+            return "quota-cooling"
+        return None
+
     def _model_service_admission_blocker(self, connection: sqlite3.Connection, model_service: tuple[str, str, str, str]) -> str | None:
         """Check the resolved decision model service before committing its claim."""
         if self._node_at_capacity(connection, model_service[0]):
             return scheduling.REASON_TOTAL_CAPACITY
-        if self._quota_group_at_capacity(connection, model_service):
-            return scheduling.REASON_MODEL_CAPACITY
-        return None
+        return self._quota_group_blocker(connection, model_service)
 
     def _claim_candidates(
         self, connection: sqlite3.Connection, *, after: dict | None = None, through_rowid: int | None = None, local_only=False

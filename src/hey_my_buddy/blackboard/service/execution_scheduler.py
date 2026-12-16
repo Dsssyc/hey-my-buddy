@@ -1,4 +1,4 @@
-"""Reconcile Blackboard admission and result facts with the local Execution Node."""
+"""Reconcile Blackboard admission and result facts with their owning Execution Nodes."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -19,10 +19,77 @@ from ...private_dirs import attempt_root, ensure_private_dir, cleanup_attempt_cr
 from ...private_files import open_read, read_bytes
 from ...protocol.execution import RECEIPT, fsync_json, read_execution_receipt
 from ...protocol.local_node import node_running
+from ...protocol.node_control import node_transport_failed
 from ...protocol.node_client import (
     private_node_path, publish_node_artifact, unpack_execution_archive,
 )
 from ..tasks.interruption import attempt_private_adapter
+
+
+class NodeScheduler:
+    """Maintain independent reconciliation, hint and stop loops for each node."""
+
+    def __init__(self, service, nodes, *, live_registry):
+        self.service = service
+        self.nodes = nodes
+        self.live_registry = live_registry
+        self._workers = {}
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stopping = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="execution-node-pool", daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def wake(self, task_ids=None):
+        self._wake.set()
+        with self._lock:
+            for worker in self._workers.values():
+                worker.wake()
+                worker.request_stops()
+
+    def _run(self):
+        while not self._stopping.is_set():
+            self._wake.clear()
+            desired = {}
+            for node_id in self.nodes.active_ids():
+                try:
+                    desired[node_id] = self.nodes.get(node_id, require_relay=False)
+                except BoardError:
+                    continue
+            with self._lock:
+                for node_id, worker in list(self._workers.items()):
+                    if desired.get(node_id) is not worker.node:
+                        worker.detach()
+                    if worker.detached and not worker.reconciling:
+                        del self._workers[node_id]
+                for node_id, handle in desired.items():
+                    if node_id not in self._workers:
+                        worker = ExecutionScheduler(self.service, handle, live_registry=self.live_registry)
+                        self._workers[node_id] = worker
+                        worker.start()
+            self._wake.wait(ExecutionScheduler.TICK_SECONDS)
+
+    def send_pending_stops(self):
+        with self._lock:
+            workers = list(self._workers.values())
+        for worker in workers:
+            worker.request_stops()
+        # Even a zero-drain service stop offers the local Node its committed
+        # cancellation intent. Remote forwarding runs independently of this wait.
+        for worker in workers:
+            if worker.node.is_local:
+                worker.stops_forwarded.wait(timeout=3)
+
+    def stop(self):
+        self._stopping.set()
+        self._wake.set()
+        if self._thread.ident is not None:
+            self._thread.join()
+        with self._lock:
+            for worker in self._workers.values():
+                worker.detach()
 
 
 class ExecutionScheduler:
@@ -37,27 +104,39 @@ class ExecutionScheduler:
         self.live_registry = live_registry
         self._wake = threading.Event()
         self._stopping = threading.Event()
-        self._reconcile_lock = threading.Lock()
+        self._stop_wake = threading.Event()
+        self.stops_forwarded = threading.Event()
         self._channels = {}
         self._stops_sent = {}
-        self._thread = threading.Thread(target=self._run, name="execution-scheduler", daemon=True)
-        self._hints = threading.Thread(target=self._listen, name="execution-node-hints", daemon=True)
+        self._thread = threading.Thread(target=self._run, name=f"execution-reconcile:{node.node_id}", daemon=True)
+        self._hints = threading.Thread(target=self._listen, name=f"execution-hints:{node.node_id}", daemon=True)
+        self._stops = threading.Thread(target=self._forward_stops, name=f"execution-stops:{node.node_id}",
+                                       daemon=True)
 
     def start(self):
         self._hints.start()
+        self._stops.start()
         self._thread.start()
 
-    def wake(self, task_ids=None):
+    def wake(self):
         self._wake.set()
 
-    def stop(self):
+    def request_stops(self):
+        self.stops_forwarded.clear()
+        self._stop_wake.set()
+
+    @property
+    def detached(self):
+        return self._stopping.is_set()
+
+    @property
+    def reconciling(self):
+        return self._thread.is_alive() or self._stops.is_alive()
+
+    def detach(self):
         self._stopping.set()
         self.wake()
-        self.client.close()
-        if self._thread.is_alive():
-            self._thread.join()
-        if self._hints.is_alive():
-            self._hints.join()
+        self._stop_wake.set()
 
     def _listen(self):
         while not self._stopping.is_set():
@@ -69,26 +148,30 @@ class ExecutionScheduler:
                 self.wake()
 
     def _run(self):
-        while not self._stopping.is_set():
-            self._wake.clear()
-            try:
-                stopping_node = self.service.control.get("local_node_stop_requested")
-                if not stopping_node:
-                    self.node.ensure(timeout=2)
-                if not stopping_node or node_running(self.store.directory):
-                    with self._reconcile_lock:
-                        self._reconcile()
-                self.store.clear_service_issue("reconnection")
-            except (BoardError, rpc_error.CCBaseError, OSError, sqlite3.OperationalError) as error:
-                if not self._stopping.is_set():
-                    self._issue("reconnection", error)
-            if self._admitting():
+        stage = "reconnection" if self.node.is_local else f"reconnection:{self.node.node_id}"
+        try:
+            while not self._stopping.is_set():
+                self._wake.clear()
                 try:
-                    self._admit_available()
-                    self.store.clear_service_issue("admission")
-                except Exception as error:
-                    self._issue("admission", error)
-            self._wake.wait(self.TICK_SECONDS)
+                    stopping_node = self.node.is_local and self.service.control.get("local_node_stop_requested")
+                    if self.node.is_local and not stopping_node:
+                        self.node.ensure(timeout=2)
+                    if not stopping_node or node_running(self.store.directory):
+                        self._reconcile()
+                    self.store.clear_service_issue(stage)
+                except (BoardError, rpc_error.CCBaseError, OSError, sqlite3.OperationalError) as error:
+                    if not self._stopping.is_set():
+                        self._issue(stage, error)
+                if self.node.is_local and self._admitting():
+                    try:
+                        self._admit_available()
+                        self.store.clear_service_issue("admission")
+                    except Exception as error:
+                        self._issue("admission", error)
+                self._wake.wait(self.TICK_SECONDS)
+        finally:
+            for attempt_id in tuple(self._channels):
+                self._unbind(attempt_id)
 
     def _issue(self, stage, error, *, attempt_id=None):
         try:
@@ -102,7 +185,8 @@ class ExecutionScheduler:
     def _admitting(self):
         return not (self._stopping.is_set() or self.service.control.get("stopping")
                     or self.service.control.get("restart_requested")
-                    or self.service.control.get("local_node_stop_requested") or self.store.upgrading())
+                    or (self.node.is_local and self.service.control.get("local_node_stop_requested"))
+                    or self.store.upgrading())
 
     def _admit_available(self):
         while self._admitting():
@@ -115,20 +199,30 @@ class ExecutionScheduler:
             if result["claim"] is None:
                 return
             # Admission commits before either this dispatch or a reattachment.
-            with self._reconcile_lock:
-                self._reconcile()
+            self._reconcile()
 
-    def send_pending_stops(self):
-        # The service's zero-drain stop still forwards committed cancellation
-        # intent before it detaches. Synchronous callbacks use the Board's RPC
-        # threads and never take this lock.
-        with self._reconcile_lock:
-            for row in self.store.dispatch_snapshots(self.node.node_id):
-                binding = self._binding(row)
-                try:
-                    self._send_stop(row, binding)
-                except (BoardError, rpc_error.CCBaseError) as error:
-                    self.store.record_execution_issue(row["attempt_id"], "node-stop", error)
+    def _forward_stops(self):
+        # This thread can forward cancellation while reconciliation is pulling a
+        # long archive stream. Reconciliation alone applies stop observations.
+        while not self._stopping.is_set():
+            self._stop_wake.clear()
+            try:
+                if not self.store.upgrading():
+                    for row in self.store.dispatch_snapshots(self.node.node_id):
+                        if self._stopping.is_set():
+                            break
+                        try:
+                            reply = self._send_stop(row, self._binding(row), node_requested=True)
+                            if reply is not None:
+                                self.store.clear_execution_issue(row["attempt_id"], "node-stop")
+                        except (BoardError, rpc_error.CCBaseError, OSError) as error:
+                            self._issue("node-stop", error, attempt_id=row["attempt_id"])
+            except (BoardError, OSError, sqlite3.OperationalError) as error:
+                self._issue(f"node-stop:{self.node.node_id}", error)
+            finally:
+                if not self._stop_wake.is_set():
+                    self.stops_forwarded.set()
+            self._stop_wake.wait(self.TICK_SECONDS)
 
     def _binding(self, row):
         return self.node.binding | {"taskId": row["task_id"], "attemptId": row["attempt_id"],
@@ -155,7 +249,17 @@ class ExecutionScheduler:
             except (BoardError, rpc_error.CCBaseError, OSError, ValueError, KeyError,
                     sqlite3.OperationalError, tarfile.TarError) as error:
                 if not self._stopping.is_set():
+                    if not self.node.is_local and self._lost_contact(error):
+                        self.store.execution_connection(row["attempt_id"], connected=False)
                     self._issue("node-reconciliation", error, attempt_id=row["attempt_id"])
+
+    @staticmethod
+    def _lost_contact(error):
+        if isinstance(error, rpc_error.CCBaseError):
+            return node_transport_failed(error)
+        return isinstance(error, BoardError) and error.code in {
+            "C4_UNAVAILABLE", "NODE_CONTROL_UNAVAILABLE", "NODE_RECONNECT_BACKOFF", "NODE_CLIENT_CLOSED",
+        }
 
     def _send_stop(self, row, binding, *, node_requested=False):
         if not row["cancel_requested_at"] and not row["force_requested_at"]:
@@ -243,7 +347,9 @@ class ExecutionScheduler:
             finally:
                 self._archive(row, binding, observation)
         elif status == "sealing":
-            self._unbind(attempt_id)
+            # Closing the native endpoint leaves committed inquiry facts on the
+            # node until the archive has been imported.
+            return
         elif observation["stopped"]:
             self._settle_stop(row, binding, observation)
         else:

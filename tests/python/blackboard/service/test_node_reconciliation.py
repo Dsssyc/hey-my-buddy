@@ -46,7 +46,7 @@ class NodeReconciliationTests(BoardTestCase):
             identity = board_id(connection)
         self.store.bind_node_ledger(self.node_id, LEDGER_ID)
         self.client = Mock()
-        node = SimpleNamespace(board_id=identity, node_id=self.node_id, client=self.client,
+        node = SimpleNamespace(is_local=True, board_id=identity, node_id=self.node_id, client=self.client,
                                binding={'boardId': identity, 'nodeId': self.node_id})
         self.scheduler = ExecutionScheduler(self.board_fixture.service, node,
                                             live_registry=self.board_fixture.live_registry)

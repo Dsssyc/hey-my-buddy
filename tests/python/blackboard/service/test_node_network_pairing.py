@@ -2,7 +2,9 @@
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -14,8 +16,12 @@ import c_two as cc
 import psutil
 from c_two.error import AdmissionDenied
 
+from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
+from hey_my_buddy.blackboard.service.node_pool import NodePool
 from hey_my_buddy.blackboard.store.store import BoardStore
+from hey_my_buddy.blackboard.tasks import macro_task_deletion
+from hey_my_buddy.blackboard.tasks.inquiry import NodeInquiryChannel
 from hey_my_buddy.buddy.node.cli import node_init, node_rotate_key
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.private_dirs import ensure_private_dir
@@ -25,9 +31,12 @@ from hey_my_buddy.protocol.node_client import (
     NodeClient, NodeEndpoint, NodeTarget, attempt_binding, attempt_directory, dispatch_input_path, pull_board_input,
 )
 from hey_my_buddy.protocol.node_control import dispatch_request_digest
+from hey_my_buddy.protocol.live import InquiryPayload, LiveRequest
+from hey_my_buddy.protocol.local_node import attach_local_node
 from hey_my_buddy.protocol.transport import call_service
 from protocol.test_c4_relay import bridge, test_binary, until
 from support import BoardTestCase
+from fake_executable import make_fake_executable
 
 
 class NodeNetworkPairingTests(BoardTestCase):
@@ -86,7 +95,9 @@ class NodeNetworkPairingTests(BoardTestCase):
 
     def test_pair_rotate_revoke_and_stop_over_c4(self):
         binary = test_binary(self)
-        with bridge(self.directory, binary) as mesh, self.daemon():
+        native = Path(__file__).parent / "fixtures" / "node_catalog_codex.py"
+        executable = str(make_fake_executable(self.directory / "node-fixture-bin", "codex", source=native))
+        with bridge(self.directory, binary) as mesh, self.daemon(env={"HMB_CODEX_CLI": executable}):
             network = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
             board_id = network["boardId"]
             remote_state = self.directory / "remote"
@@ -95,10 +106,15 @@ class NodeNetworkPairingTests(BoardTestCase):
             node_id = init["nodeId"]
             node_publication = remote_state / "network" / "relay.json"
             board_publication = self.directory / "network" / "relay.json"
-            with (self.directory / "remote.log").open("wb") as log:
-                child = subprocess.Popen([sys.executable, "-m", "hey_my_buddy.cli.main", "node-run",
-                                          json.dumps({"stateDir": str(remote_state)})], stdin=subprocess.DEVNULL,
-                                         stdout=log, stderr=subprocess.STDOUT, env=self.child_environment())
+            def start_remote():
+                fixture = Path(__file__).parent / "fixtures" / "node_with_live_boundary.py"
+                with (self.directory / "remote.log").open("ab") as log:
+                    return subprocess.Popen([sys.executable, str(fixture), "node-run",
+                                             json.dumps({"stateDir": str(remote_state)})], stdin=subprocess.DEVNULL,
+                                            stdout=log, stderr=subprocess.STDOUT,
+                                            env=self.child_environment({"HMB_CODEX_CLI": executable}))
+
+            child = start_remote()
             def node_endpoint():
                 if child.poll() is not None:
                     self.fail(f"Standalone node exited with {child.returncode}")
@@ -144,6 +160,19 @@ class NodeNetworkPairingTests(BoardTestCase):
                         self.assertNotIn(secret.encode(), database.read_bytes())
 
                 local = next(row for row in listing["nodes"] if row["isLocal"])
+                for target in (local["nodeId"], node_id):
+                    health = self.call("harness-set", harness="codex", nodeId=target, path=executable)["harness"]
+                    log_path = self.directory / ("remote.log" if target == node_id else "local-node/node.log")
+                    self.assertEqual(health["status"], "ready", (health, log_path.read_text(errors="replace")[-4000:]))
+                with store.db.read() as db:
+                    catalog_before = [tuple(row) for row in db.execute(
+                        "SELECT node_id,quota_group_id,pending_since,confirmed_absent_at FROM model_services"
+                        " WHERE harness='codex' AND model='fixture-model' ORDER BY node_id")]
+                    buddies_before = [tuple(row) for row in db.execute(
+                        "SELECT * FROM buddies WHERE node_id=? ORDER BY buddy_id", (node_id,))]
+                self.assertEqual({row[0] for row in catalog_before}, {local["nodeId"], node_id})
+                self.assertEqual(len({row[1] for row in catalog_before}), 1)
+                self.assertTrue(buddies_before)
                 # Keep the local scheduler from picking up the synthetic attempt.
                 local_stop = self.call("node-stop", nodeId=local["nodeId"], requireIdle=True)
                 self.assertTrue(local_stop["accepted"])
@@ -154,15 +183,49 @@ class NodeNetworkPairingTests(BoardTestCase):
                 finally:
                     # The test input cannot launch an execution. Release the synthetic Board claim after the assertion.
                     store.release_execution(fact["attemptId"], reason="fixture-input-cannot-launch")
+                target = self.settled_macro_with_session(store, node_id)
+                store.local_node = attach_local_node(self.directory)
+                store.node_pool = NodePool(store, store.local_node, relay=lambda: SimpleNamespace(
+                    endpoint=lambda: read_private_json(board_publication)))
                 # An explicit request can still drain and stop a node after it is paired again.
                 self.assertTrue(self.call("node-stop", nodeId=node_id, requireIdle=True)["accepted"])
                 self.assertEqual(child.wait(timeout=15), 0)
                 self.assertFalse(node_publication.exists())
+                def remote_probe_unknown():
+                    reply = self.call("capabilities", nodeId=node_id, harness="codex", refresh=True)
+                    probe = next(record for record in reply["harnesses"] if record["harness"] == "codex")
+                    return probe if probe["lastProbe"]["status"] == "unknown" else None
+
+                self.assertEqual(until(remote_probe_unknown)["status"], "ready")
+                with store.db.read() as db:
+                    self.assertEqual(catalog_before, [tuple(row) for row in db.execute(
+                        "SELECT node_id,quota_group_id,pending_since,confirmed_absent_at FROM model_services"
+                        " WHERE harness='codex' AND model='fixture-model' ORDER BY node_id")])
+                    self.assertEqual(buddies_before, [tuple(row) for row in db.execute(
+                        "SELECT * FROM buddies WHERE node_id=? ORDER BY buddy_id", (node_id,))])
+                pending = macro_task_deletion.delete(store, target, 1)
+                self.assertEqual(pending["state"], "deleting")
+                self.assertEqual(pending["failures"][0]["objectKind"], "native-session")
+                with store.db.read() as db:
+                    self.assertIsNotNone(db.execute("SELECT 1 FROM attempts WHERE attempt_id='remote-session-fixture'").fetchone())
+                child = start_remote()
+                until(node_endpoint)
+
+                def retry_deletion():
+                    result = macro_task_deletion.delete(store, target, 1)
+                    return result if result["state"] == "deleted" else None
+
+                done = until(retry_deletion)
+                self.assertEqual(done["deletionId"], pending["deletionId"])
+                self.assertTrue(self.call("node-stop", nodeId=node_id, requireIdle=True)["accepted"])
+                self.assertEqual(child.wait(timeout=15), 0)
                 disabled = self.call("node-network", action="disable")
                 self.assertFalse(disabled["configured"])
                 self.assertFalse(network_config_path(self.directory).exists())
                 self.assertFalse(board_publication.exists())
             finally:
+                if store.node_pool is not None:
+                    store.node_pool.close()
                 store.db.close()
                 if child.poll() is None:
                     # Prefer the normal stop path so the owner can reap its relay.
@@ -175,6 +238,93 @@ class NodeNetworkPairingTests(BoardTestCase):
                         except (BoardError, cc.error.CCBaseError, OSError):
                             child.terminate()
                     child.wait(timeout=15)
+
+    def settled_macro_with_session(self, store, node_id):
+        cwd = str(self.workdir("remote-session-project"))
+        target = self.call("create", cwd=cwd, title="Remote session", goal="Delete the session")["macroTaskId"]
+        run = self.call("submit", cwd=cwd, title="Remote session", task="fixture", macroTaskId=target,
+                        checkout="none", access="read", buddy="route", expectedSeconds=30,
+                        executionTarget=node_id)["runId"]
+        self.call("cancel", runId=run)
+        self.call("conclude", runId=run, note="Synthetic closed workflow with a remote session")
+        attempt_id = "remote-session-fixture"
+        session_id = "owned-session"
+        receipt = {"result": {"nativeSession": {"harness": "codex", "sessionId": session_id, "captured": True,
+                                                "storageOwner": "harness-user-store", "resumeMode": "initial"},
+                              "nativeCheckpoint": {"version": 1, "sessionId": session_id,
+                                                   "taskId": run, "attemptId": attempt_id}}}
+        with store.db.write() as db:
+            now = store.now()
+            db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                       "adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at)"
+                       " VALUES(?,?,?,1,'fixture','finished','codex',1,?,'archived-report-v1',?,?)",
+                       (node_id, attempt_id, run, json.dumps(receipt), now, now))
+        return target
+
+    def exercise_inquiry_and_cleanup(self, client, binding, remote_state):
+        # The real node serves an attempt-bound journal after its live endpoint
+        # closes. Supply the same private files a native turn would have written.
+        turn_id = str(uuid.uuid4())
+        inquiry_id = "inq-fixture"
+        question = "What remains?"
+        digest = sha256(question.encode()).hexdigest()
+        files = ensure_private_dir(attempt_directory(remote_state, binding) / "files")
+        evidence = ensure_private_dir(remote_state / "inquiry-fixture")
+        journal = ensure_private_dir(evidence / "attempts" / binding["taskId"] / binding["attemptId"])
+        publish_bytes(files / "execution-input.json",
+                      json.dumps({"stateDir": str(evidence), "claim": {"turn": {"turnId": turn_id}}}).encode())
+        channel = NodeInquiryChannel(SimpleNamespace(client=client), binding, turn_id)
+        request = LiveRequest(identity=channel.identity, request_id=inquiry_id, kind="inquiry",
+                              payload=InquiryPayload(question_id=inquiry_id, question=question))
+        # Gate the synthetic execution boundary only. Both requests pass through
+        # the real NodeControl resource over C4, including binding and admission.
+        fixture = remote_state / "fixture-live"
+        args = (binding["boardId"], binding["nodeId"], binding["taskId"], binding["attemptId"], binding["generation"])
+        predicate = " WHERE (board_id,node_id,task_id,attempt_id,generation)=(?,?,?,?,?)"
+        fixture.touch()
+        try:
+            with sqlite3.connect(remote_state / "node.sqlite3") as db:
+                self.assertEqual(db.execute("UPDATE dispatches SET stopped=0,progress=?" + predicate,
+                                            (json.dumps({"liveEndpoint": "fixture"}), *args)).rowcount, 1)
+            self.assertEqual(channel.request(request, timeout_ms=1000), {"observed": True, "status": "answered"})
+        finally:
+            with sqlite3.connect(remote_state / "node.sqlite3") as db:
+                db.execute("UPDATE dispatches SET stopped=1,progress='{}'" + predicate, args)
+            fixture.unlink()
+        with self.assertRaises(BoardError) as closed:
+            channel.request(request, timeout_ms=1000)
+        self.assertEqual(closed.exception.code, "LIVE_UNAVAILABLE")
+        committed = channel.committed(inquiry_id, timeout_ms=1000)
+        self.assertEqual(committed["questionSha256"], digest)
+        self.assertEqual(committed["answer"]["text"], "Settled")
+
+        with sqlite3.connect(remote_state / "node.sqlite3") as db:
+            db.execute("INSERT INTO board_sessions VALUES (?,'codex','owned-session')", (binding["boardId"],))
+            db.execute("INSERT INTO board_sessions VALUES (?,'codex','another-boards-session')",
+                       (str(uuid.uuid4()),))
+        sessions = [{"harness": "codex", "sessionId": identifier}
+                    for identifier in ("owned-session", "another-boards-session")]
+        response = client.call("delete_sessions", {"boardId": binding["boardId"], "nodeId": binding["nodeId"],
+                                                   "sessions": sessions})
+        self.assertEqual(response["deleted"], sessions[:1])
+
+        repository = self.workdir("remote-worktree-source")
+        subprocess.run(["git", "init", "-q", str(repository)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repository), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                        "commit", "-qm", "Initial fixture", "--allow-empty"], check=True, capture_output=True)
+        state = remote_state / "boards" / binding["boardId"]
+        manifest = workspace.prepare(state, "remote-cleanup-fixture", {
+            "kind": "worktree", "cwd": str(repository), "access": "write", "writeScope": ["."],
+            "base": {"kind": "working-tree"}, "integrator": {"role": "host"},
+        })
+        checkout = Path(manifest["checkoutRoot"])
+        self.assertTrue(checkout.is_dir())
+        for _ in range(2):
+            self.assertEqual(client.call("cleanup_workspace", {
+                "boardId": binding["boardId"], "nodeId": binding["nodeId"], "workspaceId": manifest["workspaceId"],
+            }), {"accepted": True, "cleaned": True})
+            self.assertFalse(checkout.exists())
+        self.assertTrue(repository.is_dir())
 
     def frozen_input(self, store, board_id, node_id):
         task = store.task_submit({"requestId": "input-fixture", "task": "fixture", "adapter": "command",
@@ -190,7 +340,7 @@ class NodeNetworkPairingTests(BoardTestCase):
         publish_bytes(path, content)
         with store.db.write() as db:
             db.execute("UPDATE attempts SET node_id=? WHERE attempt_id=?", (node_id, binding["attemptId"]))
-            db.execute("UPDATE attempt_dispatches SET input_ref_json=?, dispatch_state='inflight-unknown' "
+            db.execute("UPDATE attempt_dispatches SET input_ref_json=?, dispatch_state='accepted' "
                        "WHERE attempt_id=?", (json.dumps({"executionInput": reference}), binding["attemptId"]))
         return binding | reference, content
 
@@ -239,6 +389,7 @@ class NodeNetworkPairingTests(BoardTestCase):
         self.assertEqual(until(stopped)["stopReason"], "launch-material-invalid")
         download = attempt_directory(self.directory / "remote", key) / "input.download"
         self.assertEqual(download.read_bytes(), content)
+        self.exercise_inquiry_and_cleanup(old, key, self.directory / "remote")
         rotated = node_rotate_key({"stateDir": str(self.directory / "remote"), "boardId": board_id})["token"]
         denied(lambda: old.call("node_info", binding))
         denied(lambda: pull(rotated))
@@ -263,7 +414,7 @@ class NodeNetworkPairingTests(BoardTestCase):
                                                       node_id=node_id), "node-revoked")
             self.assertEqual(db.execute("SELECT count(*) FROM resource_claims WHERE attempt_id=?",
                                         (fact["attemptId"],)).fetchone()[0], claims)
-        node = SimpleNamespace(board_id=board_id, client=Mock())
+        node = SimpleNamespace(board_id=board_id, node_id=node_id, client=Mock())
         scheduler = ExecutionScheduler(SimpleNamespace(store=store), node, live_registry=None)
         with self.assertRaises(BoardError) as dispatch:
             scheduler._dispatch(before, binding)

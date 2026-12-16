@@ -24,7 +24,6 @@ from ...protocol.c4_relay import (
     C4RelaySupervisor, network_config_path, node_credential_path, offline_relay_status, read_private_json,
     write_private_json,
 )
-from ...protocol.node_client import NodeClient, NodeEndpoint, NodeTarget
 from ...protocol.contracts import CONTROL_NAME, CONTRACT_VERSION, BuddyControl
 from ...protocol.local_node import configure_local_node, stop_local_node
 from ...protocol.node_control import (
@@ -38,8 +37,9 @@ from ...private_files import open_read, publish_bytes, read_text
 from ...text import configure_utf8_output
 from ...errors import BoardError
 from .service import BoardService
-from .execution_scheduler import ExecutionScheduler
+from .execution_scheduler import NodeScheduler
 from .live_registry import LiveRegistry
+from .node_pool import NodePool
 from ..store.store import BoardStore
 from ...protocol.transport import LIFETIME_LOCKS, ServiceError, owner_held_message
 from ...state_root import check_state_root, get_state_dir
@@ -127,8 +127,9 @@ class Daemon:
         self.endpoint_path = self.directory / "control.json"
         self.resume_path = self.directory / "restart.resume.json"
         self.stop_path = self.directory / "stop.request.json"
-        self.scheduler: ExecutionScheduler | None = None
+        self.scheduler: NodeScheduler | None = None
         self.node = None
+        self.nodes = None
         self.input_runtime = None
         self.relay = None
         self._network_lock = threading.RLock()
@@ -165,7 +166,7 @@ class Daemon:
             console_factory=self.on_console,
             automatic_discovery=True,
             admission_lock=self._admission_lock,
-            node=self.node, network=self,
+            node=self.node, nodes=self.nodes, network=self,
         )
 
     def run(self) -> int:
@@ -187,10 +188,12 @@ class Daemon:
                 pass
             else:
                 self._start_relay(network)
+            self.nodes = NodePool(self.store, self.node, relay=lambda: self.relay)
+            self.store.node_pool = self.nodes
             self.store.local_node = self.node
             service = self.service()
             self.harnesses = service.harnesses
-            self.scheduler = ExecutionScheduler(service, self.node, live_registry=self.live_registry)
+            self.scheduler = NodeScheduler(service, self.nodes, live_registry=self.live_registry)
             self.store.on_change = self._board_changed
             self.console = Console(self.store, service, runtime_identity=self.control["runtime"])
             self.console.start(issue_ticket=False)
@@ -256,6 +259,8 @@ class Daemon:
     def _stop_relay(self):
         if self.relay is not None:
             relay, self.relay = self.relay, None
+            if self.nodes is not None:
+                self.nodes.reset_network()
             relay.stop()
 
     def network_status(self):
@@ -294,16 +299,6 @@ class Daemon:
                     raise BoardError("C4_UNAVAILABLE", "Board networking is disabled")
                 self.relay.force_leave(params["relayId"])
             return self.network_status()
-
-    def remote_node_client(self, node_id, route, token):
-        def endpoint():
-            relay = self.relay
-            if relay is None:
-                raise BoardError("C4_UNAVAILABLE", "Board networking is disabled")
-            live = relay.endpoint()
-            return NodeEndpoint(node_id, live["url"], live["ipcRoot"], route)
-
-        return NodeClient(self.node.board_id, {node_id: NodeTarget(token, endpoint)})
 
     def _maintain(self) -> None:
         next_reclaim = 0
@@ -432,6 +427,8 @@ class Daemon:
             self._stop_relay()
         if self.scheduler is not None:
             self.scheduler.stop()
+        if self.nodes is not None:
+            self.nodes.close()
         elif self.node is not None:
             self.node.client.close()
         if self.input_runtime is not None:
