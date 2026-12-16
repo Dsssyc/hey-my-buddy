@@ -185,7 +185,7 @@ class _Target:
         self.close_timeout = close_timeout
         self.backoff = backoff
         self.condition = threading.Condition()
-        self.runtime = cc.Runtime()
+        self.runtime = cc.Runtime(inherit_env=False)
         self.endpoint_root = None
         self.configured = False
         self.raw = None

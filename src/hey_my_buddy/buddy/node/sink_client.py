@@ -25,7 +25,7 @@ class ExecutionSinkClient:
         self.job_name = value.get("jobName")
         self._token = value["token"]
         self._endpoint = Path(value["endpointFile"])
-        self._runtime = cc.Runtime()
+        self._runtime = cc.Runtime(inherit_env=False)
         self._configured = False
         self._raw = None
         self._epoch = None

@@ -58,7 +58,11 @@ class LocalNodeTests(unittest.TestCase):
         with (self.root / "daemon.log").open("ab") as log:
             self.process = subprocess.Popen([sys.executable, "-m", module, *args],
                                             stdout=log, stderr=log, stdin=subprocess.DEVNULL,
-                                            env=os.environ | {"C2_RELAY_ANCHOR_ADDRESS": "http://127.0.0.1:1"})
+                                            env=os.environ | {
+                                                "C2_RELAY_ANCHOR_ADDRESS": "http://127.0.0.1:1",
+                                                "C2_ENV_FILE": str(self.root / "missing-c2.env"),
+                                                "C2_IPC_ROOT": str(self.root / "ignored-ipc-root"),
+                                            })
         def started():
             if self.process.poll() is not None:
                 self.fail((self.root / "daemon.log").read_text())

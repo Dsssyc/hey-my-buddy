@@ -328,7 +328,7 @@ class NodeDaemon:
             self.wake.set()
 
     def _register(self, resources, contract, implementation, endpoint_dir, admission):
-        runtime = cc.Runtime()
+        runtime = cc.Runtime(inherit_env=False)
         ipc_root = None if os.name == "nt" else str(ensure_private_dir(self.root / endpoint_dir))
         runtime.set_local_endpoint(root=ipc_root)
         runtime.set_server(admission_hook=admission, max_payload_size=2 * MAX_CHUNK_BYTES,
@@ -346,11 +346,6 @@ class NodeDaemon:
             raise RuntimeError(f"Node IPC shutdown did not complete: {receipt}")
 
     def run(self):
-        # These runtimes are local-only. C-Two also reads environment and .env
-        # relay settings when a route registers.
-        os.environ.update(C2_RELAY_ANCHOR_ADDRESS="", C2_ENV_FILE="")
-        if os.name == "nt":
-            os.environ.pop("C2_IPC_ROOT", None)
         self.root = check_state_root(self.root, create=True)
         endpoint = self.root / "node.json"
         sink_endpoint = self.root / "sink.json"

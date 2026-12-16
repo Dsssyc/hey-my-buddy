@@ -583,7 +583,7 @@ def _attach_read_only(directory: Path) -> dict | None:
 
 def _probe_local_ipc(directory: Path) -> None:
     """Use Core's real binding path without changing the caller's Runtime."""
-    runtime = cc.Runtime()
+    runtime = cc.Runtime(inherit_env=False)
     namespace = Path(tempfile.mkdtemp(prefix='.launch-ipc-', dir=directory))
     namespace_fd = os.open(namespace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     start_error = None
