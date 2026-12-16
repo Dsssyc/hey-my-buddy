@@ -1879,7 +1879,7 @@ class BoardStore:
                     or dispatch is None or dispatch["dispatch_state"] not in ("inflight-unknown", "accepted")
                     or attempt["execution_state"] not in ("starting", "executing", "uncertain")
                     or attempt["cancel_requested_at"] or attempt["force_requested_at"]
-                    or json.loads(dispatch["input_ref_json"])["executionInput"] != reference):
+                    or json.loads(dispatch["input_ref_json"]).get("executionInput") != reference):
                 raise BoardError("NODE_INPUT_REFUSED", "Input does not belong to an active dispatch")
         return dispatch_input_path(self.directory / "dispatch-inputs", fact)
 

@@ -15,6 +15,7 @@ import uuid
 import c_two as cc
 from c_two import error as rpc_error
 
+from hey_my_buddy import workspace
 from hey_my_buddy.buddy.node.daemon import NodeDaemon
 from hey_my_buddy.buddy.node.ledger import Attempt
 from hey_my_buddy.errors import BoardError
@@ -425,6 +426,45 @@ class LocalNodeTests(unittest.TestCase):
         self.assertEqual(state["ledgerId"], pending["ledgerId"])
         self.assertEqual(state["stopReason"], pending["stopReason"])
         self.assertEqual(self.receipt(key, state)["report"]["status"], "failed")
+
+    def test_sealing_blocks_local_workspace_cleanup_and_idle_stop(self):
+        self.stop_node()
+        repo = self.root / "repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=10)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Node Test",
+                        "-c", "user.email=node@example.invalid", "commit", "-qm", "base", "--allow-empty"],
+                       check=True, timeout=10)
+        manifest = workspace.prepare(self.root, "cleanup-during-seal", {
+            "kind": "worktree", "cwd": str(repo), "access": "write", "writeScope": ["."],
+            "base": {"kind": "working-tree"}, "integrator": {"role": "host"},
+        })
+        checkout = native_path(Path(manifest["checkoutRoot"]))
+        self.start_node(fixture=True)
+        self.client = self.make_client()
+        (self.root / "block-seal").touch()
+        key = self.key()
+        self.dispatch(key, "crash")
+        self.until((self.root / "sealing").exists)
+        self.await_state(key, "sealing", stopped=True)
+
+        board = {"boardId": BOARD_A, "nodeId": NODE_ID}
+        cleanup = board | {"workspaceId": manifest["workspaceId"]}
+        stop = board | {"requireIdle": True}
+        self.assertEqual(self.client.call("cleanup_workspace", cleanup), {"accepted": False, "cleaned": False})
+        self.assertTrue(checkout.is_dir())
+        self.assertEqual(self.client.call("node_stop", stop),
+                         {"accepted": False, "stopped": False, "activeCount": 1})
+        other = self.make_client(BOARD_B)
+        self.assertEqual(other.call("node_stop", stop | {"boardId": BOARD_B}),
+                         {"accepted": False, "stopped": False, "activeCount": 0})
+
+        (self.root / "release-seal").touch()
+        self.await_state(key, "archived", stopped=True)
+        self.assertEqual(self.client.call("cleanup_workspace", cleanup), {"accepted": True, "cleaned": True})
+        self.assertFalse(checkout.exists())
+        self.assertTrue(self.client.call("node_stop", stop)["accepted"])
+        self.assertEqual(self.process.wait(timeout=10), 0)
+        self.attempts.remove(key)
 
     def test_require_idle_counts_all_boards_without_revealing_the_other_board(self):
         key = self.key(BOARD_B)

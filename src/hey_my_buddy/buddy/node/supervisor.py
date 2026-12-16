@@ -157,9 +157,9 @@ class Supervisor:
                 self.members.pop(key, None)
                 self.stop_sent.pop(key, None)
                 native_path(directory / "execution.json").unlink(missing_ok=True)
-                if native_path(directory / "files" / LIVE).exists() and self.board_state is not None:
+                if native_path(directory / "files" / LIVE).exists():
                     try:
-                        cleanup_execution_endpoint(directory / "files", identity, state_dir=self.board_state,
+                        cleanup_execution_endpoint(directory / "files", identity, state_dir=self.attempt_state(key),
                                                    stopped_evidence=observed)
                     except (BoardError, OSError, ValueError) as error:
                         _LOG.warning("Live endpoint cleanup for %s failed: %s", key.attempt_id, error)

@@ -911,6 +911,8 @@ def stop_private_node(state_dir: Path, timeout=10.0) -> None:
                 " JOIN attempts a USING(attempt_id) WHERE a.node_id=? AND a.shutdown_confirmed=0"
                 " AND d.dispatch_state IN ('inflight-unknown','accepted')",
                 (node.node_id,)).fetchall()
+        if attempts and ledger_id is None:
+            ledger_id = node.call("node_info")["ledgerId"]
         for task_id, attempt_id, generation in attempts:
             fact = {"taskId": task_id, "attemptId": attempt_id, "generation": generation,
                     "stopInitiator": "service", "graceSeconds": 1, "ledgerId": ledger_id}

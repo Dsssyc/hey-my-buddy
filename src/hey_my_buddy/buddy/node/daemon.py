@@ -394,9 +394,9 @@ class NodeDaemon:
         from ... import workspace
         from ...protocol.workspace_manifest import resolve_manifest
 
-        state = self.root / "boards" / board_id
-        directory = private_node_path(self.root, str(state / "workspaces" / workspace_id))
-        if not native_path(directory).exists():
+        state = self.board_state or self.root / "boards" / board_id
+        path = private_node_path(state, f"workspaces/{workspace_id}/manifest.json")
+        if not native_path(path.parent).exists():
             return {"accepted": True, "cleaned": True}
         # An admitted launch can still acquire a checkout. Fence admissions
         # from this board while Git removes the allocation outside the lock.
@@ -405,7 +405,6 @@ class NodeDaemon:
                 return {"accepted": False, "cleaned": False}
             self.cleaning_workspaces.add(board_id)
         try:
-            path = private_node_path(self.root, str(directory / "manifest.json"))
             manifest = decode_strict_json(read_bytes(path))
             manifest = resolve_manifest(state, {"workspaceId": workspace_id, "manifestSha256": manifest["manifestSha256"]})
             outcome = workspace.cleanup_remove(state, manifest)
@@ -502,13 +501,13 @@ class NodeDaemon:
             while True:
                 self.wake.clear()
                 self.supervisor.tick()
+                outstanding = self.ledger.unsettled()
+                active = any(not row["stopped"] or row["status"] == "sealing" for row in outstanding)
                 seq = self.ledger.sequence()
                 if seq != last:
                     with encode_hint(seq) as hint:
                         publisher.publish(hint)
                     last = seq
-                outstanding = self.ledger.unsettled()
-                active = any(not row["stopped"] for row in outstanding)
                 if self.draining.is_set() and (time.monotonic() >= self._detach_at or not active):
                     return
                 timeout = 0.05 if active else 0.5 if outstanding else 5.0

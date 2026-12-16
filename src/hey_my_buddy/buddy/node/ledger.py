@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS dispatches (
     archive_kind TEXT CHECK(archive_kind IN ('normal', 'interrupted')),
     PRIMARY KEY (board_id, node_id, task_id, attempt_id, generation)
 );
-CREATE INDEX IF NOT EXISTS dispatch_unstopped ON dispatches (stopped) WHERE stopped = 0;
+CREATE INDEX IF NOT EXISTS dispatch_unstopped ON dispatches (stopped)
+    WHERE stopped = 0 OR status IN ('sealing', 'cleaning');
 CREATE TABLE IF NOT EXISTS board_sessions (
     board_id TEXT NOT NULL,
     harness TEXT NOT NULL,
@@ -202,10 +203,10 @@ class Ledger:
 
     @staticmethod
     def _count(db, board_id=None):
+        query = "SELECT count(*) FROM dispatches WHERE (stopped = 0 OR status = 'sealing')"
         if board_id is None:
-            return db.execute("SELECT count(*) FROM dispatches WHERE stopped = 0").fetchone()[0]
-        return db.execute("SELECT count(*) FROM dispatches WHERE stopped = 0 AND board_id = ?",
-                          (board_id,)).fetchone()[0]
+            return db.execute(query).fetchone()[0]
+        return db.execute(query + " AND board_id = ?", (board_id,)).fetchone()[0]
 
     def active_count(self, board_id=None):
         with self.connection() as db:
