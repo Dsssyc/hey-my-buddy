@@ -4,7 +4,6 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import shutil
 import sqlite3
 import struct
 import subprocess
@@ -20,6 +19,7 @@ from support import BoardTestCase
 from hey_my_buddy import workspace
 from hey_my_buddy.buddy.node.cli import node_init
 from hey_my_buddy.paths import native_path
+from hey_my_buddy.private_dirs import remove_tree
 from hey_my_buddy.protocol.c4_relay import read_private_json
 from hey_my_buddy.protocol.transport import call_service
 from hey_my_buddy.protocol.node_client import attempt_directory, dispatch_input_path
@@ -202,8 +202,8 @@ class PortableWorkspaceTests(BoardTestCase):
                 self.assertEqual(conflict["workspaceConflicts"][0]["blockingPaths"], ["output.txt"])
                 self.assertTrue(self.call("node-stop", nodeId=node, requireIdle=True)["accepted"])
                 self.assertEqual(child.wait(timeout=15), 0)
-                shutil.rmtree(remote)
-                self.assertFalse(remote.exists())
+                remove_tree(remote)
+                self.assertFalse(native_path(remote).exists())
                 resolved = self.call("continue", runId=scoped, requestId=conflict["activeRequest"]["requestId"],
                                      resolution="restore",
                                      observedFingerprint=conflict["workspaceConflicts"][0]["observedFingerprint"])
