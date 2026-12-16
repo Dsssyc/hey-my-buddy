@@ -9,11 +9,11 @@ import { expandDetailTimeline, contrastOf, expectNoSidewaysScroll, expectTextUnc
 // silent for 19 minutes, with an inquiry delivered and not answered). Macro task B holds b2 (failed, concluded).
 const A = "macro-11111111-1111-4111-8111-111111111111";
 
-test("shows the frozen execution target in the task metadata", async ({ page }) => {
+test("omits the execution target label for a local task", async ({ page }) => {
   await open(page, `#tasks/${A}/preview-run-a1/2`);
-  const target = page.locator('[data-slot="execution-target"]');
-  await expect(target.locator("dt")).toHaveText(/执行目标|Execution target/);
-  await expect(target.locator("dd")).toHaveText(/local · (本机|Local node)/);
+  const header = page.locator('[data-slot="detail-header"]');
+  await expect(header).toBeVisible();
+  await expect(header.locator('[data-slot="execution-target"]')).toHaveCount(0);
 });
 const B = "macro-22222222-2222-4222-8222-222222222222";
 

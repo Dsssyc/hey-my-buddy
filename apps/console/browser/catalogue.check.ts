@@ -18,38 +18,42 @@ for (const { locale, catalog, unsaved, settings, check, checked, cooling, clear,
         await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
       });
 
-      test("uses the whole model row as its disclosure handle", async ({ page }) => {
+      test("supports keyboard disclosure and tints the whole expanded row", async ({ page }) => {
         await open(page, "#buddies/models");
-        const row = page.getByRole("button", { name: CODEX, exact: true });
-        const resting = await row.evaluate(node => getComputedStyle(node).backgroundColor);
-        await expect(row).toHaveAttribute("aria-expanded", "false");
-        await expect(row.locator("[data-slot=disclosure]")).toHaveCount(0);
+        const trigger = page.getByRole("button", { name: CODEX, exact: true });
+        const row = trigger.locator("..");
+        const quotaColumn = row.locator("[data-slot=model-quota]").locator("..");
+        const resting = await trigger.evaluate(node => getComputedStyle(node).backgroundColor);
+        await expect(trigger).toHaveAttribute("aria-expanded", "false");
+        await expect(trigger.locator("[data-slot=disclosure]")).toHaveCount(0);
         await expect(page.locator("[data-slot=harness-header] [data-slot=disclosure]").first()).toBeVisible();
-        await row.hover();
-        await expect(row).toHaveCSS("cursor", "pointer");
-        expect(await row.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe(resting);
-        await row.focus();
+        await trigger.hover();
+        await expect(trigger).toHaveCSS("cursor", "pointer");
+        expect(await trigger.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe(resting);
+        await trigger.focus();
         await page.keyboard.press("Shift+Tab");
         await page.keyboard.press("Tab");
-        await expect(row).toBeFocused();
-        expect(await row.evaluate(node => getComputedStyle(node).boxShadow)).not.toBe("none");
-        await row.press("Enter");
-        await page.mouse.move(0, 0);
-        await expect(row).toHaveAttribute("aria-expanded", "true");
-        const contentId = await row.getAttribute("aria-controls");
+        await expect(trigger).toBeFocused();
+        expect(await trigger.evaluate(node => getComputedStyle(node).boxShadow)).not.toBe("none");
+        await trigger.press("Enter");
+        await expect(trigger).toHaveAttribute("aria-expanded", "true");
+        const contentId = await trigger.getAttribute("aria-controls");
         expect(contentId).toBeTruthy();
         const content = page.locator(`[id="${contentId}"]`);
         await expect(content.locator("[data-slot=buddy-panel]")).toBeVisible();
         await expect(content).not.toContainText("gpt-5-codex");
-        const selected = await row.evaluate(node => {
+        const tint = await row.evaluate(() => {
           const reference = document.createElement("div");
           reference.style.backgroundColor = "var(--past-wash)";
           document.body.append(reference);
           const color = getComputedStyle(reference).backgroundColor;
           reference.remove();
-          return { row: getComputedStyle(node).backgroundColor, color };
+          return color;
         });
-        expect(selected.row).toBe(selected.color);
+        await trigger.hover();
+        await expect(row).toHaveCSS("background-color", tint);
+        await expect(trigger).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+        await expect(quotaColumn).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       });
 
       test("keeps harness summaries on one line and model rows inside the page", async ({ page }) => {

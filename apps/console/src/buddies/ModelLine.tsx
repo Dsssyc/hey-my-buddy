@@ -13,7 +13,7 @@ import type { ModelRow } from "./models";
 import type { BuddyLocation } from "./navigation";
 import { ModelQuota } from "./QuotaUsage";
 
-/** One full-width keyboard handle: the trigger of the model's drawer. Only enabled buddies appear on its second part. */
+/** The drawer trigger and its quota group share one model row. */
 export function ModelLine({ row, cooling, harnessState, data, expanded, onSelect, onNavigate, showProvider }: {
   showProvider: boolean; row: ModelRow; cooling: boolean; harnessState: string | null; data: ConsoleView; expanded: boolean;
   onSelect: () => void; onNavigate: (location: BuddyLocation) => void;
@@ -25,10 +25,11 @@ export function ModelLine({ row, cooling, harnessState, data, expanded, onSelect
     || !!data.modelCorrespondenceChanges?.some(entry => modelServiceKey(entry) === row.key);
   const modelId = data.modelCorrespondences.find(entry => modelServiceKey(entry) === row.key)?.modelId;
   const noProfile = enabled.length > 0 && !data.models.find(model => model.modelId === modelId)?.profile;
-  return <div data-slot="model-row" className={cn("grid border-t", row.quotaGroup && "sm:grid-cols-[minmax(0,1fr)_minmax(8rem,26%)]")}>
+  return <div data-slot="model-row" className={cn("grid border-t transition-colors duration-150 motion-reduce:transition-none",
+    row.quotaGroup && "sm:grid-cols-[minmax(0,1fr)_minmax(8rem,26%)]", expanded && "bg-past-wash")}>
     <CollapsibleTrigger asChild>
       <button type="button" aria-label={modelIdentity(row.modelService)} aria-description={enabled.length > 0 ? t("models.enabled") : undefined} onClick={onSelect}
-        className={cn("grid min-h-10 w-full cursor-pointer grid-cols-[20px_minmax(0,1fr)_max-content] items-center gap-x-2 gap-y-1 px-3 py-2 text-left outline-none transition-colors duration-150 hover:bg-sunk focus-visible:ring-2 focus-visible:ring-ring aria-[expanded=true]:bg-past-wash motion-reduce:transition-none sm:grid-cols-[20px_minmax(0,1fr)_minmax(0,1.5fr)_max-content] sm:px-4", row.fresh && "row-fresh")}>
+        className={cn("grid min-h-10 w-full cursor-pointer grid-cols-[20px_minmax(0,1fr)_max-content] items-center gap-x-2 gap-y-1 px-3 py-2 text-left outline-none transition-colors duration-150 aria-[expanded=true]:bg-transparent aria-[expanded=true]:transition-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none sm:grid-cols-[20px_minmax(0,1fr)_minmax(0,1.5fr)_max-content] sm:px-4", row.fresh && "row-fresh")}>
         {enabled.length > 0 ? <Hint text={noProfile ? t("models.noProfile") : undefined}><span data-slot="usage-mark" aria-label={noProfile ? t("models.noProfile") : undefined} className={cn("mx-auto size-2 rounded-full", noProfile ? "border border-foreground" : "bg-foreground")} /></Hint> : <span className="mx-auto size-2" aria-hidden="true" />}
         <span className={cn("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1", !enabled.length && "text-ink3")}>
           <span className="wrap-anywhere font-medium">{member.model}</span>
