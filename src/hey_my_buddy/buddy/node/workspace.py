@@ -20,7 +20,9 @@ from ...protocol.workspace_manifest import manifest_ref
 def repository_path(state, project_id):
     if not re.fullmatch(r"[0-9a-f]{64}", project_id):
         raise ValueError("Invalid portable project identity")
-    return private_node_path(state, f"repos/{project_id}.git")
+    # Keep bare cache GIT_DIR and worktree admin paths under Git for Windows'
+    # pre-config MAX_PATH limit; refs/hey-my-buddy/project enforces the full 64-hex id.
+    return private_node_path(state, f"r/{project_id[:24]}")
 
 
 def prepare_input(key, state, download):

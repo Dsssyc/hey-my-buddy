@@ -60,7 +60,7 @@ class NodePool:
         """Connect with credentials that have yet to be verified and committed."""
         client = NodeClient(self.local.board_id, {
             node_id: NodeTarget(token, lambda: self._endpoint(node_id, route)),
-        }, timeout=2)
+        }, timeout=5)
         return _NodeHandle(self.local.board_id, node_id, client)
 
     def get(self, node_id, *, require_relay=True):

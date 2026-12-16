@@ -63,9 +63,9 @@ class NodeProcess:
                 raise AssertionError((self.root / "matrix-node.log").read_text(errors="replace"))
             return self.client.call("node_info", self.binding)
 
-        # The Windows c4 mesh needs several seconds to reconverge after a relay
-        # restart; the readiness wait must cover it instead of flaking.
-        self.process = psutil.Process(until(info, timeout=30)["pid"])
+        # The Windows c4 mesh can take ~30s to evict a hard-killed peer's
+        # half-open QUIC paths before reconverging; give readiness enough headroom.
+        self.process = psutil.Process(until(info, timeout=60)["pid"])
         return self
 
     def stop(self, *, kill=False):
@@ -312,7 +312,7 @@ class NodeFaultMatrixTests(BoardTestCase):
                 relay = read_private_json(self.directory / "network" / "relay.json")
                 return NodeEndpoint(node_id, relay["url"], relay["ipcRoot"], init["relayRoute"])
 
-            client = NodeClient(board["boardId"], {node_id: NodeTarget(init["token"], endpoint)}, timeout=3)
+            client = NodeClient(board["boardId"], {node_id: NodeTarget(init["token"], endpoint)}, timeout=5)
             env = self.child_environment({"HMB_CODEX_CLI": remote_codex})
             node = NodeProcess(root, env, "--remote", client, {"boardId": board["boardId"], "nodeId": node_id})
             try:
@@ -356,7 +356,7 @@ class NodeFaultMatrixTests(BoardTestCase):
                            "commit", "-qm", "Base")
         return source
 
-    def settled(self, run, *, state=None, timeout=40):
+    def settled(self, run, *, state=None, timeout=60):
         def result():
             row = self.row(run)
             return row if row.get("shutdown_confirmed") and not row["cleanup_pending"] else None

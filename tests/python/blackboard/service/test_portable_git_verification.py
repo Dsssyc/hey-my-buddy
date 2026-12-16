@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.service.portable_dispatch import _bundle
 from hey_my_buddy.blackboard.service.portable_result import import_seal, project_report
-from hey_my_buddy.buddy.node.workspace import _materialize, cleanup, portable_seal
+from hey_my_buddy.buddy.node.workspace import _materialize, cleanup, portable_seal, repository_path
 from hey_my_buddy.buddy.roles import router_input
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.portable_workspace import preflight_tree
@@ -273,3 +273,10 @@ class PortableGitVerificationTests(BoardTestCase):
              workspace._index(source, state_dir=self.directory, copy=True) as env:
             self.assertTrue(Path(env["GIT_INDEX_FILE"]).is_file())
         self.assertGreaterEqual(seen.count(index_path), 2)
+
+    def test_repository_path_uses_compact_cache_name_and_validates_project_id(self):
+        project_id = "a" * 64
+        path = repository_path(self.directory, project_id)
+        self.assertEqual(path, self.directory / "r" / project_id[:24])
+        with self.assertRaises(ValueError):
+            repository_path(self.directory, "not-a-hex-project-id")
