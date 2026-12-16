@@ -17,7 +17,7 @@ from ..paths import native_path
 from ..private_dirs import ensure_private_dir, open_lock_fd, open_regular_fd
 from ..private_files import read_bytes
 from .execution import fsync_json
-from .node_client import NodeClient, NodeEndpoint, NodeTarget, private_node_path, read_node_fact
+from .node_client import NodeClient, NodeEndpoint, NodeTarget
 from .service_process import independent_service_popen
 
 
@@ -61,6 +61,7 @@ class LocalNode:
         self.state = state
         self.root = node_root(state)
         self.board_id, token = next(iter(config["boards"].items()))
+        self.token = token
         self.node_id = config["nodeId"]
         self.binding = {"boardId": self.board_id, "nodeId": self.node_id}
         endpoint = lambda: NodeEndpoint.read_local(self.root / "node.json")
@@ -75,14 +76,7 @@ class LocalNode:
             params["manualPath"] = manual_path
         if search_path:
             params["searchPath"] = search_path
-        result = self.call("discover_harnesses", **params)
-        directory = self.root / "boards" / self.board_id
-        reference = result["resultFile"]
-        try:
-            raw = read_node_fact(directory, reference, limit=8 * 1024 * 1024)
-        finally:
-            native_path(private_node_path(directory, reference["path"])).unlink(missing_ok=True)
-        return decode_strict_json(raw)[name]
+        return self.client.discover_harnesses(self.binding | params)["details"][name]
 
     def ensure(self, *, timeout=20.0):
         endpoint = native_path(self.root / "node.json")
@@ -104,6 +98,12 @@ class LocalNode:
                 if node_running(self.state) and endpoint.exists():
                     return
                 if child is not None and child.poll() is not None:
+                    try:
+                        problem = decode_strict_json(read_bytes(self.root / "node-startup-error.json"))
+                    except FileNotFoundError:
+                        break
+                    if problem["pid"] == child.pid and "code" in problem:
+                        raise BoardError(problem["code"], problem["error"])
                     break
                 time.sleep(0.05)
             raise BoardError("NODE_START_FAILED", "Execution Node did not publish its endpoint")

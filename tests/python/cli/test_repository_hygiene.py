@@ -150,8 +150,6 @@ _ALLOWED_SIDE_IMPORTS = Counter([
     ("blackboard/tasks/macro_task_deletion.py", "_delete_sessions", "hey_my_buddy.buddy.harnesses.registry", ("adapter",)),
     ("blackboard/tasks/workflow.py", "WorkflowCoordinator._execution_adapter",
      "hey_my_buddy.buddy.harnesses.registry", ("adapter",)),
-    ("blackboard/tasks/workflow.py", "WorkflowCoordinator.interrupted_native_facts",
-     "hey_my_buddy.buddy.harnesses.dsh.session_records", ("session_record_facts",)),
 ])
 _SIDE_NAMES = {"blackboard", "buddy"}
 _DYNAMIC_IMPORTERS = {"import_module", "__import__"}

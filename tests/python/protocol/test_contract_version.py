@@ -24,7 +24,7 @@ CONTRACT_SOURCE = ROOT / "src/hey_my_buddy/protocol/contracts.py"
 NODE_SOURCE = CONTRACT_SOURCE.with_name("node_control.py")
 SIGNATURE_FIXTURE = Path(__file__).with_name("contract_signatures.json")
 RESOURCE_NAMES = ("BuddyControl", "ExecutionLive")
-NODE_RESOURCE_NAMES = ("NodeControl", "NodeExecutionSink")
+NODE_RESOURCE_NAMES = ("NodeControl", "NodeExecutionSink", "BoardInput")
 PAYLOAD_SPEC_NAMES = ("ENVELOPE_SPEC", "CHUNK_SPEC", "HINT_SPEC")
 
 
@@ -63,12 +63,16 @@ def _fact_digest(schemas: dict) -> str:
         "callIdPattern": node_control.CALL_ID_PATTERN,
         "callIdSeparator": node_control.CALL_ID_SEPARATOR,
         "boardIdMetadata": node_control.BOARD_ID_METADATA,
+        "nodeIdMetadata": node_control.NODE_ID_METADATA,
+        "inputBindingMetadata": node_control.INPUT_BINDING_METADATA,
         "uuidPattern": node_control.UUID_PATTERN,
         "sha256Pattern": node_control.SHA256_PATTERN.pattern,
         "inquiryIdPattern": node_control.INQUIRY_ID_PATTERN.pattern,
         "maxQuestionBytes": node_control.MAX_QUESTION_BYTES,
         "maxControlBytes": node_control.MAX_CONTROL_BYTES,
         "maxChunkBytes": node_control.MAX_CHUNK_BYTES,
+        "maxDiscoveryBytes": node_control.MAX_DISCOVERY_BYTES,
+        "maxInputBytes": node_control.MAX_INPUT_BYTES,
         "maxI64": node_control.MAX_I64,
         "maxTextBytes": node_control.MAX_TEXT_BYTES,
         "maxFactItems": node_control.MAX_FACT_ITEMS,

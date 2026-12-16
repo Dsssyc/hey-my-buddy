@@ -11,10 +11,10 @@ from c_two import error as rpc_error
 from ...errors import BoardError
 from ...json_codec import canonical_json, decode_strict_json
 from ...private_files import read_bytes
-from ...protocol.execution import LIVE, read_execution_receipt
+from ...protocol.execution import LIVE
 from ...protocol.node_control import NodeExecutionSink, decode_sink_response, encode_envelope, node_transport_failed
 from ...protocol.transport import is_transient_ipc_error
-from .archive import publish_fact, stage_execution_artifacts
+from .archive import publish_fact
 
 
 class ExecutionSinkClient:
@@ -89,13 +89,10 @@ class ExecutionSinkClient:
 class NodeExecutionClient:
     """The execution controller's callbacks, bound to one private node attempt."""
 
-    def __init__(self, sink, state, adapter):
+    def __init__(self, sink):
         self.sink = sink
-        self.state = state
-        self.adapter = adapter
         self.directory = sink.directory
         self._progress = {}
-        self._artifacts = None
 
     def _check(self, attempt_id, generation):
         if (attempt_id, generation) != (self.sink.binding["attemptId"], self.sink.binding["generation"]):
@@ -122,12 +119,7 @@ class NodeExecutionClient:
 
     def submit_result(self, attempt_id, generation, nonce, receipt):
         self._check(attempt_id, generation)
-        if self._artifacts is None:
-            report = read_execution_receipt(self.directory, binding=self.sink.binding,
-                                            sha256=receipt["sha256"])["report"]
-            self._artifacts = stage_execution_artifacts(self.state, self.directory, self.sink.binding,
-                                                        self.adapter, report)
-        return self.sink.call("submit_result", receipt=receipt, artifacts=self._artifacts)
+        return self.sink.call("submit_result", receipt=receipt)
 
     def call(self, operation, params):
         self._check(params["attemptId"], params["generation"])

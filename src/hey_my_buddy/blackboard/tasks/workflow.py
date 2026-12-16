@@ -35,7 +35,7 @@ from typing import Any
 from ...paths import is_absolute_path, native_path
 from ...protocol import schemas
 from ...protocol.capabilities import PERMISSION_LEVELS, require_permission
-from ...protocol.harness_declarations import HARNESS_DECLARATIONS, harness_declaration
+from ...protocol.harness_declarations import harness_declaration
 from ...protocol.input_failure import INPUT_REJECTED, input_failure_view
 from ...protocol.reasons import reason as make_reason, reason_from_json
 from ...protocol.stop import WRAP_UP_INITIATORS
@@ -4837,130 +4837,6 @@ class WorkflowCoordinator:
         except OSError as error:
             return {"repositoryPath": path, "failure": str(error)}
         return {"repositoryPath": path, "inventory": inventory}
-
-    def seal_interrupted_turn(self, attempt_id: str) -> dict | None:
-        """Seal a proven-stopped turn's checkout before its recovery transaction.
-
-        The caller proves shutdown from execution identity before calling this
-        method. Git work cannot run under the board writer; the fixed attempt
-        output is then passed as ``partialWorkspaceSeal`` to settlement.
-        """
-        with self.db.read() as connection:
-            row = connection.execute(
-                "SELECT a.task_id,t.input_json FROM attempts a JOIN workflow_turns t"
-                " ON t.attempt_id=a.attempt_id WHERE a.attempt_id=?", (attempt_id,),
-            ).fetchone()
-        if row is None:
-            return None
-        manifest = turn_manifest(self.board.directory, json.loads(row["input_json"]))
-        if not manifest.get("workspaceId"):
-            return None
-        sealed = workspace_module().seal(self.board.directory, manifest, row["task_id"], attempt_id)
-        with self.db.read() as connection:
-            original = self._initial_input_commit(connection, row["task_id"])
-        workspace_module().cumulative_patch(manifest, sealed, original)
-        return record_reference(self.board.directory, sealed)
-
-    def interrupted_native_facts(self, attempt_id: str) -> dict:
-        """Read exact terminal native facts already written by the stopped attempt.
-
-        This is a read of our private attempt/session evidence after the caller
-        proves process stop. Missing or incomplete records simply require a new
-        session at the next turn; they never become a guessed native resume.
-        """
-        with self.db.read() as connection:
-            row = connection.execute(
-                "SELECT a.task_id,a.adapter,t.input_json FROM attempts a JOIN workflow_turns t"
-                " ON t.attempt_id=a.attempt_id WHERE a.attempt_id=?", (attempt_id,),
-            ).fetchone()
-        if row is None:
-            return {}
-        # Interrupted native facts exist only for harnesses that declare an
-        # interrupted resume; the command and decision carriers never do.
-        declaration = HARNESS_DECLARATIONS.get(row["adapter"])
-        if declaration is None or not declaration.interrupted_resume:
-            return {}
-        from ...private_dirs import attempt_root, native_root
-        from ...private_files import open_read
-
-        def private_record(path: Path) -> dict | None:
-            try:
-                with open_read(path) as stream:
-                    raw = stream.read(128 * 1024 + 1)
-                if len(raw) > 128 * 1024:
-                    return None
-                value = json.loads(raw)
-            except (OSError, ValueError, BoardError):
-                return None
-            return value if isinstance(value, dict) else None
-
-        task_id = row["task_id"]
-        turn_input = json.loads(row["input_json"])
-        attempt_dir = attempt_root(self.board.directory, row["adapter"], task_id, attempt_id)
-        session_root = native_root(self.board.directory, row["adapter"], task_id)
-        expected_buddy = {key: turn_input["context"]["buddy"][key]
-                          for key in ("provider", "model", "effort")}
-        cwd = turn_manifest(self.board.directory, turn_input)["path"]
-        if row["adapter"] == "codex":
-            checkpoint = private_record(attempt_dir / "native-checkpoint.json")
-            if checkpoint is None:
-                return {}
-            session_id = checkpoint.get("sessionId")
-            native_turn_id = checkpoint.get("nativeTurnId")
-            payload = {"nativeCheckpoint": checkpoint, "sessionId": session_id,
-                       "nativeTurnId": native_turn_id, "processState": {"shutdownConfirmed": True}}
-            validated = validated_checkpoint(payload, turn_input)
-            if (validated is None or validated.get("bindingSaved") is not True
-                    or validated.get("nativeTurnStatus") not in ("completed", "interrupted")):
-                return {}
-            binding = private_record(session_root / (hashlib.sha256(session_id.encode()).hexdigest() + ".json"))
-            if binding != {"taskId": task_id, "threadId": session_id, "cwd": cwd,
-                           "buddy": expected_buddy, "lastTurnId": native_turn_id,
-                           "lastAttemptId": attempt_id, "lastInputSha256": validated["inputSha256"]}:
-                return {}
-            return {**payload, "nativeSession": {"harness": "codex", "sessionId": session_id,
-                                                  "storageOwner": "harness-user-store", "resumable": True,
-                                                  "captured": True, "resumeMode": turn_input.get("resumeMode")}}
-
-        if row["adapter"] == "antigravity":
-            # An ACP session checkpoint names no native turn; the attempt it belongs
-            # to, its input hash, the session and the stop are the whole binding.
-            checkpoint = private_record(attempt_dir / "native-checkpoint.json")
-            if checkpoint is None:
-                return {}
-            session_id = checkpoint.get("sessionId")
-            payload = {"nativeCheckpoint": checkpoint, "sessionId": session_id,
-                       "processState": {"shutdownConfirmed": True}}
-            validated = validated_acp_checkpoint(payload, turn_input)
-            if (validated is None or validated.get("bindingSaved") is not True
-                    or validated.get("nativeTurnStarted") is not True
-                    or validated.get("nativeTurnStatus") not in ("completed", "interrupted")):
-                return {}
-            binding = private_record(session_root / (hashlib.sha256(session_id.encode()).hexdigest() + ".json"))
-            if binding != {"taskId": task_id, "sessionId": session_id, "cwd": cwd, "buddy": expected_buddy}:
-                return {}
-            return {**payload, "nativeSession": {"harness": "antigravity", "sessionId": session_id,
-                                                  "storageOwner": "harness-user-store", "resumable": True,
-                                                  "captured": True, "resumeMode": turn_input.get("resumeMode")}}
-
-        record = private_record(attempt_dir / "dsh-session-record.json")
-        if record is None or record.get("truncated") or record.get("turnEndSeen") is not True:
-            return {}
-        sessions = record.get("sessions")
-        if not isinstance(sessions, list) or not sessions or not isinstance(sessions[-1], str):
-            return {}
-        session_id = sessions[-1]
-        from ...buddy.harnesses.dsh.session_records import session_record_facts
-        observed = session_record_facts(session_root / "sessions", [session_id])
-        if observed is None or observed.get("truncated") or observed.get("turnEndSeen") is not True:
-            return {}
-        binding = private_record(session_root / (hashlib.sha256(session_id.encode()).hexdigest() + ".json"))
-        if binding != {"taskId": task_id, "sessionId": session_id, "cwd": cwd,
-                       "buddy": expected_buddy}:
-            return {}
-        return {"sessionId": session_id,
-                "nativeSession": {"harness": "dsh", "sessionId": session_id,
-                                  "storageOwner": "hey-my-buddy-micro-task", "resumable": True}}
 
     def prior_sessions_for_turn(self, connection, run_row, current_attempt_id: str) -> list[dict]:
         """Freeze the prior-attempt allowlist for this execution's private startup."""

@@ -55,9 +55,10 @@ class InterruptedSealTests(RealWorkspaceTestCase):
             self.assertEqual(payload["terminationReason"], "interrupted")
             self.assertTrue(payload["result"]["workspaceSealError"].startswith(code + ": "))
             self.assertEqual(payload["error"], payload["result"]["workspaceSealError"])
-            self.assertEqual(connection.execute(
-                "SELECT state FROM attempt_interruptions WHERE attempt_id=?", (attempt_id,)
-            ).fetchone()[0], "settled")
+            evidence = connection.execute(
+                "SELECT detail_json FROM attempt_shutdown_evidence WHERE attempt_id=?", (attempt_id,)
+            ).fetchone()[0]
+            self.assertEqual(json.loads(evidence)["archiveKind"], "interrupted")
         self.assertEqual(board.store.resource_claims(), [])
 
 
@@ -97,17 +98,13 @@ class InterruptedSealTests(RealWorkspaceTestCase):
     def test_transient_git_failure_keeps_stop_pending_for_retry(self):
         board, _submitted, claim, _checkout = self.claimed()
         attempt_id = claim["attempt"]["attemptId"]
-        with patch.object(board.store.workflow, "seal_interrupted_turn",
+        with patch("hey_my_buddy.workspace.seal",
                           side_effect=BoardError("GIT_FAILED", "temporary checkout failure")):
             self.assertEqual(self.recover(board, claim), 0)
         with board.store.db.read() as connection:
             attempt = connection.execute("SELECT execution_state,shutdown_confirmed FROM attempts"
                                          " WHERE attempt_id=?", (attempt_id,)).fetchone()
-            pending = connection.execute("SELECT state,seal_error FROM attempt_interruptions"
-                                         " WHERE attempt_id=?", (attempt_id,)).fetchone()
         self.assertEqual(tuple(attempt), ("starting", 0))
-        self.assertEqual(pending["state"], "sealing")
-        self.assertIn("GIT_FAILED", pending["seal_error"])
         self.assertEqual(len(board.store.resource_claims()), 1)
         self.assertEqual(self.recover(board, claim), 1)
         with board.store.db.read() as connection:

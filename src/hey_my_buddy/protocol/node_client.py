@@ -20,7 +20,8 @@ from ..paths import native_path
 from ..private_dirs import ensure_private_dir, linked
 from ..private_files import open_read, read_bytes, sync_directory
 from .node_control import (
-    BOARD_ID_METADATA, NodeControl, decode_chunk, decode_hint, decode_response, encode_envelope,
+    BOARD_ID_METADATA, INPUT_BINDING_METADATA, MAX_DISCOVERY_BYTES, NODE_ID_METADATA,
+    BoardInput, NodeControl, decode_chunk, decode_discovery, decode_hint, decode_response, encode_envelope,
     node_transport_failed, validate_call_id, validate_node_identity,
 )
 
@@ -35,6 +36,29 @@ def attempt_binding(fact):
 def attempt_directory(root, fact):
     digest = hashlib.sha256(canonical_json(attempt_binding(fact)).encode()).hexdigest()[:32]
     return root / "attempts" / digest
+
+
+def dispatch_input_path(root, fact):
+    return attempt_directory(root, fact) / "execution-input.json"
+
+
+def pull_board_input(endpoint, token, fact, destination):
+    """Retain only a complete, verified input on the receiving node."""
+    runtime = cc.Runtime(inherit_env=False)
+    with ExitStack() as resources:
+        resources.callback(runtime.shutdown, timeout=2)
+        runtime.set_local_endpoint(root=endpoint["ipcRoot"])
+        proxy = runtime.connect(BoardInput, address=endpoint["address"], name=BoardInput.__name__, timeout=2)
+        resources.callback(cc.close, proxy)
+        metadata = {BOARD_ID_METADATA: fact["boardId"], NODE_ID_METADATA: fact["nodeId"], "token": token,
+                    INPUT_BINDING_METADATA: canonical_json(fact)}
+        with cc.with_call_options(proxy, metadata=metadata, timeout=10) as client, encode_envelope(fact) as request:
+            stream = client.pull_input(request)
+            try:
+                return _download_chunks(stream, destination, fact["sha256"], size=fact["sizeBytes"],
+                                        error_prefix="NODE_INPUT")
+            finally:
+                stream.close(timeout=2)
 
 
 def private_node_path(root: Path, path: str) -> Path:
@@ -54,12 +78,34 @@ def private_node_path(root: Path, path: str) -> Path:
     return root / relative
 
 
-def read_node_fact(root, reference, *, limit=1024 * 1024):
-    with open_read(private_node_path(root, reference["path"])) as stream:
-        raw = stream.read(limit + 1)
-    if len(raw) > limit or hashlib.sha256(raw).hexdigest() != reference["sha256"]:
-        raise BoardError("NODE_FILE_MISMATCH", "Fact exceeds its size limit or does not match its digest")
-    return raw
+def _download_chunks(stream, destination, sha256, *, size=None, error_prefix):
+    digest = hashlib.sha256()
+    count = 0
+    output = native_path(Path(destination).absolute())
+    staging = None
+    try:
+        with NamedTemporaryFile(dir=output.parent, prefix=".node-stream-", delete=False) as file:
+            staging = native_path(Path(file.name))
+            for expected, chunk in enumerate(stream):
+                with chunk:
+                    seq, data = decode_chunk(chunk)
+                count += len(data)
+                if seq != expected or not data:
+                    raise BoardError(f"{error_prefix}_SEQUENCE", "Invalid node stream chunk sequence")
+                if size is not None and count > size:
+                    raise BoardError(f"{error_prefix}_MISMATCH", "Download exceeds the authorized size")
+                file.write(data)
+                digest.update(data)
+            if digest.hexdigest() != sha256 or size is not None and count != size:
+                raise BoardError(f"{error_prefix}_MISMATCH", "Download does not match its bound digest and size")
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(staging, output)
+        sync_directory(output.parent)
+    finally:
+        if staging is not None:
+            staging.unlink(missing_ok=True)
+    return Path(destination)
 
 
 def publish_node_artifact(stream, destination, *, sha256=None):
@@ -100,7 +146,7 @@ def archive_member_path(path):
     return Path(*relative.parts)
 
 
-def unpack_execution_archive(source, destination, *, binding, request_sha256, receipt_sha256):
+def unpack_execution_archive(source, destination, *, binding, request_sha256, receipt_sha256, archive_kind):
     """Retain independently verified archive members under one Board-owned directory."""
     with tarfile.open(native_path(source), "r:") as archive:
         member = archive.next()
@@ -108,26 +154,36 @@ def unpack_execution_archive(source, destination, *, binding, request_sha256, re
             raise BoardError("NODE_ARCHIVE_FORMAT", "Execution archive has no bounded manifest")
         with archive.extractfile(member) as stream:
             manifest = decode_strict_json(stream.read())
-        if (set(manifest) != {"version", "attempt", "requestSha256", "files"} or manifest["version"] != 1
+        if (set(manifest) != {"version", "attempt", "requestSha256", "archiveKind", "files"}
+                or manifest["version"] != 2 or manifest["archiveKind"] != archive_kind
                 or manifest["attempt"] != binding or manifest["requestSha256"] != request_sha256):
             raise BoardError("NODE_ARCHIVE_BINDING", "Archive manifest belongs to another dispatch")
         files = manifest["files"]
         if not 1 <= len(files) <= 1025 or files[0]["sha256"] != receipt_sha256:
             raise BoardError("NODE_ARCHIVE_RECEIPT", "Archive receipt does not match the Node observation")
         paths = set()
+        sources = set()
+        members = []
         for index, reference in enumerate(files):
             member = archive.next()
             entry = "receipt" if index == 0 else f"artifacts/{index}"
             path = archive_member_path(reference["path"])
+            original = reference.get("source")
             if (reference["entry"] != entry or member is None or member.name != entry or not member.isfile()
-                    or path in paths or (index == 0) != (path == Path("result-receipt.json"))):
+                    or path in paths or path.parts[0] in ("members.json", "result.tar")
+                    or (index == 0) != (path == Path("result-receipt.json"))
+                    or (index != 0 and (not isinstance(original, str) or not original or original in sources
+                                        or len(original) > 4096 or "\0" in original))):
                 raise BoardError("NODE_ARCHIVE_FORMAT", "Archive members disagree with the manifest")
             paths.add(path)
+            sources.add(original)
             with archive.extractfile(member) as stream:
                 publish_node_artifact(stream, private_node_path(destination, str(path)), sha256=reference["sha256"])
+            members.append({"path": path.as_posix(), "sha256": reference["sha256"],
+                            "sizeBytes": member.size, "source": original})
         if archive.next() is not None:
             raise BoardError("NODE_ARCHIVE_FORMAT", "Execution archive has an undeclared member")
-    return files
+    return members
 
 
 @dataclass(frozen=True)
@@ -407,7 +463,7 @@ class NodeClient:
         return self.targets[fact["nodeId"]]
 
     def call(self, method: str, fact: dict, *, timeout=None):
-        if method in {"dispatch_attempt", "pull_archive", "node_changed"}:
+        if method in {"dispatch_attempt", "pull_archive", "discover_harnesses", "node_changed"}:
             raise ValueError(f"use the dedicated client method for {method}")
         target = self._target(fact)
         with target.lease() as lease:
@@ -466,13 +522,13 @@ class NodeClient:
                 return decode_hint(hint)
 
     @contextmanager
-    def archive_stream(self, fact: dict, *, timeout=None):
+    def _stream(self, method, fact, *, timeout):
         target = self._target(fact)
         with target.lease() as lease:
             raw = lease.raw
             with cc.with_call_options(raw, timeout=timeout, metadata=target.metadata) as client:
                 with encode_envelope(fact) as request:
-                    native = client.pull_archive(request)
+                    native = getattr(client, method)(request)
                 stream = lease.stream(native)
                 try:
                     with target.condition:
@@ -482,32 +538,31 @@ class NodeClient:
                 finally:
                     target.release(stream)
 
-    def pull_archive(self, fact: dict, destination: Path, *, timeout=None) -> Path:
-        destination = Path(destination)
-        sha256 = hashlib.sha256()
-        output = native_path(destination.absolute())
-        staging = None
+    def archive_stream(self, fact: dict, *, timeout=None):
+        return self._stream("pull_archive", fact, timeout=timeout)
+
+    def discover_harnesses(self, fact: dict, *, timeout=60):
+        raw = bytearray()
         try:
-            with NamedTemporaryFile(dir=output.parent, prefix=".node-archive-", delete=False) as file:
-                staging = native_path(Path(file.name))
-                with self.archive_stream(fact, timeout=timeout) as stream:
-                    for expected, chunk in enumerate(stream):
-                        with chunk:
-                            seq, data = decode_chunk(chunk)
-                        if seq != expected or not data:
-                            raise BoardError("NODE_ARCHIVE_SEQUENCE", "Invalid execution archive chunk sequence")
-                        file.write(data)
-                        sha256.update(data)
-                if sha256.hexdigest() != fact["archiveSha256"]:
-                    raise BoardError("NODE_ARCHIVE_MISMATCH", "Download does not match the expected archive digest")
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(staging, output)
-            sync_directory(output.parent)
-        finally:
-            if staging is not None:
-                staging.unlink(missing_ok=True)
-        return destination
+            with self._stream("discover_harnesses", fact, timeout=timeout) as stream:
+                for expected, chunk in enumerate(stream):
+                    with chunk:
+                        seq, data = decode_chunk(chunk)
+                    if expected != seq or not data:
+                        raise BoardError("NODE_DISCOVERY_SEQUENCE", "Invalid harness discovery chunk sequence")
+                    if len(raw) + len(data) > MAX_DISCOVERY_BYTES:
+                        raise BoardError("NODE_DISCOVERY_TOO_LARGE", "Harness discovery exceeds its byte limit")
+                    raw.extend(data)
+            return decode_discovery(bytes(raw))
+        except rpc_error.CCBaseError as error:
+            code = getattr(error, "details", {}).get("error_code", "NODE_DISCOVERY_STREAM")
+            raise BoardError(code, "Harness discovery stream did not complete") from error
+        except (ValueError, RecursionError) as error:
+            raise BoardError("NODE_DISCOVERY_STREAM", "Harness discovery stream is incomplete or invalid") from error
+
+    def pull_archive(self, fact: dict, destination: Path, *, timeout=None) -> Path:
+        with self.archive_stream(fact, timeout=timeout) as stream:
+            return _download_chunks(stream, destination, fact["archiveSha256"], error_prefix="NODE_ARCHIVE")
 
     def close(self) -> bool:
         results = [target.close() for target in self.targets.values()]

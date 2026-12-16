@@ -905,13 +905,17 @@ def stop_private_node(state_dir: Path, timeout=10.0) -> None:
     try:
         database = (state_dir / "board.sqlite3").as_uri() + "?mode=ro"
         with closing(sqlite3.connect(database, uri=True, timeout=2)) as connection:
+            ledger_id = connection.execute("SELECT ledger_id FROM execution_nodes WHERE node_id=?", (node.node_id,)).fetchone()[0]
             attempts = connection.execute(
                 "SELECT a.task_id,a.attempt_id,a.generation FROM attempt_dispatches d"
-                " JOIN attempts a USING(attempt_id) WHERE a.node_id=? AND a.shutdown_confirmed=0",
+                " JOIN attempts a USING(attempt_id) WHERE a.node_id=? AND a.shutdown_confirmed=0"
+                " AND d.dispatch_state IN ('inflight-unknown','accepted')",
                 (node.node_id,)).fetchall()
+        if attempts and ledger_id is None:
+            ledger_id = node.call("node_info")["ledgerId"]
         for task_id, attempt_id, generation in attempts:
             fact = {"taskId": task_id, "attemptId": attempt_id, "generation": generation,
-                    "stopInitiator": "service", "graceSeconds": 1}
+                    "stopInitiator": "service", "graceSeconds": 1, "ledgerId": ledger_id}
             node.call("cancel_attempt", **fact)
         deadline = time.monotonic() + timeout
         while node_running(state_dir) and node.call("node_info")["activeCount"]:

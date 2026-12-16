@@ -245,7 +245,7 @@ def classify_termination(outcome, *, timed_out, cancel_requested,
     return TERMINATION_HARNESS_ERROR
 
 
-def validate_claim_turn(claim: dict) -> None:
+def validate_claim_turn(claim: dict, *, require_credential=True) -> None:
     """Check the service-owned claim once as it enters this process."""
     if not isinstance(claim, dict):
         raise BoardError("INVALID_ARGUMENT", "Execution claim must be an object")
@@ -306,7 +306,7 @@ def validate_claim_turn(claim: dict) -> None:
             none_execution_workspace(workspace)
         except BoardError as error:
             raise BoardError("INVALID_ARGUMENT", "Execution claim has an invalid none workspace") from error
-    if not isinstance(claim.get("agentCredential"), str) or not claim["agentCredential"]:
+    if require_credential and (not isinstance(claim.get("agentCredential"), str) or not claim["agentCredential"]):
         raise BoardError("INVALID_ARGUMENT", "Execution claim has an invalid turn credential")
 
 
@@ -809,7 +809,7 @@ class Execution:
             # them for the runner. The scoped credential is written to a private file
             # and exported by path, never into the model-visible turn input.
             turn=claim["turn"] if "turn" in claim else None,
-            agent_credential=claim["agentCredential"] if "turn" in claim else None,
+            agent_credential=claim.get("agentCredential"),
             session_record_path=self.session_record_path,
             model_response_wait=model_wait,
             accepted_stop=self.accepted_stop,
@@ -1257,6 +1257,9 @@ def main():
         material = decode_strict_json(stream.read())
     if material["binding"] != sink.binding:
         raise BoardError("STALE_GENERATION", "Execution input belongs to another attempt")
+    remote = material.get("remote", False)
+    if not isinstance(remote, bool):
+        raise BoardError("INVALID_ARGUMENT", "Execution input remote flag must be a boolean")
     if "credentialFile" in material:
         with os.fdopen(open_regular_fd(Path(material["credentialFile"]), os.O_RDONLY), 'rb') as stream:
             credential = decode_strict_json(stream.read())
@@ -1265,9 +1268,9 @@ def main():
         if any(credential[key] != value for key, value in expected.items()):
             raise BoardError("UNAUTHORIZED", "The Worker credential belongs to another execution")
         material["claim"]["agentCredential"] = credential["token"]
-    validate_claim_turn(material["claim"])
+    validate_claim_turn(material["claim"], require_credential=not remote)
     state = Path(material["stateDir"])
-    client = NodeExecutionClient(sink, state, execution_protocol.private_adapter(material["claim"]))
+    client = NodeExecutionClient(sink)
     execution = Execution(material["claim"], state, "", client=client, directory=client.directory,
                           session_record_path=material["sessionRecordPath"],
                           log=lambda message: print(message, flush=True))

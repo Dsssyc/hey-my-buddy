@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import uuid
 
 from ...errors import BoardError
 from ...json_codec import canonical_json
@@ -21,7 +22,8 @@ _KEY = "(board_id, node_id, task_id, attempt_id, generation) = (?, ?, ?, ?, ?)"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS node_identity (
     id INTEGER PRIMARY KEY CHECK(id = 1),
-    node_id TEXT NOT NULL
+    node_id TEXT NOT NULL,
+    ledger_id TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS wakeup (
     id INTEGER PRIMARY KEY CHECK(id = 1),
@@ -49,13 +51,42 @@ CREATE TABLE IF NOT EXISTS dispatches (
     force_at REAL,
     progress TEXT NOT NULL DEFAULT '{}',
     probe_unknown INTEGER NOT NULL DEFAULT 0,
+    harness_probe_unknown INTEGER NOT NULL DEFAULT 0,
+    health_revision INTEGER,
+    harness_retried INTEGER NOT NULL DEFAULT 0,
+    harness_failed INTEGER NOT NULL DEFAULT 0,
     result_sha256 TEXT,
     receipt_sha256 TEXT,
     archive_sha256 TEXT,
     archive_bytes INTEGER,
+    archive_kind TEXT CHECK(archive_kind IN ('normal', 'interrupted')),
     PRIMARY KEY (board_id, node_id, task_id, attempt_id, generation)
 );
-CREATE INDEX IF NOT EXISTS dispatch_unstopped ON dispatches (stopped) WHERE stopped = 0;
+CREATE INDEX IF NOT EXISTS dispatch_unstopped ON dispatches (stopped)
+    WHERE stopped = 0 OR status IN ('sealing', 'cleaning');
+CREATE TABLE IF NOT EXISTS board_sessions (
+    board_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    PRIMARY KEY (board_id, harness, session_id)
+);
+CREATE TABLE IF NOT EXISTS harness_health (
+    harness TEXT PRIMARY KEY,
+    health_revision INTEGER NOT NULL UNIQUE,
+    fact TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS harness_preparations (
+    board_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    command_id TEXT NOT NULL,
+    request TEXT NOT NULL,
+    response TEXT NOT NULL,
+    PRIMARY KEY (board_id, node_id, task_id, attempt_id, generation, command_id),
+    FOREIGN KEY (board_id, node_id, task_id, attempt_id, generation) REFERENCES dispatches
+);
 """
 
 
@@ -87,18 +118,30 @@ class Attempt:
 
 
 class Ledger:
-    def __init__(self, path: Path, node_id: str, capacity: int):
+    def __init__(self, path: Path, node_id: str, capacity: int, *, ledger_id=None):
         self.path = path
         self.capacity = capacity
         self._lock = threading.RLock()
-        db = sqlite3.connect(self.path, isolation_level=None, timeout=5, check_same_thread=False)
+        exists = native_path(path.absolute()).exists()
+        if ledger_id is not None and not exists:
+            raise BoardError("NODE_LEDGER_MISSING", "Initialized execution node is missing its dispatch ledger")
+        target = path.absolute().as_uri() + "?mode=rw" if exists else path
+        db = sqlite3.connect(target, uri=exists, isolation_level=None, timeout=5, check_same_thread=False)
         db.row_factory = sqlite3.Row
         try:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(_SCHEMA)
-            db.execute("INSERT OR IGNORE INTO node_identity VALUES (1, ?)", (node_id,))
-            if db.execute("SELECT node_id FROM node_identity").fetchone()[0] != node_id:
-                raise BoardError("NODE_IDENTITY_MISMATCH", "Dispatch ledger belongs to a different execution node")
+            if not exists:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+                db.execute("INSERT INTO node_identity VALUES (1, ?, ?)", (node_id, str(uuid.uuid4())))
+                db.commit()
+            try:
+                identity = db.execute("SELECT node_id,ledger_id FROM node_identity WHERE id=1").fetchone()
+            except sqlite3.DatabaseError as error:
+                raise BoardError("NODE_LEDGER_MISMATCH", "Dispatch ledger has no durable node identity") from error
+            if identity is None or identity["node_id"] != node_id or ledger_id not in (None, identity["ledger_id"]):
+                raise BoardError("NODE_LEDGER_MISMATCH", "Dispatch ledger identity differs from the configured node")
+            self.ledger_id = identity["ledger_id"]
+            db.execute("PRAGMA foreign_keys=ON")
         except BaseException:
             db.close()
             raise
@@ -155,21 +198,21 @@ class Ledger:
     def unsettled(self):
         with self.connection() as db:
             return db.execute(f"""SELECT {_COLUMNS}, status, stopped, cancel_requested,
-                                          force_at, force, stop_initiator, stop_purpose, archive_sha256 FROM dispatches
-                                   WHERE stopped = 0 OR status = 'cleaning'""").fetchall()
+                                          force_at, force, stop_initiator, stop_purpose, archive_sha256, launch FROM dispatches
+                                   WHERE stopped = 0 OR status IN ('sealing','cleaning')""").fetchall()
 
     @staticmethod
     def _count(db, board_id=None):
+        query = "SELECT count(*) FROM dispatches WHERE (stopped = 0 OR status = 'sealing')"
         if board_id is None:
-            return db.execute("SELECT count(*) FROM dispatches WHERE stopped = 0").fetchone()[0]
-        return db.execute("SELECT count(*) FROM dispatches WHERE stopped = 0 AND board_id = ?",
-                          (board_id,)).fetchone()[0]
+            return db.execute(query).fetchone()[0]
+        return db.execute(query + " AND board_id = ?", (board_id,)).fetchone()[0]
 
-    def active_count(self, board_id):
+    def active_count(self, board_id=None):
         with self.connection() as db:
             return self._count(db, board_id)
 
-    def dispatch(self, key: Attempt, fact: dict, *, draining):
+    def dispatch(self, key: Attempt, fact: dict, *, draining, workspace_cleanup=False):
         digest = fact["requestSha256"]
         with self.write() as db:
             row = self._row(db, key)
@@ -182,7 +225,7 @@ class Ledger:
                 if row["status"] == "tombstoned":
                     result["errorCode"] = "NODE_CANCEL_TOMBSTONE"
                 return result
-            if draining.is_set() or self._count(db) >= self.capacity:
+            if draining.is_set() or workspace_cleanup or self._count(db) >= self.capacity:
                 return {**key.fact(), "requestSha256": digest, "status": "busy",
                         "errorCode": "NODE_CAPACITY_BUSY", "retryAfterMs": 250}
             db.execute(f"""INSERT INTO dispatches ({_COLUMNS}, request_sha256, launch, token, status)
@@ -234,7 +277,7 @@ class Ledger:
                           (int(unknown), *key.values, int(unknown))).rowcount:
                 self.changed(db)
 
-    def progress(self, key: Attempt, values: dict):
+    def progress(self, key: Attempt, values: dict, *, session=None):
         with self.write() as db:
             row = self._row(db, key)
             if row["stopped"]:
@@ -242,25 +285,37 @@ class Ledger:
             previous = json.loads(row["progress"])
             if previous.get("identityConfirmed") and values.get("identityConfirmed") is False:
                 raise BoardError("IDENTITY_CONFLICT", "Identity confirmation cannot be withdrawn")
+            self._register_session(db, key, session)
             merged = previous | values
             if merged != previous:
                 db.execute(f"UPDATE dispatches SET progress = ? WHERE {_KEY}", (canonical_json(merged), *key.values))
                 self.changed(db)
+
+    def owns_session(self, board_id, harness, session_id):
+        with self.connection() as db:
+            return db.execute("SELECT 1 FROM board_sessions WHERE board_id=? AND harness=? AND session_id=?",
+                              (board_id, harness, session_id)).fetchone() is not None
+
+    @staticmethod
+    def _register_session(db, key, session):
+        if session is not None:
+            db.execute("INSERT OR IGNORE INTO board_sessions VALUES (?,?,?)", (key.board_id, *session))
 
     def record_archive(self, key: Attempt, ready: dict):
         with self.write() as db:
             row = self._row(db, key)
             if row["archive_sha256"] is not None:
                 if row["result_sha256"] != ready["resultSha256"] or archive_view(row) != {
-                        field: ready[field] for field in ("receiptSha256", "archiveSha256", "archiveBytes")}:
+                        field: ready[field] for field in ("receiptSha256", "archiveSha256", "archiveBytes", "archiveKind")}:
                     raise BoardError("NODE_RESULT_CONFLICT", "Ready marker disagrees with the immutable archive")
                 return
-            if row["stopped"]:
+            if row["stopped"] and row["status"] != "sealing":
                 raise BoardError("ATTEMPT_STOPPED", "Execution already stopped without an archive")
+            self._register_session(db, key, ready.get("session"))
             db.execute(f"""UPDATE dispatches SET status = 'archived', result_sha256 = ?,
-                           receipt_sha256 = ?, archive_sha256 = ?, archive_bytes = ? WHERE {_KEY}""",
+                           receipt_sha256 = ?, archive_sha256 = ?, archive_bytes = ?, archive_kind = ? WHERE {_KEY}""",
                        (ready["resultSha256"], ready["receiptSha256"], ready["archiveSha256"],
-                        ready["archiveBytes"], *key.values))
+                        ready["archiveBytes"], ready["archiveKind"], *key.values))
             self.changed(db)
 
     def record_stop(self, key: Attempt, reason: str, exit_code: int | None):
@@ -268,11 +323,74 @@ class Ledger:
             row = self._row(db, key)
             if row["stopped"]:
                 return
-            status = "archived" if row["archive_sha256"] else ("cancelled" if row["cancel_requested"] else "interrupted")
+            if row["archive_sha256"]:
+                status = "archived"
+            elif reason == "spawn-not-started" and row["cancel_requested"]:
+                status = "tombstoned"
+            else:
+                status = "sealing"
             db.execute(f"""UPDATE dispatches SET status = ?, stopped = 1, stop_reason = ?,
                            probe_unknown = 0, exit_code = ? WHERE {_KEY}""",
                        (status, reason, exit_code, *key.values))
             self.changed(db)
+
+    def harness_preparation(self, key, command_id, request):
+        with self.connection() as db:
+            return self._harness_preparation(db, key, command_id, request)
+
+    def _harness_preparation(self, db, key, command_id, request):
+        previous = db.execute(f"SELECT request,response FROM harness_preparations WHERE {_KEY} AND command_id=?",
+                              (*key.values, command_id)).fetchone()
+        if previous is not None:
+            if previous["request"] != canonical_json(request):
+                raise BoardError("CONFLICT", "Harness preparation command changed on replay")
+            return json.loads(previous["response"])
+        row = self._row(db, key)
+        if row["stopped"] or row["cancel_requested"]:
+            raise BoardError("ATTEMPT_FINISHED", "This attempt cannot start a harness")
+        retry, failed = request["retry"], request["failedOnly"]
+        if retry and row["harness_retried"]:
+            raise BoardError("HARNESS_RETRY_EXHAUSTED", "Only one pre-model retry is permitted per attempt")
+        if retry or failed:
+            if request["healthRevision"] is None or request["healthRevision"] != row["health_revision"]:
+                raise BoardError("HARNESS_REVISION_MISMATCH", "Failure does not name the selected health revision")
+        if row["harness_failed"]:
+            raise BoardError("HARNESS_RETRY_EXHAUSTED", "This attempt already recorded its launch failure")
+        return None
+
+    def record_harness_preparation(self, key, command_id, name, request, discovered):
+        with self.write() as db:
+            previous = self._harness_preparation(db, key, command_id, request)
+            if previous is not None:
+                return previous
+            retry, failed = request["retry"], request["failedOnly"]
+            if failed:
+                health = db.execute("SELECT fact FROM harness_health WHERE harness=?", (name,)).fetchone()
+                record = json.loads(health["fact"])
+                if record["revision"] == request["healthRevision"]:
+                    discovered = record | {"status": "unhealthy", "available": False,
+                                           "reason": "pre-model-launch-failed"}
+            if discovered is not None:
+                revision = db.execute("SELECT COALESCE(max(health_revision),0)+1 FROM harness_health").fetchone()[0]
+                record = discovered | {"revision": revision}
+                db.execute("INSERT INTO harness_health VALUES (?,?,?) ON CONFLICT(harness) DO UPDATE SET"
+                           " health_revision=excluded.health_revision,fact=excluded.fact",
+                           (name, revision, canonical_json(record)))
+            unknown = record["status"] == "unknown" or (record.get("lastProbe") or {}).get("status") == "unknown"
+            db.execute(f"""UPDATE dispatches SET health_revision=?,harness_retried=max(harness_retried,?),
+                            harness_failed=?,harness_probe_unknown=? WHERE {_KEY}""",
+                       (record["revision"], int(retry), int(failed), int(unknown), *key.values))
+            response = {"harness": record, "retry": retry}
+            db.execute("INSERT INTO harness_preparations VALUES (?,?,?,?,?,?,?,?)",
+                       (*key.values, command_id, canonical_json(request), canonical_json(response)))
+            self.changed(db)
+            return response
+
+    def set_harness_probe(self, key, unknown):
+        with self.write() as db:
+            if db.execute(f"UPDATE dispatches SET harness_probe_unknown=? WHERE {_KEY} AND harness_probe_unknown!=?",
+                          (int(unknown), *key.values, int(unknown))).rowcount:
+                self.changed(db)
 
     def begin_cleanup(self, key: Attempt, sha256: str) -> bool:
         with self.write() as db:
@@ -304,7 +422,7 @@ def archive_view(row):
     if row["archive_sha256"] is None:
         return {}
     return {"receiptSha256": row["receipt_sha256"], "archiveSha256": row["archive_sha256"],
-            "archiveBytes": row["archive_bytes"]}
+            "archiveBytes": row["archive_bytes"], "archiveKind": row["archive_kind"]}
 
 
 def require_archive(row, sha256):
