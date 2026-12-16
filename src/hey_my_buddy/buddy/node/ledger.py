@@ -19,15 +19,6 @@ _KEYS = ("boardId", "nodeId", "taskId", "attemptId", "generation")
 _COLUMNS = "board_id, node_id, task_id, attempt_id, generation"
 _KEY = "(board_id, node_id, task_id, attempt_id, generation) = (?, ?, ?, ?, ?)"
 
-_BOARD_SESSIONS = """
-CREATE TABLE board_sessions (
-    board_id TEXT NOT NULL,
-    harness TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    PRIMARY KEY (harness, session_id)
-);
-"""
-
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS node_identity (
     id INTEGER PRIMARY KEY CHECK(id = 1),
@@ -73,7 +64,12 @@ CREATE TABLE IF NOT EXISTS dispatches (
 );
 CREATE INDEX IF NOT EXISTS dispatch_unstopped ON dispatches (stopped)
     WHERE stopped = 0 OR status IN ('sealing', 'cleaning');
-""" + _BOARD_SESSIONS + """
+CREATE TABLE IF NOT EXISTS board_sessions (
+    board_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    PRIMARY KEY (harness, session_id)
+);
 CREATE TABLE IF NOT EXISTS harness_health (
     harness TEXT PRIMARY KEY,
     health_revision INTEGER NOT NULL UNIQUE,
@@ -137,7 +133,6 @@ class Ledger:
                 db.execute("PRAGMA journal_mode=WAL")
                 db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
                 db.execute("INSERT INTO node_identity VALUES (1, ?, ?)", (node_id, str(uuid.uuid4())))
-                db.execute("PRAGMA user_version = 1")
                 db.commit()
             try:
                 identity = db.execute("SELECT node_id,ledger_id FROM node_identity WHERE id=1").fetchone()
@@ -145,22 +140,6 @@ class Ledger:
                 raise BoardError("NODE_LEDGER_MISMATCH", "Dispatch ledger has no durable node identity") from error
             if identity is None or identity["node_id"] != node_id or ledger_id not in (None, identity["ledger_id"]):
                 raise BoardError("NODE_LEDGER_MISMATCH", "Dispatch ledger identity differs from the configured node")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
-                db.executescript("""
-                    BEGIN IMMEDIATE;
-                    ALTER TABLE board_sessions RENAME TO former_board_sessions;
-                    CREATE TABLE board_sessions (
-                        board_id TEXT NOT NULL,
-                        harness TEXT NOT NULL,
-                        session_id TEXT NOT NULL,
-                        PRIMARY KEY (harness, session_id)
-                    );
-                    INSERT OR IGNORE INTO board_sessions(harness, session_id, board_id)
-                        SELECT harness, session_id, board_id FROM former_board_sessions ORDER BY rowid;
-                    DROP TABLE former_board_sessions;
-                    PRAGMA user_version = 1;
-                    COMMIT;
-                """)
             self.ledger_id = identity["ledger_id"]
             db.execute("PRAGMA foreign_keys=ON")
         except BaseException:

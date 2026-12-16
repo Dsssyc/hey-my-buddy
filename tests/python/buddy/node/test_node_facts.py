@@ -14,7 +14,7 @@ import uuid
 
 from hey_my_buddy.buddy.node.archive import Archives, publish_fact
 from hey_my_buddy.buddy.node.daemon import NodeDaemon, _BoardControl
-from hey_my_buddy.buddy.node.ledger import Attempt, Ledger
+from hey_my_buddy.buddy.node.ledger import Attempt
 from hey_my_buddy.buddy.node.supervisor import Supervisor
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.json_codec import canonical_json
@@ -183,32 +183,6 @@ class NodeFactsTests(unittest.TestCase):
             left = self.call('delete_sessions', {'boardId': BOARD_A, 'nodeId': NODE, 'sessions': sessions})
         self.assertEqual(left['deleted'], sessions)
         self.assertTrue(self.node.ledger.owns_session(BOARD_A, 'codex', 'owned-session'))
-
-    def test_upgrading_the_node_ledger_preserves_the_first_session_owner(self):
-        path = self.root / "legacy-node.sqlite3"
-        old = Ledger(path, NODE, capacity=1)
-        self.addCleanup(old.close)
-        with old.connection() as db:
-            db.executescript("""
-                DROP TABLE board_sessions;
-                CREATE TABLE board_sessions (
-                    board_id TEXT NOT NULL, harness TEXT NOT NULL, session_id TEXT NOT NULL,
-                    PRIMARY KEY (board_id, harness, session_id)
-                );
-                PRAGMA user_version = 0;
-            """)
-            db.executemany("INSERT INTO board_sessions VALUES (?, ?, ?)", [
-                (BOARD_B, "codex", "collision"),
-                (BOARD_A, "codex", "collision"),
-                (BOARD_A, "codex", "exclusive"),
-            ])
-        ledger_id = old.ledger_id
-        old.close()
-        upgraded = Ledger(path, NODE, capacity=1, ledger_id=ledger_id)
-        self.addCleanup(upgraded.close)
-        self.assertTrue(upgraded.owns_session(BOARD_B, "codex", "collision"))
-        self.assertFalse(upgraded.owns_session(BOARD_A, "codex", "collision"))
-        self.assertTrue(upgraded.owns_session(BOARD_A, "codex", "exclusive"))
 
     def test_a_dedicated_local_node_trusts_its_boards_proven_session_list(self):
         local = NodeDaemon(self.root, board_state=self.root / 'boards' / BOARD_A)
