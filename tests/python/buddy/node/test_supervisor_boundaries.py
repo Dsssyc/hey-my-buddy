@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import call, patch
 import uuid
 
-from hey_my_buddy.buddy.node.archive import publish_fact, read_fact
+from hey_my_buddy.buddy.node.archive import publish_fact
 from hey_my_buddy.buddy.node.ledger import Attempt, Ledger
 from hey_my_buddy.buddy.node.supervisor import Supervisor
 from hey_my_buddy.errors import BoardError
@@ -38,6 +38,7 @@ class SupervisorBoundaryTests(unittest.TestCase):
         self.addCleanup(self.ledger.close)
         self.draining = Event()
         self.supervisor = Supervisor(root, self.ledger, None, self.draining)
+        self.addCleanup(self.supervisor.close)
 
     def write_journal(self, root_identity, *, identities, pending):
         binding = {"taskId": self.key.task_id, "attemptId": self.key.attempt_id, "generation": self.key.generation}
@@ -108,7 +109,7 @@ class SupervisorBoundaryTests(unittest.TestCase):
         verify.assert_called_once_with(WINDOWS_CHILD, WINDOWS_ROOT["jobName"])
         progress = json.loads(self.ledger.get(self.key)["progress"])
         self.assertIs(progress["identityConfirmed"], True)
-        self.assertEqual(decode_strict_json(read_fact(self.directory, progress["processIdentity"])), WINDOWS_ROOT)
+        self.assertEqual(progress["processIdentity"], WINDOWS_ROOT)
 
     def test_windows_progress_rejects_wrong_job_and_unverified_child(self):
         self.begin_windows_progress()

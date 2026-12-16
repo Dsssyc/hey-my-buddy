@@ -2,23 +2,24 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import logging
+from pathlib import Path
 import sqlite3
 import tarfile
 import threading
-import time
 import uuid
 
 from c_two import error as rpc_error
 
 from ...errors import BoardError
-from ...json_codec import decode_strict_json
-from ...private_dirs import attempt_root, ensure_private_dir, cleanup_attempt_credentials
-from ...private_files import open_read
-from ...protocol.execution import RECEIPT, read_execution_receipt
+from ...json_codec import canonical_json, decode_strict_json
+from ...private_dirs import attempt_root, ensure_private_dir, cleanup_attempt_credentials, session_record_path
+from ...private_files import open_read, read_bytes
+from ...protocol.execution import RECEIPT, fsync_json, read_execution_receipt
 from ...protocol.node_client import (
-    attempt_directory, private_node_path, publish_node_artifact, read_node_fact, unpack_execution_archive,
+    private_node_path, publish_node_artifact, unpack_execution_archive,
 )
 from ..tasks.interruption import attempt_private_adapter
 
@@ -137,6 +138,9 @@ class ExecutionScheduler:
             # The Node keeps accepting progress and results while the installer
             # fences the Blackboard. Import them after the fence is released.
             return
+        if self.store.node_ledger_id(self.node.node_id) is None:
+            info = self.client.call("node_info", self.node.binding)
+            self.store.bind_node_ledger(self.node.node_id, info["ledgerId"])
         for row in self.store.dispatch_snapshots(self.node.node_id):
             if self._stopping.is_set() or self.service.control.get("restart_requested"):
                 return
@@ -168,11 +172,13 @@ class ExecutionScheduler:
         command = (force, grace, initiator, row["stop_purpose"])
         if node_requested and self._stops_sent.get(row["attempt_id"]) == command:
             return None
-        fact = binding | {"force": force, "graceSeconds": max(0.0, remaining), "reason": reason,
+        fact = binding | {"ledgerId": self._pinned_ledger(row),
+                          "force": force, "graceSeconds": max(0.0, remaining), "reason": reason,
                           "stopInitiator": initiator}
         if row["stop_purpose"] is not None:
             fact["stopPurpose"] = row["stop_purpose"]
         reply = self.client.call("cancel_attempt", fact)
+        self._require_same_ledger(row, reply)
         if not reply["accepted"]:
             raise BoardError("NODE_STOP_REFUSED", "Execution Node did not accept cancellation")
         self._stops_sent[row["attempt_id"]] = command
@@ -198,6 +204,7 @@ class ExecutionScheduler:
             return
 
         observation = self.client.query_attempt(binding)
+        self._require_same_ledger(row, observation)
         status = observation["status"]
         if status == "unknown":
             if state == "inflight-unknown":
@@ -225,13 +232,30 @@ class ExecutionScheduler:
         if row["execution_state"] not in ("finished", "finalizing"):
             self._project(row, binding, observation)
         if status == "archived":
-            self._archive(row, binding, observation)
+            try:
+                if not observation["stopped"]:
+                    self._send_stop(row, binding, node_requested=observation.get("cancelRequested", False))
+            finally:
+                self._archive(row, binding, observation)
+        elif status == "sealing":
+            self._unbind(attempt_id)
         elif observation["stopped"]:
             self._settle_stop(row, binding, observation)
         else:
             self._send_stop(row, binding, node_requested=observation.get("cancelRequested", False))
 
+    @staticmethod
+    def _pinned_ledger(row):
+        if not row.get("ledger_id"):
+            raise BoardError("NODE_LEDGER_UNBOUND", "Dispatch has no pinned execution node ledger")
+        return row["ledger_id"]
+
+    def _require_same_ledger(self, row, response):
+        if response.get("ledgerId") != self._pinned_ledger(row):
+            raise BoardError("NODE_LEDGER_MISMATCH", "Attempt observation has a different or missing node ledger identity")
+
     def _dispatch(self, row, binding):
+        ledger_id = self._pinned_ledger(row)
         attempt_id = row["attempt_id"]
         suffix = uuid.uuid4().hex
         call_id = f"{self.node.board_id}_{suffix}"
@@ -244,25 +268,24 @@ class ExecutionScheduler:
                 return
             self.store.update_attempt_dispatch(connection, attempt_id, dispatch_state="inflight-unknown",
                                                current_call_id=call_id)
-        fact = binding | json.loads(row["input_ref_json"]) | {"requestSha256": row["request_sha256"]}
+        fact = binding | json.loads(row["input_ref_json"]) | {
+            "requestSha256": row["request_sha256"], "ledgerId": ledger_id}
         reply = self.client.dispatch_attempt(fact, suffix=suffix)
         if reply.get("errorCode") == "NODE_CAPACITY_BUSY":
             retry_after = datetime.now(timezone.utc) + timedelta(milliseconds=reply.get("retryAfterMs", 250))
             self._update(attempt_id, "busy-backoff", current_call_id=call_id, retry_after=retry_after.isoformat())
-        elif reply["status"] in ("accepted", "running", "archived", "interrupted", "cancelled", "tombstoned"):
+        elif reply["status"] in ("accepted", "running", "archived", "sealing", "tombstoned"):
             self._update(attempt_id, "accepted", current_call_id=call_id)
         else:
             raise BoardError(reply.get("errorCode", "NODE_DISPATCH_REFUSED"), "Execution Node refused dispatch")
 
     def _project(self, row, binding, observation):
-        node_directory = attempt_directory(self.node.root, binding)
-        identity = None
-        if observation.get("identityConfirmed"):
-            identity = decode_strict_json(read_node_fact(node_directory, observation["processIdentity"], limit=16384))
-        data = decode_strict_json(read_node_fact(node_directory, observation["progress"])) if "progress" in observation else None
+        identity = observation["processIdentity"] if observation.get("identityConfirmed") else None
+        data = observation.get("progress")
         endpoint = observation.get("liveEndpoint")
         unknown = observation.get("probeUnknown", False)
-        self.store.project_node_progress(binding, identity=identity, data=data, endpoint=endpoint, probe_unknown=unknown)
+        self.store.project_node_progress(binding, identity=identity, data=data, endpoint=endpoint, probe_unknown=unknown,
+                                         harness_probe_unknown=observation.get("harnessProbeUnknown", False))
         if endpoint and not unknown and not observation["stopped"] and row["attempt_id"] not in self._channels:
             from ..tasks.inquiry import NodeInquiryChannel
 
@@ -288,71 +311,82 @@ class ExecutionScheduler:
         retained = ensure_private_dir(evidence / "node-result")
         receipt_directory = ensure_private_dir(attempt_root(self.store.directory, attempt_private_adapter(row),
                                                             row["task_id"], attempt_id))
+        archive = binding | {key: observation[key] for key in (
+            "requestSha256", "receiptSha256", "archiveSha256", "archiveKind", "ledgerId")}
+        manifest = retained / "members.json"
         if row["archive_sha256"] is None:
             download = retained / "result.tar"
             self.client.pull_archive(binding | {"archiveSha256": archive_sha}, download, timeout=60)
             try:
-                unpack_execution_archive(download, retained, binding=binding,
-                                         request_sha256=row["request_sha256"], receipt_sha256=receipt_sha)
-                self._restore_evidence(evidence, retained)
+                members = unpack_execution_archive(download, retained, binding=binding,
+                                                   request_sha256=row["request_sha256"], receipt_sha256=receipt_sha,
+                                                   archive_kind=archive["archiveKind"])
+                self._restore_evidence(row, retained, members)
                 with open_read(retained / RECEIPT) as stream:
                     publish_node_artifact(stream, receipt_directory / RECEIPT, sha256=receipt_sha)
+                fsync_json(manifest, {"archive": archive, "members": members}, immutable=True)
             finally:
                 download.unlink(missing_ok=True)
         receipt = read_execution_receipt(receipt_directory, binding=binding, sha256=receipt_sha)
-        self._update(attempt_id, "accepted", current_call_id=row["current_call_id"],
-                     receipt_sha256=receipt_sha, archive_sha256=archive_sha)
-        try:
-            self.store._validate_execution_report(receipt["report"])
-        except BoardError as error:
-            if observation['stopped']:
-                proof = self._stop_evidence(binding, observation) | {
-                    'status': 'interrupted', 'receiptRejection': error.payload()}
-                if self.store.recover_executions(attempt_id, stopped_evidence=proof):
-                    self._cleanup(row | {'archive_sha256': archive_sha}, binding)
-            return
-        self.store._receive_execution_receipt(attempt_id, receipt_sha)
+        local_manifest = decode_strict_json(read_bytes(manifest))
+        if local_manifest["archive"] != archive:
+            raise BoardError("NODE_ARCHIVE_BINDING", "Retained archive members belong to a different observation")
+        self.store._receive_execution_receipt(attempt_id, receipt_sha, node_archive=archive)
         self._unbind(attempt_id)
         if observation["stopped"]:
-            proof = self._stop_evidence(binding, observation)
-            self.store.finalize_execution_receipt(attempt_id, receipt, proof)
+            proof = archive | self._stop_evidence(binding, observation)
+            members = {member["source"]: member | {"location": str(retained / member["path"])}
+                       for member in local_manifest["members"] if member["source"] is not None}
+            self.store.finalize_execution_receipt(attempt_id, receipt, proof, archive_members=members)
             self._cleanup(row | {"archive_sha256": archive_sha}, binding)
 
-    def _restore_evidence(self, evidence, retained):
-        # Board-local role files normally already exist. Restore the attempt's
-        # journal and turn output from the archive if the originals are absent.
-        for name in ("inquiry.results.jsonl", "turn-output.json"):
-            destination = evidence / name
-            archived = retained / "board" / destination.relative_to(self.store.directory)
-            if archived.is_file():
-                with open_read(archived) as stream:
-                    publish_node_artifact(stream, destination)
+    def _restore_evidence(self, row, retained, members):
+        directory = self.store.directory
+        task_id, attempt_id = row["task_id"], row["attempt_id"]
+        attempt = directory / "attempts" / task_id / attempt_id
+        allowed = {attempt / name for name in ("inquiry.results.jsonl", "turn-output.json")}
+        if row["session_group_id"] is not None:
+            allowed.add(session_record_path(directory, row["session_group_id"], attempt_id))
+        outputs = None
+        if row["workspace_id"] is not None:
+            output_id = hashlib.sha256(canonical_json([task_id, attempt_id]).encode()).hexdigest()
+            outputs = directory / "workspaces" / row["workspace_id"] / "outputs" / output_id
+        for member in members:
+            relative = Path(member["path"])
+            if relative.parts[0] != "board":
+                continue
+            destination = private_node_path(directory, str(Path(*relative.parts[1:])))
+            if (destination in allowed or outputs is not None and destination.parent == outputs
+                    and (destination.name == "output.json" or destination.suffix == ".patch")):
+                with open_read(retained / relative) as stream:
+                    publish_node_artifact(stream, destination, sha256=member["sha256"])
 
     @staticmethod
     def _stop_evidence(binding, observation):
-        return {"kind": "execution-node", "nodeId": binding["nodeId"], "generation": binding["generation"],
-                "execution": observation.get("stopReason"), "exitCode": observation.get("exitCode")}
+        return binding | {"kind": "execution-node", "ledgerId": observation["ledgerId"],
+                          "stopped": observation["stopped"], "cancelRequested": observation.get("cancelRequested", False),
+                          "execution": observation.get("stopReason"), "exitCode": observation.get("exitCode")}
 
     def _settle_stop(self, row, binding, observation):
         status = observation["status"]
-        if status not in ("interrupted", "cancelled", "tombstoned"):
+        if status != "tombstoned":
             raise BoardError("NODE_STOP_UNVERIFIED", "Execution Node did not supply usable stop evidence")
         if row["dispatch_state"] != "accepted":
             self._update(row["attempt_id"], "accepted", current_call_id=row["current_call_id"])
         settled = self.store.recover_executions(row["attempt_id"], stopped_evidence={
-            **self._stop_evidence(binding, observation), "status": status})
+            **self._stop_evidence(binding, observation), "status": status, "requestSha256": row["request_sha256"]})
         if settled:
             self._cleanup(row, binding)
 
     def _cleanup(self, row, binding):
         attempt_id = row["attempt_id"]
         if row["archive_sha256"] is not None:
+            self.store.require_archive_cleanup(binding, row["archive_sha256"])
             reply = self.client.call("cleanup_archive", binding | {"archiveSha256": row["archive_sha256"]})
             if not reply["accepted"]:
                 raise BoardError("NODE_CLEANUP_REFUSED", "Execution Node did not confirm archive cleanup")
         cleanup_attempt_credentials(self.store.directory, attempt_private_adapter(row), row["task_id"], attempt_id)
-        launch = json.loads(row["input_ref_json"])
-        (self.node.root / "inbox" / self.node.board_id / launch["executionInput"]["path"]).unlink(missing_ok=True)
+        self.store.discard_node_input(binding)
         self._unbind(attempt_id)
         self._stops_sent.pop(attempt_id, None)
         self.client.forget_attempt(binding)

@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any
 from ...protocol import capabilities, schemas
 from ...protocol.reasons import reason as make_reason
 from ...errors import BoardError
-from ...paths import native_path
 from ..store.store import BoardStore
 from ...protocol.inquiry import (
     BRIDGE_ERRORS,
@@ -106,9 +105,15 @@ def observe(store: BoardStore, params: dict, *, live_registry: LiveRegistry) -> 
     }
 
     def import_journal():
+        journal = None
+        if channel is not None and isinstance(channel.channel, NodeInquiryChannel):
+            fact = channel.channel.committed(inquiry_id, timeout_ms=timeout_ms) if inquiry_id is not None else None
+            records = [fact | {"inquiryId": inquiry_id}] if fact is not None else []
+            journal = {"available": fact is not None, "reason": None if fact is not None else "journal-not-written",
+                       "entries": len(records), "records": records, "rejections": []}
         with store.db.write() as connection:
             stored_attempt = store._attempt_row(connection, attempt["attemptId"])
-            journal = store._import_inquiry_journal(connection, stored_attempt)
+            journal = store._import_inquiry_journal(connection, stored_attempt, journal=journal)
             head = store._head_of(connection)
         store._notify(head)
         return journal
@@ -257,31 +262,29 @@ class NodeInquiryChannel:
                                     generation=binding['generation'], invocation_id='execution', turn_id=turn_id)
 
     def request(self, request, *, timeout_ms):
-        return self._send({"mode": "question", "inquiryId": request.request_id,
-                           "question": request.payload.question, "timeoutMs": timeout_ms}, timeout_ms)
+        response = self._send({"mode": "question", "inquiryId": request.request_id,
+                               "question": request.payload.question, "timeoutMs": timeout_ms}, timeout_ms)
+        if "result" not in response:
+            raise BoardError("LIVE_UNAVAILABLE", "Execution Node has no live endpoint for this attempt")
+        return response["result"]
 
     def observe(self, *, after_seq, limit, timeout_ms, fields):
-        return self._send({"mode": "observe", "observeLimit": limit, "waitMs": timeout_ms,
-                           "fields": list(fields)}, timeout_ms)
+        response = self._send({"mode": "observe", "observeLimit": limit, "waitMs": timeout_ms,
+                               "fields": list(fields)}, timeout_ms)
+        if "result" not in response:
+            raise BoardError("LIVE_UNAVAILABLE", "Execution Node has no live endpoint for this attempt")
+        return response["result"]
+
+    def committed(self, inquiry_id, *, timeout_ms):
+        return self._send({"mode": "observe", "inquiryId": inquiry_id, "observeLimit": 1,
+                           "waitMs": timeout_ms, "fields": ["inquiries"]}, timeout_ms).get("inquiry")
 
     def _send(self, fact, timeout_ms):
         from c_two.error import CCBaseError
-        from ...json_codec import decode_strict_json
-        from ...protocol.node_client import attempt_directory, private_node_path, read_node_fact
-
         try:
-            response = self.node.client.call("send_inquiry", self.binding | fact, timeout=timeout_ms / 1000 + 2)
-            if "resultFile" in response:
-                root = attempt_directory(self.node.root, self.binding)
-                reference = response["resultFile"]
-                try:
-                    raw = read_node_fact(root, reference)
-                finally:
-                    native_path(private_node_path(root, reference["path"])).unlink(missing_ok=True)
-                return decode_strict_json(raw)
+            return self.node.client.call("send_inquiry", self.binding | fact, timeout=timeout_ms / 1000 + 2)
         except (BoardError, CCBaseError) as error:
             raise BoardError("LIVE_UNAVAILABLE", "Execution Node could not reach this inquiry channel") from error
-        raise BoardError("LIVE_UNAVAILABLE", "Execution Node has no live endpoint for this attempt")
 
     def close(self, *, reason):
         # NodeClient owns the shared connection and subscription.

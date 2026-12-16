@@ -655,7 +655,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                          board.store, run["macroTaskId"], 1)
         with board.store.db.write() as connection:
             interruption.record_identity(connection, attempt_id, identity)
-        with patch.object(board.store.workflow, "seal_interrupted_turn") as seal, \
+        with patch("hey_my_buddy.workspace.seal") as seal, \
              patch.object(board.store.decisions, "complete") as complete:
             confirmed = board.store.confirm_execution_shutdown(attempt_id, {
                 "kind": "execution-node", "execution": "boot-changed"})

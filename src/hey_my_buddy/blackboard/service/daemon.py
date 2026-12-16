@@ -22,8 +22,14 @@ from ..tasks import scheduling
 from ...console.server import Console
 from ...protocol.contracts import CONTROL_NAME, CONTRACT_VERSION, BuddyControl
 from ...protocol.local_node import configure_local_node, stop_local_node
+from ...protocol.node_control import (
+    BOARD_ID_METADATA, INPUT_BINDING_METADATA, MAX_CHUNK_BYTES, NODE_ID_METADATA, BoardInput,
+    decode_envelope, encode_chunk, validate_input_binding,
+)
 from ..store.db import SCHEMA_VERSION, board_id, local_node, utc_now
-from ...private_files import publish_bytes, read_text
+from ...json_codec import canonical_json, decode_strict_json
+from ...private_dirs import ensure_private_dir
+from ...private_files import open_read, publish_bytes, read_text
 from ...text import configure_utf8_output
 from ...errors import BoardError
 from .service import BoardService
@@ -38,6 +44,43 @@ DRAIN_SECONDS_DEFAULT = 10
 
 def atomic_json(path: Path, value: dict) -> None:
     publish_bytes(path, json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+
+
+class _BoardInput:
+    def __init__(self, store, board_id, node_tokens):
+        self.store = store
+        self.board_id = board_id
+        self.node_tokens = node_tokens
+
+    def admit(self, context):
+        metadata = context.metadata
+        node_id = metadata.get(NODE_ID_METADATA)
+        expected = self.node_tokens.get(node_id)
+        supplied = metadata.get("token", "")
+        if (metadata.get(BOARD_ID_METADATA) != self.board_id or expected is None
+                or not hmac.compare_digest(expected.encode(), supplied.encode())):
+            return cc.AdmissionDecision.deny("board input credential refused")
+        try:
+            raw = metadata[INPUT_BINDING_METADATA]
+            if len(raw) > 1024:
+                raise ValueError("input binding exceeds its bound")
+            fact = decode_strict_json(raw)
+            validate_input_binding(fact, board_id=self.board_id, node_id=node_id)
+            path = self.store.authorize_node_input(fact)
+        except (KeyError, ValueError, BoardError):
+            return cc.AdmissionDecision.deny("board input binding refused")
+        return cc.AdmissionDecision.allow(extension=(fact, path))
+
+    def pull_input(self, request):
+        fact, path = cc.current_call_context().extension
+        with request:
+            if canonical_json(decode_envelope(request)) != canonical_json(fact):
+                raise ValueError("input request differs from the admitted binding")
+        with open_read(path) as stream:
+            if os.fstat(stream.fileno()).st_size != fact["sizeBytes"]:
+                raise BoardError("NODE_INPUT_MISMATCH", "Frozen input changed size")
+            for seq, data in enumerate(iter(lambda: stream.read(MAX_CHUNK_BYTES), b"")):
+                yield encode_chunk(seq, data)
 
 
 class Daemon:
@@ -76,6 +119,7 @@ class Daemon:
         self.stop_path = self.directory / "stop.request.json"
         self.scheduler: ExecutionScheduler | None = None
         self.node = None
+        self.input_runtime = None
 
     def acquire_exclusive(self) -> None:
         for name in LIFETIME_LOCKS:
@@ -124,6 +168,7 @@ class Daemon:
             self.node = configure_local_node(self.directory, identity, local['node_id'], local['alias'],
                                              self.store.max_concurrent)
             self.node.ensure()
+            self._start_input_runtime()
             self.store.local_node = self.node
             service = self.service()
             self.harnesses = service.harnesses
@@ -159,6 +204,16 @@ class Daemon:
             return 0
         finally:
             self.cleanup()
+
+    def _start_input_runtime(self):
+        self.input_runtime = cc.Runtime(inherit_env=False)
+        root = None if os.name == "nt" else str(ensure_private_dir(self.directory / "board-input-ipc"))
+        self.input_runtime.set_local_endpoint(root=root)
+        resource = _BoardInput(self.store, self.node.board_id, {self.node.node_id: self.node.token})
+        self.input_runtime.set_server(admission_hook=resource.admit, max_payload_size=2 * MAX_CHUNK_BYTES)
+        self.input_runtime.register(BoardInput, resource, name=BoardInput.__name__,
+                                    concurrency=cc.ConcurrencyConfig(mode="parallel"))
+        atomic_json(self.directory / "board-input.json", {"address": self.input_runtime.server_address(), "ipcRoot": root})
 
     def _maintain(self) -> None:
         next_reclaim = 0
@@ -287,6 +342,11 @@ class Daemon:
             self.scheduler.stop()
         elif self.node is not None:
             self.node.client.close()
+        if self.input_runtime is not None:
+            (self.directory / "board-input.json").unlink(missing_ok=True)
+            outcome = self.input_runtime.shutdown(timeout=rpc_config.SERVICE_STARTUP_TIMEOUT_SECONDS)
+            if not outcome.get("completed"):
+                logging.warning("Board input runtime shutdown incomplete: %s", outcome)
         if getattr(self, '_reminders', None) is not None:
             self._reminders.thread.join()
         if getattr(self, '_router_maintenance', None) is not None:

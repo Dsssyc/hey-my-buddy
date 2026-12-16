@@ -514,14 +514,50 @@ def settle_fixture_receipt(board: "InProcessBoard", attempt_id: str, *, native_s
 
 
 def prove_node_stop(board, attempt_id, *, status="interrupted", receipt_rejection=None, reason="identity-absent"):
-    """Supply the stopped Node observation to tests of Board settlement only."""
+    """Make an equivalent node report for the in-process store fixture."""
+    from unittest.mock import patch
+    from hey_my_buddy.buddy.node import interruption
+    from hey_my_buddy.buddy.node.ledger import Attempt
+    from hey_my_buddy.blackboard.tasks.workflow import workspace_module
+    from hey_my_buddy.errors import BoardError
+
     with board.store.db.read() as connection:
         attempt = board.store._attempt_row(connection, attempt_id)
-    evidence = {"kind": "execution-node", "nodeId": attempt["node_id"], "generation": attempt["generation"],
-                "status": status, "execution": reason}
+        if attempt["shutdown_confirmed"]:
+            return []
+        binding = board.store._node_attempt_binding(connection, attempt)
+        dispatch = board.store.attempt_dispatch(connection, attempt_id)
+        turn = connection.execute("SELECT input_json FROM workflow_turns WHERE attempt_id=?", (attempt_id,)).fetchone()
+    if status == "tombstoned":
+        ledger_id = board.store.node_ledger_id(binding["nodeId"])
+        if ledger_id is None:
+            ledger_id = "00000000-0000-4000-8000-000000000001"
+            board.store.bind_node_ledger(binding["nodeId"], ledger_id)
+        with board.store.db.write() as connection:
+            if dispatch is None:
+                dispatch = board.store.insert_attempt_dispatch(connection, attempt_id, "0" * 64, {})
+            board.store.update_attempt_dispatch(connection, attempt_id, dispatch_state="accepted")
+        return board.store.recover_executions(attempt_id, stopped_evidence=binding | {
+            "kind": "execution-node", "ledgerId": ledger_id, "stopped": True, "status": status,
+            "execution": reason, "requestSha256": dispatch["request_sha256"]})
+
+    material = None
+    if turn is not None:
+        material = {"stateDir": str(board.directory), "claim": {
+            "task": {"spec": {"adapter": attempt["adapter"]}},
+            "turn": {"input": json.loads(turn["input_json"])}}}
+    node_row = dict(attempt) | {"stop_reason": reason, "exit_code": None, "cancel_requested": status == "cancelled",
+                                "cancel_reason": attempt["force_reason"]}
+    try:
+        with patch.object(interruption, "workspace", workspace_module()):
+            report = interruption.interrupted_report(Attempt.from_fact(binding), node_row, material)
+    except (BoardError, OSError):
+        return []  # The node still owns the stopped, unsealed attempt.
     if receipt_rejection is not None:
-        evidence["receiptRejection"] = receipt_rejection
-    return board.store.recover_executions(attempt_id, stopped_evidence=evidence)
+        report["result"]["receiptRejection"] = receipt_rejection
+        report["error"] = f"Execution result refused: {receipt_rejection['code']}: {receipt_rejection['message']}"
+    return [board.store.execution_result(report | {"attemptId": attempt_id}, stop_evidence={
+        "kind": "fixture-node-stop", "archiveKind": "interrupted", "execution": reason})]
 
 
 class FixtureBoardClient(BoardClient):

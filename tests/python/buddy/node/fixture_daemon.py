@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 import sys
 
-from hey_my_buddy.buddy.node import daemon, supervisor
+from hey_my_buddy.buddy.node import archive, daemon, supervisor
 
 from buddy.node.fixture_execution import wait_for
 
@@ -26,6 +26,14 @@ class CutpointSupervisor(supervisor.Supervisor):
                     raise TimeoutError("execution did not exit during the observation")
                 time.sleep(0.01)
         return super()._observe(key, identity)
+
+
+class CutpointArchives(archive.Archives):
+    def finish_sealing(self, key):
+        if (self.root / "block-seal").exists():
+            (self.root / "sealing").touch()
+            wait_for(self.root / "release-seal")
+        super().finish_sealing(key)
 
 
 class CutpointControl(daemon._BoardControl):
@@ -53,6 +61,7 @@ class CutpointDaemon(daemon.NodeDaemon):
 
 def main():
     daemon._BoardControl = CutpointControl
+    daemon.Archives = CutpointArchives
     root = Path(sys.argv[1])
     real_popen = supervisor.owned_popen
     real_write = supervisor.fsync_json
@@ -81,7 +90,7 @@ os.execv(sys.argv[2], sys.argv[2:])
 
     supervisor.owned_popen = held_popen
     supervisor.fsync_json = held_write
-    node = CutpointDaemon(root)
+    node = CutpointDaemon(root, board_state=root)
     signal.signal(signal.SIGTERM, lambda *_: node.request_stop())
     node.run()
 

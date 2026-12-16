@@ -15,7 +15,7 @@ import uuid
 import c_two as cc
 from c_two import error as rpc_error
 
-from hey_my_buddy.buddy.node.daemon import _result_file
+from hey_my_buddy.buddy.node.daemon import NodeDaemon
 from hey_my_buddy.buddy.node.ledger import Attempt
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.json_codec import decode_strict_json
@@ -23,7 +23,6 @@ from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.private_files import read_bytes
 from hey_my_buddy.protocol.execution import fsync_json
-from hey_my_buddy.protocol.local_node import configure_local_node
 from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget
 from hey_my_buddy.protocol.node_control import (
     BOARD_ID_METADATA, NodeControl, NodeExecutionSink, decode_chunk, encode_envelope, node_transport_failed,
@@ -49,12 +48,14 @@ class LocalNodeTests(unittest.TestCase):
         self.start_node(capacity=2)
         self.client = self.make_client()
 
-    def start_node(self, capacity=None, *, fixture=False):
+    def start_node(self, capacity=None, *, fixture=False, remote=False):
         if capacity is not None:
             fsync_json(self.root / "node-config.json", {"nodeId": NODE_ID, "nodeAlias": "local test node",
                        "capacity": capacity, "boards": TOKENS})
         module = "buddy.node.fixture_daemon" if fixture else "hey_my_buddy.buddy.node.daemon"
         args = [str(self.root)] if fixture else ["--state-dir", str(self.root)]
+        if not fixture and not remote:
+            args.extend(("--board-state", str(self.root)))
         with (self.root / "daemon.log").open("ab") as log:
             self.process = subprocess.Popen([sys.executable, "-m", module, *args],
                                             stdout=log, stderr=log, stdin=subprocess.DEVNULL,
@@ -77,6 +78,7 @@ class LocalNodeTests(unittest.TestCase):
         info = self.until(started)
         self.epoch = info["runtimeIdentity"]
         self.node_pid = info["pid"]
+        self.ledger_id = decode_strict_json(read_bytes(self.root / "node-config.json"))["ledgerId"]
 
     def make_client(self, board=BOARD_A, **options):
         client = NodeClient(board, {NODE_ID: NodeTarget(
@@ -127,9 +129,9 @@ class LocalNodeTests(unittest.TestCase):
 
     def tearDown(self):
         try:
-            for name in ("release-stream", "release-info", "release-admission", "release-intent", "release-marker"):
+            for name in ("release-stream", "release-info", "release-admission", "release-intent", "release-marker", "release-seal"):
                 (self.root / name).touch()
-            for name in ("block-stream", "block-info", "block-admission", "block-intent", "block-marker"):
+            for name in ("block-stream", "block-info", "block-admission", "block-intent", "block-marker", "block-seal"):
                 (self.root / name).unlink(missing_ok=True)
             if self.attempts:
                 if not self.process or self.process.poll() is not None:
@@ -139,7 +141,7 @@ class LocalNodeTests(unittest.TestCase):
                     client = clients[key["boardId"]]
                     view = client.query_attempt(key)
                     if not view["stopped"] and view["status"] != "unknown":
-                        client.call("cancel_attempt", {**key, "force": True})
+                        client.call("cancel_attempt", {**key, "ledgerId": self.ledger_id, "force": True})
                         self.until(lambda: client.query_attempt(key)["stopped"])
         finally:
             for client in self.clients:
@@ -171,7 +173,7 @@ class LocalNodeTests(unittest.TestCase):
     def dispatch(self, key, mode="wait", *, client=None, suffix=None, **fields):
         spec = {"command": [sys.executable, str(FIXTURE), mode], **fields}
         digest = hashlib.sha256(repr(spec).encode()).hexdigest()
-        return (client or self.client).dispatch_attempt({**key, **spec, "requestSha256": digest}, suffix=suffix)
+        return (client or self.client).dispatch_attempt({**key, **spec, "requestSha256": digest, "ledgerId": self.ledger_id}, suffix=suffix)
 
     def started(self, key):
         self.until(lambda: (self.directory(key) / "started").exists())
@@ -232,9 +234,9 @@ class LocalNodeTests(unittest.TestCase):
         self.stop_node(kill=True)
         self.start_node()
         self.client = self.make_client()
-        stopped = self.await_state(key, "interrupted", stopped=True)
+        stopped = self.await_state(key, "archived", stopped=True)
         self.assertEqual(stopped["stopReason"], "spawn-unpublished")
-        self.assertEqual(self.dispatch(key)["status"], "interrupted")
+        self.assertIn(self.dispatch(key)["status"], ("sealing", "archived"))
         self.assertFalse((self.directory(key) / "spawns").exists())
 
     @unittest.skipIf(os.name == "nt", "Inherited POSIX spawn gate")
@@ -262,8 +264,8 @@ class LocalNodeTests(unittest.TestCase):
         refused = self.dispatch(second, suffix="capacity")
         self.assertEqual((refused["status"], refused["errorCode"]), ("busy", "NODE_CAPACITY_BUSY"))
         self.assertEqual(self.client.query_attempt(second)["status"], "unknown")
-        self.client.call("cancel_attempt", first)
-        self.await_state(first, "cancelled", stopped=True)
+        self.client.call("cancel_attempt", first | {"ledgerId": self.ledger_id})
+        self.await_state(first, "archived", stopped=True)
         self.assertEqual(self.dispatch(second, suffix="capacity"), refused)
         self.assertFalse(self.directory(second).exists())
         self.assertEqual(self.dispatch(second, suffix="fresh")["status"], "accepted")
@@ -271,7 +273,7 @@ class LocalNodeTests(unittest.TestCase):
 
     def test_03_cancel_tombstone_survives_restart(self):
         key = self.key()
-        cancelled = self.client.call("cancel_attempt", key)
+        cancelled = self.client.call("cancel_attempt", key | {"ledgerId": self.ledger_id})
         self.assertTrue(cancelled["tombstoned"])
         self.stop_node()
         self.start_node()
@@ -335,10 +337,10 @@ class LocalNodeTests(unittest.TestCase):
         stable = destination.read_bytes()
         with (directory.parent / "archive" / "result.tar").open("r+b") as damaged:
             damaged.write(b"x")
-        with self.assertRaisesRegex(BoardError, "expected archive digest"):
+        with self.assertRaisesRegex(BoardError, "bound digest"):
             self.client.pull_archive(fact, destination)
         self.assertEqual(destination.read_bytes(), stable)
-        self.assertEqual(list(self.root.glob(".node-archive-*")), [])
+        self.assertEqual(list(self.root.glob(".node-stream-*")), [])
 
     def test_07_restart_adopts_identity_and_child_can_submit(self):
         key = self.key()
@@ -383,17 +385,79 @@ class LocalNodeTests(unittest.TestCase):
     def test_09_uncancelled_death_is_interrupted(self):
         key = self.key()
         self.dispatch(key, "crash")
-        state = self.await_state(key, "interrupted", stopped=True)
+        state = self.await_state(key, "archived", stopped=True)
+        self.assertEqual(state["archiveKind"], "interrupted")
         self.assertFalse(state["cancelRequested"])
         self.assertEqual(state["exitCode"], 17)
+        report = self.receipt(key, state)["report"]
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["terminationReason"], "interrupted")
+        self.assertEqual(report["result"]["interruptionEvidence"], {"kind": state["stopReason"]})
+
+    def receipt(self, key, state):
+        path = self.client.pull_archive(self.archive_fact(key, state), self.root / "evidence.tar")
+        with tarfile.open(path) as archive, archive.extractfile("receipt") as stream:
+            return decode_strict_json(stream.read())
+
+    def test_fixed_normal_receipt_wins_even_without_a_sink_callback(self):
+        key = self.key()
+        self.dispatch(key, "receipt-only")
+        state = self.await_state(key, "archived", stopped=True)
+        self.assertEqual(state["archiveKind"], "normal")
+        self.assertEqual(self.receipt(key, state)["report"]["status"], "ok")
+        self.assertEqual(state["exitCode"], 18)
+
+    def test_restart_recovers_a_proven_stop_during_sealing(self):
+        self.stop_node()
+        self.start_node(fixture=True)
+        self.client = self.make_client()
+        (self.root / "block-seal").touch()
+        key = self.key()
+        self.dispatch(key, "crash")
+        self.until((self.root / "sealing").exists)
+        pending = self.await_state(key, "sealing", stopped=True)
+        self.assertNotIn("archiveSha256", pending)
+        self.stop_node(kill=True)
+        self.start_node()
+        self.client = self.make_client()
+        state = self.await_state(key, "archived", stopped=True)
+        self.assertEqual(state["archiveKind"], "interrupted")
+        self.assertEqual(state["ledgerId"], pending["ledgerId"])
+        self.assertEqual(state["stopReason"], pending["stopReason"])
+        self.assertEqual(self.receipt(key, state)["report"]["status"], "failed")
+
+    def test_require_idle_counts_all_boards_without_revealing_the_other_board(self):
+        key = self.key(BOARD_B)
+        other = self.make_client(BOARD_B)
+        self.dispatch(key, client=other)
+        local = {"boardId": BOARD_A, "nodeId": NODE_ID, "requireIdle": True}
+        self.assertEqual(self.client.call("node_stop", local),
+                         {"accepted": False, "stopped": False, "activeCount": 0})
+        self.assertFalse(other.query_attempt(key)["stopped"])
+
+    def test_remote_mode_requires_structured_input_and_refuses_search_path(self):
+        self.stop_node()
+        self.start_node(remote=True)
+        self.client = self.make_client()
+        key = self.key()
+        with self.assertRaisesRegex(rpc_error.ResourceExecutionError, "structured executionInput"):
+            self.dispatch(key)
+        self.assertEqual(self.client.query_attempt(key)["status"], "unknown")
+        with self.assertRaises(BoardError) as refused:
+            self.client.discover_harnesses({"boardId": BOARD_A, "nodeId": NODE_ID, "searchPath": "custom"})
+        self.assertEqual(refused.exception.code, "NODE_DISCOVERY_STREAM")
+        self.assertTrue(self.client.call("node_stop", {"boardId": BOARD_A, "nodeId": NODE_ID,
+                                                       "requireIdle": True})["accepted"])
+        self.assertEqual(self.process.wait(timeout=10), 0)
+        self.attempts.remove(key)
 
     def test_cancel_grace_expires_on_node_even_if_child_ignores_it(self):
         key = self.key()
         self.dispatch(key, "wait")
         self.started(key)
         before = time.monotonic()
-        self.client.call("cancel_attempt", {**key, "graceSeconds": 0.8})
-        self.await_state(key, "cancelled", stopped=True)
+        self.client.call("cancel_attempt", {**key, "graceSeconds": 0.8, "ledgerId": self.ledger_id})
+        self.await_state(key, "archived", stopped=True)
         self.assertGreaterEqual(time.monotonic() - before, 0.8)
 
     def test_10_cleanup_binds_stop_and_digest_and_keeps_tombstone(self):
@@ -433,7 +497,7 @@ class LocalNodeTests(unittest.TestCase):
         other = self.make_client(BOARD_B)
         self.assertEqual(other.query_attempt(foreign)["status"], "unknown")
         self.assertFalse(other.call("send_inquiry", foreign)["accepted"])
-        self.assertTrue(other.call("cancel_attempt", foreign)["tombstoned"])
+        self.assertTrue(other.call("cancel_attempt", foreign | {"ledgerId": self.ledger_id})["tombstoned"])
         for wrong in ({**archive, "boardId": BOARD_B}, {**archive, "generation": 2}):
             client = other if wrong["boardId"] == BOARD_B else self.client
             with self.assertRaisesRegex(rpc_error.ResourceExecutionError, "No archive"):
@@ -462,8 +526,8 @@ class LocalNodeTests(unittest.TestCase):
             with next(stream) as chunk:
                 self.assertEqual(decode_chunk(chunk)[0], 0)
             self.until(lambda: (self.root / "stream-blocked").exists())
-            self.assertTrue(client.call("cancel_attempt", {**second, "force": True})["accepted"])
-            self.await_state(second, "cancelled", stopped=True, client=client)
+            self.assertTrue(client.call("cancel_attempt", {**second, "force": True, "ledgerId": self.ledger_id})["accepted"])
+            self.await_state(second, "archived", stopped=True, client=client)
             self.assertEqual(client.call("node_info", {"boardId": BOARD_A, "nodeId": NODE_ID})["activeCount"], 0)
         self.assertEqual(client.pending_calls(NODE_ID), 2)
         (self.root / "release-stream").touch()
@@ -513,21 +577,30 @@ class LocalNodeTests(unittest.TestCase):
         (self.root / "release-info").touch()
 
 
-class DiscoveryResultTests(unittest.TestCase):
-    def test_discover_removes_its_result_file(self):
-        state = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.environ["HMB_CHECKS_TMPDIR"])))
-        node = configure_local_node(state, BOARD_A, NODE_ID, "local test node", capacity=1)
-        self.addCleanup(node.client.close)
-        directory = ensure_private_dir(node.root / "boards" / BOARD_A)
-        details = {"codex": {"discovery": {"harness": "codex", "available": False}}}
-        first = _result_file(directory, "harnesses", details)
-        second = _result_file(directory, "harnesses", details)
+class LedgerIdentityTests(unittest.TestCase):
+    def test_initialized_node_refuses_missing_or_replaced_ledger(self):
+        with tempfile.TemporaryDirectory(dir=os.environ["HMB_CHECKS_TMPDIR"]) as temp:
+            root = Path(temp)
+            config = root / "node-config.json"
+            fsync_json(config, {"nodeId": NODE_ID, "nodeAlias": "node", "capacity": 1, "boards": TOKENS})
+            node = NodeDaemon(root)
+            node._load()
+            node.ledger.close()
+            path = root / "node.sqlite3"
+            original = decode_strict_json(read_bytes(config))
+            path.unlink()
+            with self.assertRaises(BoardError) as missing:
+                node._load()
+            self.assertEqual(missing.exception.code, "NODE_LEDGER_MISSING")
+            self.assertFalse(path.exists())
+            from hey_my_buddy.buddy.node.ledger import Ledger
 
-        with patch.object(node, "call", side_effect=[{"resultFile": first}, {"resultFile": second}]):
-            self.assertEqual(node.discover("codex"), details["codex"])
-            self.assertEqual(list(directory.glob("harnesses-*.json")), [Path(second["path"])])
-            self.assertEqual(node.discover("codex"), details["codex"])
-            self.assertEqual(list(directory.glob("harnesses-*.json")), [])
+            replacement = Ledger(path, NODE_ID, 1)
+            replacement.close()
+            with self.assertRaises(BoardError) as mismatch:
+                node._load()
+            self.assertEqual(mismatch.exception.code, "NODE_LEDGER_MISMATCH")
+            self.assertEqual(decode_strict_json(read_bytes(config)), original)
 
 
 if __name__ == "__main__":

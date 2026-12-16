@@ -1,5 +1,6 @@
 """Own one process per admitted execution and settle only on stop evidence."""
 from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import math
@@ -11,6 +12,8 @@ import sys
 import time
 import uuid
 
+from c_two.error import CCBaseError
+
 from ...errors import BoardError
 from ...json_codec import canonical_json, decode_strict_json
 from ...paths import native_path
@@ -21,10 +24,10 @@ from ...protocol.execution import BUDGET, LIVE, cleanup_execution_endpoint, fsyn
 from ...protocol.rpc_config import configure_client
 from ...protocol.run_identity import RunIdentity
 from ...install.entrypoints import ENTRY_MODULES
-from ...protocol.node_control import decode_startup
+from ...protocol.node_control import MAX_CONTROL_BYTES, decode_startup
 from ...protocol.owned_process import owned_popen, transfer_job_to_child, WindowsCommandLineTooLong, WorkingDirectoryRejected
 from ...protocol.process_handle import ProcessHandle
-from .archive import publish_fact, read_fact
+from .archive import attempt_session, read_fact
 from .ledger import Attempt
 
 
@@ -43,29 +46,71 @@ def read_marker(directory: Path, key: Attempt):
 
 
 class Supervisor:
-    def __init__(self, root, ledger, archives, draining, *, board_state=None):
+    def __init__(self, root, ledger, archives, draining, *, board_state=None, fetch_input=None, wake=lambda: None):
         self.root = root
         self.ledger = ledger
         self.archives = archives
         self.draining = draining
         self.board_state = board_state
+        self.fetch_input = fetch_input
+        self.wake = wake
+        self._files = ThreadPoolExecutor(max_workers=min(4, ledger.capacity), thread_name_prefix="node-files")
+        self._file_jobs = {}
+        self._retry_at = {}
         self.handles = {}
         self.members = {}
         self.source = identities._SystemSource()
         self.stop_sent = {}
 
     def tick(self):
-        for row in self.ledger.unsettled():
+        rows = self.ledger.unsettled()
+        working = {Attempt.from_row(row) for row in rows}
+        for job, future in list(self._file_jobs.items()):
+            if job[0] not in working and future.done():
+                del self._file_jobs[job]
+                self._retry_at.pop(job, None)
+        for row in rows:
             key = Attempt.from_row(row)
+            if row["status"] == "sealing":
+                self._file_job(key, "seal", self.archives.finish_sealing, key)
             if row["stopped"]:
                 continue
             self._advance(key, row)
+
+    def close(self):
+        self._files.shutdown(cancel_futures=True)
+
+    def _file_job(self, key, operation, fn, *args):
+        job = (key, operation)
+        future = self._file_jobs.get(job)
+        if future is None:
+            if time.monotonic() >= self._retry_at.get(job, 0):
+                future = self._files.submit(fn, *args)
+                self._file_jobs[job] = future
+                future.add_done_callback(lambda _: self.wake())
+            return False
+        if not future.done():
+            return False
+        del self._file_jobs[job]
+        try:
+            future.result()
+        except (BoardError, CCBaseError, OSError, ValueError) as error:
+            _LOG.warning("Execution %s %s is pending: %s", key.attempt_id, operation, error)
+            self._retry_at[job] = time.monotonic() + 1
+            return False
+        self._retry_at.pop(job, None)
+        return True
 
     def _advance(self, key, row):
         directory = key.directory(self.root)
         intent = directory / "spawn.intent"
         if not native_path(intent).exists():
             if row["cancel_requested"]:
+                future = self._file_jobs.get((key, "input"))
+                if future is not None and not (future.cancel() or future.done()):
+                    return
+                self._file_jobs.pop((key, "input"), None)
+                self._retry_at.pop((key, "input"), None)
                 self.archives.observe_stop(key, "spawn-not-started", None)
             elif not self.draining.is_set():
                 self._spawn(key, self.ledger.get(key))
@@ -166,7 +211,7 @@ class Supervisor:
         if (identity.task_id, identity.attempt_id, identity.generation, identity.invocation_id) != (
                 key.task_id, key.attempt_id, key.generation, "execution"):
             raise BoardError("NODE_LIVE_BINDING", "Live endpoint belongs to a different execution")
-        domain = self.board_state or self.root
+        domain = self.attempt_state(key)
         configure_client(domain)
         return read_execution_endpoint(directory / "files", identity, state_dir=domain,
                                        process_identity=read_marker(directory, key))
@@ -188,7 +233,7 @@ class Supervisor:
                 return
         except (BoardError, OSError, ValueError):
             pass  # The verified root can still receive a cooperative POSIX signal.
-        if (self.board_state is not None and identity["jobName"] is None
+        if ("executionInput" in json.loads(row["launch"]) and identity["jobName"] is None
                 and identities.inspect_process_identity(identity, source=self.source) == "alive"):
             try:
                 os.kill(identity["pid"], signal.SIGTERM)
@@ -234,15 +279,16 @@ class Supervisor:
             if "startupFile" in launch:
                 launch = decode_startup(read_fact(inbox, launch["startupFile"])) | launch
             if production:
-                if self.board_state is None:
-                    raise ValueError("local execution input requires a local board")
-                startup = read_fact(inbox, launch["executionInput"], limit=8 * 1024 * 1024)
-                material = decode_strict_json(startup)
-                if material["binding"] != key.fact():
-                    raise ValueError("execution input belongs to a different attempt")
-                publish_bytes(files / "execution-input.json", startup, immutable=True)
+                startup_path = files / "execution-input.json"
+                if not native_path(startup_path).exists():
+                    download = directory / "input.download"
+                    if not self._file_job(key, "input", self.fetch_input, key, launch["executionInput"], download):
+                        return
+                    material = self._prepare_input(key, download)
+                    publish_bytes(startup_path, canonical_json(material).encode(), immutable=True)
+                    native_path(download).unlink(missing_ok=True)
                 launch["command"] = [sys.executable, "-m", ENTRY_MODULES['hey_my_buddy']['execution'],
-                                     "--startup", str(files / "execution-input.json")]
+                                     "--startup", str(startup_path)]
             if "envFile" in launch:
                 extras = decode_strict_json(read_fact(inbox, launch["envFile"]))
                 if not isinstance(extras, dict) or any(
@@ -254,6 +300,9 @@ class Supervisor:
         except (OSError, ValueError, BoardError) as error:
             _LOG.warning("Launch material for %s was refused: %s", key.attempt_id, error)
             self.archives.observe_stop(key, "launch-material-invalid", None)
+            return
+        if self.ledger.get(key)["cancel_requested"]:
+            self.archives.observe_stop(key, "spawn-not-started", None)
             return
         job_name = f"Local\\HeyMyBuddy-{uuid.uuid4()}" if os.name == "nt" else None
         # Children get only their attempt credential and a path to the private
@@ -279,7 +328,7 @@ class Supervisor:
             # A crash before intent may leave the log files created but no
             # process. Reopen those empty files on safe admission recovery.
             logs = []
-            log_directory = (ensure_private_dir(self.board_state / "attempts" / key.task_id / key.attempt_id)
+            log_directory = (ensure_private_dir(self.attempt_state(key) / "attempts" / key.task_id / key.attempt_id)
                              if production else directory)
             for name in ("stdout", "stderr"):
                 descriptor = open_regular_fd(log_directory / f"execution.{name}.log",
@@ -333,6 +382,38 @@ class Supervisor:
                     self.ledger.set_probe(key, True)
                     raise
 
+    def attempt_state(self, key):
+        return self.board_state or self.root / "boards" / key.board_id
+
+    def _prepare_input(self, key, download):
+        with native_path(download).open("rb") as stream:
+            raw = stream.read(8 * MAX_CONTROL_BYTES + 1)
+        if len(raw) > 8 * MAX_CONTROL_BYTES:
+            raise BoardError("NODE_INPUT_TOO_LARGE", "Execution launch JSON exceeds its bound")
+        material = decode_strict_json(raw)
+        if material["binding"] != key.fact():
+            raise ValueError("execution input belongs to a different attempt")
+        state = self.attempt_state(key)
+        if self.board_state is not None:
+            if Path(material["stateDir"]) != state:
+                raise ValueError("local launch input belongs to a different state root")
+        else:
+            from ...protocol.harness_names import HARNESS_NAMES
+            from ...protocol.workspace_manifest import turn_manifest
+
+            if "credentialFile" in material or "agentCredential" in material["claim"]:
+                raise ValueError("remote launch cannot carry a board credential")
+            claim = material["claim"]
+            if claim["task"]["spec"]["adapter"] not in HARNESS_NAMES:
+                raise ValueError("remote launch requires a Worker harness")
+            manifest = turn_manifest(state, claim["turn"]["input"])
+            if not Path(manifest["path"]).is_relative_to(state / "workspaces"):
+                raise ValueError("remote launch does not name a node-owned checkout")
+            claim["task"]["spec"]["cwd"] = manifest["path"]
+            material.update(stateDir=str(state), sessionRecordPath=None)
+        material["remote"] = self.board_state is None
+        return material
+
     def submit_progress(self, key, fact):
         directory = key.directory(self.root)
         values = {name: value for name, value in fact.items() if name not in key.fact()}
@@ -344,11 +425,13 @@ class Supervisor:
                     or reported["jobName"] != identity["jobName"]
                     or not identities.verify_job_member(reported, identity["jobName"])):
                 raise BoardError("NODE_IDENTITY_CONFLICT", "Execution identity does not belong to its spawn")
-            root = canonical_json(identity).encode()
-            values["processIdentity"] = publish_fact(directory, "identity.json", root)
+            values["processIdentity"] = identity
         elif values.get("identityConfirmed"):
             raise BoardError("NODE_IDENTITY_UNCONFIRMED", "Identity confirmation requires process evidence")
         if "progress" in values:
-            raw = read_fact(directory / "files", values["progress"])
-            values["progress"] = publish_fact(directory, f'progress-{values["progress"]["sha256"]}.json', raw)
-        self.ledger.progress(key, values)
+            raw = read_fact(directory / "files", values["progress"], limit=MAX_CONTROL_BYTES // 2)
+            progress = decode_strict_json(raw)
+            if not isinstance(progress, dict):
+                raise BoardError("NODE_PROGRESS_INVALID", "Execution progress must be an object")
+            values["progress"] = progress
+        self.ledger.progress(key, values, session=attempt_session(self.root, key, values.get("progress", {})))

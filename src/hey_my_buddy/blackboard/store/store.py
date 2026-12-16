@@ -22,6 +22,7 @@ from ...protocol import activity as activity_module
 from ..tasks import macro_tasks, micro_task
 from ..tasks import scheduling
 from ...protocol import schemas
+from ...protocol.node_control import validate_execution_report
 from ...protocol.input_failure import INPUT_REJECTED, input_failure_view, is_input_too_large, normalize_input_failure
 from ...protocol.reasons import reason as make_reason, reason_from_json, validate_waiting_reason
 from .db import (
@@ -30,7 +31,6 @@ from .db import (
     MESSAGE_STATES,
     TASK_STATES,
     TERMINAL_TASK_STATES,
-    TERMINATION_REASONS,
     Database,
     board_id, local_node_id,
     require_same_execution_target,
@@ -1469,10 +1469,11 @@ class BoardStore:
         path = self.directory / "attempts" / attempt["task_id"] / attempt["attempt_id"] / "inquiry.results.jsonl"
         return read_inquiry_journal(identity, path)
 
-    def _import_inquiry_journal(self, connection, attempt):
+    def _import_inquiry_journal(self, connection, attempt, *, journal=None):
         from ...protocol.inquiry_journal import merged_inquiry_records, normalize_inquiry_record
 
-        journal = self._inquiry_journal(connection, attempt)
+        if journal is None:
+            journal = self._inquiry_journal(connection, attempt)
         rejections = {item["questionId"]: item["reason"] for item in journal["rejections"]}
         imported = []
         for inquiry_id, record in merged_inquiry_records(journal["records"]).items():
@@ -1806,7 +1807,7 @@ class BoardStore:
         from ...private_dirs import attempt_root, ensure_private_dir
         from ...private_files import publish_bytes
         from ...protocol.execution import fsync_json, private_adapter
-        from ...protocol.local_node import node_root
+        from ...protocol.node_client import dispatch_input_path
         from ...protocol.node_control import dispatch_request_digest
 
         attempt = claim["attempt"]
@@ -1824,11 +1825,11 @@ class BoardStore:
                               "attemptId": binding["attemptId"], "generation": binding["generation"],
                               "turnId": claim["turn"]["turnId"], "stateDir": str(self.directory)}, immutable=True)
             material["credentialFile"] = str(path)
-        inbox = ensure_private_dir(node_root(self.directory) / "inbox" / binding["boardId"])
         content = canonical_json(material).encode()
-        name = binding["attemptId"] + ".input.json"
-        publish_bytes(inbox / name, content, immutable=True)
-        launch = {"executionInput": {"path": name, "sha256": hashlib.sha256(content).hexdigest()},
+        path = dispatch_input_path(self.directory / "dispatch-inputs", binding)
+        ensure_private_dir(path.parent)
+        publish_bytes(path, content, immutable=True)
+        launch = {"executionInput": {"sizeBytes": len(content), "sha256": hashlib.sha256(content).hexdigest()},
                   "graceSeconds": 8.0}
         self.insert_attempt_dispatch(connection, binding["attemptId"],
                                      dispatch_request_digest(binding | launch), launch)
@@ -1837,11 +1838,58 @@ class BoardStore:
         with self.db.read() as connection:
             return [dict(row) for row in connection.execute(
                 "SELECT a.*, d.request_sha256, d.input_ref_json, d.dispatch_state, d.retry_after,"
-                " d.current_call_id, d.receipt_sha256, d.archive_sha256, t.turn_id"
+                " d.current_call_id, d.receipt_sha256, d.archive_sha256, t.turn_id, t.workspace_id, n.ledger_id"
                 " FROM attempt_dispatches d JOIN attempts a USING(attempt_id)"
                 " LEFT JOIN workflow_turns t USING(attempt_id)"
+                " JOIN execution_nodes n USING(node_id)"
                 " WHERE a.node_id=? AND (a.execution_state!='finished' OR a.cleanup_pending=1"
                 " OR a.shutdown_confirmed=0) ORDER BY a.created_at,a.attempt_id", (node_id,))]
+
+    def node_ledger_id(self, node_id):
+        with self.db.read() as connection:
+            return connection.execute("SELECT ledger_id FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()[0]
+
+    def bind_node_ledger(self, node_id, ledger_id):
+        from ...protocol.node_control import validate_node_identity
+
+        validate_node_identity(node_id, ledger_id)
+        with self.db.write() as connection:
+            node = connection.execute("SELECT ledger_id FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+            if node is None or node["ledger_id"] not in (None, ledger_id):
+                raise BoardError("NODE_LEDGER_MISMATCH", "Execution node has a different dispatch ledger", nodeId=node_id)
+            if node["ledger_id"] is None:
+                if connection.execute(
+                        "SELECT 1 FROM attempt_dispatches d JOIN attempts a USING(attempt_id) WHERE a.node_id=?"
+                        " AND a.shutdown_confirmed=0 AND d.dispatch_state IN ('inflight-unknown','accepted')",
+                        (node_id,)).fetchone() is not None:
+                    raise BoardError("NODE_LEDGER_UNBOUND", "An outstanding dispatch has no pinned node ledger")
+                connection.execute("UPDATE execution_nodes SET ledger_id=?,updated_at=? WHERE node_id=?",
+                                   (ledger_id, self.now(), node_id))
+
+    def authorize_node_input(self, fact):
+        from ...protocol.node_client import dispatch_input_path
+
+        with self.db.read() as connection:
+            attempt = self._attempt_row(connection, fact["attemptId"])
+            self._require_effective_attempt(connection, attempt)
+            dispatch = self.attempt_dispatch(connection, fact["attemptId"])
+            reference = {name: fact[name] for name in ("sha256", "sizeBytes")}
+            if (self._node_attempt_binding(connection, attempt) != {k: fact[k] for k in (
+                    "boardId", "nodeId", "taskId", "attemptId", "generation")}
+                    or dispatch is None or dispatch["dispatch_state"] not in ("inflight-unknown", "accepted")
+                    or attempt["execution_state"] not in ("starting", "executing", "uncertain")
+                    or attempt["cancel_requested_at"] or attempt["force_requested_at"]
+                    or json.loads(dispatch["input_ref_json"])["executionInput"] != reference):
+                raise BoardError("NODE_INPUT_REFUSED", "Input does not belong to an active dispatch")
+        return dispatch_input_path(self.directory / "dispatch-inputs", fact)
+
+    def discard_node_input(self, binding):
+        from ...protocol.node_client import dispatch_input_path
+
+        path = native_path(dispatch_input_path(self.directory / "dispatch-inputs", binding))
+        path.unlink(missing_ok=True)
+        if path.parent.exists():
+            path.parent.rmdir()
 
     def node_callback(self, params):
         """Reconstitute the attempt verifier after authenticated Node forwarding."""
@@ -1855,7 +1903,7 @@ class BoardStore:
         params["nonce"] = self.db.execution_nonce(params["attemptId"], params["generation"])
         return params
 
-    def _verify_artifacts(self, artifacts: list) -> list[dict]:
+    def _verify_artifacts(self, artifacts: list, *, archive_members=None) -> list[dict]:
         """Validate and hash claimed artifacts outside any database transaction."""
         verified: list[dict] = []
         for index, entry in enumerate(artifacts):
@@ -1872,6 +1920,17 @@ class BoardStore:
             ):
                 raise BoardError("INVALID_ARGUMENT", f"artifacts[{index}].sizeBytes must be a nonnegative integer")
             kind = schemas.optional_string(entry, "kind") or "file"
+            if archive_members is not None:
+                member = archive_members.get(location)
+                if member is None:
+                    raise BoardError("ARTIFACT_MISSING", "Execution archive has no member for the claimed artifact",
+                                     location=location)
+                if content_hash not in (None, member["sha256"]) or size_bytes not in (None, member["sizeBytes"]):
+                    raise BoardError("ARTIFACT_MISMATCH", "Claimed artifact does not match the verified archive member",
+                                     location=location)
+                verified.append({"kind": kind, "location": member["location"], "contentHash": member["sha256"],
+                                 "sizeBytes": member["sizeBytes"]})
+                continue
             path = Path(location)
             if not is_absolute_path(path):
                 raise BoardError(
@@ -2097,7 +2156,7 @@ class BoardStore:
         self._notify(head)
         return {"recorded": True, "head": head, "activity": activity_state}
 
-    def project_node_progress(self, binding, *, identity, data, endpoint, probe_unknown):
+    def project_node_progress(self, binding, *, identity, data, endpoint, probe_unknown, harness_probe_unknown=False):
         attempt_id = binding["attemptId"]
         with self.db.read() as connection:
             attempt = self._attempt_row(connection, attempt_id)
@@ -2105,21 +2164,39 @@ class BoardStore:
             if attempt["execution_state"] in ("finished", "finalizing"):
                 return
         if identity is not None or data:
+            # Native session ownership is consumed by the node. The Board's
+            # activity projection carries only the execution progress fields.
+            if data is not None:
+                data = {key: value for key, value in data.items() if key not in ("sessionId", "nativeSession")}
             self.execution_progress({"attemptId": attempt_id, "generation": binding["generation"],
                                      "nonce": self.db.execution_nonce(attempt_id, binding["generation"]),
                                      "phase": "executing" if identity is not None else None,
                                      "processIdentity": identity, "data": data})
         if probe_unknown or endpoint is not None or identity is not None:
             self.execution_connection(attempt_id, connected=not probe_unknown)
+        with self.db.write() as connection:
+            attempt = self._attempt_row(connection, attempt_id)
+            if attempt["execution_state"] not in ("finished", "finalizing") and bool(attempt["probe_unknown"]) != harness_probe_unknown:
+                connection.execute("UPDATE attempts SET probe_unknown=?,updated_at=?,revision=revision+1 WHERE attempt_id=?",
+                                   (int(harness_probe_unknown), self.now(), attempt_id))
+                self._append_event(connection, "execution.harness_probe", task_id=attempt["task_id"],
+                                   attempt_id=attempt_id, payload={"probeUnknown": harness_probe_unknown})
+                head = self._head_of(connection)
+            else:
+                return
+        self._notify(head)
+
+    @staticmethod
+    def _node_attempt_binding(connection, attempt):
+        return {"boardId": board_id(connection), "nodeId": attempt["node_id"], "taskId": attempt["task_id"],
+                "attemptId": attempt["attempt_id"], "generation": attempt["generation"]}
 
     def require_archive_attempt(self, binding, request_sha256):
         with self.db.read() as connection:
             attempt = self._attempt_row(connection, binding["attemptId"])
             dispatch = self.attempt_dispatch(connection, attempt["attempt_id"])
             self._require_effective_attempt(connection, attempt)
-            if (binding != {"boardId": board_id(connection), "nodeId": attempt["node_id"],
-                            "taskId": attempt["task_id"], "attemptId": attempt["attempt_id"],
-                            "generation": attempt["generation"]}
+            if (binding != self._node_attempt_binding(connection, attempt)
                     or dispatch is None or dispatch["request_sha256"] != request_sha256):
                 raise BoardError("NODE_ARCHIVE_BINDING", "Archive does not bind the authoritative attempt")
 
@@ -2152,16 +2229,23 @@ class BoardStore:
             raise BoardError("INVALID_ARGUMENT", "Execution receipt is not valid JSON") from error
         if receipt is None:
             raise BoardError("RECEIPT_MISSING", "Execution receipt is missing")
-        self._validate_execution_report(receipt["report"])
+        validate_execution_report(receipt["report"])
         return self._receive_execution_receipt(attempt["attempt_id"], digest, actor=params)
 
-    def _receive_execution_receipt(self, attempt_id: str, digest: str, *, actor: dict | None = None) -> dict:
+    def _receive_execution_receipt(self, attempt_id: str, digest: str, *, actor: dict | None = None,
+                                   node_archive: dict | None = None) -> dict:
         """Receive validated immutable bytes, without importing their result."""
         with self.db.write() as connection:
             attempt = (self._verify_attempt_actor(connection, actor) if actor is not None
                        else self._attempt_row(connection, attempt_id))
             if actor is None:
                 self._require_effective_attempt(connection, attempt)
+            if node_archive is not None:
+                dispatch = self._require_node_binding(connection, attempt, node_archive)
+                if (dispatch["receipt_sha256"], dispatch["archive_sha256"]) != (digest, node_archive["archiveSha256"]):
+                    self.update_attempt_dispatch(connection, attempt_id, dispatch_state="accepted",
+                                                 current_call_id=dispatch["current_call_id"], receipt_sha256=digest,
+                                                 archive_sha256=node_archive["archiveSha256"])
             if attempt["execution_state"] == "finished":
                 raise BoardError("ATTEMPT_FINISHED", "This attempt is already finished")
             received = connection.execute(
@@ -2180,76 +2264,34 @@ class BoardStore:
         self._notify(head)
         return {"received": True}
 
-    @staticmethod
-    def _validate_execution_report(params: dict) -> None:
-        """Validate the other process's report shape at the receipt boundary."""
-        schemas.reject_unknown(
-            params,
-            {
-                "status",
-                "result",
-                "error",
-                "exitCode",
-                "signal",
-                "shutdownConfirmed",
-                "artifacts",
-                "runtimeIdentity",
-                "elapsedSeconds",
-                "logPaths",
-                "terminationReason",
-            },
-            "execution.result",
-        )
-        status = schemas.required_string(params, "status", max_length=32)
-        if status not in ("ok", "failed", "cancelled"):
-            raise BoardError("INVALID_ARGUMENT", "status must be 'ok', 'failed' or 'cancelled'")
-        result = params.get("result")
-        if result is not None and not isinstance(result, dict):
-            raise BoardError("INVALID_ARGUMENT", "result must be an object when provided")
-        artifacts = params.get("artifacts", [])
-        if not isinstance(artifacts, list) or len(artifacts) > 100:
-            raise BoardError("INVALID_ARGUMENT", "artifacts must be a list of at most 100 entries")
-        shutdown_confirmed = schemas.optional_bool(params, "shutdownConfirmed", False)
-        exit_code = params.get("exitCode")
-        if exit_code is not None and (isinstance(exit_code, bool) or not isinstance(exit_code, int)):
-            raise BoardError("INVALID_ARGUMENT", "exitCode must be an integer or null")
-        schemas.optional_string(params, "signal", max_length=32)
-        # A supplied termination classification must be one of the declared reasons: a completion that beat a cancellation is
-        # recorded as completed rather than re-labelled by the losing race.
-        termination_reason = schemas.optional_string(params, "terminationReason", max_length=32)
-        if termination_reason is not None and termination_reason not in TERMINATION_REASONS:
-            raise BoardError(
-                "INVALID_ARGUMENT",
-                f"terminationReason must be one of {', '.join(TERMINATION_REASONS)}",
-                field="terminationReason",
-            )
-        if termination_reason == "interrupted":
-            raise BoardError("INVALID_ARGUMENT", "Only service recovery can record an interrupted result",
-                             field="terminationReason")
-        stop_reasons = {"pause", "wrap-up", "grace-expired", "forced-stop", "console-stop", "service-stop", "unknown-stop"}
-        if termination_reason in stop_reasons and not shutdown_confirmed:
-            raise BoardError("INVALID_ARGUMENT", "A stop termination reason requires confirmed shutdown",
-                             field="terminationReason")
-        if termination_reason in ("pause", "wrap-up") and status != "cancelled":
-            raise BoardError("INVALID_ARGUMENT", "pause and wrap-up require a cancelled result",
-                             field="terminationReason")
-        schemas.optional_string(params, "error", max_length=4000)
-        schemas.optional_string(params, "runtimeIdentity")
-        log_paths = params.get("logPaths")
-        if log_paths is not None and not isinstance(log_paths, dict):
-            raise BoardError("INVALID_ARGUMENT", "logPaths must be an object when provided")
-        elapsed = params.get("elapsedSeconds")
-        if elapsed is not None and (isinstance(elapsed, bool) or not isinstance(elapsed, (int, float))):
-            raise BoardError("INVALID_ARGUMENT", "elapsedSeconds must be a number when provided")
-
-    def finalize_execution_receipt(self, attempt_id: str, receipt: dict, evidence: dict) -> dict:
+    def finalize_execution_receipt(self, attempt_id: str, receipt: dict, evidence: dict, *, archive_members=None) -> dict:
         """The caller proved the execution root and native boundary stopped."""
         from ...protocol.execution import REFUSED
 
-        params = {**receipt["report"], "attemptId": attempt_id, "shutdownConfirmed": True}
-        evidence = {**evidence, "receiptShutdownConfirmed": receipt["report"].get("shutdownConfirmed", False)}
+        report = receipt["report"]
+        params = {**report, "attemptId": attempt_id, "shutdownConfirmed": True}
+        evidence = {**evidence, "receiptShutdownConfirmed": report.get("shutdownConfirmed", False)}
+        node_archive = "archiveSha256" in evidence or archive_members is not None
+        if node_archive:
+            if evidence.get("kind") != "execution-node" or archive_members is None:
+                raise BoardError("NODE_ARCHIVE_BINDING", "Finalization requires verified node archive members and proof")
+            if tuple(receipt[key] for key in ("taskId", "attemptId", "generation")) != (
+                    evidence["taskId"], attempt_id, evidence["generation"]):
+                raise BoardError("NODE_ARCHIVE_BINDING", "Receipt does not name the finalizing attempt")
+            params["logPaths"] = {
+                name: archive_members[source]["location"]
+                for name, source in (report.get("logPaths") or {}).items()
+                if isinstance(source, str) and source in archive_members
+            } if isinstance(report.get("logPaths"), dict) else {}
         try:
-            return self.execution_result(params, stop_evidence=evidence)
+            if node_archive:
+                validate_execution_report(report, interrupted=evidence["archiveKind"] == "interrupted")
+                facts = (report.get("result") or {}).get("interruptionEvidence")
+                if evidence["archiveKind"] == "interrupted" and (
+                        facts != {"kind": evidence["execution"]}
+                        or report["status"] != ("cancelled" if evidence["cancelRequested"] else "failed")):
+                    raise BoardError("NODE_STOP_BINDING", "Interrupted receipt disagrees with the node stop observation")
+            return self.execution_result(params, stop_evidence=evidence, archive_members=archive_members)
         except BoardError as error:
             if error.code not in REFUSED:
                 raise
@@ -2257,8 +2299,9 @@ class BoardStore:
             # an import that failed. The receipt remains unchanged on disk.
             request = {key: params.get(key) for key in (
                 "result", "exitCode", "signal", "logPaths", "runtimeIdentity", "terminationReason")}
+            result = params.get("result")
             request.update(attemptId=attempt_id, status="failed", shutdownConfirmed=True, artifacts=[],
-                result={**(params.get("result") or {}),
+                result={**(result if isinstance(result, dict) else {}),
                         "microTaskError": {"code": error.code, "message": error.message}},
                 error=f"Execution result refused: {error.code}: {error.message}")
             if error.code == "INVALID_ARGUMENT":
@@ -2268,7 +2311,7 @@ class BoardStore:
             return self._commit_execution_result(request,
                 seal_stash=self.workflow.collect_result_stash_facts(params), completion_evidence=evidence)
 
-    def execution_result(self, params: dict, *, stop_evidence: dict) -> dict:
+    def execution_result(self, params: dict, *, stop_evidence: dict, archive_members=None) -> dict:
         """Import a service-owned report after receipt validation or interruption."""
         status = params["status"]
         result = params.get("result")
@@ -2281,7 +2324,7 @@ class BoardStore:
         # Hashing a large artifact inside BEGIN IMMEDIATE would block progress, cancel
         # and other result writers for its whole duration, so the files are
         # validated and hashed first, outside any transaction.
-        verified_artifacts = self._verify_artifacts(artifacts)
+        verified_artifacts = self._verify_artifacts(artifacts, archive_members=archive_members)
         # A micro-task turn's sealed output manifest is verified outside the transaction
         # too; a manifest that cannot be verified fails the attempt honestly instead
         # of publishing an unverified success.
@@ -2306,6 +2349,53 @@ class BoardStore:
         return self._commit_execution_result(
             request, seal_stash=seal_stash,
             completion_evidence=stop_evidence, output_record=output_record)
+
+    def _require_node_binding(self, connection, attempt, fact):
+        binding = self._node_attempt_binding(connection, attempt)
+        dispatch = self.attempt_dispatch(connection, attempt["attempt_id"])
+        ledger = connection.execute("SELECT ledger_id FROM execution_nodes WHERE node_id=?", (binding["nodeId"],)).fetchone()
+        if (any(fact.get(key) != value for key, value in binding.items())
+                or ledger["ledger_id"] is None or fact.get("ledgerId") != ledger["ledger_id"]
+                or dispatch is None or fact.get("requestSha256") != dispatch["request_sha256"]):
+            raise BoardError("NODE_ARCHIVE_BINDING", "Execution node facts do not bind the authoritative dispatch")
+        return dispatch
+
+    def _require_node_settlement(self, connection, attempt, evidence):
+        dispatch = self._require_node_binding(connection, attempt, evidence)
+        if (evidence.get("kind") != "execution-node" or evidence.get("stopped") is not True
+                or dispatch["dispatch_state"] != "accepted"):
+            raise BoardError("NODE_STOP_BINDING", "Settlement requires an accepted dispatch with proven stop")
+        if "archiveSha256" not in evidence:
+            if (evidence.get("status") != "tombstoned" or evidence.get("execution") not in ("tombstoned", "spawn-not-started")
+                    or dispatch["archive_sha256"] is not None or dispatch["receipt_sha256"] is not None
+                    or attempt["identity_confirmed_at"] is not None):
+                raise BoardError("NODE_STOP_BINDING", "Unstarted cancellation requires an empty dispatch tombstone")
+            return
+        received = connection.execute("SELECT sha256 FROM attempt_received_receipts WHERE attempt_id=?",
+                                      (attempt["attempt_id"],)).fetchone()
+        if (attempt["execution_state"] != "finalizing" or received is None
+                or evidence.get("receiptSha256") != received["sha256"]
+                or evidence.get("receiptSha256") != dispatch["receipt_sha256"]
+                or evidence["archiveSha256"] != dispatch["archive_sha256"]):
+            raise BoardError("NODE_ARCHIVE_BINDING", "Finalization no longer matches the received receipt and archive")
+        if (evidence.get("archiveKind") not in ("normal", "interrupted")
+                or evidence.get("execution") not in ("identity-absent", "boot-changed", "job-empty",
+                                                     "spawn-unpublished", "spawn-failed", "launch-material-invalid")):
+            raise BoardError("NODE_STOP_BINDING", "Archive does not carry usable execution stop evidence")
+
+    def require_archive_cleanup(self, binding, archive_sha256):
+        with self.db.read() as connection:
+            attempt = self._attempt_row(connection, binding["attemptId"])
+            row = connection.execute("SELECT detail_json FROM attempt_shutdown_evidence WHERE attempt_id=?",
+                                     (attempt["attempt_id"],)).fetchone()
+            if row is None or not attempt["shutdown_confirmed"] or attempt["execution_state"] != "finished":
+                raise BoardError("NODE_STOP_BINDING", "Archive cleanup requires committed execution shutdown")
+            evidence = json.loads(row["detail_json"])
+            dispatch = self._require_node_binding(connection, attempt, evidence)
+            if (binding != self._node_attempt_binding(connection, attempt) or evidence.get("stopped") is not True
+                    or archive_sha256 != evidence.get("archiveSha256") or archive_sha256 != dispatch["archive_sha256"]
+                    or evidence.get("receiptSha256") != dispatch["receipt_sha256"]):
+                raise BoardError("NODE_ARCHIVE_BINDING", "Cleanup archive does not match the committed settlement")
 
     def shutdown_needs_settlement(self, connection: sqlite3.Connection, attempt: sqlite3.Row) -> bool:
         """Only the effective attempt of an unsettled task may settle the task."""
@@ -2417,6 +2507,8 @@ class BoardStore:
         attempt_id_param = request["attemptId"]
         with self.db.write() as connection:
             attempt = self._attempt_row(connection, attempt_id_param)
+            if completion_evidence is not None and completion_evidence["kind"] == "execution-node":
+                self._require_node_settlement(connection, attempt, completion_evidence)
             if isinstance(result, dict) and isinstance(result.get("inputFailure"), dict):
                 harness = attempt["model_harness"] or attempt["adapter"]
                 if result["inputFailure"]["harness"]["name"] != harness:
@@ -2594,8 +2686,7 @@ class BoardStore:
             # Completion-to-decision publication happens *inside this transaction*: a
             # recommendation, its retained proposal and the evaluation revision it may
             # publish commit with the attempt result, never as a side effect of a read.
-            if connection.execute(
-                    "SELECT 1 FROM attempt_interruptions WHERE attempt_id=?", (attempt_id_param,)).fetchone() is not None:
+            if (completion_evidence or {}).get("archiveKind") == "interrupted" or (completion_evidence or {}).get("status") == "tombstoned":
                 self.decisions.fence_attempt(connection, attempt=attempt_row,
                     reason=make_reason("interrupted-before-delivery"), now=now)
             decision = self.decisions.complete(
@@ -2775,6 +2866,8 @@ class BoardStore:
                 return {"task": self._task_view(task), "released": True}
             if attempt["identity_confirmed_at"] is not None:
                 raise BoardError("CONFLICT", "An acknowledged execution must be settled from process evidence")
+            if stop_evidence is not None and stop_evidence["kind"] == "execution-node":
+                self._require_node_settlement(connection, attempt, stop_evidence)
             now = self.now()
             self._transition_attempt(connection, attempt, "finished")
             connection.execute(

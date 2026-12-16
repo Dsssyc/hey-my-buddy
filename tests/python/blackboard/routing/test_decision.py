@@ -837,8 +837,10 @@ class DecisionFailureTests(DecisionTestCase):
         restarted = self.board()
         self.assertEqual(self.decision(restarted, first["decisionId"])["status"], "running")
         self.assertEqual(restarted.store.capacity_report()["totalActive"], 1)
-        with patch.object(restarted.store.workflow, "seal_interrupted_turn", side_effect=OSError("seal unavailable")):
+        with patch("hey_my_buddy.buddy.node.interruption.interrupted_report",
+                   side_effect=OSError("seal unavailable")) as interrupted_report:
             self.assertEqual(prove_node_stop(restarted, attempt["attemptId"]), [])
+            interrupted_report.assert_called_once()
         self.assertEqual(self.decision(restarted, first["decisionId"])["status"], "running")
         self.assertEqual(restarted.store.capacity_report()["totalActive"], 1)
         prove_node_stop(restarted, attempt["attemptId"])

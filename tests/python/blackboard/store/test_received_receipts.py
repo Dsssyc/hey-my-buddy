@@ -71,7 +71,7 @@ class ReceivedReceiptTests(BoardTestCase):
             return []
         receipt = read_execution_receipt(self.receipt_path.parent)
         board.call("execution_result", self.reference)
-        return [board.store.finalize_execution_receipt(self.attempt_id, receipt, {"kind": "execution-node"})]
+        return [board.store.finalize_execution_receipt(self.attempt_id, receipt, {"kind": "identity-absent"})]
 
     def assert_final(self, board):
         self.assert_settlement(board, pending=False)

@@ -8,7 +8,7 @@ import time
 from hey_my_buddy.buddy.node.sink_client import ExecutionSinkClient
 from hey_my_buddy.json_codec import canonical_json, decode_strict_json
 from hey_my_buddy.private_files import publish_bytes, read_bytes
-from hey_my_buddy.protocol.execution import self_process_identity
+from hey_my_buddy.protocol.execution import RECEIPT, self_process_identity
 from hey_my_buddy.protocol.process_identity import install_native_process_journal, native_process_journal_path
 
 
@@ -57,7 +57,12 @@ def main():
             client.close()
             return
         wait_for(directory / "finish")
-    receipt = reference(directory, "receipt.json", canonical_json(binding).encode())
+    receipt = reference(directory, RECEIPT, canonical_json({
+        **binding, "version": 2, "createdAt": "2000-01-01T00:00:00Z",
+        "report": {"status": "ok", "shutdownConfirmed": True, "result": {}},
+    }).encode())
+    if mode == "receipt-only":
+        os._exit(18)
     artifacts = []
     if mode == "large":
         artifacts.append(reference(directory, "artifact.bin", os.urandom(16 * 1024 * 1024)))
