@@ -66,6 +66,7 @@ def _fact_digest(schemas: dict) -> str:
         "nodeIdMetadata": node_control.NODE_ID_METADATA,
         "inputBindingMetadata": node_control.INPUT_BINDING_METADATA,
         "uuidPattern": node_control.UUID_PATTERN,
+        "sessionGroupPattern": node_control.SESSION_GROUP_PATTERN,
         "sha256Pattern": node_control.SHA256_PATTERN.pattern,
         "inquiryIdPattern": node_control.INQUIRY_ID_PATTERN.pattern,
         "maxQuestionBytes": node_control.MAX_QUESTION_BYTES,

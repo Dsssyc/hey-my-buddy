@@ -808,15 +808,12 @@ class BoardStore:
             model_services.add((local_node_id(connection), *self.decisions.selector_model_service(connection, json.loads(row[0]))))
         return model_services
 
-    def _full_model_services(self, connection: sqlite3.Connection) -> set[tuple[str, str, str, str]]:
-        """Model services whose unresolved attempts already hold their effective limit."""
+    def _full_quota_groups(self, connection: sqlite3.Connection) -> set[str]:
+        """Quota groups whose unresolved attempts already hold their effective limit."""
         active = self._model_active_counts(connection)
-        if not active:
-            return set()
         return {
-            model_service
-            for model_service, group in self._model_groups(connection).items()
-            if active.get(group["group_id"], 0) >= (group["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT)
+            row["group_id"] for row in connection.execute("SELECT group_id,concurrency_limit FROM quota_groups")
+            if active.get(row["group_id"], 0) >= (row["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT)
         }
 
     def capacity_report(self) -> dict:
@@ -937,20 +934,19 @@ class BoardStore:
         work instead of pretending the board is idle.
         """
         local = local_node_id(connection)
-        full = self._full_model_services(connection)
-        if local_stopped:
-            full = {service for service in full if service[0] != local}
-        model_service_clauses = []
-        model_service_values: list[object] = []
-        for node_id, harness, provider, model in sorted(full):
-            # Null-safe on purpose: a task without a complete model service triple
-            # (command work, an unresolved run, a routing task) is never
-            # excluded — SQL's NOT over a NULL conjunction would otherwise drop it.
-            model_service_clauses.append(
-                f"({self._QUEUED_MODEL_SERVICE_PROVIDER} IS NULL OR {self._QUEUED_MODEL_SERVICE_MODEL} IS NULL"
-                f" OR NOT (COALESCE(r.target_node_id,?)=? AND t.adapter=? AND {self._QUEUED_MODEL_SERVICE_PROVIDER}=? AND {self._QUEUED_MODEL_SERVICE_MODEL}=?))"
-            )
-            model_service_values.extend((local, node_id, harness, provider, model))
+        full_groups = self._full_quota_groups(connection)
+        full = {
+            service for service, group in self._model_groups(connection).items()
+            if group["group_id"] in full_groups and (not local_stopped or service[0] != local)
+        } if full_groups else set()
+        # SQL equality leaves incomplete service triples unmatched.
+        model_service_clause = (
+            "NOT EXISTS (SELECT 1 FROM model_services ms WHERE ms.node_id = COALESCE(r.target_node_id,?)"
+            f" AND ms.harness = t.adapter AND ms.provider = {self._QUEUED_MODEL_SERVICE_PROVIDER}"
+            f" AND ms.model = {self._QUEUED_MODEL_SERVICE_MODEL}"
+            " AND ms.quota_group_id IN (SELECT value FROM json_each(?)))"
+        )
+        model_service_values = (local, canonical_json(sorted(full_groups)))
         rows: list[sqlite3.Row] = []
         for class_predicate in ("t.adapter IS NOT ?", "t.adapter IS ?"):
             cursor = (after or {}).get(class_predicate)
@@ -959,7 +955,7 @@ class BoardStore:
                     "SELECT t.* FROM tasks t LEFT JOIN workflow_runs r ON r.run_id=t.task_id"
                     f" WHERE t.state='queued' AND {class_predicate}"
                     + (" AND r.target_node_id!=?" if local_stopped else "")
-                    + ((" AND " + " AND ".join(model_service_clauses)) if model_service_clauses else "")
+                    + f" AND {model_service_clause}"
                     + (" AND t.rowid<=?" if through_rowid is not None else "")
                     + (" AND (t.created_at,t.task_id)>(?,?)" if cursor is not None else "")
                     + " ORDER BY t.created_at, t.task_id LIMIT ?",

@@ -1195,13 +1195,15 @@ class ExecutionEndpointTests(unittest.TestCase):
                 for field, value in details.items():
                     setattr(error, field, value)
                 peer = mock.Mock()
+                runtime = mock.Mock()
+                runtime.connect.side_effect = error if stage == "connection" else None
+                runtime.connect.return_value = peer
                 bounded = mock.Mock()
                 bounded.stop.side_effect = error
                 call_view = mock.MagicMock()
                 call_view.__enter__.return_value = bounded
-                with mock.patch.object(launch_protocol.rpc_config, "configure_client"), \
-                     mock.patch.object(launch_protocol.cc, "connect", return_value=peer,
-                                       side_effect=error if stage == "connection" else None), \
+                with mock.patch.object(launch_protocol.rpc_config, "ipc_root", return_value="/private/fixture/ipc"), \
+                     mock.patch.object(launch_protocol.cc, "Runtime", return_value=runtime) as factory, \
                      mock.patch.object(launch_protocol.cc.observe, "connection_observation", return_value=object()), \
                      mock.patch.object(launch_protocol.cc, "with_call_options", return_value=call_view), \
                      mock.patch.object(launch_protocol.cc, "close") as close:
@@ -1214,6 +1216,8 @@ class ExecutionEndpointTests(unittest.TestCase):
                         close.assert_called_once_with(peer)
                     else:
                         close.assert_not_called()
+                        runtime.shutdown.assert_called_once_with(timeout=5)
+                factory.assert_called_once_with(inherit_env=False)
                 self.assertEqual(caught.exception.code, "LIVE_UNAVAILABLE")
                 for field, value in details.items():
                     self.assertEqual(caught.exception.details[field], value)
@@ -1226,6 +1230,8 @@ class ExecutionEndpointTests(unittest.TestCase):
             instance_id="i" * 64, token="t" * 64, state_dir=Path("/private/fixture"))
         peer = mock.Mock()
         observation = object()
+        runtime = mock.Mock()
+        runtime.connect.return_value = peer
         bounded = mock.Mock()
         bounded.observe.return_value = canonical_json({"observed": True})
         bounded.stop.return_value = canonical_json({"accepted": True})
@@ -1233,8 +1239,8 @@ class ExecutionEndpointTests(unittest.TestCase):
         bounded.capabilities.return_value = canonical_json({"inquiryDelivery": "unsupported"})
         call_view = mock.MagicMock()
         call_view.__enter__.return_value = bounded
-        with mock.patch.object(launch_protocol.rpc_config, "configure_client"), \
-             mock.patch.object(launch_protocol.cc, "connect", return_value=peer) as connect, \
+        with mock.patch.object(launch_protocol.rpc_config, "ipc_root", return_value="/private/fixture/ipc") as root, \
+             mock.patch.object(launch_protocol.cc, "Runtime", return_value=runtime) as factory, \
              mock.patch.object(launch_protocol.cc.observe, "connection_observation", return_value=observation) as observe_connection, \
              mock.patch.object(launch_protocol.cc, "with_call_options", return_value=call_view) as options, \
              mock.patch.object(launch_protocol.cc, "close") as close:
@@ -1245,13 +1251,80 @@ class ExecutionEndpointTests(unittest.TestCase):
                 self.assertEqual(client.request({"kind": "inquiry"}, timeout_ms=500), {"status": "unavailable"})
                 self.assertEqual(client.observe(limit=1), {"observed": True})
                 self.assertEqual(client.capabilities(), {"inquiryDelivery": "unsupported"})
-                connect.assert_called_once()
+                factory.assert_called_once_with(inherit_env=False)
+                root.assert_called_once_with(Path("/private/fixture"))
+                runtime.set_local_endpoint.assert_called_once_with(root="/private/fixture/ipc")
+                runtime.set_client.assert_called_once_with(**launch_protocol.rpc_config.CLIENT_BUDGETS)
+                runtime.connect.assert_called_once_with(launch_protocol.ExecutionLive, name="fixture",
+                                                        address="private-address", timeout=mock.ANY)
                 observe_connection.assert_called_once_with(peer)
                 self.assertEqual(options.call_count, 5)
                 self.assertTrue(all(call.args == (peer,) for call in options.call_args_list))
             finally:
                 client.close()
             close.assert_called_once_with(peer)
+            runtime.shutdown.assert_called_once_with(timeout=5)
+
+    def test_one_process_connects_live_clients_to_two_state_directories(self):
+        """Two scoped client runtimes coexist without touching the global domain."""
+        import c_two as cc
+        from hey_my_buddy.protocol.execution import fsync_json
+
+        if os.name == "nt":
+            self.skipTest("POSIX local endpoint roots")
+        identity = launch_protocol.RunIdentity(task_id="task", attempt_id="attempt", generation=1,
+                                               invocation_id="execution")
+
+        class StubLive:
+            def observe(self, request_json):
+                return canonical_json({"observed": True})
+
+            def send(self, request_json):
+                return canonical_json({"status": "unavailable"})
+
+            def capabilities(self, request_json):
+                return canonical_json({})
+
+            def close(self, request_json):
+                return canonical_json({"closed": True})
+
+            def stop(self, request_json):
+                return canonical_json({"accepted": True})
+
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            servers = []
+            states = []
+            clients = []
+            for root in (one, two):
+                state = Path(root) / "board"
+                (state / "ipc").mkdir(parents=True)
+                (state / "files").mkdir(parents=True)
+                runtime = cc.Runtime(inherit_env=False)
+                servers.append(runtime)
+                runtime.set_local_endpoint(root=str(state / "ipc"))
+                runtime.register(launch_protocol.ExecutionLive, StubLive(), name="fixture")
+                credential = runtime.server_credential()
+                fsync_json(state / "files" / "execution-live.json", {
+                    "identity": identity.to_payload(), "processIdentity": self_identity_for_endpoint(),
+                    "descriptor": {"address": runtime.server_address(), "name": "fixture",
+                                   "instanceId": "a" * 64, "hostPid": os.getpid(),
+                                   "endpointCredential": credential.to_json()},
+                    "token": "b" * 64})
+                states.append(state)
+            try:
+                clients = [read_execution_endpoint(state / "files", identity, state_dir=state)
+                           for state in states]
+                for client in clients:
+                    client.connect()
+                # Held side by side, each channel answers from its own state domain.
+                for _ in range(2):
+                    for client in clients:
+                        self.assertIs(client.observe(limit=1)["observed"], True)
+            finally:
+                for client in clients:
+                    client.close()
+                for runtime in servers:
+                    self.assertTrue(runtime.shutdown(timeout=5)["completed"])
 
     def test_context_uses_validated_turn_and_service_adapter(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1396,7 +1469,7 @@ class ExecutionEndpointTests(unittest.TestCase):
             finally:
                 execution.live.finish()
 
-    def test_closing_one_proxy_does_not_stop_shared_physical_connection(self):
+    def test_closing_one_client_never_disturbs_another_clients_connection(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
             claim = {"task": {"taskId": "task-shared", "spec": {"adapter": "command"}},
@@ -1414,10 +1487,11 @@ class ExecutionEndpointTests(unittest.TestCase):
                     clients.append(client)
                     client.connect()
                 first, second = clients
-                observation = first.connection_observation
-                self.assertEqual(observation.connection_id, second.connection_observation.connection_id)
+                # Each scoped channel owns its physical connection.
+                self.assertNotEqual(first.connection_observation.connection_id,
+                                    second.connection_observation.connection_id)
                 first.close()
-                self.assertIsNone(observation.snapshot())
+                self.assertIsNotNone(first.connection_observation.snapshot())  # the scoped channel records its close
                 self.assertEqual(second.observe(limit=1)["unavailable"], "source-unavailable")
                 self.assertFalse(execution.stop_requested())
             finally:

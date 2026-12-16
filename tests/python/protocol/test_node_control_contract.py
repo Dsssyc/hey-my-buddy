@@ -1,9 +1,11 @@
 """Portable node facts and model-free, private IPC round trips."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 
@@ -13,7 +15,7 @@ from fastdb4py.payload import Builder, BuildPolicy, CompiledSpec
 
 from hey_my_buddy.protocol import node_control as nc
 from hey_my_buddy.errors import BoardError
-from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget
+from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, unpack_execution_archive
 
 
 BOARD_ID = "10000000-0000-4000-8000-000000000001"
@@ -115,6 +117,25 @@ class NodeWireTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "inquiryId"):
                 nc.decode_request("send_inquiry", request, board_id=BOARD_ID)
 
+    def test_delete_sessions_boundary_bounds_its_cleanup_scope(self):
+        base = {**NODE, "sessions": [{"harness": "codex", "sessionId": "native-1"}]}
+        with nc.encode_envelope(base) as payload:
+            self.assertEqual(nc.decode_request("delete_sessions", payload, board_id=BOARD_ID), base)
+        extended = {**base, "privateRoots": [{"harness": "codex", "taskId": ATTEMPT["taskId"]}],
+                    "sessionRecords": [{"group": "run:" + ATTEMPT["attemptId"], "attemptId": ATTEMPT["attemptId"]}],
+                    "attemptTasks": [ATTEMPT["taskId"]]}
+        with nc.encode_envelope(extended) as payload:
+            self.assertEqual(nc.decode_request("delete_sessions", payload, board_id=BOARD_ID), extended)
+        for fields in ({"privateRoots": [{"harness": "codex", "taskId": "task"}]},
+                       {"sessionRecords": [{"group": "run:group", "attemptId": "attempt"}]},
+                       {"attemptTasks": ["not-a-uuid"]},
+                       {"attemptTasks": "task"},
+                       {"privateRoots": [{"harness": "codex"}]},
+                       {"sessionRecords": [{"group": "run:group", "attemptId": ATTEMPT["attemptId"], "extra": 1}]}):
+            with self.subTest(fields=fields), nc.encode_envelope({**base, **fields}) as payload:
+                with self.assertRaises(ValueError):
+                    nc.decode_request("delete_sessions", payload, board_id=BOARD_ID)
+
     def test_keyed_call_id_syntax_and_board_ownership(self):
         nc.validate_call_id(f"{BOARD_ID}_op-1", board_id=BOARD_ID)
         nc.validate_call_id(f"{BOARD_ID}_" + "x" * 91, board_id=BOARD_ID)
@@ -151,6 +172,48 @@ class NodeWireTests(unittest.TestCase):
 def _incoming(method, request):
     with request:
         return nc.decode_request(method, request, board_id=cc.current_call_context().extension)
+
+
+class ArchiveUnpackBoundaryTests(unittest.TestCase):
+    def write_archive(self, directory, manifest, members=()):
+        raw = json.dumps(manifest).encode()
+        source = directory / "result.tar"
+        with tarfile.open(source, "w") as archive:
+            entry = tarfile.TarInfo("manifest.json")
+            entry.size = len(raw)
+            archive.addfile(entry, io.BytesIO(raw))
+            for name, data in members:
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                archive.addfile(entry, io.BytesIO(data))
+        return source
+
+    def unpack(self, source):
+        destination = source.parent / "members"
+        destination.mkdir(exist_ok=True)
+        with self.assertRaises(BoardError) as caught:
+            unpack_execution_archive(source, destination, binding=ATTEMPT, request_sha256="r" * 64,
+                                     receipt_sha256=DIGEST, archive_kind="normal")
+        return caught.exception.code
+
+    def test_malformed_manifest_shapes_fail_at_the_boundary_without_type_leaks(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(
+            prefix="unpack-", dir=os.environ.get("HMB_CHECKS_TMPDIR"))))
+        bound = {"version": 2, "attempt": ATTEMPT, "requestSha256": "r" * 64, "archiveKind": "normal"}
+        cases = (
+            ([], "NODE_ARCHIVE_FORMAT"),
+            ("manifest", "NODE_ARCHIVE_FORMAT"),
+            ({**bound, "files": "receipt"}, "NODE_ARCHIVE_FORMAT"),
+            ({**bound, "files": [["result-receipt.json", "receipt", DIGEST]]}, "NODE_ARCHIVE_FORMAT"),
+            ({**bound, "files": [{"path": "result-receipt.json", "entry": "receipt"}]}, "NODE_ARCHIVE_FORMAT"),
+            ({**bound, "files": [{"path": 3, "entry": "receipt", "sha256": DIGEST}]}, "NODE_ARCHIVE_FORMAT"),
+            ({**bound, "files": [{"path": "result-receipt.json", "entry": "receipt", "sha256": "a" * 64}]},
+             "NODE_ARCHIVE_RECEIPT"),
+        )
+        for manifest, code in cases:
+            files = manifest if not isinstance(manifest, dict) else manifest.get("files")
+            with self.subTest(files=files):
+                self.assertEqual(self.unpack(self.write_archive(root, manifest)), code)
 
 
 class _Node:

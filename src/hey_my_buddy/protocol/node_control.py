@@ -17,6 +17,7 @@ from fastdb4py.payload import Builder, BuildPolicy, CompiledSpec, Payload
 from ..errors import BoardError
 from ..json_codec import canonical_json, decode_strict_json
 from .contracts import CONTRACT_VERSION
+from .harness_names import HARNESS_NAMES
 from . import schemas
 from .stop import TERMINATION_REASONS
 from .schemas import INQUIRY_ID_PATTERN, MAX_QUESTION_BYTES, SHA256_PATTERN
@@ -190,9 +191,13 @@ _INPUT = {"sha256": "sha256", "sizeBytes": "inputBytes"}
 _LAUNCH = {"command": ["argument"], "startupFile": _FILE, "executionInput": _record(_INPUT), "cwd": "text",
            "budgetSeconds": "seconds", "graceSeconds": "seconds", "envFile": _FILE}
 _ARCHIVE_REQUEST = _record({**_ATTEMPT, "archiveSha256": "sha256"})
+_PRIVATE_ROOT = _record({"harness": tuple(sorted(HARNESS_NAMES)), "taskId": "uuid"})
+_SESSION_RECORD = _record({"group": "sessionGroup", "attemptId": "uuid"})
+GIT_OBJECT_PATTERN = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+SESSION_GROUP_PATTERN = rf"(?:macro-[A-Za-z0-9-]{{1,120}}|run:{UUID_PATTERN})"
 _ID_PATTERNS = {"uuid": UUID_PATTERN, "sha256": SHA256_PATTERN, "inquiryId": INQUIRY_ID_PATTERN,
-                "commit": r"[0-9a-f]{40}(?:[0-9a-f]{24})?",
-                "workspace": r"ws-[0-9a-f]{32}"}
+                "commit": GIT_OBJECT_PATTERN,
+                "workspace": r"ws-[0-9a-f]{32}", "sessionGroup": SESSION_GROUP_PATTERN}
 _DISCOVERY = _record({"harnesses": [_record({"harness": "text", "available": "bool"})], "details": "object"})
 _INQUIRY_FACT = _record({"questionSha256": "sha256",
                          "state": ("queued", "claimed", "delivered", "answered", "discarded", "unavailable"),
@@ -261,7 +266,9 @@ NODE_FACT_SCHEMAS = {
         "response": None,
     },
     "delete_sessions": {
-        "request": _record({**_NODE, "sessions": [_SESSION]}),
+        "request": _record({**_NODE, "sessions": [_SESSION]},
+                           {"privateRoots": [_PRIVATE_ROOT], "sessionRecords": [_SESSION_RECORD],
+                            "attemptTasks": ["uuid"]}),
         "response": _record({"deleted": [_SESSION]}),
     },
     "node_changed": {"request": None, "response": None},

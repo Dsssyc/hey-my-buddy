@@ -83,14 +83,14 @@ def main():
             wait_for(root / "release-ready")
         return real_publish(path, *args, **kwargs)
 
-    def held_finish_output(repository, output, directory, *, manifest, fresh=False):
+    def held_finish_output(repository, output, directory, *, manifest, fresh=False, portable=False):
         # The portable commit and pending record are durable at this point.
         # The published output ref and the interrupted archive still depend on
         # finishing the seal.
         if fresh and "scopeViolations" in output["snapshot"] and (root / "block-portable-seal").exists():
             real_write(root / "portable-sealing", {"commit": output["commit"], "attemptId": output["attemptId"]})
             wait_for(root / "release-portable-seal")
-        return real_finish_output(repository, output, directory, manifest=manifest, fresh=fresh)
+        return real_finish_output(repository, output, directory, manifest=manifest, fresh=fresh, portable=portable)
 
     def held_write(path, *args, **kwargs):
         if path.name == "spawn.intent" and (root / "block-admission").exists():

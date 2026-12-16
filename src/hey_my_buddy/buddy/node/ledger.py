@@ -19,6 +19,15 @@ _KEYS = ("boardId", "nodeId", "taskId", "attemptId", "generation")
 _COLUMNS = "board_id, node_id, task_id, attempt_id, generation"
 _KEY = "(board_id, node_id, task_id, attempt_id, generation) = (?, ?, ?, ?, ?)"
 
+_BOARD_SESSIONS = """
+CREATE TABLE board_sessions (
+    board_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    PRIMARY KEY (harness, session_id)
+);
+"""
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS node_identity (
     id INTEGER PRIMARY KEY CHECK(id = 1),
@@ -64,12 +73,7 @@ CREATE TABLE IF NOT EXISTS dispatches (
 );
 CREATE INDEX IF NOT EXISTS dispatch_unstopped ON dispatches (stopped)
     WHERE stopped = 0 OR status IN ('sealing', 'cleaning');
-CREATE TABLE IF NOT EXISTS board_sessions (
-    board_id TEXT NOT NULL,
-    harness TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    PRIMARY KEY (board_id, harness, session_id)
-);
+""" + _BOARD_SESSIONS + """
 CREATE TABLE IF NOT EXISTS harness_health (
     harness TEXT PRIMARY KEY,
     health_revision INTEGER NOT NULL UNIQUE,
@@ -133,6 +137,7 @@ class Ledger:
                 db.execute("PRAGMA journal_mode=WAL")
                 db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
                 db.execute("INSERT INTO node_identity VALUES (1, ?, ?)", (node_id, str(uuid.uuid4())))
+                db.execute("PRAGMA user_version = 1")
                 db.commit()
             try:
                 identity = db.execute("SELECT node_id,ledger_id FROM node_identity WHERE id=1").fetchone()
@@ -140,6 +145,22 @@ class Ledger:
                 raise BoardError("NODE_LEDGER_MISMATCH", "Dispatch ledger has no durable node identity") from error
             if identity is None or identity["node_id"] != node_id or ledger_id not in (None, identity["ledger_id"]):
                 raise BoardError("NODE_LEDGER_MISMATCH", "Dispatch ledger identity differs from the configured node")
+            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                db.executescript("""
+                    BEGIN IMMEDIATE;
+                    ALTER TABLE board_sessions RENAME TO former_board_sessions;
+                    CREATE TABLE board_sessions (
+                        board_id TEXT NOT NULL,
+                        harness TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        PRIMARY KEY (harness, session_id)
+                    );
+                    INSERT OR IGNORE INTO board_sessions(harness, session_id, board_id)
+                        SELECT harness, session_id, board_id FROM former_board_sessions ORDER BY rowid;
+                    DROP TABLE former_board_sessions;
+                    PRAGMA user_version = 1;
+                    COMMIT;
+                """)
             self.ledger_id = identity["ledger_id"]
             db.execute("PRAGMA foreign_keys=ON")
         except BaseException:
@@ -299,7 +320,21 @@ class Ledger:
     @staticmethod
     def _register_session(db, key, session):
         if session is not None:
-            db.execute("INSERT OR IGNORE INTO board_sessions VALUES (?,?,?)", (key.board_id, *session))
+            # The first board to report a native session owns it; a later report
+            # of the same identity from another board never claims co-ownership.
+            db.execute("INSERT OR IGNORE INTO board_sessions(harness, session_id, board_id) VALUES (?,?,?)",
+                       (*session, key.board_id))
+
+    def deletion_material_in_use(self, board_id, task_ids, attempt_ids):
+        """Whether any unsettled attempt of these tasks is admitted on this node."""
+        if not task_ids and not attempt_ids:
+            return False
+        with self.connection() as db:
+            return db.execute("""SELECT 1 FROM dispatches WHERE board_id = ? AND (task_id IN
+                                 (SELECT value FROM json_each(?)) OR attempt_id IN
+                                 (SELECT value FROM json_each(?)))
+                                 AND (stopped = 0 OR status IN ('sealing', 'cleaning')) LIMIT 1""",
+                              (board_id, canonical_json(sorted(task_ids)), canonical_json(sorted(attempt_ids)))).fetchone() is not None
 
     def record_archive(self, key: Attempt, ready: dict):
         with self.write() as db:

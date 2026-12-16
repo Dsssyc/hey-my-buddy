@@ -16,7 +16,7 @@ from c_two import error as rpc_error
 from hey_my_buddy.buddy.node.daemon import _BoardControl
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.c4_relay import C4RelaySupervisor, free_loopback_port, resolve_c4_binary
-from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget
+from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, _Target
 from hey_my_buddy.protocol.node_control import BOARD_ID_METADATA, NodeControl
 from support import BoardTestCase
 
@@ -100,6 +100,38 @@ class RelayTests(BoardTestCase):
         with patch(f"{module}.os") as posix, patch(f"{module}.ensure_private_dir", side_effect=lambda path: path):
             posix.name = "posix"
             self.assertIn("--ipc-root", relay._command(12345))
+
+    def test_reconnecting_node_waits_at_most_five_seconds_after_a_failure(self):
+        target = _Target("board", "node", NodeTarget("token", lambda: None), 8, 1, 0.25, 0.1)
+        self.addCleanup(target.runtime.shutdown, timeout=5)
+        with patch("hey_my_buddy.protocol.node_client.time.monotonic", return_value=100):
+            for _ in range(12):
+                target._back_off()
+            self.assertEqual(target.next_open, 105.0)
+        with patch("hey_my_buddy.protocol.node_client.time.monotonic", return_value=120):
+            target._back_off()
+            self.assertAlmostEqual(target.next_open, 120.1)
+
+    def test_windows_relay_keeps_the_job_handle_until_shutdown(self):
+        module = "hey_my_buddy.protocol.c4_relay"
+        runtime = Mock()
+        child = Mock(pid=4321)
+        child.poll.return_value = None
+        runtime.shutdown.return_value = {"completed": True}
+        with patch(f"{module}.resolve_c4_binary", return_value="c4"):
+            relay = C4RelaySupervisor(self.directory, {"bindPort": 12345}, lambda *_: runtime)
+        windows = SimpleNamespace(name="nt", fdopen=os.fdopen, O_CREAT=os.O_CREAT, O_WRONLY=os.O_WRONLY)
+        with patch(f"{module}.os", windows), \
+                patch.object(relay, "_command", return_value=["c4"]), \
+                patch(f"{module}._json_request", return_value={"status": "ok"}), \
+                patch(f"{module}.owned_popen", return_value=child) as spawn:
+            relay._spawn()
+            spawn.assert_called_once()
+            child._buddy_job.close.assert_not_called()
+            relay._retire()
+        child._buddy_job.close.assert_called_once_with()
+        child.wait.assert_called_once_with()
+        child.terminate.assert_not_called()
 
     def test_shutdown_withdraws_routes_before_stopping_a_live_child(self):
         with patch("hey_my_buddy.protocol.c4_relay.resolve_c4_binary", return_value="c4"):

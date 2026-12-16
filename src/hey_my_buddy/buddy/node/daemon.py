@@ -6,7 +6,9 @@ from pathlib import Path
 import platform
 import secrets
 import signal
+import stat
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -17,7 +19,7 @@ from c_two import error as rpc_error
 from ..harnesses import discovery, registry
 from ...errors import BoardError
 from ...json_codec import canonical_json, decode_strict_json
-from ...private_dirs import ensure_private_dir, linked, open_lock_fd
+from ...private_dirs import ensure_private_dir, linked, micro_task_root, open_lock_fd, remove_tree, session_record_path
 from ...private_files import read_bytes
 from ...paths import native_path
 from ...protocol.c4_relay import C4RelaySupervisor, read_private_json
@@ -68,7 +70,7 @@ class _BoardControl:
                                 "runtimeIdentity": self.node.runtime_id, "capacity": self.node.ledger.capacity,
                                 **({"runtime": self.node.runtime} if self.node.runtime else {}),
                                 "activeCount": self.node.ledger.active_count(fact["boardId"]),
-                                "platform": platform.system(), "arch": platform.machine()})
+                                "platform": sys.platform, "arch": platform.machine()})
 
     def node_stop(self, request):
         fact = self._decode("node_stop", request)
@@ -200,6 +202,7 @@ class _BoardControl:
 
     def repo_refs(self, request):
         fact = self._decode("repo_refs", request)
+        from ... import workspace
         from .workspace import repository_path
 
         repository = repository_path(self.node.root / "boards" / fact["boardId"], fact["projectId"])
@@ -207,11 +210,13 @@ class _BoardControl:
             return encode_envelope({"commits": []})
         if linked(repository):
             raise ValueError("bare repository cache is linked")
-        output = subprocess.run(
-            ["git", f"--git-dir={repository}", "for-each-ref", f"--count={MAX_FACT_ITEMS}",
-             "--format=%(objecttype) %(objectname) %(*objecttype) %(*objectname)"],
-            check=True, capture_output=True, text=True, timeout=10,
-        ).stdout
+        # The bounded command and clean environment keep deep Windows ref paths
+        # inside core.longpaths and free of inherited GIT_ overrides.
+        command, git_env = workspace._git_command(
+            repository, "for-each-ref", f"--count={MAX_FACT_ITEMS}",
+            "--format=%(objecttype) %(objectname) %(*objecttype) %(*objectname)", repository_only=True)
+        output = subprocess.run(command, check=True, capture_output=True, text=True, env=git_env,
+                                timeout=10).stdout
         commits = set()
         for line in output.splitlines():
             kind, sha, peeled_kind, peeled_sha = line.split(" ")
@@ -227,17 +232,49 @@ class _BoardControl:
 
     def delete_sessions(self, request):
         fact = self._decode("delete_sessions", request)
-        state = self.node.board_state or ensure_private_dir(self.node.root / "boards" / fact["boardId"])
+        local = self.node.board_state is not None
+        state = self.node.board_state if local else private_node_path(self.node.root, f"boards/{fact['boardId']}")
+        records, trees = ((), ()) if local else self._deletion_paths(fact, state)
         grouped = {}
         for session in fact["sessions"]:
-            if self.node.ledger.owns_session(fact["boardId"], session["harness"], session["sessionId"]):
+            # The dedicated node also serves sessions that predate node ledgers.
+            if local or self.node.ledger.owns_session(fact["boardId"], session["harness"], session["sessionId"]):
                 grouped.setdefault(session["harness"], set()).add(session["sessionId"])
         deleted = []
         for name, identifiers in grouped.items():
             result = registry.adapter(name).delete_sessions(sorted(identifiers), state_dir=state)
             deleted.extend({"harness": name, "sessionId": identifier}
                            for identifier in sorted(identifiers) if result[identifier] in {"deleted", "already-gone"})
+        if len(deleted) == len({(item["harness"], item["sessionId"]) for item in fact["sessions"]}):
+            for path in records:
+                native_path(path).unlink(missing_ok=True)
+            for path in trees:
+                remove_tree(path)
         return encode_envelope({"deleted": deleted})
+
+    def _deletion_paths(self, fact, state):
+        roots = fact.get("privateRoots", ())
+        records = fact.get("sessionRecords", ())
+        tasks = fact.get("attemptTasks", ())
+        if self.node.ledger.deletion_material_in_use(
+                fact["boardId"], set(tasks) | {item["taskId"] for item in roots},
+                {item["attemptId"] for item in records}):
+            raise BoardError("NODE_ATTEMPT_ACTIVE", "Attempt evidence of these tasks is still in use")
+        files = [session_record_path(state, item["group"], item["attemptId"]) for item in records]
+        trees = [micro_task_root(state, item["harness"], item["taskId"]) for item in roots]
+        trees.extend(state / "attempts" / task_id for task_id in tasks)
+        for path in [state, *files, *trees]:
+            private_node_path(self.node.root, str(path))
+            if linked(path):
+                raise BoardError("NODE_FILE_OUTSIDE_ROOT", "Deletion target is linked", path=str(path))
+        for path in files:
+            try:
+                mode = native_path(path).lstat().st_mode
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(mode):
+                raise BoardError("NODE_FILE_OUTSIDE_ROOT", "Session record is not an ordinary file")
+        return files, trees
 
 
 class _ExecutionSink:
@@ -536,7 +573,7 @@ class NodeDaemon:
                 with node_config_lock(self.root):
                     self._load()
                 resources.callback(self.ledger.close)
-                self.archives = Archives(self.root, self.ledger)
+                self.archives = Archives(self.root, self.ledger, board_state=self.board_state)
                 self.archives.recover()
                 self.supervisor = self._supervisor()
                 resources.callback(self.supervisor.close)

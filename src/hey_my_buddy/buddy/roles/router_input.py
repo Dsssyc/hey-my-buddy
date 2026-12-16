@@ -75,8 +75,12 @@ def prepare(manifest: dict | None, directory: Path, *, state_dir: Path) -> tuple
         raise BoardError(code, "The frozen Router input could not be verified") from None
     root = directory / "frozen-input"
     native_path(root).mkdir(mode=directory_mode())
+    # A portable remote Git manifest has no local checkout; its objects live in
+    # the Board's Git repository named by the snapshot.
+    portable = manifest.get("version") == 7
+    repository = manifest["snapshot"]["repositoryPath"] if portable else manifest["checkoutRoot"]
     def git(*arguments):
-        command, environment = workspace._git_command(manifest["checkoutRoot"], *arguments)
+        command, environment = workspace._git_command(repository, *arguments, repository_only=portable)
         result = subprocess.run(command, capture_output=True, env=environment, check=False)
         if result.returncode:
             raise _git_error("router-input-unavailable", "A frozen Git object is unavailable", command,
@@ -89,7 +93,7 @@ def prepare(manifest: dict | None, directory: Path, *, state_dir: Path) -> tuple
         # filters. Read raw blobs so Router bytes equal the immutable input tree,
         # through one `cat-file --batch` process rather than one process per file.
         entries = git("ls-tree", "-rz", "--full-tree", manifest["inputTree"])
-        command, environment = workspace._git_command(manifest["checkoutRoot"], "cat-file", "--batch")
+        command, environment = workspace._git_command(repository, "cat-file", "--batch", repository_only=portable)
         diagnostics = tempfile.TemporaryFile(dir=native_path(directory))
         reader = subprocess.Popen(command,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics,

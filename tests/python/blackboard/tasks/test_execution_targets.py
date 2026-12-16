@@ -395,6 +395,32 @@ class ExecutionTargetTests(WorkflowTestCase):
             self.board_.console_call("quota_group_delete", {"requestId": "occupied-group", "groupId": group})
         self.assertEqual(caught.exception.code, "CONFLICT")
 
+    def test_full_group_predicate_stays_scale_free_over_a_thousand_services(self):
+        from blackboard.quota_support import seed_model_service
+
+        # One full quota group across 1050 model services must exclude its queued
+        # members through one bounded SQL predicate: a per-service clause chain
+        # would cross SQLite's expression depth limit and fail the whole scan.
+        with self.store.db.write() as db:
+            for index in range(1050):
+                seed_model_service(db, "dsh", f"deepseek-scale-{index}", "deepseek-flash")
+            shared = db.execute(
+                "SELECT quota_group_id FROM model_services WHERE provider='deepseek-scale-0'").fetchone()[0]
+            db.execute("UPDATE model_services SET quota_group_id=? WHERE provider LIKE 'deepseek-scale-%'", (shared,))
+            db.execute("UPDATE quota_groups SET concurrency_limit=1 WHERE group_id=?", (shared,))
+        holder = self.submit_target(title="Scale holder", buddy=NAME)
+        claim = self.store.admit_execution("s" * 32, task_id=holder["runId"])["claim"]
+        with self.store.db.write() as db:
+            db.execute("UPDATE attempts SET model_provider='deepseek-scale-0' WHERE attempt_id=?",
+                       (claim["attempt"]["attemptId"],))
+        with self.store.db.read() as db:
+            self.assertGreaterEqual(len(self.store._claim_candidates(db)[1]), 1050)
+            rows, _groups = self.store._claim_candidates(db)
+            self.assertNotIn(holder["runId"], {row["task_id"] for row in rows})
+        other = self.submit_target(title="Untouched group", executionTarget=REMOTE,
+                                   buddy="remote / " + NAME.removeprefix("local / "))
+        self.assertIsNotNone(self.store.admit_execution("t" * 32, task_id=other["runId"])["claim"])
+
     def test_dispatch_binding_allows_equal_digests_and_rejects_replacement(self):
         run = self.submit_target(buddy=NAME)
         claim = self.claim(self.board_, run_id=run["runId"])

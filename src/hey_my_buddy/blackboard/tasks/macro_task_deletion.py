@@ -19,6 +19,8 @@ from ... import private_dirs
 from ...errors import BoardError
 from ...paths import native_path
 from ...protocol import schemas
+from ...protocol.harness_names import HARNESS_NAMES
+from ...protocol.node_control import MAX_CONTROL_BYTES, MAX_FACT_ITEMS
 from ...protocol.reasons import reason
 from . import micro_task, projects, storage, worker_sessions
 from .workspace_bindings import MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE
@@ -376,7 +378,13 @@ def _delete_sessions(store, scope):
     for session in scope.sessions:
         node_id, harness = session['nodeId'], session['harness']
         grouped.setdefault(node_id, {}).setdefault(harness, set()).add(session['sessionId'])
-    for node_id, by_harness in sorted(grouped.items()):
+    attempts = {}
+    for row in scope.attempt_rows:
+        node_id = row['node_id']
+        if node_id != local:
+            attempts.setdefault(node_id, []).append(row)
+    for node_id in sorted(grouped.keys() | attempts.keys()):
+        by_harness = grouped.get(node_id, {})
         if store.node_pool is not None:
             node = store.node_pool.get(node_id)
         elif node_id == local:
@@ -389,14 +397,40 @@ def _delete_sessions(store, scope):
             continue
         sessions = [{"harness": harness, "sessionId": session_id}
                     for harness, identifiers in sorted(by_harness.items()) for session_id in sorted(identifiers)]
-        for offset in range(0, len(sessions), 1024):
-            batch = sessions[offset:offset + 1024]
+        for batch in _session_batches(sessions):
             reply = node.call("delete_sessions", sessions=batch)
-            if node_id != local and sorted((item['harness'], item['sessionId']) for item in reply['deleted']) != [
+            if sorted((item['harness'], item['sessionId']) for item in reply['deleted']) != [
                     (item['harness'], item['sessionId']) for item in batch]:
                 raise BoardError("NODE_SESSION_DELETE_UNCONFIRMED", "Execution node did not confirm deletion of every owned session",
                                  nodeId=node_id)
+        if node_id != local:
+            rows = attempts.get(node_id, ())
+            roots = {(row['task_id'], row['model_harness'] or row['adapter']) for row in rows}
+            material = {
+                'privateRoots': [{'harness': harness, 'taskId': task_id}
+                                 for task_id, harness in sorted(roots) if harness in HARNESS_NAMES],
+                'sessionRecords': [{'group': row['session_group_id'], 'attemptId': row['attempt_id']}
+                                   for row in rows if row['session_group_id'] is not None],
+                'attemptTasks': sorted({row['task_id'] for row in rows}),
+            }
+            for offset in range(0, max(map(len, material.values())), MAX_FACT_ITEMS):
+                node.call("delete_sessions", sessions=[], **{
+                    field: items[offset:offset + MAX_FACT_ITEMS] for field, items in material.items()})
     return []
+
+
+def _session_batches(sessions):
+    batch = []
+    size = 0
+    for session in sessions:
+        item_size = len(canonical_json(session).encode()) + 1
+        if len(batch) == MAX_FACT_ITEMS or size + item_size > MAX_CONTROL_BYTES // 2:
+            yield batch
+            batch, size = [], 0
+        batch.append(session)
+        size += item_size
+    if batch:
+        yield batch
 
 
 def _delete_remote_workspaces(store, scope):

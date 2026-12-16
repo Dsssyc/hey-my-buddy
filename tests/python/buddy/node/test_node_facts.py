@@ -1,8 +1,11 @@
 """Node-owned probe, inquiry, session, and stop facts."""
+from io import BytesIO
 import hashlib
 import json
 import os
 from pathlib import Path
+import stat
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
@@ -11,11 +14,11 @@ import uuid
 
 from hey_my_buddy.buddy.node.archive import Archives, publish_fact
 from hey_my_buddy.buddy.node.daemon import NodeDaemon, _BoardControl
-from hey_my_buddy.buddy.node.ledger import Attempt
+from hey_my_buddy.buddy.node.ledger import Attempt, Ledger
 from hey_my_buddy.buddy.node.supervisor import Supervisor
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.json_codec import canonical_json
-from hey_my_buddy.private_dirs import ensure_private_dir
+from hey_my_buddy.private_dirs import ensure_private_dir, micro_task_root, session_record_path
 from hey_my_buddy.protocol.execution import RECEIPT, fsync_json, receipt_reference
 from hey_my_buddy.protocol.node_control import decode_envelope
 
@@ -55,6 +58,48 @@ class NodeFactsTests(unittest.TestCase):
         with patch.object(self.control, '_decode', return_value=fact):
             with getattr(self.control, method)(None) as response:
                 return decode_envelope(response)
+
+    def call_on(self, control, method, fact):
+        with patch.object(control, '_decode', return_value=fact):
+            with getattr(control, method)(None) as response:
+                return decode_envelope(response)
+
+    def test_node_info_uses_the_board_platform_vocabulary(self):
+        view = self.call("node_info", {"boardId": BOARD_A, "nodeId": NODE})
+        self.assertEqual(view["platform"], sys.platform)
+
+    def test_portable_launch_refuses_malformed_json_shapes_before_materialization(self):
+        from hey_my_buddy.buddy.node.workspace import prepare_input
+
+        key, _files, state = self.attempt(BOARD_A)
+        turn = {"version": 4, "context": {"delegationAuthority": False},
+                "executionWorkspace": {"workspaceId": "ws-" + "1" * 32}}
+        claim = {"task": {"spec": {"adapter": "codex"}}, "turn": {"input": turn, "priorSessions": []}}
+        material = {"binding": key.fact(), "remote": True, "claim": claim,
+                    "sessionGroupId": None, "workspaceBundle": []}
+        cases = (
+            [],
+            material | {"claim": "wrong"},
+            material | {"claim": claim | {"turn": []}},
+            material | {"claim": claim | {"turn": {"input": "", "priorSessions": []}}},
+            material | {"claim": claim | {"turn": {"input": turn, "priorSessions": [1]}}},
+            material,
+            material | {"workspaceBundle": {"sha256": 1}},
+            material | {"workspaceBundle": {"sha256": "a" * 64, "workspaceId": turn["executionWorkspace"]["workspaceId"],
+                                            "cwd": []}},
+        )
+        download = self.root / "input.tar"
+        for malformed in cases:
+            with self.subTest(malformed=malformed):
+                with tarfile.open(download, "w") as archive:
+                    for name, data in (("execution-input.json", canonical_json(malformed).encode()),
+                                       ("workspace.bundle", b"")):
+                        entry = tarfile.TarInfo(name)
+                        entry.size = len(data)
+                        archive.addfile(entry, BytesIO(data))
+                with self.assertRaises(ValueError):
+                    prepare_input(key, state, download)
+        self.assertFalse((state / "workspaces").exists())
 
     def test_preflight_replays_one_retry_and_never_conflates_harness_and_process_observations(self):
         key, _files, _state = self.attempt(BOARD_A)
@@ -110,6 +155,115 @@ class NodeFactsTests(unittest.TestCase):
         self.assertEqual(right['deleted'], sessions[1:2])
         self.assertEqual([call.args[0] for call in adapter.delete_sessions.call_args_list],
                          [['from-progress'], ['from-result']])
+
+    def test_a_second_board_never_claims_or_deletes_an_owned_native_session(self):
+        first, files, _ = self.attempt(BOARD_A)
+        second, other_files, _ = self.attempt(BOARD_B)
+        progress = publish_fact(files, 'progress.json', b'{"sessionId":"owned-session"}')
+        self.node.supervisor.submit_progress(first, first.fact() | {'progress': progress})
+        self.assertTrue(self.node.ledger.owns_session(BOARD_A, 'codex', 'owned-session'))
+        self.node.ledger.progress(second, {'identityConfirmed': True})
+        clashing = publish_fact(other_files, 'progress.json', b'{"sessionId":"owned-session"}')
+        self.node.supervisor.submit_progress(second, second.fact() | {'progress': clashing})
+        self.assertFalse(self.node.ledger.owns_session(BOARD_B, 'codex', 'owned-session'))
+        fsync_json(other_files / RECEIPT, {
+            'version': 2, 'taskId': second.task_id, 'attemptId': second.attempt_id, 'generation': second.generation,
+            'createdAt': '2000-01-01T00:00:00Z', 'report': {'status': 'ok', 'result': {'sessionId': 'owned-session'}},
+        })
+        self.node.archives.submit(second, receipt_reference(other_files), [])
+        self.assertFalse(self.node.ledger.owns_session(BOARD_B, 'codex', 'owned-session'))
+        sessions = [{'harness': 'codex', 'sessionId': 'owned-session'}]
+        adapter = Mock()
+        adapter.delete_sessions.return_value = {'owned-session': 'deleted'}
+        with patch('hey_my_buddy.buddy.node.daemon.registry.adapter', return_value=adapter) as factory:
+            right = self.call('delete_sessions', {'boardId': BOARD_B, 'nodeId': NODE, 'sessions': sessions})
+        self.assertEqual(right['deleted'], [])
+        factory.assert_not_called()
+        with patch('hey_my_buddy.buddy.node.daemon.registry.adapter', return_value=adapter):
+            left = self.call('delete_sessions', {'boardId': BOARD_A, 'nodeId': NODE, 'sessions': sessions})
+        self.assertEqual(left['deleted'], sessions)
+        self.assertTrue(self.node.ledger.owns_session(BOARD_A, 'codex', 'owned-session'))
+
+    def test_upgrading_the_node_ledger_preserves_the_first_session_owner(self):
+        path = self.root / "legacy-node.sqlite3"
+        old = Ledger(path, NODE, capacity=1)
+        self.addCleanup(old.close)
+        with old.connection() as db:
+            db.executescript("""
+                DROP TABLE board_sessions;
+                CREATE TABLE board_sessions (
+                    board_id TEXT NOT NULL, harness TEXT NOT NULL, session_id TEXT NOT NULL,
+                    PRIMARY KEY (board_id, harness, session_id)
+                );
+                PRAGMA user_version = 0;
+            """)
+            db.executemany("INSERT INTO board_sessions VALUES (?, ?, ?)", [
+                (BOARD_B, "codex", "collision"),
+                (BOARD_A, "codex", "collision"),
+                (BOARD_A, "codex", "exclusive"),
+            ])
+        ledger_id = old.ledger_id
+        old.close()
+        upgraded = Ledger(path, NODE, capacity=1, ledger_id=ledger_id)
+        self.addCleanup(upgraded.close)
+        self.assertTrue(upgraded.owns_session(BOARD_B, "codex", "collision"))
+        self.assertFalse(upgraded.owns_session(BOARD_A, "codex", "collision"))
+        self.assertTrue(upgraded.owns_session(BOARD_A, "codex", "exclusive"))
+
+    def test_a_dedicated_local_node_trusts_its_boards_proven_session_list(self):
+        local = NodeDaemon(self.root, board_state=self.root / 'boards' / BOARD_A)
+        local._load()
+        self.addCleanup(local.ledger.close)
+        sessions = [{'harness': 'codex', 'sessionId': 'pre-upgrade-session'}]
+        adapter = Mock()
+        adapter.delete_sessions.return_value = {'pre-upgrade-session': 'deleted'}
+        with patch('hey_my_buddy.buddy.node.daemon.registry.adapter', return_value=adapter):
+            fact = self.call_on(_BoardControl(local), 'delete_sessions',
+                                {'boardId': BOARD_A, 'nodeId': NODE, 'sessions': sessions})
+        self.assertEqual(fact['deleted'], sessions)
+        adapter.delete_sessions.assert_called_once_with(['pre-upgrade-session'],
+                                                        state_dir=self.root / 'boards' / BOARD_A)
+
+    def test_remote_deletion_removes_board_material_and_keeps_foreign_boards_isolated(self):
+        state_a = ensure_private_dir(self.root / 'boards' / BOARD_A)
+        state_b = ensure_private_dir(self.root / 'boards' / BOARD_B)
+        task, foreign, attempt_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+        group = f'run:{attempt_id}'
+        root_a = micro_task_root(state_a, 'codex', task)
+        (root_a / 'native').mkdir(parents=True)
+        (root_a / 'native' / 'history.jsonl').write_bytes(b'history\n')
+        record = session_record_path(state_a, group, attempt_id)
+        record.parent.mkdir(parents=True)
+        record.write_bytes(b'{"turn":1}\n')
+        evidence = ensure_private_dir(self.root / 'boards' / BOARD_A / 'attempts' / task / attempt_id)
+        (evidence / 'execution.stdout.log').write_bytes(b'log\n')
+        foreign_root = micro_task_root(state_b, 'codex', foreign)
+        (foreign_root / 'native').mkdir(parents=True)
+        foreign_record = session_record_path(state_b, group, attempt_id)
+        foreign_record.parent.mkdir(parents=True)
+        foreign_record.write_bytes(b'{"turn":1}\n')
+        foreign_evidence = ensure_private_dir(self.root / 'boards' / BOARD_B / 'attempts' / foreign / attempt_id)
+        (foreign_evidence / 'execution.stdout.log').write_bytes(b'log\n')
+
+        active = Attempt(BOARD_A, NODE, task, str(uuid.uuid4()), 1)
+        self.node.ledger.dispatch(active, active.fact() | {'requestSha256': 'd' * 64},
+                                  draining=self.node.draining)
+        fact = {'boardId': BOARD_A, 'nodeId': NODE, 'sessions': [],
+                'privateRoots': [{'harness': 'codex', 'taskId': task}],
+                'sessionRecords': [{'group': group, 'attemptId': attempt_id}],
+                'attemptTasks': [task]}
+        with self.assertRaises(BoardError) as busy:
+            self.call('delete_sessions', fact)
+        self.assertEqual(busy.exception.code, 'NODE_ATTEMPT_ACTIVE')
+        self.node.ledger.cancel(active, {})
+        self.node.archives.observe_stop(active, 'spawn-not-started', None)
+        self.call('delete_sessions', fact)
+        self.assertFalse(root_a.exists())
+        self.assertFalse(record.exists())
+        self.assertFalse((self.root / 'boards' / BOARD_A / 'attempts' / task).exists())
+        self.assertTrue(foreign_root.exists())
+        self.assertTrue(foreign_record.exists())
+        self.assertTrue(foreign_evidence.exists())
 
     def test_observe_replies_with_inline_live_snapshot_and_committed_question(self):
         key, _files, state = self.attempt(BOARD_A)

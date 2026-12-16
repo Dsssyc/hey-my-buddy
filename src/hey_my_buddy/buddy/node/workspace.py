@@ -12,7 +12,7 @@ from ...json_codec import decode_strict_json
 from ...private_dirs import ensure_private_dir, linked, session_record_path
 from ...private_files import open_read, read_bytes
 from ...protocol.node_client import private_node_path, publish_node_artifact
-from ...protocol.node_control import MAX_CONTROL_BYTES
+from ...protocol.node_control import GIT_OBJECT_PATTERN, MAX_CONTROL_BYTES, SESSION_GROUP_PATTERN
 from ...protocol.workspace_manifest import manifest_ref
 
 
@@ -24,7 +24,7 @@ def repository_path(state, project_id):
 
 def prepare_input(key, state, download):
     from ...protocol.harness_names import HARNESS_NAMES
-    from ...protocol.turn_input import none_execution_workspace
+    from ...protocol.turn_input import NONE_TURN_INPUT_VERSION, none_execution_workspace
 
     with tarfile.open(download, "r:") as archive:
         members = {}
@@ -38,22 +38,40 @@ def prepare_input(key, state, download):
             raise ValueError("Portable launch JSON is missing or exceeds its bound")
         with archive.extractfile(startup) as stream:
             material = decode_strict_json(stream.read())
-        claim = material["claim"]
-        if (material["binding"] != key.fact() or material["remote"] is not True
+        if not isinstance(material, dict) or not isinstance(claim := material.get("claim"), dict):
+            raise ValueError("Portable input must carry a claim object")
+        task, turn_record = claim.get("task"), claim.get("turn")
+        if not isinstance(task, dict) or not isinstance(turn_record, dict):
+            raise ValueError("Portable claim must carry task and turn objects")
+        spec, turn = task.get("spec"), turn_record.get("input")
+        if (not isinstance(spec, dict) or not isinstance(turn, dict)
+                or material.get("binding") != key.fact() or material.get("remote") is not True
                 or {"credentialFile", "agentCredential", "stateDir", "sessionRecordPath",
                     "executionWorkspace"} & material.keys() or "agentCredential" in claim
-                or claim["task"]["spec"]["adapter"] not in HARNESS_NAMES
-                or claim["turn"]["input"]["context"].get("delegationAuthority") is not False):
+                or spec.get("adapter") not in HARNESS_NAMES
+                or not isinstance(turn.get("context"), dict)
+                or turn["context"].get("delegationAuthority") is not False
+                or turn.get("version") not in (4, NONE_TURN_INPUT_VERSION)):
             raise ValueError("Portable input does not belong to this Worker attempt")
-        turn = claim["turn"]["input"]
+        prior_sessions = turn_record.get("priorSessions")
+        if (not isinstance(prior_sessions, list)
+                or any(not isinstance(prior, dict) or not isinstance(prior.get("attemptId"), str)
+                       or type(prior.get("recordAvailable")) is not bool
+                       or (prior.get("unavailableReason") is not None
+                           and not isinstance(prior["unavailableReason"], str))
+                       for prior in prior_sessions)):
+            raise ValueError("Portable prior sessions are not a bound record list")
         group = material.pop("sessionGroupId")
-        if group is not None and not re.fullmatch(r"(?:run:)?[a-zA-Z0-9_-]+", group):
+        if group is not None and (not isinstance(group, str) or not re.fullmatch(SESSION_GROUP_PATTERN, group)):
             raise ValueError("Invalid session group identity")
         if turn["version"] == 4:
             metadata = material.pop("workspaceBundle")
             bundle = members.pop("workspace.bundle", None)
-            if (turn["executionWorkspace"]["workspaceId"] != metadata["workspaceId"]
-                    or bundle is None or not re.fullmatch(r"[0-9a-f]{64}", metadata["sha256"])):
+            execution = turn.get("executionWorkspace")
+            if (not isinstance(metadata, dict) or not isinstance(execution, dict)
+                    or not isinstance(metadata.get("sha256"), str)
+                    or re.fullmatch(r"[0-9a-f]{64}", metadata["sha256"]) is None
+                    or execution.get("workspaceId") != metadata.get("workspaceId") or bundle is None):
                 raise ValueError("Portable workspace does not bind the turn and bundle")
             manifest = _materialize(state, key.attempt_id, metadata, archive, bundle)
             material["executionWorkspace"] = manifest_ref(manifest)
@@ -65,11 +83,11 @@ def prepare_input(key, state, download):
         if members:
             raise ValueError("Unexpected bundle on a folder execution")
     claim["task"]["cwd"] = claim["task"]["spec"]["cwd"] = cwd
-    for prior in claim["turn"]["priorSessions"]:
+    for prior in prior_sessions:
         path = session_record_path(state, group, prior["attemptId"]) if group is not None else None
         available = path is not None and prior["recordAvailable"] and path.is_file()
         prior.update(recordPath=str(path) if available else None, recordAvailable=available)
-        if not available and prior["unavailableReason"] is None:
+        if not available and prior.get("unavailableReason") is None:
             prior["unavailableReason"] = "not-recorded"
     record = session_record_path(state, group, key.attempt_id) if group is not None else None
     material.update(stateDir=str(state), sessionRecordPath=str(record) if record else None)
@@ -77,10 +95,20 @@ def prepare_input(key, state, download):
 
 
 def _materialize(state, attempt_id, meta, archive, bundle):
-    workspace_id, allocation_id = meta["workspaceId"], meta["allocationId"]
+    if not isinstance(meta, dict) or not isinstance(meta.get("cwd"), str):
+        raise ValueError("Invalid portable workspace identity or cwd")
+    workspace_id, allocation_id = meta.get("workspaceId"), meta.get("allocationId")
     relative = PurePosixPath(meta["cwd"])
-    if (meta["kind"] != "portable-git-input.v1" or not workspace._workspace_identifier(workspace_id)
+    if (meta.get("kind") != "portable-git-input.v1" or not workspace._workspace_identifier(workspace_id)
             or not workspace._workspace_identifier(allocation_id) or relative.is_absolute()
+            or not isinstance(meta.get("projectId"), str)
+            or any(not isinstance(meta.get(name), str) or not re.fullmatch(GIT_OBJECT_PATTERN, meta[name])
+                   for name in ("baseCommit", "inputCommit", "inputTree", "stagedCommit", "stagedTree"))
+            or not isinstance(meta.get("writeScope"), list)
+            or any(not isinstance(path, str) for path in meta["writeScope"])
+            or not isinstance(meta.get("integrator"), dict)
+            or meta.get("access") not in ("read", "write", "full")
+            or (meta.get("targetRef") is not None and not isinstance(meta["targetRef"], str))
             or any(part.lower() in ("..", ".git") for part in relative.parts)
             or os.name == "nt" and ("\\" in meta["cwd"] or ":" in meta["cwd"])):
         raise ValueError("Invalid portable workspace identity or cwd")
@@ -108,8 +136,7 @@ def _materialize(state, attempt_id, meta, archive, bundle):
         finally:
             temporary.unlink(missing_ok=True)
         for commit, tree in ((meta["inputCommit"], meta["inputTree"]), (meta["stagedCommit"], meta["stagedTree"])):
-            if (not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit)
-                    or workspace._line(repository, "rev-parse", commit + "^{tree}") != tree):
+            if workspace._line(repository, "rev-parse", commit + "^{tree}") != tree:
                 raise ValueError("Portable workspace tree does not match its commit")
         input_ref = f"refs/hey-my-buddy/inputs/{workspace_id}/{attempt_id}"
         workspace._pin(repository, input_ref, meta["inputCommit"])

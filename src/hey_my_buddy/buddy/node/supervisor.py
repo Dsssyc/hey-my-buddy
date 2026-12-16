@@ -22,7 +22,6 @@ from ...private_dirs import ensure_private_dir, open_lock_fd, open_regular_fd
 from ...private_files import publish_bytes, read_bytes
 from ...protocol import process_identity as identities
 from ...protocol.execution import BUDGET, LIVE, cleanup_execution_endpoint, fsync_json, read_execution_endpoint
-from ...protocol.rpc_config import configure_client
 from ...protocol.run_identity import RunIdentity
 from ...install.entrypoints import ENTRY_MODULES
 from ...protocol.node_control import MAX_CONTROL_BYTES, decode_startup
@@ -119,7 +118,13 @@ class Supervisor:
         identity = read_marker(directory, key)
         if identity is None:
             if os.name == "nt":
-                self.ledger.set_probe(key, True)
+                # The marker is fsynced before the suspended child resumes into
+                # its Job. A Job that is gone or empty proves no execution ever
+                # resumed or survived the Node's death; anything else stays unknown.
+                if self._windows_spawn_ended(directory):
+                    self.archives.observe_stop(key, "spawn-unpublished", None)
+                else:
+                    self.ledger.set_probe(key, True)
                 return
             try:
                 gate = open_lock_fd(directory / "spawn.lock", blocking=False, create=False)
@@ -190,6 +195,21 @@ class Supervisor:
             members = handle._members if handle is not None else self.members.get(key)
             identities.kill_verified_process_session(identity, source=self.source, members=members)
 
+    def _windows_spawn_ended(self, directory):
+        """Prove a marker-less Windows spawn left no execution behind."""
+        try:
+            intent = decode_strict_json(read_bytes(directory / "spawn.intent"))
+        except (OSError, ValueError, BoardError):
+            return False
+        job_name = intent.get("jobName") if isinstance(intent, dict) else None
+        if not isinstance(job_name, str) or not job_name:
+            return False
+        try:
+            with identities._SystemSource.open_job(job_name) as job:
+                return job is None or job.active() == 0
+        except OSError:
+            return False
+
     @staticmethod
     def _budget(key, directory, fallback):
         try:
@@ -213,7 +233,6 @@ class Supervisor:
                 key.task_id, key.attempt_id, key.generation, "execution"):
             raise BoardError("NODE_LIVE_BINDING", "Live endpoint belongs to a different execution")
         domain = self.attempt_state(key)
-        configure_client(domain)
         return read_execution_endpoint(directory / "files", identity, state_dir=domain,
                                        process_identity=read_marker(directory, key))
 
@@ -281,13 +300,16 @@ class Supervisor:
                 launch = decode_startup(read_fact(inbox, launch["startupFile"])) | launch
             if production:
                 startup_path = files / "execution-input.json"
-                if not native_path(startup_path).exists():
+                if (key, "input") in self._file_jobs or not native_path(startup_path).exists():
                     download = directory / "input.download"
-                    if not self._file_job(key, "input", self.fetch_input, key, launch["executionInput"], download):
+                    # Fetch, prepare and publish run as one background file job:
+                    # a slow bundle unbundle must never keep this tick from
+                    # observing stops or cancelling other attempts.
+                    if not self._file_job(key, "input", self._prepare_launch_input, key,
+                                          launch["executionInput"], download, startup_path):
                         return
-                    material = self._prepare_input(key, download)
-                    publish_bytes(startup_path, canonical_json(material).encode(), immutable=True)
-                    native_path(download).unlink(missing_ok=True)
+                    if self.ledger.get(key)["stopped"]:
+                        return
                 launch["command"] = [sys.executable, "-m", ENTRY_MODULES['hey_my_buddy']['execution'],
                                      "--startup", str(startup_path)]
             if "envFile" in launch:
@@ -383,6 +405,21 @@ class Supervisor:
                     self.ledger.set_probe(key, True)
                     raise
 
+    def _prepare_launch_input(self, key, reference, download, startup_path):
+        """Fetch, materialize and publish one launch input on a background thread.
+
+        Transport failures on the fetch itself stay transient and are retried by
+        the file job; unusable launch material settles the attempt for good.
+        """
+        self.fetch_input(key, reference, download)
+        try:
+            material = self._prepare_input(key, download)
+            publish_bytes(startup_path, canonical_json(material).encode(), immutable=True)
+            native_path(download).unlink(missing_ok=True)
+        except (OSError, ValueError, KeyError, BoardError, tarfile.TarError) as error:
+            _LOG.warning("Launch material for %s was refused: %s", key.attempt_id, error)
+            self.archives.observe_stop(key, "launch-material-invalid", None)
+
     def attempt_state(self, key):
         return self.board_state or self.root / "boards" / key.board_id
 
@@ -397,7 +434,8 @@ class Supervisor:
         if len(raw) > 8 * MAX_CONTROL_BYTES:
             raise BoardError("NODE_INPUT_TOO_LARGE", "Execution launch JSON exceeds its bound")
         material = decode_strict_json(raw)
-        if material["binding"] != key.fact() or Path(material["stateDir"]) != state:
+        if (not isinstance(material, dict) or not isinstance(material.get("stateDir"), str)
+                or material.get("binding") != key.fact() or Path(material["stateDir"]) != state):
             raise ValueError("local launch input belongs to a different attempt or state root")
         material["remote"] = False
         return material

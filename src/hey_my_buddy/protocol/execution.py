@@ -147,6 +147,7 @@ class ExecutionLiveClient:
         self._closed = False
         self._lock = threading.Lock()
         self._peer = None
+        self._runtime = None
         self.connection_observation = None
 
     def _frame(self, **values) -> str:
@@ -159,13 +160,24 @@ class ExecutionLiveClient:
                 if self._closed:
                     raise BoardError("LIVE_UNAVAILABLE", "The execution channel is closed")
                 if self._peer is None:
-                    rpc_config.configure_client(self.state_dir)
-                    peer = cc.connect(ExecutionLive, name=self.name, address=self.address, timeout=timeout)
+                    # The channel owns its scoped runtime: one Node process serves
+                    # several board state directories, and the process-global
+                    # client domain freezes at its first selection.
+                    runtime = cc.Runtime(inherit_env=False)
                     try:
-                        self.connection_observation = cc.observe.connection_observation(peer)
+                        runtime.set_local_endpoint(root=rpc_config.ipc_root(self.state_dir))
+                        runtime.set_client(**rpc_config.CLIENT_BUDGETS)
+                        peer = runtime.connect(ExecutionLive, name=self.name, address=self.address,
+                                               timeout=timeout)
+                        try:
+                            self.connection_observation = cc.observe.connection_observation(peer)
+                        except BaseException:
+                            cc.close(peer)
+                            raise
                     except BaseException:
-                        cc.close(peer)
+                        runtime.shutdown(timeout=5)
                         raise
+                    self._runtime = runtime
                     self._peer = peer
                 peer = self._peer
             with cc.with_call_options(peer, timeout=timeout) as bounded:
@@ -212,8 +224,12 @@ class ExecutionLiveClient:
             if self._closed:
                 return
             self._closed = True
-            if self._peer is not None:
-                cc.close(self._peer)
+            peer, runtime = self._peer, self._runtime
+            self._peer = self._runtime = None
+        if peer is not None:
+            cc.close(peer)
+        if runtime is not None:
+            runtime.shutdown(timeout=5)
 
 
 def read_execution_endpoint(directory: Path, identity: RunIdentity, *, state_dir: Path,
@@ -245,7 +261,7 @@ def read_execution_endpoint(directory: Path, identity: RunIdentity, *, state_dir
     if type(descriptor["hostPid"]) is not int or descriptor["hostPid"] != observed_process_identity["pid"]:
         raise BoardError("LIVE_UNAVAILABLE", "Execution endpoint host PID differs")
     credential = cc.endpoint.EndpointCredential.from_json(descriptor["endpointCredential"])
-    trusted = cc.endpoint.local_endpoint_context()
+    trusted = cc.endpoint.local_endpoint_context(root=rpc_config.ipc_root(state_dir, create=False))
     if credential.address != descriptor["address"] or (
             credential.context.platform, credential.context.namespace_id, credential.context.root) != (
             trusted.platform, trusted.namespace_id, trusted.root):
@@ -281,13 +297,11 @@ def cleanup_execution_endpoint(directory: Path, process_identity: dict, *, state
     descriptor = value["descriptor"]
     if not isinstance(descriptor, dict) or descriptor.get("hostPid") != expected["pid"]:
         return {"status": "unverified", "reason": "endpoint-host-mismatch"}
-    rpc_config.configure_server(Path(state_dir))
-    rpc_config.configure_client(Path(state_dir))
     try:
         credential = cc.endpoint.EndpointCredential.from_json(descriptor.get("endpointCredential"))
     except (ValueError, TypeError):
         return {"status": "unverified", "reason": "endpoint-credential-invalid"}
-    context = cc.endpoint.local_endpoint_context()
+    context = cc.endpoint.local_endpoint_context(root=rpc_config.ipc_root(state_dir, create=False))
     if credential.address != descriptor.get("address") or (
             credential.context.platform, credential.context.namespace_id, credential.context.root) != (
             context.platform, context.namespace_id, context.root):

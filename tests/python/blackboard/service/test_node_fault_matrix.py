@@ -63,7 +63,9 @@ class NodeProcess:
                 raise AssertionError((self.root / "matrix-node.log").read_text(errors="replace"))
             return self.client.call("node_info", self.binding)
 
-        self.process = psutil.Process(until(info)["pid"])
+        # The Windows c4 mesh needs several seconds to reconverge after a relay
+        # restart; the readiness wait must cover it instead of flaking.
+        self.process = psutil.Process(until(info, timeout=30)["pid"])
         return self
 
     def stop(self, *, kill=False):

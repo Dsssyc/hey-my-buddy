@@ -629,8 +629,9 @@ def _commit_tree(root, tree, parent, message):
 def _diff(root, before, after, *, portable=False):
     environment = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                    "GIT_ATTR_NOSYSTEM": "1"} if portable else None
+    context = ("--unified=3",) if portable else ()
     return _git(root, "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv",
-                "--no-color", "--src-prefix=a/", "--dst-prefix=b/", before, after, "--", env=environment)
+                "--no-color", "--src-prefix=a/", "--dst-prefix=b/", *context, before, after, "--", env=environment)
 
 
 def _read(path):
@@ -1082,11 +1083,7 @@ def verify(manifest: dict, *, state_dir, require_unchanged: bool = True) -> dict
     with _errors():
         _validate_manifest(manifest)
         if manifest["version"] == 7:
-            repository = _repository(manifest)
-            for commit, tree in ((manifest["inputCommit"], manifest["inputTree"]),
-                                 (manifest["snapshot"]["stagedCommit"], manifest["snapshot"]["stagedTree"])):
-                if _line(repository, "rev-parse", commit + "^{tree}") != tree:
-                    raise BoardError("WORKSPACE_MANIFEST_CHANGED", "The pinned input tree is inconsistent")
+            _verify_portable_trees(manifest)
             return {"valid": True, "workspaceId": manifest["workspaceId"],
                     "checkoutRoot": manifest["checkoutRoot"], "projectId": manifest["projectId"], "unchanged": None}
         actual, _observation = _verify(manifest, state_dir=state_dir, require_unchanged=require_unchanged)
@@ -1099,8 +1096,20 @@ def verify_frozen_input(manifest: dict, *, state_dir) -> None:
     """Prove a Router's pinned contents at its recorded root, without project refs."""
     with _errors():
         _validate_manifest(manifest)
+        if manifest["version"] == 7:
+            _verify_portable_trees(manifest)
+            return
         _inspect(manifest["path"], checkout=manifest)
         _verify_contents(manifest, state_dir=state_dir, require_unchanged=True)
+
+
+def _verify_portable_trees(manifest):
+    repository = _repository(manifest)
+    snapshot = manifest["snapshot"]
+    for commit, tree in ((manifest["inputCommit"], manifest["inputTree"]),
+                         (snapshot["stagedCommit"], snapshot["stagedTree"])):
+        if _line(repository, "rev-parse", commit + "^{tree}") != tree:
+            raise BoardError("WORKSPACE_MANIFEST_CHANGED", "The pinned input tree is inconsistent")
 
 
 def _verify(manifest, *, state_dir, require_unchanged):
@@ -1587,7 +1596,7 @@ def _output_entries(root, manifest, observation, *, allow_outside_scope=False, a
     return entries, changed, sorted(excluded_changes), sorted(adopted)
 
 
-def _finish_output(repository, output, directory, *, manifest, fresh=False):
+def _finish_output(repository, output, directory, *, manifest, fresh=False, portable=False):
     _validate_output_record(manifest, output)
     expected_ref = f"refs/hey-my-buddy/workspaces/{output['workspaceId']}/outputs/{directory.name}"
     if output["ref"] != expected_ref or output["diffPath"] != str(directory / "output.patch"):
@@ -1595,7 +1604,7 @@ def _finish_output(repository, output, directory, *, manifest, fresh=False):
     patch_path = directory / "output.patch"
     patch_data = _read(patch_path)
     if patch_data is None:
-        patch_data = _diff(repository, output["inputCommit"], output["commit"])
+        patch_data = _diff(repository, output["inputCommit"], output["commit"], portable=portable)
     if _sha(patch_data) != output["diffSha256"]:
         raise BoardError("WORKSPACE_CONFLICT", "The immutable output diff changed", path=str(patch_path))
     if not fresh:
@@ -1656,7 +1665,10 @@ def _seal_output(state_dir: Path, manifest: dict, task_id: str, attempt_id: str,
             if output is not None:
                 if output.get("taskId") != task_id or output.get("attemptId") != attempt_id or output.get("manifestSha256") != manifest["manifestSha256"]:
                     raise BoardError("WORKSPACE_CONFLICT", "This output identity belongs to a different attempt or input")
-                return _finish_output(_repository(manifest), output, directory, manifest=manifest)
+                # Recovering between pending.json and output.patch must reuse the
+                # exact portable diff configuration the record was created with.
+                return _finish_output(_repository(manifest), output, directory, manifest=manifest,
+                                      portable=bool(portable or "scopeViolations" in output.get("snapshot", {})))
             actual, observation = _verify(manifest, state_dir=state_dir, require_unchanged=False)
             repository = Path(actual["repositoryPath"])
             root = Path(manifest["checkoutRoot"])
@@ -1716,7 +1728,7 @@ def _seal_output(state_dir: Path, manifest: dict, task_id: str, attempt_id: str,
             _pin(repository, f"refs/hey-my-buddy/workspaces/{workspace_id}/retained/output-{directory.name}", commit)
             _write_once(directory / "pending.json", _json(output))
             _write_once(directory / "output.patch", patch_data)
-            return _finish_output(repository, output, directory, manifest=manifest, fresh=True)
+            return _finish_output(repository, output, directory, manifest=manifest, fresh=True, portable=portable)
 
 
 def cumulative_patch(manifest: dict, artifact: dict, original_commit: str) -> dict:

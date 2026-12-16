@@ -19,6 +19,7 @@ from ..errors import BoardError
 from ..json_codec import canonical_json, decode_strict_json
 from ..private_dirs import ensure_private_dir, open_regular_fd
 from ..private_files import publish_bytes, read_bytes
+from .owned_process import owned_popen
 
 _VERSION = re.compile(r"c4 (\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?")
 _MINIMUM = (0, 9, 0, 0, 7)
@@ -95,6 +96,7 @@ class C4RelaySupervisor:
         self.url = None
         self.ipc_root = None
         self._child = None
+        self._job = None
         self._runtime = None
         self._endpoint = None
         self._peer_seeds = {}
@@ -134,8 +136,16 @@ class C4RelaySupervisor:
         with os.fdopen(open_regular_fd(self.log_path, os.O_CREAT | os.O_WRONLY), "wb") as log:
             log.truncate(0)
             try:
-                self._child = subprocess.Popen(command, cwd=self.directory, stdin=subprocess.DEVNULL,
-                                               stdout=log, stderr=subprocess.STDOUT, close_fds=True)
+                if os.name == "nt":
+                    # The relay runs inside its own kill-on-close Job whose handle
+                    # stays here, untransferred: a hard killed owner releases the
+                    # network/ directory together with the child.
+                    self._child = owned_popen(command, cwd=self.directory, stdin=subprocess.DEVNULL,
+                                              stdout=log, stderr=subprocess.STDOUT, close_fds=True)
+                    self._job = self._child._buddy_job
+                else:
+                    self._child = subprocess.Popen(command, cwd=self.directory, stdin=subprocess.DEVNULL,
+                                                   stdout=log, stderr=subprocess.STDOUT, close_fds=True)
             except OSError as error:
                 raise BoardError("C4_UNAVAILABLE", f"Could not start {self.binary}") from error
         deadline = time.monotonic() + self.startup_timeout
@@ -180,6 +190,7 @@ class C4RelaySupervisor:
         self.publication.unlink(missing_ok=True)
         child, self._child = self._child, None
         runtime, self._runtime = self._runtime, None
+        job, self._job = self._job, None
         running = child is not None and child.poll() is None
         if child is not None and not running:
             child.wait()
@@ -190,7 +201,11 @@ class C4RelaySupervisor:
                 if not outcome["completed"]:
                     logging.warning("C-Two runtime shutdown for relay %s did not complete", self.relay_id)
         finally:
-            if running:
+            if job is not None:
+                job.close()
+                if running:
+                    child.wait()
+            elif running:
                 child.terminate()
                 try:
                     child.wait(timeout=3)

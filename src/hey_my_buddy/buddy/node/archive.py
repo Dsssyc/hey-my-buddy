@@ -1,6 +1,7 @@
 """Publish and serve immutable attempt archives without locking the data stream."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import errno
 import hashlib
 import json
 import os
@@ -170,9 +171,10 @@ def _add_bytes(archive, name, data):
 
 
 class Archives:
-    def __init__(self, root, ledger):
+    def __init__(self, root, ledger, *, board_state=None):
         self.root = root
         self.ledger = ledger
+        self.board_state = board_state
         self._locks = [Lock() for _ in range(64)]
 
     def recover(self):
@@ -387,6 +389,18 @@ class Archives:
                 (path / "result.tar").unlink(missing_ok=True)
                 (path / "archive.ready").unlink(missing_ok=True)
                 path.rmdir()
+            if self.board_state is None:
+                # A shared node copied the attempt's logs and outputs into the
+                # archive the Board already imported; its own copy is now spent.
+                attempt = private_node_path(
+                    self.root, f"boards/{key.board_id}/attempts/{key.task_id}/{key.attempt_id}")
+                remove_tree(attempt)
+                tasks = native_path(attempt.parent)
+                try:
+                    tasks.rmdir()
+                except OSError as error:
+                    if error.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+                        raise
             sync_directory(path.parent)
             self.ledger.finish_cleanup(key)
         return {"accepted": True, "status": "cleaned", "alreadyCleaned": False}

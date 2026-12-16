@@ -5,19 +5,26 @@ from contextlib import ExitStack
 from dataclasses import replace
 import errno
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 from unittest.mock import patch
 
 from blackboard.quota_support import seed_model_service
 from blackboard.tasks.test_workflow import WorkflowTestCase
-from support import macro_summaries
-from hey_my_buddy.blackboard.tasks import interruption, macro_task_deletion, macro_tasks, reclamation, storage, worker_sessions
+from support import macro_summaries, seed_buddy
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import interruption, macro_task_deletion, macro_tasks, reclamation, storage, worker_sessions, workflow
 from hey_my_buddy.buddy.harnesses import registry as harness_registry
-from hey_my_buddy.private_dirs import micro_task_root
+from hey_my_buddy.buddy.node.daemon import _BoardControl
+from hey_my_buddy.buddy.node.ledger import Attempt, Ledger
+from hey_my_buddy.blackboard.store.db import board_id
+from hey_my_buddy.private_dirs import ensure_private_dir, micro_task_root, session_record_path
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.protocol.harness_declarations import HARNESS_DECLARATIONS
+from hey_my_buddy.protocol.node_control import decode_envelope, decode_request, encode_envelope
 
 
 PHYSICAL_STAGES = (
@@ -834,8 +841,11 @@ class MacroTaskDeletionTests(WorkflowTestCase):
 
         def delete(method, **fields):
             self.assertEqual(method, "delete_sessions")
-            self.assertEqual(fields["sessions"], [session])
-            return {"deleted": [session]}
+            if fields["sessions"]:
+                self.assertEqual(fields["sessions"], [session])
+            else:
+                self.assertEqual(fields["attemptTasks"], [run["runId"]])
+            return {"deleted": fields["sessions"]}
 
         board.store.node_pool = SimpleNamespace(get=connect)
         first = macro_task_deletion.delete(board.store, run["macroTaskId"], 1)
@@ -845,6 +855,104 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             self.assertIsNotNone(db.execute("SELECT 1 FROM attempts WHERE attempt_id='remote-attempt'").fetchone())
         online = True
         final = macro_task_deletion.delete(board.store, run["macroTaskId"], 1)
+        self.assertEqual(final["state"], "deleted", final)
+        self.assertEqual(final["deletionId"], first["deletionId"])
+
+    def test_remote_deletion_reclaims_material_for_folder_and_worktree_attempts(self):
+        board = self.board()
+        self.enterContext(patch.object(workflow, "_workspace_module", workspace))
+        source = self.workdir("remote-source")
+        workspace._git(source, "init", "-q")
+        workspace._git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                       "commit", "-qm", "Base", "--allow-empty")
+        remote, foreign = str(uuid4()), str(uuid4())
+        root = self.workdir("remote-material")
+        ledger = Ledger(root / "node.sqlite3", remote, capacity=1)
+        self.addCleanup(ledger.close)
+        control = _BoardControl(SimpleNamespace(root=root, ledger=ledger, board_state=None))
+        now = board.store.now()
+        with board.store.db.write() as db:
+            owner = board_id(db)
+            db.execute("INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at)"
+                       " VALUES(?,'remote',?,'AMD64',?,?)", (remote, sys.platform, now, now))
+            db.execute("INSERT INTO harness_health(node_id,harness,status) VALUES(?,'codex','ready')", (remote,))
+            seed_buddy(db, buddy_id="remote-codex", harness="codex", provider="openai",
+                       model="fixture-model", effort="low", node_id=remote)
+
+        def call(method, **fields):
+            self.assertEqual(method, "delete_sessions")
+            with (encode_envelope(fields | {"boardId": owner, "nodeId": remote}) as request,
+                  patch.object(control, "_decode", side_effect=lambda method, payload: decode_request(
+                      method, payload, board_id=owner)),
+                  control.delete_sessions(request) as response):
+                return decode_envelope(response)
+
+        board.store.node_pool = SimpleNamespace(get=lambda node_id: SimpleNamespace(call=call))
+        for kind in ("none", "worktree"):
+            with self.subTest(kind=kind):
+                macro = {"title": kind, "goal": "Settle the material"} if kind == "worktree" else None
+                run = self.submit(board, request_id="remote-" + kind, kind=kind, access="read", cwd=str(source),
+                                  executionTarget=remote, buddy="remote / codex / openai / fixture-model / low",
+                                  create_macro=macro)
+                run_id = run["runId"]
+                group = run["macroTaskId"] or "run:" + run_id
+                board.call("workflow_cancel", {"runId": run_id})
+                board.call("workflow_conclude", {"runId": run_id, "note": "Ready for deletion"})
+                attempt = Attempt(owner, remote, run_id, str(uuid4()), 1)
+                with board.store.db.write() as db:
+                    db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                               "adapter,shutdown_confirmed,session_group_id,created_at,updated_at)"
+                               " VALUES(?,?,?,1,'fixture','finished','codex',1,?,?,?)",
+                               (remote, attempt.attempt_id, run_id, group, now, now))
+
+                def paths(board_identity):
+                    state = root / "boards" / board_identity
+                    private = micro_task_root(state, "codex", run_id) / "native" / "history.jsonl"
+                    record = session_record_path(state, group, attempt.attempt_id)
+                    evidence = state / "attempts" / run_id / attempt.attempt_id / "execution.stdout.log"
+                    return private, record, evidence
+
+                owned_files, foreign_files = paths(owner), paths(foreign)
+                for path in owned_files + foreign_files:
+                    ensure_private_dir(path.parent)
+                    native_path(path).write_bytes(b"fixture\n")
+                final = macro_task_deletion.delete(board.store, group, 1)
+                self.assertEqual(final["state"], "deleted", final)
+                self.assertFalse(any(native_path(path).exists() for path in owned_files))
+                self.assertTrue(all(native_path(path).exists() for path in foreign_files))
+
+    def test_local_node_session_deletion_requires_full_confirmation(self):
+        board = self.board()
+        run = self.closed(board, "local-confirm", macro_task="Local confirmation")
+        session_id = "22222222-2222-4222-8222-222222222222"
+        now = board.store.now()
+        with board.store.db.write() as db:
+            receipt = {"result": {"nativeSession": {"harness": "codex", "sessionId": session_id,
+                                                    "captured": True, "storageOwner": "harness-user-store",
+                                                    "resumeMode": "initial"},
+                                  "nativeCheckpoint": {"version": 1, "sessionId": session_id,
+                                                       "taskId": run["runId"], "attemptId": "local-attempt"}}}
+            db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                       "adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at)"
+                       " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'local-attempt',?,1,'fixture',"
+                       "'finished','codex',1,?,'archived-report-v1',?,?)",
+                       (run["runId"], json.dumps(receipt), now, now))
+
+        def unconfirmed(method, **fields):
+            self.assertEqual(fields["sessions"], [{"harness": "codex", "sessionId": session_id}])
+            return {"deleted": []}
+
+        board.store.local_node = SimpleNamespace(call=unconfirmed)
+        with ExitStack() as stack:
+            for stage in PHYSICAL_STAGES[1:]:
+                stack.enter_context(patch.object(macro_task_deletion, stage, return_value=[]))
+            first = macro_task_deletion.delete(board.store, run["macroTaskId"], 1)
+            self.assertEqual(first["state"], "deleting")
+            self.assertEqual(first["failures"][0]["reason"]["params"]["errorCode"], "NODE_SESSION_DELETE_UNCONFIRMED")
+            with board.store.db.read() as db:
+                self.assertIsNotNone(db.execute("SELECT 1 FROM attempts WHERE attempt_id='local-attempt'").fetchone())
+            board.store.local_node = SimpleNamespace(call=lambda method, **fields: {"deleted": fields["sessions"]})
+            final = macro_task_deletion.delete(board.store, run["macroTaskId"], 1)
         self.assertEqual(final["state"], "deleted", final)
         self.assertEqual(final["deletionId"], first["deletionId"])
 

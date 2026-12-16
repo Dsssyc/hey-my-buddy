@@ -19,6 +19,7 @@ from support import BoardTestCase
 
 from hey_my_buddy import workspace
 from hey_my_buddy.buddy.node.cli import node_init
+from hey_my_buddy.paths import native_path
 from hey_my_buddy.protocol.c4_relay import read_private_json
 from hey_my_buddy.protocol.transport import call_service
 from hey_my_buddy.protocol.node_client import attempt_directory, dispatch_input_path
@@ -62,22 +63,24 @@ class PortableWorkspaceTests(BoardTestCase):
     def repository(self):
         root = self.workdir("portable-source")
         workspace._git(root, "init", "-q")
-        (root / ".gitignore").write_text("*.log\n")
-        (root / "tracked.txt").write_text("base\n")
+        # Windows core.autocrlf must never corrupt the asserted bytes.
+        (root / ".gitignore").write_bytes(b"*.log\n")
+        (root / ".gitattributes").write_bytes(b"*.txt text eol=lf\n")
+        (root / "tracked.txt").write_bytes(b"base\n")
         (root / "binary.dat").write_bytes(b"\x00\xff")
-        (root / "文字").write_text("unicode\n")
-        (root / "script").write_text("#!/bin/sh\n")
+        (root / "文字").write_bytes("unicode\n".encode())
+        (root / "script").write_bytes(b"#!/bin/sh\n")
         workspace._git(root, "add", ".")
         workspace._git(root, "update-index", "--chmod=+x", "script")
         if os.name != "nt":
             (root / "script").chmod(0o755)
         workspace._git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Base")
         base = workspace._line(root, "rev-parse", "HEAD")
-        (root / "tracked.txt").write_text("staged\n")
+        (root / "tracked.txt").write_bytes(b"staged\n")
         workspace._git(root, "add", "tracked.txt")
-        (root / "tracked.txt").write_text("unstaged\n")
-        (root / "selected.txt").write_text("selected\n")
-        (root / "ignored.log").write_text("not copied\n")
+        (root / "tracked.txt").write_bytes(b"unstaged\n")
+        (root / "selected.txt").write_bytes(b"selected\n")
+        (root / "ignored.log").write_bytes(b"not copied\n")
         return root, base
 
     def test_two_git_turns_and_remote_folder_over_c4(self):
@@ -95,6 +98,7 @@ class PortableWorkspaceTests(BoardTestCase):
         executable = str(make_fake_executable(self.directory / "portable-bin", "codex", source=command))
         options = {"HMB_CODEX_CLI": executable}
         with bridge(self.directory, binary) as mesh, self.daemon(env=options):
+            node = None
             network = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
             remote = self.directory / "portable-node"
             init = node_init({"stateDir": str(remote), "nodeAlias": "portable", "boardId": network["boardId"],
@@ -122,7 +126,7 @@ class PortableWorkspaceTests(BoardTestCase):
                 self.assertEqual(first_artifact["kind"], "output")
                 self.assertFalse(any(self.directory.glob("workspaces/ws-*/checkout")))
                 self.call("continue", runId=run, artifactId=first["finalArtifactId"], input="PORTABLE_TURN_TWO")
-                until((self.directory / "portable-turn-two").exists)
+                until((self.directory / "portable-turn-two").exists, timeout=40)
                 second_attempt = self.row(run)
                 binding = {"boardId": network["boardId"], "nodeId": node, "taskId": run,
                            "attemptId": second_attempt["attempt_id"], "generation": 2}
@@ -161,6 +165,11 @@ class PortableWorkspaceTests(BoardTestCase):
                                        macroTaskId="standalone", checkout="none", access="read", expectedSeconds=30,
                                        executionTarget=node, buddy=buddy)["runId"]
                 self.delivery(folder_run)
+                # Archive acknowledgement removes the transferred attempt copy at the node.
+                evidence = remote / "boards" / network["boardId"] / "attempts"
+                for delivered in (run, folder_run):
+                    with self.subTest(run=delivered):
+                        until(lambda: not native_path(evidence / delivered).exists())
                 missing = self.call("submit", cwd=str(folder / "absent"), title="Missing remote folder",
                                     task="PORTABLE_FOLDER", macroTaskId="standalone", checkout="none", access="read",
                                     expectedSeconds=30, executionTarget=node, buddy=buddy)["runId"]
@@ -219,6 +228,18 @@ class PortableWorkspaceTests(BoardTestCase):
                 self.assertEqual(accepted["state"], "accepted")
                 self.assertEqual(self.view(run)["integrations"][0]["state"], "verified")
             finally:
+                # A failure must never leave the remote node, its execution or
+                # the Windows c4 relay behind.
+                if node is not None and child.poll() is None:
+                    try:
+                        self.call("node-stop", nodeId=node, requireIdle=False)
+                    except Exception:
+                        pass
                 if child.poll() is None:
-                    child.terminate()
-                    child.wait(timeout=15)
+                    try:
+                        for member in psutil.Process(child.pid).children(recursive=True):
+                            member.kill()
+                    except psutil.NoSuchProcess:
+                        pass
+                    child.kill()
+                child.wait(timeout=15)

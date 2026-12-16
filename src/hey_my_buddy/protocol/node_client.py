@@ -154,12 +154,21 @@ def unpack_execution_archive(source, destination, *, binding, request_sha256, re
         if member is None or member.name != "manifest.json" or not member.isfile() or member.size > 1024 * 1024:
             raise BoardError("NODE_ARCHIVE_FORMAT", "Execution archive has no bounded manifest")
         with archive.extractfile(member) as stream:
-            manifest = decode_strict_json(stream.read())
-        if (set(manifest) != {"version", "attempt", "requestSha256", "archiveKind", "files"}
-                or manifest["version"] != 2 or manifest["archiveKind"] != archive_kind
+            try:
+                manifest = decode_strict_json(stream.read())
+            except ValueError as error:
+                raise BoardError("NODE_ARCHIVE_FORMAT", "Execution archive manifest is invalid JSON") from error
+        if not isinstance(manifest, dict) or set(manifest) != {
+                "version", "attempt", "requestSha256", "archiveKind", "files"}:
+            raise BoardError("NODE_ARCHIVE_FORMAT", "Execution archive manifest fields are invalid")
+        if (manifest["version"] != 2 or manifest["archiveKind"] != archive_kind
                 or manifest["attempt"] != binding or manifest["requestSha256"] != request_sha256):
             raise BoardError("NODE_ARCHIVE_BINDING", "Archive manifest belongs to another dispatch")
         files = manifest["files"]
+        if (not isinstance(files, list) or any(not isinstance(item, dict)
+                or not isinstance(item.get("path"), str) or not isinstance(item.get("entry"), str)
+                or not isinstance(item.get("sha256"), str) for item in files)):
+            raise BoardError("NODE_ARCHIVE_FORMAT", "Execution archive manifest members are invalid")
         if not 1 <= len(files) <= 1025 or files[0]["sha256"] != receipt_sha256:
             raise BoardError("NODE_ARCHIVE_RECEIPT", "Archive receipt does not match the Node observation")
         paths = set()
@@ -329,7 +338,7 @@ class _Target:
         if now - self.opened_at >= max(5.0, self.delay * 2):
             self.delay = self.backoff
         self.next_open = now + self.delay
-        self.delay = min(self.delay * 2, 10.0)
+        self.delay = min(self.delay * 2, 5.0)
         self.opened_at = now
 
     def connection(self):

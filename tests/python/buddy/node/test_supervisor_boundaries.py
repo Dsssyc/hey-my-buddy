@@ -31,10 +31,11 @@ IDENTITY_CONFIRMED = {"progress": '{"identityConfirmed":true}'}
 class SupervisorBoundaryTests(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory(dir=os.environ["HMB_CHECKS_TMPDIR"]))).resolve()
+        self.root = root
         self.key = Attempt(*(str(uuid.UUID(int=value)) for value in range(1, 5)), generation=1)
         self.directory = self.key.directory(root)
         self.files = ensure_private_dir(self.directory / "files")
-        self.ledger = Ledger(root / "ledger.sqlite3", self.key.node_id, capacity=1)
+        self.ledger = Ledger(root / "ledger.sqlite3", self.key.node_id, capacity=4)
         self.addCleanup(self.ledger.close)
         self.draining = Event()
         self.supervisor = Supervisor(root, self.ledger, None, self.draining)
@@ -212,6 +213,97 @@ class SupervisorBoundaryTests(unittest.TestCase):
         fake_handle.terminate.assert_called_once_with(grace_seconds=0)
         archives.observe_stop.assert_called_once_with(self.key, "spawn-failed", 1)
         self.assertNotIn(self.key, self.supervisor.handles)
+
+    def write_intent(self, key, job_name):
+        self.ledger.dispatch(key, key.fact() | {"requestSha256": "b" * 64}, draining=self.draining)
+        ensure_private_dir(key.directory(self.root))
+        fsync_json(key.directory(self.root) / "spawn.intent", {
+            "attempt": key.fact(), "jobName": job_name, "budgetAt": None, "graceSeconds": 5.0,
+        }, immutable=True)
+
+    def test_windows_spawn_without_marker_settles_only_on_proved_job_absence(self):
+        from contextlib import ExitStack, contextmanager
+        from types import SimpleNamespace
+        import hey_my_buddy.buddy.node.supervisor as supervisor_mod
+        from hey_my_buddy.buddy.node.archive import Archives
+
+        self.supervisor.archives = Archives(self.root, self.ledger)
+        cases = {}
+        for index, evidence in enumerate(("absent", "empty", "unknown")):
+            key = Attempt(*(str(uuid.UUID(int=value)) for value in range(5 + 4 * index, 9 + 4 * index)), generation=1)
+            job_name = f"Local\\HeyMyBuddy-00000000-0000-4000-8000-00000000000{index + 1}"
+            self.write_intent(key, job_name)
+            cases[evidence] = key, job_name
+
+        @contextmanager
+        def open_job(name):
+            if name == cases["absent"][1]:
+                yield None  # OpenJobObjectW: the Job name is gone.
+            elif name == cases["empty"][1]:
+                yield SimpleNamespace(active=lambda: 0)  # The Job survives empty.
+            else:
+                raise OSError("job inspection refused")
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(supervisor_mod, "os", SimpleNamespace(name="nt")))
+            if os.name == "nt":
+                from hey_my_buddy.protocol.windows_process import WindowsAPI
+
+                api = WindowsAPI()
+                empty = api.create_job(cases["empty"][1])
+                stack.callback(api.close, empty)
+                real_open = processes._SystemSource.open_job
+
+                @contextmanager
+                def inspect(name):
+                    if name == cases["unknown"][1]:
+                        raise OSError("job inspection refused")
+                    with real_open(name) as job:
+                        yield job
+
+                stack.enter_context(patch.object(processes._SystemSource, "open_job", inspect))
+            else:
+                stack.enter_context(patch.object(processes._SystemSource, "open_job", open_job))
+            self.supervisor.tick()
+        for evidence, (key, _) in cases.items():
+            row = self.ledger.get(key)
+            with self.subTest(evidence=evidence):
+                if evidence == "unknown":
+                    self.assertEqual((row["stopped"], row["probe_unknown"]), (0, 1))
+                else:
+                    self.assertEqual((row["stopped"], row["stop_reason"]), (1, "spawn-unpublished"))
+
+    def test_slow_input_preparation_never_blocks_stop_observation_of_another_attempt(self):
+        from hey_my_buddy.buddy.node.archive import Archives
+
+        preparing, release = Event(), Event()
+        self.addCleanup(release.set)
+        self.supervisor.archives = Archives(self.root, self.ledger)
+        self.supervisor.fetch_input = lambda *_: None
+
+        def prepare(*_):
+            preparing.set()
+            if not release.wait(timeout=10):
+                raise AssertionError("Supervisor blocked while preparing the first attempt")
+            raise ValueError("invalid fixture material")
+
+        self.supervisor._prepare_input = prepare
+        first = Attempt(self.key.board_id, self.key.node_id, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+        second = Attempt(self.key.board_id, self.key.node_id, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+        for key in (first, second):
+            self.ledger.dispatch(key, key.fact() | {
+                "requestSha256": "d" * 64, "executionInput": {"sha256": "e" * 64, "sizeBytes": 1}},
+                draining=self.draining)
+        self.ledger.cancel(second, {})
+        self.supervisor.tick()
+        try:
+            self.assertTrue(preparing.wait(timeout=3))
+            self.assertEqual(self.ledger.get(second)["stop_reason"], "spawn-not-started")
+            self.assertFalse(self.supervisor._file_jobs[(first, "input")].done())
+        finally:
+            release.set()
+        self.supervisor._file_jobs[(first, "input")].result(timeout=3)
+        self.assertEqual(self.ledger.get(first)["stop_reason"], "launch-material-invalid")
 
     def test_cleanup_execution_endpoint_accepts_job_empty_stop_evidence(self):
         from hey_my_buddy.protocol.execution import cleanup_execution_endpoint

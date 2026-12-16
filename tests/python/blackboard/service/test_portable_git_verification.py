@@ -1,6 +1,7 @@
 """Portable workspace boundaries against real Git objects on a private Board."""
 from hashlib import sha256
 import json
+from pathlib import Path
 import tarfile
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,8 +10,10 @@ from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.service.portable_dispatch import _bundle
 from hey_my_buddy.blackboard.service.portable_result import import_seal, project_report
 from hey_my_buddy.buddy.node.workspace import _materialize, cleanup, portable_seal
+from hey_my_buddy.buddy.roles import router_input
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.portable_workspace import preflight_tree
+from hey_my_buddy.private_files import read_bytes
 from hey_my_buddy.protocol.workspace_manifest import read_record_reference
 from support import BoardTestCase
 
@@ -183,3 +186,46 @@ class PortableGitVerificationTests(BoardTestCase):
         self.assertEqual(self.object_set(case.source), before)
         conflict, = workspace.scope_conflicts(self.directory, case.manifest, *case.binding.values())
         self.assertEqual(conflict["blockingPaths"], ["outside"])
+
+    def test_router_input_materializes_a_v7_manifest_whose_checkout_does_not_exist(self):
+        source = self.repository("router-source")
+        (source / "tracked.txt").write_bytes(b"router bytes\n")
+        workspace._git(source, "add", "tracked.txt")
+        workspace._git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                       "commit", "-qm", "Router input")
+        manifest = self.manifest(source)
+        self.assertEqual(manifest["version"], 7)
+        self.assertFalse(Path(manifest["checkoutRoot"]).exists())
+        directory = self.workdir("router-mirror")
+        frozen, expected = router_input.prepare(manifest, directory, state_dir=self.directory)
+        self.assertEqual(read_bytes(frozen / "tracked.txt"), b"router bytes\n")
+        self.assertTrue(router_input.verify(manifest, frozen, expected, state_dir=self.directory)["unchanged"])
+        router_input.discard(frozen)
+        self.assertFalse(frozen.exists())
+
+    def test_portable_seal_recovery_replays_the_portable_diff_configuration(self):
+        source = self.repository("recovery-source")
+        contents = source / "allowed.txt"
+        contents.write_bytes(b"one\ntwo\nthree\nfour\nfive\n")
+        workspace._git(source, "add", "allowed.txt")
+        workspace._git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                       "commit", "-qm", "Recovery base")
+        manifest = workspace.prepare(self.directory, "recovery", {
+            "kind": "existing", "cwd": str(source), "access": "write", "writeScope": ["."],
+            "base": {"kind": "working-tree"}, "integrator": {"role": "host"},
+        })
+        contents.write_bytes(b"one\nchanged\nthree\nfour\nfive\n")
+        binding = ("task-recovery", "attempt-recovery")
+        original = workspace.seal(self.directory, manifest, *binding, portable=True)
+        patch = Path(original["diffPath"])
+        original_bytes = read_bytes(patch)
+        self.assertTrue(patch.with_name("pending.json").is_file())
+        patch.with_name("output.json").unlink()
+        patch.unlink()
+
+        workspace._git(source, "config", "diff.context", "0")
+        self.assertNotEqual(workspace._diff(source, original["inputCommit"], original["commit"]), original_bytes)
+        recovered = workspace.seal(self.directory, manifest, *binding, portable=True)
+        self.assertEqual(recovered["diffSha256"], original["diffSha256"])
+        self.assertEqual(read_bytes(patch), original_bytes)
+        self.assertEqual(workspace._line(source, "rev-parse", "--verify", original["ref"]), original["commit"])

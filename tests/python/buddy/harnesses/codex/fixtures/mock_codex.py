@@ -301,12 +301,12 @@ def main():
                     assert (cwd / "binary.dat").read_bytes() == b"\x00\xff"
                     if "PORTABLE_TURN_TWO" in prompt:
                         assert (cwd / "output.txt").read_text() == "turn one\n"
-                        (cwd / "output.txt").write_text("turn two\n")
+                        (cwd / "output.txt").write_bytes(b"turn two\n")
                         Path(os.environ["HMB_PORTABLE_TURN_TWO"]).touch()
                         while not Path(os.environ["HMB_PORTABLE_RELEASE"]).exists():
                             time.sleep(0.05)
                     else:
-                        (cwd / "output.txt").write_text("turn one\n")
+                        (cwd / "output.txt").write_bytes(b"turn one\n")
                     if "PORTABLE_HOLD" in prompt:
                         Path(os.environ["HMB_PORTABLE_STARTED"]).touch()
                         while True:
