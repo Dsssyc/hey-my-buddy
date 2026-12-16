@@ -9,6 +9,7 @@ from pathlib import Path
 import sqlite3
 import tarfile
 import threading
+import time
 import uuid
 
 from c_two import error as rpc_error
@@ -28,6 +29,8 @@ from ..tasks.interruption import attempt_private_adapter
 
 class NodeScheduler:
     """Maintain independent reconciliation, hint and stop loops for each node."""
+
+    REMOTE_JOIN_SECONDS = 2
 
     def __init__(self, service, nodes, *, live_registry):
         self.service = service
@@ -88,8 +91,18 @@ class NodeScheduler:
         if self._thread.ident is not None:
             self._thread.join()
         with self._lock:
-            for worker in self._workers.values():
+            workers = tuple(self._workers.values())
+            for worker in workers:
                 worker.detach()
+        # Workers can publish Board changes while leaving a tick. Joining
+        # outside the pool lock lets those callbacks finish before teardown.
+        for worker in workers:
+            if worker.node.is_local:
+                worker.join()
+        deadline = time.monotonic() + self.REMOTE_JOIN_SECONDS
+        for worker in workers:
+            if not worker.node.is_local:
+                worker.join(timeout=max(0, deadline - time.monotonic()))
 
 
 class ExecutionScheduler:
@@ -138,6 +151,13 @@ class ExecutionScheduler:
         self.wake()
         self._stop_wake.set()
 
+    def join(self, *, timeout=None):
+        """Wait for Board work to finish. The client owns hint-stream closure."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        for thread in (self._thread, self._stops):
+            if thread.ident is not None:
+                thread.join(None if deadline is None else max(0, deadline - time.monotonic()))
+
     def _listen(self):
         while not self._stopping.is_set():
             try:
@@ -154,14 +174,20 @@ class ExecutionScheduler:
                 self._wake.clear()
                 try:
                     stopping_node = self.node.is_local and self.service.control.get("local_node_stop_requested")
+                    if self._stopping.is_set():
+                        break
                     if self.node.is_local and not stopping_node:
                         self.node.ensure(timeout=2)
+                    if self._stopping.is_set():
+                        break
                     if not stopping_node or node_running(self.store.directory):
                         self._reconcile()
                     self.store.clear_service_issue(stage)
                 except (BoardError, rpc_error.CCBaseError, OSError, sqlite3.OperationalError) as error:
                     if not self._stopping.is_set():
                         self._issue(stage, error)
+                if self._stopping.is_set():
+                    break
                 if self.node.is_local and self._admitting():
                     try:
                         self._admit_available()

@@ -1523,10 +1523,40 @@ class BoardStore:
             self._update_message(connection, row, actor="attempt-finished", state="unavailable", reason=reason)
 
     # -- service admission ---------------------------------------------------
+    def _prepare_local_dispatch(self, task_id: str | None) -> None:
+        """Apply the local admission gate before any native buddy validation."""
+        with self.db.read() as connection:
+            local = local_node_id(connection)
+            if task_id is not None:
+                candidates = connection.execute(
+                    "SELECT run_id FROM workflow_runs WHERE target_node_id=? AND run_id=?", (local, task_id),
+                ).fetchall()
+            else:
+                # Bound each preparation stage independently, as in the
+                # workflow's unfiltered scan. Scope each call to its local run.
+                candidates = connection.execute(
+                    "WITH pending AS ("
+                    " SELECT r.run_id, r.buddy_json IS NULL AS needs_route,"
+                    " ROW_NUMBER() OVER (PARTITION BY r.buddy_json IS NULL ORDER BY t.created_at,t.task_id) AS position"
+                    " FROM workflow_runs r JOIN tasks t ON t.task_id=r.run_id"
+                    " WHERE r.target_node_id=? AND t.state='queued' AND r.state='executing' AND ("
+                    " (r.buddy_json IS NOT NULL AND r.validated_buddy_revision IS NOT r.buddy_revision)"
+                    " OR (r.buddy_json IS NULL AND r.current_routing_id IS NULL AND EXISTS ("
+                    " SELECT 1 FROM workflow_routes old JOIN evaluation_decisions d ON d.decision_id=old.decision_id"
+                    " WHERE old.run_id=r.run_id AND old.state='fenced' AND d.reason_code='work-paused'))))"
+                    " SELECT run_id FROM pending WHERE position<=50 ORDER BY needs_route DESC,position",
+                    (local,),
+                ).fetchall()
+        for run in candidates:
+            self.workflow.prepare_dispatch({"taskId": run["run_id"]})
+
     def admit_execution(self, nonce: str | None = None, task_id: str | None = None, *, local_only=False) -> dict:
         """Prepare dispatch outside SQLite, then admit one execution atomically."""
         params = {"taskId": task_id} if task_id is not None else {}
-        self.workflow.prepare_dispatch(params)
+        if local_only:
+            self._prepare_local_dispatch(task_id)
+        else:
+            self.workflow.prepare_dispatch(params)
         from ..tasks.workflow import ClaimStashCoverageRetry
         retry_selector = task_id
         for coverage_round in range(2):

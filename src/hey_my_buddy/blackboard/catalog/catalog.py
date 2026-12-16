@@ -15,7 +15,7 @@ import re
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 from ...errors import BoardError
 from ...json_codec import canonical_json
@@ -66,7 +66,11 @@ _WARNING_REASONS = frozenset({
 _MODEL_REASONS = frozenset({"catalog.native-unavailable"})
 
 #: The service's bounded native re-read uses its existing harness execution path.
-_catalog_reread: dict[str, Callable[[str], None]] = {}
+class _CatalogRereadHook(Protocol):
+    def __call__(self, harness: str, *, node_id: str | None = None) -> None: ...
+
+
+_catalog_reread: dict[str, _CatalogRereadHook] = {}
 CATALOG_REREAD_JOIN_SECONDS = 55
 _catalog_reread_gate = threading.Lock()
 
@@ -79,7 +83,7 @@ class _CatalogRereadFlight:
 _catalog_reread_flights: dict[tuple[str, str, str], _CatalogRereadFlight] = {}
 
 
-def register_catalog_reread(directory: Path | str, hook: Callable[[str], None] | None) -> None:
+def register_catalog_reread(directory: Path | str, hook: _CatalogRereadHook | None) -> None:
     if hook is None:
         _catalog_reread.pop(str(directory), None)
     else:
@@ -486,7 +490,7 @@ def validate_buddy(buddy: dict, *, directory: Path, node_id=None) -> dict:
         if error.code not in ("CATALOG_UNAVAILABLE", "BUDDY_UNAVAILABLE"):
             raise
         first = error
-    hook = _catalog_reread.get(str(directory)) if is_local else None
+    hook = _catalog_reread.get(str(directory))
     if hook is None:
         raise first
 
@@ -495,7 +499,10 @@ def validate_buddy(buddy: dict, *, directory: Path, node_id=None) -> dict:
     def run_reread() -> None:
         nonlocal reread_issue
         try:
-            hook(selected['harness'])
+            if is_local:
+                hook(selected['harness'])
+            else:
+                hook(selected['harness'], node_id=node_id)
         except (BoardError, OSError, ValueError, sqlite3.Error) as error:
             reread_issue = {"code": error.code if isinstance(error, BoardError) else type(error).__name__,
                             "message": str(error)}

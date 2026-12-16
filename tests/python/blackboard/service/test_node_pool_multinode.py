@@ -127,3 +127,60 @@ class NodePoolTests(BoardTestCase):
             finally:
                 release.set()
                 scheduler.stop()
+
+    def test_scheduler_stop_waits_for_local_tick_and_stop_forwarding_only(self):
+        local_entered, remote_entered, forwarding_entered = Event(), Event(), Event()
+        release_local, release_remote, release_forwarding = Event(), Event(), Event()
+        stop_started, stop_finished = Event(), Event()
+
+        def reconcile(worker):
+            entered, release = ((local_entered, release_local) if worker.node.is_local
+                                else (remote_entered, release_remote))
+            entered.set()
+            release.wait(10)
+
+        def send_stop(worker, *args, **kwargs):
+            if worker.node.is_local:
+                forwarding_entered.set()
+                release_forwarding.wait(10)
+
+        handles = {
+            node_id: SimpleNamespace(node_id=node_id, is_local=node_id == FIXTURE_NODE_ID,
+                                     client=Mock(), ensure=Mock(), binding={"nodeId": node_id})
+            for node_id in (FIXTURE_NODE_ID, REMOTE)
+        }
+        for node in handles.values():
+            node.client.next_change.side_effect = lambda _: release_remote.wait(10)
+        pool = SimpleNamespace(active_ids=lambda: tuple(handles),
+                               get=lambda node_id, **kwargs: handles[node_id])
+        scheduler = NodeScheduler(SimpleNamespace(store=self.store, control={}), pool, live_registry=None)
+
+        def stop():
+            stop_started.set()
+            scheduler.stop()
+            stop_finished.set()
+
+        stopper = Thread(target=stop, daemon=True)
+        row = {"task_id": "task", "attempt_id": "attempt", "generation": 1}
+        with patch.object(ExecutionScheduler, "_reconcile", reconcile), \
+             patch.object(ExecutionScheduler, "_send_stop", send_stop), \
+             patch.object(self.store, "dispatch_snapshots", return_value=[row]):
+            scheduler.start()
+            try:
+                for entered in (local_entered, remote_entered, forwarding_entered):
+                    self.assertTrue(entered.wait(5))
+                stopper.start()
+                self.assertTrue(stop_started.wait(5))
+                self.assertFalse(stop_finished.wait(0.1), "local reconciliation is still running")
+                release_local.set()
+                self.assertFalse(stop_finished.wait(0.1), "local stop forwarding is still running")
+                release_forwarding.set()
+                self.assertTrue(stop_finished.wait(5), "remote reconciliation and hints are still blocked")
+            finally:
+                release_local.set()
+                release_forwarding.set()
+                release_remote.set()
+                if stopper.ident is not None:
+                    stopper.join(5)
+                else:
+                    scheduler.stop()

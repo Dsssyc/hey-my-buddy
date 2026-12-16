@@ -72,6 +72,29 @@ class ExecutionTargetTests(WorkflowTestCase):
                 self.submit_target(buddy=name)
             self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
 
+    def test_local_admission_leaves_remote_buddy_validation_pending(self):
+        remote = self.submit_target(title="Remote to validate", executionTarget=REMOTE,
+                                    buddy="remote / " + NAME.removeprefix("local / "))
+        local = self.submit_target(title="Local to validate", buddy=NAME)
+        with self.store.db.write() as db:
+            db.execute("UPDATE workflow_runs SET validated_buddy_revision=NULL WHERE run_id IN (?,?)",
+                       (local["runId"], remote["runId"]))
+        validate = self.store.workflow._validated_buddy
+
+        def validate_local(buddy):
+            self.assertEqual(buddy["nodeId"], FIXTURE_NODE_ID)
+            return validate(buddy)
+
+        with patch.object(self.store.workflow, "_validated_buddy", side_effect=validate_local) as validation:
+            self.assertIsNone(self.board_.service.admit_execution(task_id=remote["runId"])["claim"])
+            claim = self.board_.service.admit_execution()["claim"]
+            self.assertEqual(claim["attempt"]["taskId"], local["runId"])
+            validation.assert_called_once()
+        with self.store.db.read() as db:
+            row = db.execute("SELECT validated_buddy_revision FROM workflow_runs WHERE run_id=?",
+                             (remote["runId"],)).fetchone()
+            self.assertIsNone(row["validated_buddy_revision"])
+
     def test_alias_rename_updates_live_names_and_preserves_continuation_replay(self):
         run = self.submit_target(buddy=NAME)
         claim = self.claim(self.board_, run_id=run["runId"])
