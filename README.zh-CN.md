@@ -110,7 +110,7 @@ uvx --from "$PWD/dist/hey_my_buddy-0.80.0-py3-none-any.whl" hey-my-buddy install
 - **0.x。** 版本号是 0.x 期间，契约可以在中间那位数字变动时改变；这样的升级会在一次明确的、先做备份的步骤里转换你的黑板。
 - **平台。** macOS、Linux 与 Windows 11（x64 与 ARM64）。
 - **Harness。** Worker 在 DeepSeek Harness、ZCode、Codex、Claude Code 或 Antigravity 的 CLI 里运行。各个 harness 支持什么、在各个平台上验证到哪一步，见[harness](docs/reference/harnesses.md)。
-- **执行节点。** 0.80.0 源码可通过 `executionTarget` 显式选择已配对的节点。控制台管理执行节点和跨机共享的额度组。macOS 与 Windows 的跨机工作流待批次 2.6 实机验证。见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
+- **执行节点。** 0.80.0 源码可通过 `executionTarget` 显式选择已配对的执行节点，并在控制台管理执行节点与跨机共享的额度组。macOS ARM64 与 Windows 11 x64 之间的 `worktree` 跨机委派、双端重启恢复、次轮零对象增量续做与断网本地验收已在测试替身下完成实机验证（[阶段 2 验收记录](docs/acceptance/adr038/phase2.md)）；仅经公网中继的 WAN 路径、笔记本跨网漫游与远端真实模型回合仍待验证。见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
 - **账户与条款。** hey-my-buddy 用的是你自己的 harness 账户与套餐。它怎样使用这些账户、任务的文字会发到哪里、哪些条款适用，见[账户与条款](docs/terms.zh-CN.md)。
 
 ## 文档

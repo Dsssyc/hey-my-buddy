@@ -294,7 +294,7 @@ Pair from Settings → Execution nodes or pass the `node-init` response to `node
 
 An idle-guarded stop checks active work on the node across all Boards. Treat an accepted request as a pending stop until the node provides stop evidence. Revocation blocks new dispatches. To rotate a token, run `node-rotate-key` with the same `stateDir` and `boardId` on the execution node, then pair it again with the new token and its existing route.
 
-Phase 2 Batch 2.5 covers private HTTP and synthetic headless console verification. The live macOS to Windows workflow, public relay recovery and installation rehearsal remain in the [Batch 2.6 verification boundary](../decisions/038-execution-nodes-and-cross-machine-delegation.md).
+[Phase 2 acceptance](../acceptance/adr038/phase2.md) records the verified `0.79.2` → `0.80.0` → `0.80.1` upgrade/rollback/hot-swap rehearsal, six-scenario fault-injection matrix, macOS ARM64 to Windows 11 x64 cross-machine fixture workflow (including offline local `accept`), and the remaining verification boundaries (WAN-only bridge relay paths, laptop network roaming, Windows non-admin symlink checkouts, `cluster_secret` hot rotation and live non-fixture remote model turns).
 
 ## Routing diagnostics and provider cooling
 
