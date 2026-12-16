@@ -60,20 +60,14 @@ class EvaluationStore:
                 )
             ]
             unavailable_count = sum(not row["available"] for row in all_buddies)
-            # One row per model service represented in this response, with the
-            # effective limit (explicit setting or default) and the unresolved
-            # attempt count. Effort variants collapse into their shared model service.
-            model_services = {
-                (buddy["nodeId"], buddy["harness"], buddy["provider"], buddy["model"])
-                for buddy in buddies
-            }
-            model_service_concurrency = self.board.model_capacity_rows(connection, model_services)
             execution_nodes = [
                 {"nodeId": row["node_id"], "alias": row["alias"], "isLocal": bool(row["is_local"]),
                  "platform": row["platform"], "arch": row["arch"],
+                 "trustState": row["trust_state"], "relayRoute": row["relay_route"],
                  "createdAt": row["created_at"], "updatedAt": row["updated_at"]}
                 for row in connection.execute("SELECT * FROM execution_nodes ORDER BY is_local DESC, alias")
             ]
+            quota_groups = user_policy.quota_group_views(connection, self.board._model_active_counts(connection))
             event_cursor = self.board._head_of(connection)
         return {
             "eventCursor": event_cursor,
@@ -83,7 +77,7 @@ class EvaluationStore:
                 "profileUnavailableReason": profile_problem,
             },
             "buddies": buddies,
-            "modelServiceConcurrency": model_service_concurrency,
+            "quotaGroups": quota_groups,
             "unavailableBuddyCount": unavailable_count,
             **policy,
             "decisions": decisions,

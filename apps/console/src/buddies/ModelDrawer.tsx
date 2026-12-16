@@ -12,14 +12,6 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import { StateMark, UnsavedMark } from "@/components/ui/state-mark";
 import { Switch } from "@/components/ui/switch";
-import {
-  MODEL_SERVICE_CONCURRENCY_DEFAULT,
-  MODEL_SERVICE_CONCURRENCY_MAX,
-  MODEL_SERVICE_CONCURRENCY_MIN,
-  concurrencyEntryFor,
-  concurrencyLimit,
-} from "../console-data";
-import { setConcurrencyLimit, setPreference } from "../draft";
 import { formatDateTime } from "../i18n/format";
 import type { Reason } from "../reason";
 import type { ConsoleView, PreferenceMode, Snapshot } from "../types";
@@ -27,7 +19,8 @@ import type { Editor } from "../use-editor";
 import { modelServiceKey } from "../console-data";
 import { buddyHash } from "./navigation";
 import type { BuddyLocation } from "./navigation";
-import { ConcurrencyNotice } from "./ConcurrencyNotice";
+import { ModelQuota } from "./QuotaUsage";
+import { setPreference } from "../draft";
 import { modelIdentity, reasonTexts, pendingHint } from "./models";
 import type { BuddyChip, ModelRow } from "./models";
 
@@ -158,15 +151,13 @@ function EffortRow({ chip, selected, onSelect, editor }: {
 }
 
 /** A model's shared settings and one selected buddy, unfolded below its row. */
-export function ModelDrawer({ row, harnessState, data, recorded, editor, selectedBuddyId, onSelectBuddy, onNavigate, removalLock, onRemove }: {
-  row: ModelRow; harnessState?: string; data: ConsoleView; recorded: Snapshot; editor: Editor;
+export function ModelDrawer({ row, cooling, harnessState, data, recorded, editor, selectedBuddyId, onSelectBuddy, onNavigate, removalLock, onRemove }: {
+  row: ModelRow; cooling: boolean; harnessState?: string; data: ConsoleView; recorded: Snapshot; editor: Editor;
   selectedBuddyId: string; onSelectBuddy: (id: string) => void;
   onNavigate: (location: BuddyLocation) => void;
   removalLock: string; onRemove: (chip: BuddyChip | null, trigger: HTMLButtonElement) => void;
 }) {
   const { t } = useTranslation("buddies");
-  const editing = editor.editing;
-  const id = useId();
   const listViewport = useRef<HTMLDivElement>(null);
   const [panel, setPanel] = useState({ buddyId: selectedBuddyId, switched: false });
   if (panel.buddyId !== selectedBuddyId) setPanel({ buddyId: selectedBuddyId, switched: true });
@@ -179,28 +170,18 @@ export function ModelDrawer({ row, harnessState, data, recorded, editor, selecte
     else if (item.bottom > frame.bottom) viewport.scrollTop += item.bottom - frame.bottom;
   }, [selectedBuddyId]);
   const { modelService, key } = row;
-  const member = modelService.buddies[0];
   const removeModel = row.chips.length > 1 && row.chips.every(chip => chip.buddy.removal);
   const modelBlockers = row.chips.flatMap(({ buddy }) =>
     buddy.removal?.allowed === false ? [buddy.removal.reason] : []);
   const selected = row.chips.find(chip => chip.buddy.buddyId === selectedBuddyId)!;
-  const publishedLimit = concurrencyEntryFor(recorded.modelServiceConcurrency, member)?.limit ?? MODEL_SERVICE_CONCURRENCY_DEFAULT;
-  const raised = row.limit > publishedLimit;
-  const limitInvalid = concurrencyLimit(row.limit) === null;
   const buddyIds = new Set(modelService.buddies.map(buddy => buddy.buddyId));
   const mine = (issue: { modelService?: string; buddyId: string }) => issue.modelService === key || (!issue.modelService && buddyIds.has(issue.buddyId));
-  const blocking = editor.blocking.filter(issue => mine(issue) && !(limitInvalid && issue.modelService === key));
+  const blocking = editor.blocking.filter(mine);
   const attention = editor.attention.filter(issue => !issue.router && mine(issue));
   const state = !row.available ? "unavailable" : row.pending ? "pending" : "available";
   const visibleReasons = row.reasons.filter(reason => !harnessState || !reason.code.startsWith("harness."));
   const reasons = harnessState || visibleReasons.length
     ? <Joined items={[...(harnessState ? [harnessState] : []), ...(visibleReasons.length ? [<ReasonMessages reasons={visibleReasons} />] : [])]} /> : undefined;
-  const editingLock = !editor.sessionWritable ? t("pane.locked.session") : !editing ? t("pane.locked.saving") : undefined;
-  const name = (text: string, unsaved: boolean, target: { id: string } | { htmlFor: string }) =>
-    <div className="flex shrink-0 items-center gap-1.5 text-xs whitespace-nowrap text-ink3">
-      <label {...target}>{text}</label><span className="inline-flex size-1.5 shrink-0">{unsaved && <UnsavedMark label={t("unsaved")} />}</span>
-    </div>;
-
   return <section role="region" aria-label={modelIdentity(modelService)} data-slot="model-drawer"
     className="border-t border-l-2 border-t-line border-l-foreground bg-sunk px-4 py-3 min-[900px]:pl-14">
     {blocking.length > 0 && <p className="mb-3 border-l-2 border-fail pl-3 text-xs text-fail" role="alert"><Joined items={blocking.map(issue => issue.message)} separator=" " /></p>}
@@ -215,32 +196,11 @@ export function ModelDrawer({ row, harnessState, data, recorded, editor, selecte
           </span></Hint>
         </div>
         {row.pending && row.pendingSince && <div className="flex items-center gap-3"><span className="text-xs text-ink3">{t("pane.firstMissing")}</span><time className="text-sm tabular-nums" dateTime={row.pendingSince}>{formatDateTime(Date.parse(row.pendingSince))}</time></div>}
-        <div className="flex flex-wrap items-center gap-3">
-          {name(t("pane.concurrency"), !Object.is(row.limit, publishedLimit), { htmlFor: `${id}-limit` })}
-          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-            <span data-slot="concurrency-meter" role="meter" aria-label={t("pane.concurrency")}
-              aria-valuemin={0} aria-valuemax={!limitInvalid ? row.limit : undefined} aria-valuenow={row.occupancy ?? undefined}
-              aria-valuetext={row.occupancy === null ? t("models.occupancyUnknown") : t("models.occupancy", { active: row.occupancy, limit: row.limit })}
-              className="h-2 w-[120px] bg-line">
-              {row.occupancy !== null && !limitInvalid && <span className="block h-full bg-ink2 transition-[width] duration-150 motion-reduce:transition-none" style={{ width: `${Math.min(100, row.occupancy / row.limit * 100)}%` }} />}
-            </span>
-            <span id={`${id}-occupancy`} className="text-sm tabular-nums" aria-label={row.occupancy === null ? t("models.occupancyUnknown") : t("pane.occupancy", { n: row.occupancy })}>{row.occupancy ?? "—"} /</span>
-            <Hint text={editingLock}><Input id={`${id}-limit`} type="number" inputMode="numeric" className="h-8 w-16 bg-card px-2 text-sm tabular-nums shadow-none"
-              min={MODEL_SERVICE_CONCURRENCY_MIN} max={MODEL_SERVICE_CONCURRENCY_MAX} step={1} value={Number.isNaN(row.limit) ? "" : row.limit}
-              readOnly={!editing} aria-disabled={!editing || undefined} aria-label={t("pane.concurrencyLimit")}
-              aria-invalid={limitInvalid || undefined} aria-describedby={`${id}-occupancy${raised ? ` ${id}-concurrency-notice` : ""}${limitInvalid ? ` ${id}-range` : ""}`} onChange={event => {
-                if (!editing) return;
-                const value = event.target.value === "" ? NaN : Number(event.target.value);
-                editor.update(draft => setConcurrencyLimit(draft, member, value));
-              }} /></Hint>
-          </div>
-        </div>
+        {row.quotaGroup && <ModelQuota group={row.quotaGroup} cooling={cooling} onNavigate={onNavigate} />}
         {removeModel && <div className="ml-auto">
           <RemoveButton model lock={removalLock} blockers={modelBlockers} onClick={trigger => onRemove(null, trigger)} />
         </div>}
       </div>
-      {limitInvalid && <p id={`${id}-range`} className="mt-2 text-xs text-fail" role="alert">{t("pane.range")}</p>}
-      {raised && <div className="mt-3 max-w-2xl"><ConcurrencyNotice id={`${id}-concurrency-notice`} /></div>}
     </div>
     <div data-slot="buddy-columns" className="grid grid-cols-[minmax(0,1fr)] gap-y-4 pt-3 min-[900px]:grid-cols-[18rem_minmax(0,1fr)]">
       <div data-slot="buddy-list" className="flex min-h-0 min-w-0 flex-col min-[900px]:h-0 min-[900px]:min-h-full">

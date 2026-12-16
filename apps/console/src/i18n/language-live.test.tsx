@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "../node-fixtures";
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { getLanguageChoice, setLanguageChoice } from "./index";
@@ -35,8 +36,8 @@ describe("changing the language in an already loaded console", () => {
   });
 
   it("translates a notice already shown by the editor while retaining its draft state", async () => {
-    const snapshot = { executionNodes: [], eventCursor: 8, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", consoleSession: { id: "session" },
-      buddies: [], preferences: [], models: [], modelCorrespondences: [], modelServiceConcurrency: [], configuration: null,
+    const snapshot = { ...nodeSnapshotFields, eventCursor: 8, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", consoleSession: { id: "session" },
+      buddies: [], preferences: [], models: [], modelCorrespondences: [], configuration: null,
       decisions: [], tasks: { pendingCount: 0 }, capabilities: {} } as Snapshot;
     const { result } = renderHook(() => useEditor({} as ConsoleApi, snapshot, async () => snapshot, true, ""));
     await act(async () => result.current.discard());

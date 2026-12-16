@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { LOCAL_TARGET } from "./task-detail/task-detail.fixtures";
 import { act, cleanup, fireEvent, render as baseRender, screen, waitFor, within } from "@testing-library/react";
 import type { RenderOptions } from "@testing-library/react";
@@ -17,11 +18,11 @@ function render(ui: ReactElement, options?: RenderOptions) {
 
 function snapshotFixture(): Snapshot {
   return {
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "session-a" },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "session-a" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies: [], preferences: [], models: [], modelCorrespondences: [], decisions: [],
- modelServiceConcurrency: [], tasks: { pendingCount: 0 },
+ tasks: { pendingCount: 0 },
     capabilities: {},
   };
 }

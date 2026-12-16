@@ -8,6 +8,7 @@ import { CatalogView } from "./buddies/CatalogView";
 import { EvaluationView } from "./buddies/EvaluationView";
 import { HarnessView } from "./buddies/HarnessView";
 import { RouterView } from "./buddies/RouterView";
+import { QuotaGroupsView } from "./buddies/QuotaGroupsView";
 import { buddyHash, buddyLocation } from "./buddies/navigation";
 import type { BuddyLocation } from "./buddies/navigation";
 import { useHarnessActions } from "./buddies/use-harness-actions";
@@ -25,6 +26,10 @@ export function BuddyConfig({ snapshot, editor, api, refresh, active = true, mut
   const defaultView = hasConfiguredBuddies ? "models" : "harness";
   const [location, setLocation] = useState<BuddyLocation>(() => buddyLocation(window.location.hash, defaultView) ?? { view: defaultView });
   const [evaluationVisited, setEvaluationVisited] = useState(location.view === "evaluation");
+  const [harnessNode, setHarnessNode] = useState<string>();
+  const nodes = snapshot.executionNodes;
+  const harnessNodeId = nodes.length > 1
+    ? (nodes.find(node => node.nodeId === harnessNode) ?? nodes.find(node => node.isLocal))?.nodeId : undefined;
   const attention = buddyAttention(editor.view, snapshot);
   const harnessActions = useHarnessActions({ snapshot, api, refresh, mutationsAvailable, sessionWritable: editor.sessionWritable });
   useEffect(() => {
@@ -48,9 +53,12 @@ export function BuddyConfig({ snapshot, editor, api, refresh, active = true, mut
     <BuddyHeader location={location} attention={attention} onNavigate={navigate}
       harnessCount={new Set([...(snapshot.harnesses ?? []).map(row => row.harness), ...editor.view.buddies.map(buddy => buddy.harness)]).size}
       enabled={editor.view.buddies.filter(buddy => buddy.enabled).length} total={editor.view.buddies.length} />
-    <HarnessView {...shared} actions={harnessActions} active={active && location.view === "harness"} hidden={location.view !== "harness"} />
+    <HarnessView {...shared} nodes={nodes} nodeId={harnessNodeId} onNodeChange={setHarnessNode}
+      actions={harnessActions} active={active && location.view === "harness"} hidden={location.view !== "harness"} />
     <CatalogView {...shared} editor={editor} api={api} refresh={refresh} mutationsAvailable={mutationsAvailable} actions={harnessActions}
-      active={active && location.view === "models"} hidden={location.view !== "models"} />
+      active={active && location.view === "models"} hidden={location.view !== "models"} onHarnessNode={setHarnessNode} />
+    {location.view === "quota" && <QuotaGroupsView {...shared} api={api} refresh={refresh}
+      canWrite={mutationsAvailable && editor.sessionWritable} active={active} />}
     <RouterView {...shared} attention={attention} editor={editor} api={api} refresh={refresh} mutationsAvailable={mutationsAvailable} active={active && location.view === "router"} hidden={location.view !== "router"} />
     {evaluationVisited && <EvaluationView {...shared} editor={editor} api={api} refresh={refresh} mutationsAvailable={mutationsAvailable} hidden={location.view !== "evaluation"} />}
   </div>;

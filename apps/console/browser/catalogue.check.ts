@@ -107,7 +107,7 @@ for (const { locale, catalog, unsaved, settings, check, checked, cooling, clear,
         await expectNoSidewaysScroll(page);
       });
 
-      test("keeps ordinary model rows compact and cooling inline", async ({ page }, testInfo) => {
+      test("keeps model rows compact and reports cooling in the applicable quota group", async ({ page }, testInfo) => {
         await open(page, "#buddies/models");
         const cooled = page.getByRole("button", { name: FLASH, exact: true }).locator("..");
         const ordinary = page.getByRole("button", { name: "local / dsh / deepseek-partner / deepseek-flash", exact: true }).locator("..");
@@ -115,8 +115,10 @@ for (const { locale, catalog, unsaved, settings, check, checked, cooling, clear,
         await expect(cooled.locator("[data-slot=model-provider]")).toHaveText("deepseek-official");
         await expect(ordinary.locator("[data-slot=model-provider]")).toHaveText("deepseek-partner");
         const [coolingBox, ordinaryBox] = [(await cooled.boundingBox())!, (await ordinary.boundingBox())!];
-        expect(ordinaryBox.height).toBe(41);
-        expect(coolingBox.height).toBe(ordinaryBox.height);
+        expect(ordinaryBox.height).toBeLessThanOrEqual(60);
+        expect(coolingBox.height).toBeLessThanOrEqual(72);
+        await expect(cooled.locator("[data-slot=quota-cooling-time]")).toBeVisible();
+        await expect(ordinary.locator("[data-slot=quota-cooling-time]")).toHaveCount(0);
         await expectNoSidewaysScroll(page);
         await testInfo.attach("model-row-heights", { body: JSON.stringify({ locale, width, theme,
           withoutCooling: ordinaryBox.height, withCooling: coolingBox.height }), contentType: "application/json" });

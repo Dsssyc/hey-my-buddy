@@ -82,11 +82,14 @@ def collect_deadline(projection: dict, *, after: float) -> float:
         cooling = buddy["providerCooling"]
         if cooling is not None:
             include(cooling["coolingUntil"])
-    for harness in projection["harnesses"]:
-        include(harness.get("expiresAt"))
-        include(harness.get("scanAfter"))
-        for provider in harness["providers"]:
-            include(provider["coolingUntil"])
+    for group in projection["quotaGroups"]:
+        include(group["coolingUntil"])
+    for harnesses in projection["harnessesByNode"].values():
+        for harness in harnesses:
+            include(harness.get("expiresAt"))
+            include(harness.get("scanAfter"))
+            for provider in harness["providers"]:
+                include(provider["coolingUntil"])
     for router in projection["routingHealth"]["routers"]:
         include(router["skipUntil"])
         include(router["retryAt"])

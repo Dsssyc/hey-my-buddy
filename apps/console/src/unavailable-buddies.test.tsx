@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { reasonText } from "./i18n/reason";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -62,14 +63,12 @@ function fixture(options: {
 
       models, modelCorrespondences: correspondences.filter(row => [...slice].some(buddy => buddy.model === row.model)),
       preferences: preferences.filter(p => ids.has(p.buddyId)),
-
-      modelServiceConcurrency: [],
       nextCursor: ordered.length > slice.length ? slice[slice.length - 1].buddyId : null,
     };
   };
   const live = buddies.filter(p => p.available || p.buddyId === decisionId);
   let state: Snapshot = {
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [decisionId], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies: live,
@@ -81,8 +80,6 @@ function fixture(options: {
     models, modelCorrespondences: correspondences.filter(row => live.some(buddy => buddy.model === row.model)),
     preferences: preferences.filter(p => live.some(x => x.buddyId === p.buddyId)),
      decisions: [],
-
-    modelServiceConcurrency: [],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
   };
@@ -507,7 +504,7 @@ describe("the two filters as browser habits", () => {
     const state = f.snapshot();
     state.unavailableBuddyCount = 0;
     f.command.mockImplementation(async () => ({ buddies: state.buddies, preferences: [], models: state.models,
-      modelCorrespondences: state.modelCorrespondences, modelServiceConcurrency: [], nextCursor: null }));
+      modelCorrespondences: state.modelCorrespondences, nextCursor: null }));
     window.location.hash = "#buddies";
     const view = render(<App suppliedApi={f.api} />);
     await listed(1, 2);

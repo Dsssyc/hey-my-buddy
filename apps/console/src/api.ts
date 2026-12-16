@@ -186,8 +186,9 @@ function harnessRows(value: unknown): HarnessHealth[] {
 }
 
 /** The snapshot's `harnesses` rows; a missing field reads as no recorded health. */
-export function snapshotHarnesses(snapshot: Snapshot): HarnessHealth[] {
-  return harnessRows(snapshot.harnesses);
+export function snapshotHarnesses(snapshot: Snapshot, nodeId?: string): HarnessHealth[] {
+  if (!nodeId) return harnessRows(snapshot.harnesses);
+  return harnessRows(snapshot.harnessesByNode[nodeId]);
 }
 
 /** The `harnesses` rows carried by a `capabilities` reply. */
@@ -524,10 +525,10 @@ export function createApi(prefix: string, fetcher: typeof fetch = fetch) {
      * `harnesses` rows. Nothing is cached here: the caller reloads the snapshot
      * so the page shows the recorded health rather than a local guess.
      */
-    async harnessRefresh(csrfToken: string, harness?: string): Promise<HarnessHealth[]> {
+    async harnessRefresh(csrfToken: string, harness?: string, nodeId?: string): Promise<HarnessHealth[]> {
       const reply = await command<unknown>(
         "capabilities",
-        harness ? { refresh: true, harness } : { refresh: true },
+        { refresh: true, ...(harness ? { harness } : {}), ...(nodeId ? { nodeId } : {}) },
         csrfToken,
       );
       const rows = commandHarnesses(reply);
@@ -544,10 +545,11 @@ export function createApi(prefix: string, fetcher: typeof fetch = fetch) {
       harness: string,
       path: string | null,
       csrfToken: string,
+      nodeId?: string,
     ): Promise<HarnessHealth> {
       const reply = await command<unknown>(
         "harness_set",
-        { harness, path },
+        { harness, path, ...(nodeId ? { nodeId } : {}) },
         csrfToken,
       );
       const row = harnessRow((reply as { harness?: unknown } | null)?.harness);

@@ -6,12 +6,14 @@ import modelProfile from "./model-profile";
 import harness from "./buddies-harness";
 import roles from "./buddies-roles";
 import evaluation from "./evaluation";
+import quota from "./buddies-quota";
 import maintenance from "./maintenance";
 
 /** The Buddy page: the catalogue of buddies and the roles they hold. */
 export default {
   routerWork, domainTree, routerProfiles, routerErrors,
-  maintenance,
+  maintenance, quota,
+  nodeScope: { label: "执行节点范围", all: "所有节点", revoked: "此执行节点的信任已撤销。" },
   modelProfile,
   profile: {
     choose: "选择 buddy",
@@ -21,6 +23,7 @@ export default {
     dataFlow: "构建画像时，模型名称与对应关系候选会发给画像 buddy 的模型提供方；画像 buddy 可以联网查找公开资料。",
   },
   sections: {
+    quota: "额度组",
     harness: "Harness",
     models: "模型",
     evaluation: "评价",
@@ -85,8 +88,6 @@ export default {
     pendingHint: "自 {{time}} 起读取未见此模型，复查前仍可使用；首次缺席满一小时后复查，仍缺席才记为不可用。无需操作。",
     noProfile: "已启用；尚未构建画像。",
     fresh: "新",
-    occupancyUnknown: "占用未知",
-    occupancy: "占用 {{active}} / {{limit}}",
     reading: "正在读取不可用的 buddy",
     retry: "重试",
     limit: "只显示前 {{n}} 个不可用的 buddy；更早的请用搜索查找。",
@@ -115,10 +116,6 @@ export default {
     available: "可用",
     unavailable: "不可用",
     pending: "待确认",
-    concurrency: "并发",
-    concurrencyLimit: "并发上限",
-    occupancy: "占用 {{n}}",
-    range: "需要正整数",
     note: "理由",
     locked: {
       session: "浏览器授权已失效，重新授权后可以修改",

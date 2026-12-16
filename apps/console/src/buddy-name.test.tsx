@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -36,7 +37,7 @@ const proMax: Buddy = {
 
 function catalogSnapshot(): Snapshot {
   return {
-    executionNodes: [], csrfToken: "fixture-csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
+    ...nodeSnapshotFields, csrfToken: "fixture-csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [proMaxId], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null,
@@ -47,8 +48,6 @@ function catalogSnapshot(): Snapshot {
     models: [], modelCorrespondences: [],
 
     decisions: [],
-
-    modelServiceConcurrency: [],
     tasks: { pendingCount: 0 },
     capabilities: { selection: false },
   };

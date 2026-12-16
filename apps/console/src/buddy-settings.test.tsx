@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { reasonText } from "./i18n/reason";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -82,7 +83,7 @@ type HarnessSnapshot = Snapshot & { harnesses: HarnessHealth[] };
 
 function snapshot(options: Options = {}): HarnessSnapshot {
   const base: Snapshot = {
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: options.routerBuddyId === undefined ? [mediumId] : options.routerBuddyId === null ? [] : [options.routerBuddyId],
@@ -93,12 +94,6 @@ function snapshot(options: Options = {}): HarnessSnapshot {
     models: [], modelCorrespondences: [],
 
     decisions: [],
-
-    modelServiceConcurrency: [
-      { ...sonnet, limit: 2, active: 0 },
-      { ...sol, limit: 2, active: 0 },
-      { ...glm, limit: 2, active: 0 },
-    ],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
   };
@@ -137,7 +132,7 @@ function fixture(options: Options = {}) {
       return { buddies: state.buddies, models: state.models,
         modelCorrespondences: state.modelCorrespondences,
         preferences: state.preferences,
-        modelServiceConcurrency: state.modelServiceConcurrency, nextCursor: null };
+        nextCursor: null };
     }
 
     if (operation === "user_policy_publish") {

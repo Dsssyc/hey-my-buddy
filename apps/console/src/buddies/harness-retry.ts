@@ -9,9 +9,9 @@ type Reply = { harness: string; provider: string; cleared: boolean; duplicate: b
 
 /** Retain the request until a known reply so an unknown result can be replayed. */
 export async function clearCooldown(
-  api: ConsoleApi, csrfToken: string, harness: string, provider: string,
+  api: ConsoleApi, csrfToken: string, harness: string, provider: string, nodeId?: string,
 ): Promise<ClearOutcome> {
-  const intentKey = `hey-my-buddy-quota-redetect:${harness}:${provider}`;
+  const intentKey = `hey-my-buddy-quota-redetect:${nodeId ? `${nodeId}:` : ""}${harness}:${provider}`;
   let requestId: string;
   try {
     const retained = sessionStorage.getItem(intentKey);
@@ -20,7 +20,7 @@ export async function clearCooldown(
   } catch {
     throw new ApiError("REQUEST_STORAGE_UNAVAILABLE", () => liveT("harness.cooling.storageUnavailable"));
   }
-  const reply = await api.command<Reply>("quota_redetect", { harness, provider, requestId }, csrfToken);
+  const reply = await api.command<Reply>("quota_redetect", { harness, provider, requestId, ...(nodeId ? { nodeId } : {}) }, csrfToken);
   if (!reply || reply.harness !== harness || reply.provider !== provider || typeof reply.cleared !== "boolean" || typeof reply.duplicate !== "boolean") {
     throw new ApiError("INVALID_RESPONSE", () => liveT("harness.cooling.unknownResult"));
   }

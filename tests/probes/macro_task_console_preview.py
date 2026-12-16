@@ -103,6 +103,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
@@ -117,7 +118,7 @@ from hey_my_buddy.protocol import schemas
 
 PREVIEW_HEADER = "X-Hey-My-Buddy-Preview"
 PREVIEW_VALUE = "synthetic-fixture-data"
-SCENARIOS = ("normal", "truncated", "error", "readme", "domains")
+SCENARIOS = ("normal", "truncated", "error", "readme", "domains", "nodes")
 SYNTHETIC_CSRF = "synthetic-preview-csrf-not-a-credential"
 SYNTHETIC_SESSION_ID = "synthetic-preview-session-not-a-credential"
 
@@ -256,6 +257,8 @@ ALLOWED_OPERATIONS = (
     "model_catalog_refresh", "macro_task_pause", "macro_task_resume", "macro_task_end",
     "capabilities", "reminder_settings_set",
     "macro_task_deletion_preview", "macro_task_delete", "quota_redetect", "profile_start",
+    "quota_group_create", "quota_group_update", "quota_group_assign", "quota_group_delete",
+    "node_network", "node_list", "node_rename", "node_pair", "node_stop", "node_revoke", "harness_set",
 )
 #: Operations the 0.15.1 read-only repair removed from the browser surface.
 REMOVED_OPERATIONS = (
@@ -340,37 +343,58 @@ def instant(hour: int, minute: int, second: int = 0) -> str:
 
 
 EXECUTION_NODE_ID = "00000000-0000-4000-8000-000000000045"
+REMOTE_NODE_ID = "00000000-0000-4000-8000-000000000046"
+REVOKED_NODE_ID = "00000000-0000-4000-8000-000000000047"
+PREVIEW_BOARD_ID = "00000000-0000-4000-8000-000000000048"
 LOCAL_NODE = {"nodeId": EXECUTION_NODE_ID, "alias": "local", "isLocal": True,
-              "platform": "synthetic", "arch": "synthetic",
+              "platform": "synthetic", "arch": "synthetic", "trustState": "active", "relayRoute": None,
               "createdAt": instant(0, 0), "updatedAt": instant(0, 0)}
+REMOTE_NODE = {**LOCAL_NODE, "nodeId": REMOTE_NODE_ID, "alias": "Windows lab", "isLocal": False,
+               "platform": "Windows", "arch": "AMD64", "relayRoute": f"hmb-node-{REMOTE_NODE_ID}"}
+REVOKED_NODE = {**REMOTE_NODE, "nodeId": REVOKED_NODE_ID, "alias": "Retired runner", "trustState": "revoked",
+                "relayRoute": f"hmb-node-{REVOKED_NODE_ID}"}
 SERVICE_FIELDS = ("nodeId", "harness", "provider", "model")
 
 
-def execution_target(state: PreviewState | None = None) -> dict:
-    node = execution_node(state)
+def execution_target(state: PreviewState | None = None, run_id: str | None = None) -> dict:
+    node = execution_node(state, run_id)
     return {key: node[key] for key in ("nodeId", "alias", "isLocal")}
 
 
-def execution_node(state: PreviewState | None = None) -> dict:
+def execution_node(state: PreviewState | None = None, run_id: str | None = None) -> dict:
+    node_id = REMOTE_NODE_ID if state is not None and state.multinode and run_id == "preview-run-a1" else EXECUTION_NODE_ID
+    return next(node for node in execution_nodes(state) if node["nodeId"] == node_id)
+
+
+def execution_nodes(state: PreviewState | None = None) -> list[dict]:
     if state is None or state.policy_db is None:
-        return LOCAL_NODE.copy()
-    row = state.policy_db.execute("SELECT alias,updated_at FROM execution_nodes WHERE node_id=?",
-                                  (EXECUTION_NODE_ID,)).fetchone()
-    return {**LOCAL_NODE, "alias": row["alias"], "updatedAt": row["updated_at"]}
+        return [LOCAL_NODE.copy()] if state is None or not state.multinode else [node.copy() for node in (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE)]
+    return [dict(row) | {"isLocal": bool(row["isLocal"])} for row in state.policy_db.execute(
+        "SELECT node_id AS nodeId,alias,is_local AS isLocal,platform,arch,trust_state AS trustState,"
+        " relay_route AS relayRoute,created_at AS createdAt,updated_at AS updatedAt"
+        " FROM execution_nodes ORDER BY is_local DESC,alias")]
 
 
-def buddy_view(identity: dict | None, state: PreviewState | None = None) -> dict | None:
+def node_network(state: PreviewState | None = None) -> dict:
+    configured = state is not None and state.multinode
+    return {"configured": configured, "state": "online" if configured else "offline", "boardId": PREVIEW_BOARD_ID,
+            "relayId": f"hmb-board-{PREVIEW_BOARD_ID}" if configured else None,
+            "bridgeUrl": "https://bridge.synthetic.invalid" if configured else None}
+
+
+def buddy_view(identity: dict | None, state: PreviewState | None = None, run_id: str | None = None) -> dict | None:
     if identity is None:
         return None
+    node = execution_node(state, run_id)
     alias = None
     if state is not None and state.policy_db is not None:
         fields = (identity["harness"], identity["provider"], identity["model"], identity["effort"])
         row = state.policy_db.execute(
             "SELECT alias FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=? AND effort=?",
-            (EXECUTION_NODE_ID, *fields),
+            (node["nodeId"], *fields),
         ).fetchone()
         alias = row["alias"] if row is not None else None
-    return {**identity, "nodeId": EXECUTION_NODE_ID, "nodeAlias": execution_node(state)["alias"], "alias": alias}
+    return {**identity, "nodeId": node["nodeId"], "nodeAlias": node["alias"], "alias": alias}
 
 
 def routing_view(record: dict, state: PreviewState | None) -> dict:
@@ -1589,11 +1613,13 @@ FIXTURES = build_runs()
 class PreviewState:
     """One synthetic case's volatile control state, never a connection to a board."""
 
-    def __init__(self):
+    def __init__(self, *, multinode=False):
+        self.multinode = multinode
         self.deleted: dict[str, dict] = {}
         self.removed_runs: set[str] = set()
-        self.cleared_providers: set[tuple[str, str]] = set()
-        self.clear_receipts: dict[str, dict] = {}
+        self.quota_receipts: dict[tuple[str, str], tuple[dict, dict]] = {}
+        self.node_changes = 0
+        self.harness_paths: dict[tuple[str, str], str | None] = {}
         self.work_control_receipts: dict[str, tuple[str, dict, dict]] = {}
         self.policy_receipts: dict[str, tuple[bytes, dict]] = {}
         self.policy_db: sqlite3.Connection | None = None
@@ -1606,7 +1632,8 @@ class PreviewState:
 
     @property
     def cursor(self) -> int:
-        return FIXTURES["head"] + len(self.deleted) + len(self.work_control_receipts) + len(self.policy_receipts)
+        return (FIXTURES["head"] + len(self.deleted) + len(self.work_control_receipts) + len(self.policy_receipts)
+                + len(self.quota_receipts) + self.node_changes)
 
 
 def projected_run(entry: dict, state: PreviewState | None) -> dict:
@@ -2099,9 +2126,9 @@ def task_view(entry: dict, state: PreviewState | None = None) -> dict:
         spec["macroTaskId"] = entry["group"]
     if entry["adapter"] == "decision" and entry.get("decisionId"):
         spec["decision"] = {"decisionId": entry["decisionId"], "kind": "select"}
-    lineage = {**entry["lineage"], "buddy": buddy_view(entry["buddy"], state)}
+    lineage = {**entry["lineage"], "buddy": buddy_view(entry["buddy"], state, entry["runId"])}
     if entry["kind"] == "micro-task":
-        lineage["executionTarget"] = execution_target(state)
+        lineage["executionTarget"] = execution_target(state, entry["runId"])
     view: dict[str, Any] = {
         "runId": entry["runId"], "requestId": entry["requestId"],
         "owner": None if entry["kind"] == "micro-task" else "synthetic-worker-1", "adapter": adapter, "cwd": entry["cwd"], "task": entry["task"],
@@ -2256,8 +2283,8 @@ def workflow_view(entry: dict, state: PreviewState | None = None) -> dict:
         "microTask": {"task": entry["task"],
                  "harness": entry["adapter"] or (entry["buddy"] or {}).get("harness", "dsh"),
                  "cwd": entry["cwd"], "fingerprint": digest(f"{entry['runId']}-micro-task")},
-        "buddy": buddy_view(entry["buddy"], state),
-        "executionTarget": execution_target(state),
+        "buddy": buddy_view(entry["buddy"], state, entry["runId"]),
+        "executionTarget": execution_target(state, entry["runId"]),
         "providerCooling": ({"provider": "deepseek-official", "coolingUntil": COOLING_UNTIL,
                              "consecutiveRejections": 2}
                             if entry["buddy"] and entry["buddy"]["harness"] == "dsh"
@@ -2327,8 +2354,8 @@ def timeline_row(entry: dict, state: PreviewState | None = None) -> dict:
         "conclusionStatus": entry["hostConclusion"]["executionStatus"] if entry["hostConclusion"] else None,
         "category": entry["category"], "shutdownConfirmed": len(attempts) == confirmed,
         "kind": entry["kind"],
-        "buddy": buddy_view(entry["buddy"], state),
-        "executionTarget": execution_target(state),
+        "buddy": buddy_view(entry["buddy"], state, entry["runId"]),
+        "executionTarget": execution_target(state, entry["runId"]),
         "acceptedAt": entry["acceptedAt"],
         "reviewRejectedAt": None, "reviewRejectionNote": None,
     }
@@ -2634,9 +2661,32 @@ def buddy_views(state: PreviewState | None = None) -> list[dict]:
             if pending:
                 view["pendingSince"] = "2026-09-26T03:00:00Z"
             views.append(view)
+    if state is not None and state.multinode:
+        remote = next(node for node in execution_nodes(state) if node["nodeId"] == REMOTE_NODE_ID)
+        views.extend(remote_buddies(views, remote, settings))
+    if state is not None and state.policy_db is not None:
+        from hey_my_buddy.blackboard.routing.quota_routing import cooling
+        for buddy in views:
+            buddy["providerCooling"] = cooling(state.policy_db, buddy, now=_cooling_clock.isoformat())
     # The four buddies the runs use come first, as the snapshot always listed them.
     used = [f"{cfg['harness']}:{cfg['provider']}:{cfg['model']}:{cfg['effort']}" for cfg in CONFIGS]
     return sorted(views, key=lambda view: used.index(view["buddyId"]) if view["buddyId"] in used else len(used))
+
+
+def remote_buddies(local_buddies, remote, settings):
+    """A second host offering the same Codex model service and its effort variants."""
+    views = []
+    for buddy in local_buddies:
+        if buddy["model"] != "gpt-5-codex":
+            continue
+        remote_id = f'windows:{buddy["buddyId"]}'
+        saved = settings.get(remote_id)
+        views.append({
+            **buddy, "buddyId": remote_id, "nodeId": remote["nodeId"], "nodeAlias": remote["alias"],
+            "isLocal": False, "available": remote["trustState"] == "active", "alias": saved["alias"] if saved else None,
+            "enabled": bool(saved["enabled"]) if saved else buddy["effort"] == "high",
+        })
+    return views
 
 
 def model_views() -> dict:
@@ -2732,24 +2782,22 @@ def policy_views(state: PreviewState | None = None) -> dict:
     }
 
 
-def concurrency_rows(state: PreviewState | None = None) -> list[dict]:
-    rows = [{"nodeId": EXECUTION_NODE_ID, "harness": harness, "provider": provider, "model": model,
-             "limit": 1 if model == "deepseek-v4-pro" else 2,
-             "active": 1 if (harness, model) in (("claude", CFG_CLAUDE["model"]), ("codex", CFG_CODEX["model"])) else 0}
-            for harness, provider, model, _efforts, _enabled in CATALOG
-            if model != "gpt-5-mini"]
-    if state is None or state.policy_db is None:
-        return rows
-    by_service = {tuple(row[key] for key in SERVICE_FIELDS): row for row in rows}
-    for service in state.policy_db.execute(
-            "SELECT node_id,harness,provider,model,concurrency_limit FROM model_services JOIN quota_groups ON group_id=quota_group_id WHERE concurrency_limit IS NOT NULL"):
-        identity = tuple(service)[:4]
-        row = by_service.get(identity)
-        if row is None:
-            row = {**dict(zip(SERVICE_FIELDS, identity)), "active": 0}
-            rows.append(row)
-        row["limit"] = service["concurrency_limit"]
-    return rows
+def quota_groups(state: PreviewState | None = None) -> list[dict]:
+    from hey_my_buddy.blackboard.evaluation.user_policy import quota_group_views
+
+    def project(connection):
+        active = {}
+        for row in connection.execute(
+            "SELECT quota_group_id,COUNT(*) FROM model_services"
+            " WHERE model IN ('gpt-5-codex','claude-opus-5-5') GROUP BY quota_group_id"
+        ):
+            active[row[0]] = row[1]
+        return quota_group_views(connection, active)
+
+    if state is not None and state.policy_db is not None:
+        return project(state.policy_db)
+    with closing(fixture_evaluation_db(preview_domains())) as connection:
+        return project(connection)
 
 
 def harness_account(harness: str, status: str, *, account_type: str | None = None,
@@ -2759,7 +2807,7 @@ def harness_account(harness: str, status: str, *, account_type: str | None = Non
             "reason": reason}
 
 
-def harness_rows(state: PreviewState | None = None) -> list[dict]:
+def harness_rows(state: PreviewState | None = None, node_id: str = EXECUTION_NODE_ID) -> list[dict]:
     """Four synthetic harnesses with active, expired, and cleared provider rows."""
     rows = [
         {"harness": "dsh", "status": "ready", "revision": 3, "manualPath": None,
@@ -2797,11 +2845,21 @@ def harness_rows(state: PreviewState | None = None) -> list[dict]:
          "source": "synthetic-preview", "checkedAt": instant(9, 55),
          "reason": reason("harness.login-required", operation="execution"), "providers": []},
     ]
+    if node_id != EXECUTION_NODE_ID:
+        rows = [{"harness": "codex", "status": "ready", "revision": 1, "manualPath": None,
+                 "permissionsVerifiedVersion": None, "executable": "C:/synthetic-preview/codex.exe",
+                 "version": "0.159.0", "source": "synthetic-preview", "providers": []}]
     if state is not None:
+        if state.policy_db is not None:
+            from hey_my_buddy.blackboard.routing.quota_routing import providers
+            for row in rows:
+                row["providers"] = providers(state.policy_db, row["harness"], node_id=node_id)
         for row in rows:
-            for provider in row["providers"]:
-                if (row["harness"], provider["provider"]) in state.cleared_providers:
-                    provider["coolingUntil"] = None
+            key = (node_id, row["harness"])
+            if key in state.harness_paths:
+                row["manualPath"] = state.harness_paths[key]
+                if row["manualPath"]:
+                    row["executable"] = row["manualPath"]
     return rows
 
 
@@ -2868,7 +2926,7 @@ def router_records(buddies: list[dict], ordered: list[str]) -> list[dict]:
     return rows
 
 
-def fixture_evaluation_db(domains: list[dict]) -> sqlite3.Connection:
+def fixture_evaluation_db(domains: list[dict], *, multinode=False) -> sqlite3.Connection:
     """Load invented catalogue, policy and evaluation facts into a private in-memory database."""
     from hey_my_buddy.blackboard.store.db import SCHEMA
     from hey_my_buddy.blackboard.routing.statistics import _add_sample
@@ -2880,8 +2938,10 @@ def fixture_evaluation_db(domains: list[dict]) -> sqlite3.Connection:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.executescript(SCHEMA)
         node_id = EXECUTION_NODE_ID
-        connection.execute("INSERT INTO execution_nodes(node_id,alias,is_local,platform,arch,created_at,updated_at)"
-                           " VALUES(:nodeId,:alias,:isLocal,:platform,:arch,:createdAt,:updatedAt)", LOCAL_NODE)
+        nodes = (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE) if multinode else (LOCAL_NODE,)
+        connection.executemany(
+            "INSERT INTO execution_nodes(node_id,alias,is_local,platform,arch,trust_state,relay_route,created_at,updated_at)"
+            " VALUES(:nodeId,:alias,:isLocal,:platform,:arch,:trustState,:relayRoute,:createdAt,:updatedAt)", nodes)
         facts = model_views()
         connection.executemany("INSERT INTO models(model_id,display_name) VALUES(?,?)",
                                [(row["modelId"], row["displayName"]) for row in facts["models"]])
@@ -2904,11 +2964,32 @@ def fixture_evaluation_db(domains: list[dict]) -> sqlite3.Connection:
             [(node_id, row["correspondenceId"], row["harness"], row["provider"], row["model"], row["modelId"],
               row["createdAt"], row["source"], row["evidenceUrl"], row["evidenceDate"])
              for row in facts["modelCorrespondences"]])
+        if multinode:
+            connection.execute(
+                "INSERT INTO model_correspondences VALUES(?,?,?,?,?,?,?,'same-name',NULL,NULL)",
+                (REMOTE_NODE_ID, "synthetic-windows-codex", "codex", "openai", "gpt-5-codex",
+                 MODEL_IDS["gpt-5-codex"], instant(0, 0)))
         buddies = buddy_views()
+        if multinode:
+            buddies.extend(remote_buddies(buddies, REMOTE_NODE, {}))
         services = {tuple(row[key] for key in SERVICE_FIELDS) for row in buddies}
-        from hey_my_buddy.blackboard.catalog.catalog_store import default_quota_group
         for node, harness, provider, model in sorted(services):
-            group_id = default_quota_group(connection, harness, provider, model, instant(0, 0))
+            default_key = json.dumps((harness, provider, model), separators=(",", ":"))
+            name = " / ".join((harness, provider, model))
+            if (harness, model) == ("codex", "gpt-5-codex"):
+                name = "Codex subscription"
+            elif (harness, model) == ("dsh", "deepseek-flash"):
+                name = "DeepSeek Flash" if provider == "deepseek-official" else name
+            group_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"synthetic-preview:{default_key}"))
+            cooling = COOLING_UNTIL if (harness, provider, model) == ("dsh", "deepseek-official", "deepseek-flash") \
+                else "2020-01-01T00:00:00.000Z" if harness == "zcode" else None
+            rejections = 2 if cooling == COOLING_UNTIL else 1 if cooling or provider == "deepseek-partner" else 0
+            connection.execute(
+                "INSERT INTO quota_groups(group_id,name,default_key,concurrency_limit,cooling_until,consecutive_rejections,last_rejected_at,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(group_id) DO NOTHING",
+                (group_id, name, default_key, 1 if model == "deepseek-v4-pro" else None,
+                 cooling, rejections, OBSERVED_AT if rejections else None, instant(0, 0), instant(0, 0)),
+            )
             connection.execute(
                 "INSERT INTO model_services(node_id,harness,provider,model,quota_group_id) VALUES(?,?,?,?,?)",
                 (node, harness, provider, model, group_id),
@@ -3044,6 +3125,14 @@ def preview_domains() -> list[dict]:
 
 
 def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | None = None) -> dict:
+    if scenario == "nodes" and state is None:
+        state = PreviewState(multinode=True)
+        with closing(preview_policy_db(state)):
+            return console_snapshot(scenario, assets_ready, state)
+    if state is not None and state.multinode:
+        preview_policy_db(state)
+    nodes = execution_nodes(state)
+    harnesses = harness_rows(state)
     domains = preview_domains()
     evaluations = kind_evaluation_views(domains, state)
     if scenario == "domains":
@@ -3053,7 +3142,10 @@ def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | No
     routers = router_records(buddies, configuration["routerBuddyIds"])
     current_router = next((row["buddyId"] for row in routers if row["eligible"] and not row["inSkipWindow"]), None)
     return {
-        "executionNodes": [execution_node(state)],
+        "executionNodes": nodes,
+        "nodeNetwork": node_network(state),
+        "harnessesByNode": {node["nodeId"]: harnesses if node["isLocal"] else harness_rows(state, node["nodeId"])
+                            for node in nodes if node["trustState"] == "active"},
         "csrfToken": SYNTHETIC_CSRF,
         "runtimeIdentity": "synthetic-preview-runtime",
         "eventCursor": state.cursor if state is not None else FIXTURES["head"],
@@ -3062,8 +3154,8 @@ def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | No
         "consoleSession": {"id": SYNTHETIC_SESSION_ID},
         "configuration": configuration,
         "buddies": buddies,
-        "modelServiceConcurrency": concurrency_rows(state),
-        "harnesses": harness_rows(state),
+        "quotaGroups": quota_groups(state),
+        "harnesses": harnesses,
         "unavailableBuddyCount": sum(1 for buddy in buddies if not buddy["available"]),
         **policy_views(state), "decisions": [],
         "maintenance": {"pendingCount": 3, "runs": [{
@@ -3271,6 +3363,80 @@ def work_control_reply(operation: str, params: dict, state: PreviewState | None)
     return reply
 
 
+def preview_policy_db(state):
+    if state.policy_db is None:
+        state.policy_db = fixture_evaluation_db(preview_domains(), multinode=state.multinode)
+    return state.policy_db
+
+
+def preview_quota_command(operation, params, state):
+    from hey_my_buddy.blackboard.evaluation import user_policy
+    from hey_my_buddy.blackboard.routing.quota_routing import redetect
+    from hey_my_buddy.protocol.requests import dump_request, parse_request
+
+    params = dump_request(parse_request(operation, params, audience="service"))
+    key = operation, params.pop("requestId")
+    previous = state.quota_receipts.get(key)
+    if previous is not None:
+        request, reply = previous
+        if request != params:
+            raise BoardError("CONFLICT", "requestId already belongs to a different quota change")
+        return {**reply, "duplicate": True}
+    connection = preview_policy_db(state)
+    with connection:
+        if operation == "quota_redetect":
+            reply = redetect(connection, params.get("harness"), params.get("provider"),
+                             group_id=params.get("groupId"), node_id=params.get("nodeId"))
+        else:
+            reply = getattr(user_policy, operation)(connection, params)
+    state.quota_receipts[key] = (params, reply)
+    return {**reply, "duplicate": False}
+
+
+def preview_node_command(operation, params, state):
+    from hey_my_buddy.blackboard.evaluation.user_policy import _rename_nodes
+    from hey_my_buddy.protocol.requests import dump_request, parse_request
+
+    if operation == "node_pair" and "token" in params:
+        params = {key: value for key, value in params.items() if key != "token"} | {"nodeToken": params["token"]}
+    params = dump_request(parse_request(operation, params, audience="service"))
+    if operation == "node_network":
+        if params.get("action", "status") != "status":
+            raise BoardError("FORBIDDEN", "Changing Board networking requires local service authority")
+        return node_network(state)
+    if operation == "node_list":
+        return {"nodes": execution_nodes(state), "network": node_network(state)}
+    node_id = params["nodeId"]
+    connection = preview_policy_db(state)
+    previous = next((node for node in execution_nodes(state) if node["nodeId"] == node_id), None)
+    if operation != "node_pair" and previous is None:
+        raise BoardError("NOT_FOUND", "Unknown execution node")
+    if operation != "node_rename" and node_id == EXECUTION_NODE_ID:
+        raise BoardError("FORBIDDEN", "This action is for remote execution nodes")
+    if operation == "node_stop":
+        if previous["trustState"] != "active":
+            raise BoardError("NODE_REVOKED", "Execution node is not trusted")
+        active = int(node_id == REMOTE_NODE_ID)
+        return {"nodeId": node_id, "accepted": not (params.get("requireIdle") and active),
+                "stopped": False, "activeCount": active}
+    now = instant(0, state.node_changes % 60)
+    with connection:
+        if operation == "node_pair":
+            if not state.multinode:
+                raise BoardError("C4_UNAVAILABLE", "Board networking is unconfigured")
+            connection.execute(
+                "INSERT INTO execution_nodes(node_id,alias,platform,arch,relay_route,created_at,updated_at)"
+                " VALUES(?,?,'Windows','AMD64',?,?,?) ON CONFLICT(node_id) DO UPDATE"
+                " SET trust_state='active',relay_route=excluded.relay_route,updated_at=excluded.updated_at",
+                (node_id, node_id, params["relayRoute"], now, now))
+        if operation in ("node_pair", "node_rename"):
+            _rename_nodes(connection, [{"nodeId": node_id, "alias": params["nodeAlias"]}], now)
+        else:
+            connection.execute("UPDATE execution_nodes SET trust_state='revoked',updated_at=? WHERE node_id=?", (now, node_id))
+    state.node_changes += 1
+    return next(node for node in execution_nodes(state) if node["nodeId"] == node_id)
+
+
 def publish_preview_policy(params: dict, state: PreviewState) -> dict:
     from hey_my_buddy.blackboard.evaluation import user_policy
 
@@ -3284,7 +3450,7 @@ def publish_preview_policy(params: dict, state: PreviewState) -> dict:
             raise BoardError("CONFLICT", "commandId already belongs to a different publication")
         return {**result, "duplicate": True}
 
-    connection = state.policy_db or fixture_evaluation_db(preview_domains())
+    connection = state.policy_db or fixture_evaluation_db(preview_domains(), multinode=state.multinode)
     now = (datetime.fromisoformat(OBSERVED_AT) + timedelta(seconds=len(state.policy_receipts) + 1))
     try:
         with connection:
@@ -3324,28 +3490,28 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
         if params["modelId"] not in MODEL_IDS.values():
             raise PreviewError("NOT_FOUND", "Unknown modelId")
         return {"status": "unavailable", "reason": PROFILE_UNAVAILABLE_REASON}
-    if operation == "quota_redetect":
-        if set(params) != {"requestId", "harness", "provider"} or not all(
-                isinstance(params[key], str) and params[key] for key in ("requestId", "harness", "provider")):
-            raise PreviewError("INVALID_ARGUMENT", "requestId, harness and provider are required")
+    if operation.startswith(("quota_", "node_")) or operation == "harness_set":
         if state is None:
             raise PreviewError("INVALID_ARGUMENT", "a server instance is required")
-        previous = state.clear_receipts.get(params["requestId"])
-        if previous is not None:
-            if (previous["harness"], previous["provider"]) != (params["harness"], params["provider"]):
-                raise PreviewError("INVALID_ARGUMENT", "requestId belongs to another provider")
-            return {**previous, "duplicate": True}
-        matches = [entry for row in harness_rows(state) if row["harness"] == params["harness"]
-                   for entry in row["providers"] if entry["provider"] == params["provider"]]
-        if not matches:
-            raise PreviewError("INVALID_ARGUMENT", "Unknown harness provider")
-        cleared = matches[0]["coolingUntil"] is not None
-        if cleared:
-            state.cleared_providers.add((params["harness"], params["provider"]))
-        reply = {"harness": params["harness"], "provider": params["provider"], "cleared": cleared,
-                 "duplicate": False}
-        state.clear_receipts[params["requestId"]] = reply
-        return reply
+        if scenario == "error":
+            raise PreviewError("SERVICE_UNAVAILABLE", ERROR_SCENARIO_MESSAGE)
+        try:
+            if operation.startswith("quota_"):
+                return preview_quota_command(operation, params, state)
+            if operation.startswith("node_"):
+                return preview_node_command(operation, params, state)
+            from hey_my_buddy.protocol.requests import dump_request, parse_request
+            fields = dump_request(parse_request(operation, params, audience="service"))
+            node_id = fields.get("nodeId", EXECUTION_NODE_ID)
+            path_key = node_id, fields["harness"]
+            row = next((row for row in harness_rows(state, node_id) if row["harness"] == fields["harness"]), None)
+            if row is None or not any(node["nodeId"] == node_id and node["trustState"] == "active" for node in execution_nodes(state)):
+                raise BoardError("NOT_FOUND", "Unknown harness on this execution node")
+            state.harness_paths[path_key] = fields["path"]
+            state.node_changes += 1
+            return {"harness": next(row for row in harness_rows(state, node_id) if row["harness"] == fields["harness"])}
+        except BoardError as error:
+            raise PreviewError(error.code, error.message, **error.details) from error
     if operation in ("macro_task_deletion_preview", "macro_task_delete"):
         fields = {"macroTaskId"} | ({"microTaskCount", "confirm"} if operation == "macro_task_delete" else set())
         unknown = sorted(set(params) - fields)
@@ -3372,7 +3538,7 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
     # A check of the harnesses changes nothing here: it answers synthetic rows, and nothing is probed.
     checking = operation == "capabilities"
     if checking:
-        unknown = sorted(set(params) - {"refresh", "harness"})
+        unknown = sorted(set(params) - {"refresh", "harness", "nodeId"})
         if unknown:
             raise PreviewError("INVALID_ARGUMENT", f"Unknown parameter: {unknown[0]}")
     if operation not in PREVIEW_READ_OPERATIONS and not checking:
@@ -3388,14 +3554,16 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
                      if item["kind"] == "decision" and (state is None or item["runId"] not in state.removed_runs)]
         result = {"decisions": decisions, "nextCursor": None, "total": len(decisions)}
     elif operation == "capabilities":
-        rows = [row for row in harness_rows(state) if params.get("harness") in (None, row["harness"])]
+        node_id = params.get("nodeId", EXECUTION_NODE_ID)
+        if not any(node["nodeId"] == node_id and node["trustState"] == "active" for node in execution_nodes(state)):
+            raise PreviewError("NOT_FOUND", "Unknown active execution node")
+        rows = [row for row in harness_rows(state, node_id) if params.get("harness") in (None, row["harness"])]
         if not rows:
             raise PreviewError("INVALID_ARGUMENT", "harness names no harness of the preview")
         result = {"harnesses": rows}
     elif operation == "buddy_list":
-        buddies = buddy_views(state)
-        result = {"buddies": buddies, **policy_views(state),
-                  "modelServiceConcurrency": concurrency_rows(state), "nextCursor": None}
+        buddies = [buddy for buddy in buddy_views(state) if params.get("nodeId") in (None, buddy["nodeId"])]
+        result = {"buddies": buddies, **policy_views(state), "nextCursor": None}
     if scenario == "error":
         # Validate first, then simulate the read failure: a missing or unknown
         # identifier still answers 400/404 instead of being masked by the 503.
@@ -3441,7 +3609,7 @@ class PreviewHTTPServer(ThreadingHTTPServer):
     def __init__(self, address, *, assets: Path, scenario: str, verbose: bool):
         self.assets = assets
         self.scenario = scenario
-        self.state = PreviewState()
+        self.state = PreviewState(multinode=scenario == "nodes")
         self.case_states: dict[str, PreviewState] = {}
         self.case_states_lock = threading.Lock()
         self.verbose = verbose
@@ -3452,7 +3620,7 @@ class PreviewHTTPServer(ThreadingHTTPServer):
             return self.state
         with self.case_states_lock:
             if case not in self.case_states:
-                self.case_states[case] = PreviewState()
+                self.case_states[case] = PreviewState(multinode=self.scenario == "nodes" or case.startswith("nodes-"))
             return self.case_states[case]
 
     def server_bind(self):

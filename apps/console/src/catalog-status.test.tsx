@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { reasonText } from "./i18n/reason";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -62,15 +63,13 @@ function fixture() {
   const buddies = catalog();
   const live = buddies.filter(p => p.available);
   const state: Snapshot = {
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [flashOff], routerRetryIntervalSeconds: 600,
       defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null },
     buddies: live,
     unavailableBuddyCount: buddies.filter(p => !p.available).length,
  models: [], modelCorrespondences: [], preferences: [],  decisions: [],
-
-    modelServiceConcurrency: [],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
   };
@@ -85,7 +84,7 @@ function fixture() {
       const slice = [...visible].sort((a, b) => a.buddyId.localeCompare(b.buddyId))
         .filter(p => p.buddyId > after).slice(0, limit);
       const page: BuddyPage = {
-        buddies: slice, preferences: [],         models: [], modelCorrespondences: [], modelServiceConcurrency: [],
+        buddies: slice, preferences: [],         models: [], modelCorrespondences: [],
         nextCursor: null,
       };
       return page;

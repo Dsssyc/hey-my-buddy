@@ -110,6 +110,7 @@ In the console, enable the buddies you want to work with and set how many may ru
 - **0.x.** While the version is 0.x the contract can change between middle versions; such an upgrade converts your board in one explicit, backed-up step.
 - **Platforms.** macOS, Linux and Windows 11 (x64 and ARM64).
 - **Harnesses.** Workers run in the CLI of DeepSeek Harness, ZCode, Codex, Claude Code or Antigravity. What each supports, and how far it is verified on each platform, is in [harnesses](docs/reference/harnesses.md).
+- **Execution nodes.** The 0.80.0 source can target an explicit paired node through `executionTarget`. The console manages execution nodes and shared quota groups across machines. The macOS and Windows cross-machine workflow awaits Batch 2.6 hardware verification. See [execution node operations](docs/reference/operations.md#execution-nodes-and-networking).
 - **Accounts and terms.** hey-my-buddy works with your own harness accounts and plans. What it does with them, where your task text goes and which terms apply are in [accounts and terms](docs/terms.md).
 
 ## Documentation

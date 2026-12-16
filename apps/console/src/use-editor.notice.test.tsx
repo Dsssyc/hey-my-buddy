@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEditor, SUCCESS_NOTICE_MS, NOTICE_FADE_MS } from "./use-editor";
@@ -8,9 +9,8 @@ import type { Snapshot } from "./types";
 // note leaves; jsdom has no matchMedia of its own.
 beforeEach(() => vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query })));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
-
-const snapshot = { executionNodes: [], eventCursor: 8, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", consoleSession: { id: "session" },
-  buddies: [], preferences: [], models: [], modelCorrespondences: [], modelServiceConcurrency: [], configuration: null,
+const snapshot = { ...nodeSnapshotFields, eventCursor: 8, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", consoleSession: { id: "session" },
+  buddies: [], preferences: [], models: [], modelCorrespondences: [], configuration: null,
   decisions: [], tasks: { pendingCount: 0 }, capabilities: {} } as Snapshot;
 
 /** The editor on a writable page, with the clock in the test's hands. */

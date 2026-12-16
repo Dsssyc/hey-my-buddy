@@ -2,6 +2,7 @@
 import json
 
 from console.test_console import ConsoleTestCase
+from support import FIXTURE_NODE_ID
 
 
 class QuotaPolicyConsoleTests(ConsoleTestCase):
@@ -26,3 +27,35 @@ class QuotaPolicyConsoleTests(ConsoleTestCase):
         )
         self.assertEqual(status, 200, data)
         self.assertEqual(browser.bootstrap()["quotaGroups"], [])
+
+    def test_assign_and_release_a_member_through_group_controls(self):
+        board = self.board()
+        board.call("model_catalog_refresh", {})
+        _, browser = self.open_console(board)
+        before = browser.bootstrap()
+        csrf = before["csrfToken"]
+        original = next(group for group in before["quotaGroups"]
+                        if any(member["nodeId"] == FIXTURE_NODE_ID for member in group["members"]))
+        member = {key: original["members"][0][key] for key in ("nodeId", "harness", "provider", "model")}
+
+        def command(operation, params, status=200):
+            request_id = f"{operation}-{status}-{params.get('groupId', 'new')}"
+            code, _, body = browser.command(operation, {"requestId": request_id, **params}, csrf=csrf)
+            self.assertEqual(code, status, body)
+            return json.loads(body)
+
+        group_id = command("quota_group_create", {"name": "Independent", "concurrencyLimit": 2})["result"]["groupId"]
+        assignment = {"groupId": group_id, "members": [member]}
+        command("quota_group_assign", assignment)
+        self.assertTrue(command("quota_group_assign", assignment)["result"]["duplicate"])
+        command("quota_group_update", {"groupId": group_id, "name": "Separate account", "concurrencyLimit": 4})
+        refusal = command("quota_group_delete", {"groupId": group_id}, status=409)
+        self.assertEqual(refusal["error"]["code"], "CONFLICT")
+        groups = {group["groupId"]: group for group in browser.bootstrap()["quotaGroups"]}
+        moved = groups[group_id]
+        self.assertEqual((moved["name"], moved["effectiveLimit"]), ("Separate account", 4))
+        self.assertEqual(moved["members"], original["members"])
+        self.assertEqual(groups[original["groupId"]]["members"], [])
+        command("quota_group_assign", {"groupId": original["groupId"], "members": [member]})
+        command("quota_group_delete", {"groupId": group_id})
+        self.assertNotIn(group_id, {group["groupId"] for group in browser.bootstrap()["quotaGroups"]})

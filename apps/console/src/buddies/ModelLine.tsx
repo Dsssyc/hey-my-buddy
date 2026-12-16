@@ -6,25 +6,26 @@ import { ChevronDownIcon } from "lucide-react";
 import { Hint } from "@/components/hint";
 import { CollapsibleTrigger } from "@/components/ui/collapsible";
 import { UnsavedMark } from "@/components/ui/state-mark";
-import { concurrencyEntryFor, modelServiceKey, MODEL_SERVICE_CONCURRENCY_DEFAULT } from "../console-data";
-import type { ConsoleView, Snapshot } from "../types";
+import { modelServiceKey } from "../console-data";
+import type { ConsoleView } from "../types";
 import { modelIdentity, reasonTexts, pendingHint } from "./models";
 import type { ModelRow } from "./models";
+import type { BuddyLocation } from "./navigation";
+import { ModelQuota } from "./QuotaUsage";
 
 /** One full-width keyboard handle: the trigger of the model's drawer. Only enabled buddies appear on its second part. */
-export function ModelLine({ row, harnessState, data, recorded, expanded, onSelect, showProvider }: {
-  showProvider: boolean; row: ModelRow; harnessState: string | null; data: ConsoleView; recorded: Snapshot; expanded: boolean; onSelect: () => void;
+export function ModelLine({ row, cooling, harnessState, data, expanded, onSelect, onNavigate, showProvider }: {
+  showProvider: boolean; row: ModelRow; cooling: boolean; harnessState: string | null; data: ConsoleView; expanded: boolean;
+  onSelect: () => void; onNavigate: (location: BuddyLocation) => void;
 }) {
   const { t } = useTranslation("buddies");
   const member = row.modelService.buddies[0];
   const enabled = row.chips.filter(chip => chip.buddy.enabled);
   const changed = row.chips.some(chip => chip.unsaved)
-    || !!data.modelCorrespondenceChanges?.some(entry => modelServiceKey(entry) === row.key)
-    || !Object.is(row.limit, concurrencyEntryFor(recorded.modelServiceConcurrency, member)?.limit ?? MODEL_SERVICE_CONCURRENCY_DEFAULT);
+    || !!data.modelCorrespondenceChanges?.some(entry => modelServiceKey(entry) === row.key);
   const modelId = data.modelCorrespondences.find(entry => modelServiceKey(entry) === row.key)?.modelId;
   const noProfile = enabled.length > 0 && !data.models.find(model => model.modelId === modelId)?.profile;
-  const occupancy = row.occupancy === null ? t("models.occupancyUnknown") : t("models.occupancy", { active: row.occupancy, limit: row.limit });
-  return <div data-slot="model-row" className="border-t">
+  return <div data-slot="model-row" className={cn("grid border-t", row.quotaGroup && "sm:grid-cols-[minmax(0,1fr)_minmax(8rem,26%)]")}>
     <CollapsibleTrigger asChild>
       <button type="button" aria-label={modelIdentity(row.modelService)} aria-description={enabled.length > 0 ? t("models.enabled") : undefined} onClick={onSelect}
         className={cn("grid min-h-10 w-full cursor-pointer grid-cols-[20px_minmax(0,1fr)_max-content] items-center gap-x-2 gap-y-1 px-3 py-2 text-left outline-none transition-colors duration-150 hover:bg-sunk focus-visible:ring-2 focus-visible:ring-ring aria-[expanded=true]:bg-past-wash motion-reduce:transition-none sm:grid-cols-[20px_minmax(0,1fr)_minmax(0,1.5fr)_max-content] sm:px-4", row.fresh && "row-fresh")}>
@@ -46,16 +47,13 @@ export function ModelLine({ row, harnessState, data, recorded, expanded, onSelec
             {chip.preference && <span className="text-ink2">{t(`preference.${chip.preference}`)}</span>}
           </span>)}
         </span>
-        <span className="col-start-3 row-start-1 inline-flex items-center justify-end gap-2 whitespace-nowrap text-right text-xs text-ink2 tabular-nums sm:col-start-auto sm:row-start-auto" aria-label={occupancy}>
-          {row.occupancy === null ? "—" : <>
-            <span data-slot="model-occupancy-meter" aria-hidden="true" className="h-1.5 w-12 shrink-0 bg-line">
-              {!Number.isNaN(row.limit) && row.limit > 0 && <span className="block h-full bg-ink2 transition-[width] duration-150 motion-reduce:transition-none" style={{ width: `${Math.min(100, row.occupancy / row.limit * 100)}%` }} />}
-            </span>
-            <span>{row.occupancy} / {Number.isNaN(row.limit) ? "—" : row.limit}</span>
-          </>}
+        <span className="col-start-3 row-start-1 flex justify-end sm:col-start-auto sm:row-start-auto">
           <ChevronDownIcon data-slot="model-chevron" size={14} aria-hidden="true" className={cn("shrink-0 text-ink3 transition-transform duration-200 motion-reduce:transition-none", expanded && "rotate-180 text-foreground")} />
         </span>
       </button>
     </CollapsibleTrigger>
+    {row.quotaGroup && <div className="flex min-w-0 items-center px-3 pb-2 pl-10 sm:border-l sm:p-2 sm:pl-3">
+      <ModelQuota group={row.quotaGroup} cooling={cooling} onNavigate={onNavigate} />
+    </div>}
   </div>;
 }

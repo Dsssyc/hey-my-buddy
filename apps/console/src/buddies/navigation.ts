@@ -1,5 +1,5 @@
 /** Directory, Router and evaluation addresses use stable identities. */
-export type BuddyView = "harness" | "models" | "router" | "evaluation";
+export type BuddyView = "harness" | "models" | "quota" | "router" | "evaluation";
 export type EvaluationIdentity = { harness: string; modelId: string; effort: string };
 export type BuddyLocation = { view: BuddyView; target?: string; targetKind?: "model" | "buddy";
   evaluation?: EvaluationIdentity; profile?: boolean; profileRunId?: string };
@@ -8,6 +8,7 @@ export function buddyHash({ view, target, targetKind, evaluation, profile, profi
   if (view === "evaluation") return `#buddies/evaluation${evaluation ? `/${[evaluation.harness, evaluation.modelId, evaluation.effort].map(encodeURIComponent).join("/")}${profile ? "/profile" : ""}` : ""}`;
   if (view === "router") return `#buddies/router${target ? `/${encodeURIComponent(target)}${profileRunId ? `/${encodeURIComponent(profileRunId)}` : ""}` : ""}`;
   if (view === "harness") return `#buddies/harness${target ? `/${encodeURIComponent(target)}` : ""}`;
+  if (view === "quota") return `#buddies/quota${target ? `/${encodeURIComponent(target)}` : ""}`;
   return `#buddies/models${target ? `/${targetKind ?? "buddy"}/${encodeURIComponent(target)}` : ""}`;
 }
 
@@ -17,10 +18,10 @@ export function buddyLocation(hash: string, defaultView: "harness" | "models" = 
   if (page !== "buddies") return null;
   if (!route) return { view: defaultView };
   try {
-    if (route === "harness") {
-      if (parts.length === 0) return { view: "harness" };
+    if (route === "harness" || route === "quota") {
+      if (parts.length === 0) return { view: route };
       if (parts.length !== 1 || !parts[0]) return null;
-      return { view: "harness", target: decodeURIComponent(parts[0]) };
+      return { view: route, target: decodeURIComponent(parts[0]) };
     }
     if (route === "models") {
       if (parts.length === 0) return { view: "models" };

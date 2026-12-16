@@ -19,10 +19,27 @@ from __future__ import annotations
 
 import json
 import time as _time
+from urllib.parse import urlsplit
 
 from ..blackboard.routing.evidence import kind_domain_statistics
 from ..blackboard.routing.maintenance_data import pending_count
 from ..protocol.reasons import reason_from_json
+
+
+def node_network_view(status: dict) -> dict:
+    """Expose the relay state and bridge origin without credentials or peer routes."""
+    bridge = None
+    if status.get("bridgeUrl"):
+        try:
+            url = urlsplit(status["bridgeUrl"])
+            if url.scheme in {"http", "https"} and url.hostname:
+                bridge = f"{url.scheme}://{url.netloc.rsplit('@', 1)[-1]}"
+        except ValueError:
+            pass
+    return {
+        "configured": status["configured"], "state": "online" if status["running"] else "offline",
+        "boardId": status["boardId"], "relayId": status["relayId"], "bridgeUrl": bridge,
+    }
 
 
 def _maintenance_view(connection) -> dict:
@@ -147,12 +164,16 @@ def console_snapshot_projection(service, *, clock=_time.time) -> tuple[dict, flo
 
     projection = service.evaluation.console_core()
     projection["harnesses"] = service.harnesses.all()
+    projection["harnessesByNode"] = {
+        node["nodeId"]: projection["harnesses"] if node["isLocal"] else service.harnesses.all(node_id=node["nodeId"])
+        for node in projection["executionNodes"] if node["trustState"] == "active"
+    }
+    projection["nodeNetwork"] = node_network_view(service.network_status())
     projection["routingHealth"] = service.decisions.health_summary()
     projection["capabilities"] = service.evaluation.capabilities()
     projection["reminderSettings"] = service.reminder_settings_view()
     projection["tasks"] = {"pendingCount": macro_tasks.pending_root_count(service.store)}
     with service.store.db.read() as connection:
-        projection["quotaGroups"] = service.store.quota_group_views(connection)
         projection["maintenance"] = _maintenance_view(connection)
         direct_counts = {row["domain_node_id"]: row["direct_count"] for row in connection.execute(
             "SELECT domain_node_id,COUNT(*) AS direct_count"
@@ -169,4 +190,7 @@ def console_snapshot_projection(service, *, clock=_time.time) -> tuple[dict, flo
     deadline = collect_deadline(projection, after=now)
     if automatic:
         deadline = min(deadline, now + SCAN_SECONDS)
+    if service.network is not None:
+        # Local relay restarts and CLI network changes do not write to SQLite.
+        deadline = min(deadline, now + 10)
     return projection, deadline

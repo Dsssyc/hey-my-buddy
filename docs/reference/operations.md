@@ -8,7 +8,7 @@ These commands belong to the user. A Host runs one when the user asks for it, or
 
 - **Reading the installation.** `health` reports the contract, schema, runtime identity and integrity, routing health and capacity; `runtime` reports the same identity and whether source files leak into the runtime; `paths` reports where the skill, launcher, state and runtime live; `harnesses` reports each harness's recorded health, selected path and version (`refresh: true` detects again, `harness` limits it to one). These only read, and a Host may run them to diagnose a refusal.
 - **Choosing a harness executable.** `harness-set` with `harness` and an absolute `path` selects one executable when automatic detection fails; `path: null` restores detection ([harness discovery](#harness-discovery-and-health)). It changes a user setting, so only on the user's word.
-- **Clearing provider cooling.** `quota-redetect` with `harness`, `provider` and a `requestId` the Host chooses clears one provider's cooling and lets routing try it again; after an unknown reply, send the same `requestId` again. Only on the user's word: the next routed turn may spend that provider's quota ([provider cooling](#routing-diagnostics-and-provider-cooling)).
+- **Clearing provider cooling.** `quota-redetect` with `harness`, `provider` and a `requestId` the Host chooses clears cooling for the local services' matching quota groups and lets routing try them again; after an unknown reply, send the same `requestId` again. Only on the user's word: the next routed turn may spend that provider's quota ([provider cooling](#routing-diagnostics-and-provider-cooling)).
 - **Installing and repairing.** A version installs through the command in [installation](#installation), which the user runs outside the sandbox; running it again repairs an incomplete installation. Installing or switching the daily service needs the user's authorization for that occasion; when the middle number of the version moves, the install also needs the board idle.
 - **Restarting and stopping the service.** `restart` restarts the service and keeps every execution running; `stop` cancels the work the service owns, drains for at most `drainSeconds` and stops it ([runtime lifecycle](#runtime-lifecycle)). Each needs the user's explicit word for that occasion, with an optional `note`.
 - **Reclaiming storage.** `storage-plan` lists what can be reclaimed and returns a `planId`; `storage-apply` with that `planId`, a `commandId` and `confirm: true` deletes it ([storage](#backup-upgrade-and-storage-contract)). Show the user the plan and apply it only on their word.
@@ -286,11 +286,21 @@ Windows process ownership uses a suspended child assigned to a private Job Objec
 
 In PowerShell, invoke `hey-my-buddy.ps1` directly for JSON commands. It preserves argument boundaries using `ProcessStartInfo.ArgumentList` where available and explicit native quoting on legacy Windows PowerShell; `hey-my-buddy.cmd` is the Command Prompt bridge. The quoting paths have a PowerShell-on-macOS round-trip smoke, with Windows shell behavior still awaiting native acceptance.
 
+## Execution nodes and networking
+
+The Board runs its local execution node without relay configuration. For remote work, use `node-network` with `action: "configure"` on the Board. The `network` object supplies the c4 relay settings, including the public bridge and the credentials for that deployment. Discover the Board ID with `node-list` or Settings → Execution nodes. Run `node-init` on the execution machine with its private `stateDir`, `boardId`, `nodeAlias` and matching network settings. Start its daemon with `node-run` using that same state directory.
+
+Pair from Settings → Execution nodes or pass the `node-init` response to `node-pair` through a private file. The response contains a pairing token. Keep it private and use only the non-secret node ID or alias in a task submission. Set `executionTarget` to that alias or node ID. [CLI](cli.md#user-operations) lists the named management commands.
+
+An idle-guarded stop checks active work on the node across all Boards. Treat an accepted request as a pending stop until the node provides stop evidence. Revocation blocks new dispatches. To rotate a token, run `node-rotate-key` with the same `stateDir` and `boardId` on the execution node, then pair it again with the new token and its existing route.
+
+Phase 2 Batch 2.5 covers private HTTP and synthetic headless console verification. The live macOS to Windows workflow, public relay recovery and installation rehearsal remain in the [Batch 2.6 verification boundary](../decisions/038-execution-nodes-and-cross-machine-delegation.md).
+
 ## Routing diagnostics and provider cooling
 
 Router results retain native policy/tool evidence, usage, frozen-input verification and actual stop evidence under the private attempt lifecycle. Review eligibility is a local capability check and reads no paid certificate. The Host sees routing reasons on `submit`, `await` and `get`; detailed catalog and routing-history operations belong to the console server.
 
-A quota rejection cools its provider ([harnesses](harnesses.md#provider-rejections-and-cooling)). To end a cooldown early, for example after topping up a balance or changing a plan, use `hey-my-buddy quota-redetect '{"requestId":"quota-check-1","harness":"dsh","provider":"deepseek-official"}'` or the console's 解除冷却. Reuse the requestId after a lost reply. The command performs no native query or model call and does not assert that the quota recovered: the next dispatch finds out, and a further rejection cools the provider again for a longer time.
+A quota rejection cools the corresponding quota group. To clear one group early, use Clear cooling in Quota groups. The CLI's `hey-my-buddy quota-redetect '{"requestId":"quota-check-1","harness":"dsh","provider":"deepseek-official"}'` clears the matching local groups. Reuse the request ID after a lost reply. Clearing the deadline performs no model call. A later rejection can start another cooling window.
 
 
 

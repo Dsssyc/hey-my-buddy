@@ -15,6 +15,7 @@ describe("addresses of the Buddy page", () => {
       { view: "evaluation" as const, evaluation: { harness: "codex", modelId: "group/one", effort: "very high" } },
       { view: "evaluation" as const, evaluation: { harness: "codex", modelId: "group/one", effort: "very high" }, profile: true },
       { view: "harness" as const, target: "a/b c:d" },
+      { view: "quota" as const, target: "group/a b" },
       ...(["model", "buddy"] as const).map(targetKind => ({ view: "models" as const, targetKind, target: "a/b c:d" }))]) {
       expect(buddyLocation(buddyHash(location))).toEqual(location);
     }

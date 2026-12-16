@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { LOCAL_TARGET } from "./task-detail/task-detail.fixtures";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -51,13 +52,12 @@ function fixture(records: Task[] = []) {
   // fixture computes it with the server's own dedup semantics.
   const pendingCount = new Set(records.filter(t => t.workflow?.awaitingHost)
     .map(t => t.lineage?.rootRunId || t.runId)).size;
-  const snapshot: Snapshot = { executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
+  const snapshot: Snapshot = { ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [buddies[0].buddyId], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies,
     preferences: [], ...modelFacts(buddies), decisions: [],
-    modelServiceConcurrency: [],
     tasks: { pendingCount },
     capabilities: { selection: false } };
 

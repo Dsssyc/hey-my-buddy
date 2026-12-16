@@ -788,26 +788,6 @@ class BoardStore:
             })
         return rows
 
-    def quota_group_views(self, connection: sqlite3.Connection) -> list[dict]:
-        active = self._model_active_counts(connection)
-        groups = {}
-        for row in connection.execute("SELECT * FROM quota_groups ORDER BY name,group_id"):
-            group_id = row["group_id"]
-            groups[group_id] = {
-                "groupId": group_id, "name": row["name"], "limit": row["concurrency_limit"],
-                "effectiveLimit": row["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT,
-                "active": active.get(group_id, 0), "coolingUntil": row["cooling_until"],
-                "consecutiveRejections": row["consecutive_rejections"], "members": [],
-            }
-        for row in connection.execute(
-            "SELECT m.quota_group_id,m.node_id AS nodeId,n.alias AS nodeAlias,m.harness,m.provider,m.model"
-            " FROM model_services m JOIN execution_nodes n USING(node_id)"
-            " ORDER BY n.alias,m.harness,m.provider,m.model"
-        ):
-            member = dict(row)
-            groups[member.pop("quota_group_id")]["members"].append(member)
-        return list(groups.values())
-
     def _queued_model_services(self, connection: sqlite3.Connection) -> set[tuple[str, str, str, str]]:
         rows = connection.execute(
             "SELECT DISTINCT COALESCE(r.target_node_id, ?) AS node_id, t.adapter AS harness,"

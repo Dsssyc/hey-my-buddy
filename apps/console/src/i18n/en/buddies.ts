@@ -7,11 +7,13 @@ import type zh from "../zh/buddies";
 import harness from "./buddies-harness";
 import roles from "./buddies-roles";
 import evaluation from "./evaluation";
+import quota from "./buddies-quota";
 import maintenance from "./maintenance";
 
 export default {
   routerWork, domainTree, routerProfiles, routerErrors,
-  maintenance,
+  maintenance, quota,
+  nodeScope: { label: "Execution node scope", all: "All nodes", revoked: "Trust for this execution node was revoked." },
   modelProfile,
   profile: {
     choose: "Choose buddy",
@@ -21,6 +23,7 @@ export default {
     dataFlow: "Building a profile sends model names and correspondence candidates to the profile buddy's model provider; the buddy can search public web sources.",
   },
   sections: {
+    quota: "Quota groups",
     harness: "Harnesses",
     models: "Models",
     evaluation: "Evaluation",
@@ -84,8 +87,6 @@ export default {
     pendingHint: "Missing from the latest read since {{time}}; it remains usable as before. It is read again one hour after first going missing and marked unavailable only if still absent. No action is needed.",
     noProfile: "Enabled; no model profile yet.",
     fresh: "New",
-    occupancyUnknown: "In use: unknown",
-    occupancy: "In use {{active}} / {{limit}}",
     reading: "Reading unavailable buddies",
     retry: "Retry",
     limit: "Only the first {{n}} unavailable buddies are shown; search for earlier ones.",
@@ -114,10 +115,6 @@ export default {
     available: "Available",
     unavailable: "Unavailable",
     pending: "Pending",
-    concurrency: "Concurrency",
-    concurrencyLimit: "Concurrency limit",
-    occupancy: "In use: {{n}}",
-    range: "A positive integer is needed",
     note: "Reason",
     locked: {
       session: "Browser authorization has expired; authorize this browser again to change this",

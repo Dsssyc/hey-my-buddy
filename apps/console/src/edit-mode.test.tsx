@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -31,7 +32,7 @@ type Script = { publish?: ("network" | "forbidden")[] };
 function fixture(script: Script = {}, options: { discoveryNote?: string } = {}) {
   const buddies = catalog();
   let state: Snapshot = {
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [flashOff], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies,
@@ -39,11 +40,6 @@ function fixture(script: Script = {}, options: { discoveryNote?: string } = {}) 
     models: ["deepseek-flash", "deepseek-v4-pro"].map(model => ({ modelId: model, displayName: model, names: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model }], profile: null, latestProfileRun: null })),
     modelCorrespondences: ["deepseek-flash", "deepseek-v4-pro"].map(model => ({ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model, correspondenceId: model, modelId: model, createdAt: "2026-11-01T00:00:00Z", source: "same-name" as const, evidenceUrl: null, evidenceDate: null, canUndo: false })),
     preferences: [{ buddyId: flashOff, mode: "prefer", note: "原备注" }], decisions: [],
-
-    modelServiceConcurrency: [
-      { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 1 },
-      { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-v4-pro", limit: 5, active: 3 },
-    ],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
   };

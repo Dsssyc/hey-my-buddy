@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "../node-fixtures";
 import { modelFacts } from "./model-fixtures";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -80,7 +81,7 @@ type SnapshotWithHarnesses = Snapshot & { harnesses: HarnessHealth[] };
 
 function snapshot(routerBuddyId: string | null = solMediumId): SnapshotWithHarnesses {
   const base: Snapshot = {
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: routerBuddyId ? [routerBuddyId] : [], routerRetryIntervalSeconds: 600,
@@ -88,10 +89,6 @@ function snapshot(routerBuddyId: string | null = solMediumId): SnapshotWithHarne
     buddies: buddies(),
     preferences: [], models: [], modelCorrespondences: [],
     decisions: [],
-    modelServiceConcurrency: [
-      { ...sonnet, limit: 2, active: 0 }, { ...sol, limit: 2, active: 0 },
-      { ...flash, limit: 2, active: 0 }, { ...glm, limit: 2, active: 0 },
-    ],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
   };
@@ -107,7 +104,7 @@ function fixture(routerBuddyId: string | null = solMediumId, extra: Partial<Snap
       return { buddies: state.buddies, models: state.models,
         modelCorrespondences: state.modelCorrespondences,
         preferences: state.preferences,
-        modelServiceConcurrency: state.modelServiceConcurrency, nextCursor: null };
+        nextCursor: null };
     }
     throw new Error(`Unexpected command: ${operation}`);
   });
@@ -175,7 +172,7 @@ describe("the Buddy page's sections and tables", () => {
     const catalogLink = sectionLink(/^模型/);
     const routerLink = sectionLink(/^Router/);
     const evaluationLink = sectionLink("评价");
-    expect(within(navigation).getAllByRole("link")).toHaveLength(4);
+    expect(within(navigation).getAllByRole("link")).toHaveLength(5);
     const summary = document.querySelector('[data-slot="buddy-header"] [role="status"]')!;
     expect(summary.textContent).toBe("4 个 harness · 启用 3 / 5");
 
@@ -426,7 +423,7 @@ describe("a narrow viewport", () => {
     await listed(3, 4);
     await selectModel(user, SONNET, "Claude Code");
     await choosePreference(user, "medium", "优先");
-    expect(within(sectionsNav()).getAllByRole("link").map(link => link.firstChild?.textContent)).toEqual(["Harness", "模型", "Router", "评价"]);
+    expect(within(sectionsNav()).getAllByRole("link").map(link => link.firstChild?.textContent)).toEqual(["Harness", "模型", "额度组", "Router", "评价"]);
     await user.click(sectionLink(/^Router/));
     await screen.findByRole("region", { name: "Router" });
     await user.click(sectionLink(/^模型/));

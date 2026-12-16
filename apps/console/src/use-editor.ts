@@ -13,7 +13,7 @@ import { LOGIN_EXPIRED_ACTION_REFUSAL, LOGIN_EXPIRED_SAVE_REFUSAL, UNRESOLVED_SA
 import type { AuthorityLatch } from "./console-session";
 import {
   changeCount as countChanges, configurationChanged as configurationDiffers,
-  draftDiffers, dropRemovedBuddies, historyView, makeDraft, publication,
+  draftDiffers, dropRemovedBuddies, makeDraft, publication,
   rebaseDraft, withHistory,
 } from "./draft";
 import type { HistoryEntries, UserPolicyPublication } from "./draft";
@@ -89,13 +89,12 @@ export function useEditor(
   const lastSourceKey = useRef(sourceKey);
   const currentHistory = historyEntries?.key === sourceKey ? historyEntries.entries : null;
   const view: ConsoleView = useMemo(() => {
-    const recorded = historyView(snapshot, currentHistory);
+    const recorded = withHistory(snapshot, currentHistory);
     if (!draft) return { ...recorded, modelCorrespondenceChanges: [] };
     const edited = { ...recorded, buddies: draft.buddies,
       preferences: draft.preferences,
       modelCorrespondenceChanges: draft.modelCorrespondenceChanges,
-      configuration: draft.configuration,
-      modelServiceConcurrency: draft.modelServiceConcurrency };
+      configuration: draft.configuration };
     return edited;
   }, [snapshot, draft, currentHistory]);
   const blocking = useMemo(() => baseline && draft ? blockingIssues(baseline, draft) : [], [baseline, draft, language]);

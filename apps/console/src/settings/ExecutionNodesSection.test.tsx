@@ -1,13 +1,11 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, type ConsoleApi } from "../api";
 import { TooltipProvider } from "../components/ui/tooltip";
+import { localNode as node, offlineNetwork, remoteNode } from "../node-fixtures";
 import { ExecutionNodesSection } from "./ExecutionNodesSection";
-
-const node = { nodeId: "node-local", alias: "local", isLocal: true, platform: "darwin", arch: "arm64",
-  createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z" };
 
 afterEach(async () => { cleanup(); await i18n.changeLanguage("zh"); });
 
@@ -22,7 +20,7 @@ it.each([
   const refresh = vi.fn(async () => {});
   const api = { command } as unknown as ConsoleApi;
   const section = (alias: string) => <TooltipProvider><ExecutionNodesSection api={api}
-    csrfToken="fixture-csrf" nodes={[{ ...node, alias }]} refresh={refresh} unavailable={false} /></TooltipProvider>;
+    csrfToken="fixture-csrf" nodes={[{ ...node, alias }]} network={offlineNetwork} refresh={refresh} unavailable={false} /></TooltipProvider>;
   const { rerender } = render(section(node.alias));
   const user = userEvent.setup();
   const input = screen.getByRole("textbox", { name: field });
@@ -33,10 +31,65 @@ it.each([
   expect(refresh).not.toHaveBeenCalled();
   expect((input as HTMLInputElement).value).toBe("Workstation");
   await user.click(screen.getByRole("button", { name: save }));
-  expect(command).toHaveBeenLastCalledWith("user_policy_publish", {
-    commandId: expect.any(String), nodeSettings: [{ nodeId: node.nodeId, alias: "Workstation" }],
-  }, "fixture-csrf");
+  expect(command).toHaveBeenLastCalledWith("node_rename", { nodeId: node.nodeId, nodeAlias: "Workstation" }, "fixture-csrf");
   expect(refresh).toHaveBeenCalledOnce();
   rerender(section("Workstation"));
   expect((input as HTMLInputElement).value).toBe("Workstation");
+});
+
+it("clears the pairing token on submission, including when pairing is refused", async () => {
+  await i18n.changeLanguage("en");
+  const command = vi.fn().mockRejectedValue(new ApiError("NODE_UNPAIRED", "Pairing failed"));
+  const refresh = vi.fn(async () => {});
+  const user = userEvent.setup();
+  render(<TooltipProvider><ExecutionNodesSection api={{ command } as unknown as ConsoleApi}
+    csrfToken="fixture-csrf" nodes={[node]} network={offlineNetwork} refresh={refresh} unavailable={false} /></TooltipProvider>);
+  await user.click(screen.getByRole("button", { name: "Pair node" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Pair node" }));
+  const tokenInput = dialog.getByLabelText<HTMLInputElement>("Pairing token");
+  const token = "a".repeat(64);
+  expect(tokenInput.type).toBe("password");
+  await user.type(dialog.getByLabelText("Node ID"), remoteNode.nodeId);
+  await user.type(dialog.getByLabelText("Node alias"), remoteNode.alias);
+  await user.type(dialog.getByLabelText("Relay route"), remoteNode.relayRoute!);
+  await user.type(tokenInput, token);
+  await user.click(dialog.getByRole("button", { name: "Pair node" }));
+  expect(command).toHaveBeenCalledExactlyOnceWith("node_pair", {
+    nodeId: remoteNode.nodeId, nodeAlias: remoteNode.alias, relayRoute: remoteNode.relayRoute, token,
+  }, "fixture-csrf");
+  await dialog.findByRole("alert");
+  expect(tokenInput.value).toBe("");
+  await user.click(dialog.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Pair node" }));
+  expect(screen.getByLabelText<HTMLInputElement>("Pairing token").value).toBe("");
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it("confirms remote stop with an idle guard and confirms revoke separately", async () => {
+  await i18n.changeLanguage("en");
+  const command = vi.fn().mockResolvedValueOnce({ accepted: false, stopped: false })
+    .mockResolvedValueOnce({ accepted: true, stopped: false }).mockResolvedValueOnce({});
+  const refresh = vi.fn(async () => {});
+  const user = userEvent.setup();
+  render(<TooltipProvider><ExecutionNodesSection api={{ command } as unknown as ConsoleApi}
+    csrfToken="fixture-csrf" nodes={[node, remoteNode]} network={offlineNetwork} refresh={refresh} unavailable={false} /></TooltipProvider>);
+  await user.click(screen.getByRole("button", { name: "Stop node" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Stop Windows lab?" }));
+  expect(command).not.toHaveBeenCalled();
+  const idle = dialog.getByRole("checkbox", { name: "Only stop when idle" });
+  expect(idle.getAttribute("aria-checked")).toBe("true");
+  await user.click(dialog.getByRole("button", { name: "Stop node" }));
+  expect(command).toHaveBeenNthCalledWith(1, "node_stop", { nodeId: remoteNode.nodeId, requireIdle: true }, "fixture-csrf");
+  expect((await dialog.findByRole("alert")).textContent).toMatch(/refused to stop/);
+  await user.click(idle);
+  await user.click(dialog.getByRole("button", { name: "Stop node" }));
+  expect(command).toHaveBeenNthCalledWith(2, "node_stop", { nodeId: remoteNode.nodeId, requireIdle: false }, "fixture-csrf");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByText("Remote node stop requested.")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Revoke" }));
+  expect(command).toHaveBeenCalledTimes(2);
+  await user.click(within(screen.getByRole("dialog", { name: "Revoke trust for Windows lab?" }))
+    .getByRole("button", { name: "Revoke" }));
+  expect(command).toHaveBeenNthCalledWith(3, "node_revoke", { nodeId: remoteNode.nodeId }, "fixture-csrf");
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
 });

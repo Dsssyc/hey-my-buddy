@@ -1,3 +1,4 @@
+import { localNode, nodeSnapshotFields, quotaGroup, remoteNode } from "../node-fixtures";
 import { modelFacts } from "./model-fixtures";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -30,12 +31,11 @@ function buddy(modelService: typeof sonnet, effort: string, extra: Partial<Buddy
 
 function snapshot(extra: Partial<Snapshot> = {}): Snapshot & { harnesses: HarnessHealth[] } {
   const state: Snapshot & { harnesses: HarnessHealth[] } = {
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review", modelResponseWaitSeconds: 60, profileBuddyId: null },
     buddies: [buddy(sonnet, "medium", { enabled: true }), buddy(sonnet, "high"), buddy(sol, "medium"), buddy(sol, "low")],
     preferences: [], models: [], modelCorrespondences: [], decisions: [],
- modelServiceConcurrency: [{ ...sonnet, limit: 2, active: 0 }],
     tasks: { pendingCount: 0 }, capabilities: {},
     harnesses: [
       { harness: "claude", status: "ready", revision: 1, manualPath: null, permissionsVerifiedVersion: null },
@@ -72,7 +72,7 @@ function open(f: ReturnType<typeof fixture>) {
 
 /** One page of retained rows, as `buddy_list` returns it. */
 function page(buddies: Buddy[], _state: Snapshot) {
-  return { buddies, preferences: [], ...modelFacts(buddies), modelServiceConcurrency: [], nextCursor: null };
+  return { buddies, preferences: [], ...modelFacts(buddies), nextCursor: null };
 }
 
 afterEach(() => {
@@ -84,7 +84,7 @@ afterEach(() => {
 
 describe("an empty catalogue", () => {
   it("says that there are no models yet and how to find some, and opens no drawer", async () => {
-    const f = fixture(snapshot({ buddies: [], modelServiceConcurrency: [] }));
+    const f = fixture(snapshot({ buddies: [] }));
     open(f);
     await listed(0, 0);
     expect(screen.getByText("暂无模型")).toBeTruthy();
@@ -169,17 +169,22 @@ describe("the selected model", () => {
     await user.click(modelButton(SOL));
     expect(document.querySelector("[data-slot=model-drawer]")).toBeNull();
   });
-
-  it("writes an unknown occupancy as unknown in the model row and drawer, never as 0", async () => {
-    const f = fixture();
+  it("links the catalog row and drawer to the owning quota group", async () => {
+    const group = quotaGroup("subscription", { name: "Shared subscription", active: 1,
+      members: [{ ...sonnet, nodeAlias: "local", enabledEffortCount: 1 }, { ...sol, nodeAlias: "local", enabledEffortCount: 0 }] });
     const user = userEvent.setup();
-    open(f);
+    open(fixture(snapshot({ quotaGroups: [group] })));
     await listed(1, 4);
-    expect(within(modelRow(SONNET)).getByLabelText("占用 0 / 2").textContent).toBe("0 / 2");
-    await selectModel(user, SOL, "Codex");
-    // The board reported no entry for this model: the limit is the default, the occupancy unknown.
-    expect(within(modelRow(SOL)).getByLabelText("占用未知").textContent).toBe("—");
-    expect(within(pane()).getByLabelText("占用未知", { selector: "span[id]" })).toBeTruthy();
+    const row = within(modelRow(SONNET));
+    expect(row.getByRole("meter").getAttribute("aria-valuetext")).toBe("占用 1 / 2");
+    expect(row.getByRole("link", { name: group.name }).getAttribute("href")).toBe("#buddies/quota/subscription");
+    await selectModel(user, SONNET, "Claude Code");
+    const drawer = within(pane());
+    expect(drawer.getByText("2 个服务 · 共享")).toBeTruthy();
+    expect(drawer.queryByRole("spinbutton")).toBeNull();
+    await user.click(drawer.getByRole("link", { name: group.name }));
+    const panel = await screen.findByRole("region", { name: group.name });
+    expect(panel).toBe(document.activeElement);
   });
 });
 
@@ -241,7 +246,6 @@ describe("a session that cannot write", () => {
     await user.click(lock);
     expect(levelSwitch("medium").getAttribute("aria-checked")).toBe("true");
     expect(within(levelPreference("medium")).getAllByRole("radio").every(radio => radio.getAttribute("aria-disabled") === "true")).toBe(true);
-    expect(within(pane()).getByRole("spinbutton", { name: "并发上限" })).toHaveProperty("readOnly", true);
     expect(screen.queryByRole("region", { name: "未保存的修改" })).toBeNull();
     expect(f.command).not.toHaveBeenCalled();
   });
@@ -492,4 +496,26 @@ describe("model-keyed evaluation links", () => {
     await user.click(screen.getByRole("link", { name: "评价" }));
     expect(within(document.querySelector<HTMLElement>("[data-slot=evaluation-detail]")!).queryByText("Previous evaluation")).toBeNull();
   });
+});
+
+it("scopes catalog rows and retained-history reads to the chosen execution node", async () => {
+  const state = snapshot({ executionNodes: [localNode, remoteNode], unavailableBuddyCount: 1,
+    buddies: [buddy(sonnet, "medium", { enabled: true }), buddy(sol, "medium", {
+      buddyId: "remote-sol", enabled: true, nodeId: remoteNode.nodeId, nodeAlias: remoteNode.alias, isLocal: false,
+    })],
+  });
+  const f = fixture(state, { buddy_list: () => page([], state) });
+  const user = userEvent.setup();
+  open(f);
+  const scope = await screen.findByRole("group", { name: "执行节点范围" });
+  const remote = within(scope).getByRole("button", { name: remoteNode.alias });
+  await user.click(remote);
+  expect(remote.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByRole("button", { name: SONNET })).toBeNull();
+  const remoteName = "Windows lab / codex / openai / gpt-6-sol";
+  expect(screen.getByRole("button", { name: remoteName })).toBeTruthy();
+  await user.click(screen.getByRole("checkbox", { name: "显示不可用" }));
+  await waitFor(() => expect(f.command).toHaveBeenCalledWith("buddy_list", expect.objectContaining({ nodeId: remoteNode.nodeId }), "csrf"));
+  await user.click(within(scope).getByRole("button", { name: "所有节点" }));
+  expect(screen.getByRole("button", { name: SONNET })).toBeTruthy();
 });

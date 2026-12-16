@@ -10,14 +10,17 @@ import { harnessTime } from "./harness";
 import type { BuddyLocation } from "./navigation";
 import { HarnessDetails } from "./HarnessDetails";
 import type { useHarnessActions } from "./use-harness-actions";
+import type { ExecutionNode } from "../types";
+import { NodeScope } from "./NodeScope";
 
 /** A dedicated, persistent view for checking and configuring harnesses. */
-export function HarnessView({ actions, active, hidden, location }: {
+export function HarnessView({ actions, active, hidden, location, nodes, nodeId, onNodeChange }: {
   actions: ReturnType<typeof useHarnessActions>; active: boolean; hidden: boolean; location: BuddyLocation;
+  nodes: ExecutionNode[]; nodeId: string | undefined; onNodeChange: (nodeId: string | undefined) => void;
 }) {
   const { t } = useTranslation("buddies");
   const handledTarget = useRef<string | null>(null);
-  const rows = [...actions.rows].sort((a, b) => Number(b.status === "ready") - Number(a.status === "ready"));
+  const rows = actions.rowsFor(nodeId).sort((a, b) => Number(b.status === "ready") - Number(a.status === "ready"));
   const checkedAt = rows.map(row => row.checkedAt).filter((value): value is string => !!value).sort().at(-1);
   const checkedTime = harnessTime(checkedAt);
   useEffect(() => {
@@ -25,27 +28,31 @@ export function HarnessView({ actions, active, hidden, location }: {
       handledTarget.current = null;
       return;
     }
-    if (handledTarget.current === location.target) return;
+    const address = `${nodeId ?? ""}/${location.target}`;
+    if (handledTarget.current === address) return;
     const target = document.getElementById(`harness-title-${location.target}`);
     if (!target) return;
     target.focus({ preventScroll: true });
     target.scrollIntoView?.({ block: "nearest" });
-    handledTarget.current = location.target;
-  }, [active, location, rows]);
-  const refusal = actions.refusal || (actions.busy ? t("harness.checkAllBusy") : undefined);
+    handledTarget.current = address;
+  }, [active, location, nodeId, rows]);
+  const revoked = nodes.find(node => node.nodeId === nodeId)?.trustState === "revoked";
+  const refusal = actions.refusal || (revoked ? t("nodeScope.revoked") : actions.busy ? t("harness.checkAllBusy") : undefined);
   return <section hidden={hidden} aria-label={t("sections.harness")} className="view-presence flex min-h-0 flex-1 flex-col bg-background">
     <div data-slot="harness-toolbar" className="min-h-12 shrink-0 border-b bg-card px-6 py-2 text-ink2">
       <div data-slot="harness-controls" className="mx-auto flex max-w-[1040px] min-w-0 flex-wrap items-center justify-between gap-x-6 gap-y-2">
+        <NodeScope nodes={nodes} value={nodeId} onChange={onNodeChange} />
         {rows.length > 0 ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <span className="inline-flex items-center gap-2"><StateMark kind={rows.filter(row => row.status === "ready").length === rows.length ? "live" : "idle"} />{t("harness.found", { found: rows.filter(row => row.status === "ready").length, total: rows.length })}</span>
           {checkedTime && <span className="text-xs text-ink3 tabular-nums">{t("harness.checkedAt", { time: checkedTime })}</span>}
-        </div> : <p className="text-sm text-ink3">{t("harness.empty")}</p>}
+        </div> : <p className="text-sm text-ink3">{t(revoked ? "nodeScope.revoked" : "harness.empty")}</p>}
         <div className="ml-auto flex items-center gap-2">
-          <Hint text={refusal}><Button variant="outline" className="h-7 px-2 text-xs sm:h-8 sm:px-3 sm:text-sm" aria-disabled={!!refusal || undefined} onClick={() => void actions.run({ kind: "check" })}>{t("harness.checkAll")}</Button></Hint>
+          <Hint text={refusal}><Button variant="outline" className="h-7 px-2 text-xs sm:h-8 sm:px-3 sm:text-sm" aria-disabled={!!refusal || undefined}
+            onClick={() => { if (!revoked) void actions.run({ kind: "check", nodeId }); }}>{t("harness.checkAll")}</Button></Hint>
         </div>
       </div>
     </div>
-    {active && actions.scope === "harness" && (actions.guard || actions.error || actions.note) && <div data-slot="harness-feedback"
+    {active && actions.scope === "harness" && actions.actionNodeId === nodeId && (actions.guard || actions.error || actions.note) && <div data-slot="harness-feedback"
       className="notice-collapse shrink-0" data-fading={(!actions.guard && !actions.error && actions.noteFading) || undefined}
       style={!actions.guard && !actions.error && actions.noteFading ? { transitionDuration: `${NOTICE_FADE_MS}ms` } : undefined}>
       <div><div className="border-b bg-card px-3 py-2 text-xs sm:px-6">
@@ -58,10 +65,10 @@ export function HarnessView({ actions, active, hidden, location }: {
     </div>}
     <ScrollArea data-slot="harness-list" className="min-h-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
       <div className="mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6">
-        {rows.map(row => <div key={row.harness} data-slot="harness-card" className="rounded-(--radius-card) border bg-card">
+        {rows.map(row => <div key={`${nodeId ?? ""}/${row.harness}`} data-slot="harness-card" className="rounded-(--radius-card) border bg-card">
           <HarnessDetails row={row} name={harnessName(row.harness)} canWrite={!actions.refusal} refusal={actions.refusal}
-            busy={actions.busy} onCheck={() => void actions.run({ kind: "check", harness: row.harness })}
-            onSavePath={path => void actions.run({ kind: "set", harness: row.harness, path })} />
+            busy={actions.busy} onCheck={() => void actions.run({ kind: "check", harness: row.harness, nodeId })}
+            onSavePath={path => void actions.run({ kind: "set", harness: row.harness, path, nodeId })} />
         </div>)}
       </div>
     </ScrollArea>

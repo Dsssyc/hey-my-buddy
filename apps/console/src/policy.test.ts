@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { createElement, type ReactNode } from "react";
 import { render, cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
@@ -8,7 +9,6 @@ import { describe, expect, it } from "vitest";
 import {
   makeDraft,
   publication,
-  setConcurrencyLimit,
   setPreference,
 } from "./draft";
 import {
@@ -59,7 +59,7 @@ const otherHarness: Buddy = { ...worker, buddyId: "zcode:bigmodel-api:glm:high",
 
 function snapshot(buddies: Buddy[] = [worker], extra: Partial<Snapshot> = {}): Snapshot {
   return {
-    executionNodes: [], csrfToken: "csrf", eventCursor: 0,
+    ...nodeSnapshotFields, csrfToken: "csrf", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [worker.buddyId], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
@@ -69,8 +69,6 @@ function snapshot(buddies: Buddy[] = [worker], extra: Partial<Snapshot> = {}): S
     models: [], modelCorrespondences: [],
     evidence: [],
     decisions: [],
-
-    modelServiceConcurrency: [],
     tasks: { runs: [], total: 0 },
     capabilities: {},
     ...extra,
@@ -286,31 +284,5 @@ describe("the Router retry interval", () => {
     };
     expect(blockingIssues(baseline, changed)).toEqual([]);
     expect(publication(baseline, changed, "i").configuration).toEqual({ routerRetryIntervalSeconds: 300 });
-  });
-});
-
-describe("model concurrency limits", () => {
-  it("blocks an out-of-range limit while every legal limit stays publishable", () => {
-    const baseline = makeDraft(snapshot([worker]));
-    for (const limit of [0, Number.MAX_SAFE_INTEGER + 1, 2.5]) {
-      const invalid = {
-        ...baseline,
-        modelServiceConcurrency: [{ nodeId: "node-local", harness: worker.harness, provider: worker.provider, model: worker.model, limit }],
-      };
-      const issues = blockingIssues(baseline, invalid);
-      expect(issues).toHaveLength(1);
-      expect(textOf(issues[0].message)).toBe("deepseek-flash 并发上限须为正整数；请修改。");
-      expect(issues[0].label).toBe(worker.model);
-      expect(issues[0].buddyId).toBe(worker.buddyId);
-    }
-    // A limit edit never depends on availability: the retired buddy's
-    // model service setting stays publishable within the range.
-    const retiredBase = makeDraft(snapshot([worker, retired]));
-    const raised = setConcurrencyLimit(retiredBase, retired, 33);
-    expect(blockingIssues(retiredBase, raised)).toEqual([]);
-    const patch = publication(retiredBase, raised, "c");
-    expect(patch.modelServiceConcurrency).toEqual([
-      { nodeId: "node-local", harness: retired.harness, provider: retired.provider, model: retired.model, limit: 33 },
-    ]);
   });
 });

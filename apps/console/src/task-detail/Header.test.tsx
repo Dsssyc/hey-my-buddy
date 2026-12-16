@@ -75,15 +75,23 @@ for (const language of ["zh", "en"] as const) describe(`micro task state in ${la
     expect(reason(null)).toBe(expected.unknown);
   });
 
-  it("shows the frozen target in the task metadata", async () => {
+  it("shows the frozen remote target and omits local target text", async () => {
     await i18n.changeLanguage(language);
-    const { container } = render(<TooltipProvider><Header view={parseTask(task(), "m1")}
+    const local = task();
+    const remote = task({ lineage: { ...local.lineage,
+      executionTarget: { nodeId: "node-lab", alias: "Windows lab", isLocal: false },
+    } });
+    const show = (record: typeof local) => <TooltipProvider><Header view={parseTask(record, "m1")}
       workflow={null} endMs={Date.parse(at("11:05"))} error="" busy={false}
-      onRefresh={vi.fn()} onOpenRun={vi.fn()} onBack={vi.fn()} /></TooltipProvider>);
-    const target = container.querySelector('[data-slot="execution-target"]')!;
+      onRefresh={vi.fn()} onOpenRun={vi.fn()} onBack={vi.fn()} /></TooltipProvider>;
+    const { container, rerender } = render(show(local));
+    const slot = '[data-slot="execution-target"]';
+    expect(container.querySelector(slot)).toBeNull();
+    rerender(show(remote));
+    const target = container.querySelector(slot)!;
     expect(target.closest("dl")).toBeTruthy();
     expect(target.querySelector("dt")?.textContent).toBe(language === "zh" ? "执行目标" : "Execution target");
-    expect(target.querySelector("dd")?.textContent).toBe(language === "zh" ? "local · 本机" : "local · Local node");
+    expect(target.querySelector("dd")?.textContent).toBe("Windows lab");
   });
 
   it.each([false, true])("shows the queued pause with matching stop evidence motion (%s)", async shutdownConfirmed => {

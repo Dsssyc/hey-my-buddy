@@ -15,7 +15,7 @@ import type { ConsoleApi } from "../api";
 import { ApiError, errorText } from "../api";
 import { harnessName } from "../buddy-display";
 import { modelServiceKey, modelServices } from "../console-data";
-import { historyView } from "../draft";
+import { withHistory } from "../draft";
 import { AliasTag } from "../components/AliasTag";
 import { ReasonMessage } from "../i18n/ReasonMessage";
 import { isReason } from "../reason";
@@ -24,6 +24,8 @@ import type { Editor } from "../use-editor";
 import { MAX_HISTORY_BUDDIES, BUDDY_PAGE_SIZE, historySourceKey, useBuddyHistory } from "../use-buddy-history";
 import { useViewPreference } from "../view-preferences";
 import { HarnessHeader } from "./HarnessHeader";
+import { NodeScope } from "./NodeScope";
+import { useCooling } from "./cooling";
 import { ModelDrawer, buddyRowId } from "./ModelDrawer";
 import { ModelLine } from "./ModelLine";
 import { harnessBlocks, harnessStateText, listedModels, modelIdentity } from "./models";
@@ -45,17 +47,19 @@ type Removal = { row: ModelRow; chip: BuddyChip | null; commandId?: string };
 /**
  * One directory, grouped by harness, with a harness sidebar and one model drawer.
  */
-export function CatalogView({ snapshot, editor, api, refresh, active, mutationsAvailable, location, onNavigate, hidden, actions }: {
+export function CatalogView({ snapshot, editor, api, refresh, active, mutationsAvailable, location, onNavigate, onHarnessNode, hidden, actions }: {
   snapshot: Snapshot; editor: Editor; api: ConsoleApi; refresh: () => Promise<Snapshot | null>;
   /** The page is in front and this is the view it shows. */
   active: boolean; mutationsAvailable: boolean;
-  location: BuddyLocation; onNavigate: (next: BuddyLocation) => void; hidden: boolean; actions: ReturnType<typeof useHarnessActions>;
+  location: BuddyLocation; onNavigate: (next: BuddyLocation) => void; onHarnessNode?: (nodeId?: string) => void;
+  hidden: boolean; actions: ReturnType<typeof useHarnessActions>;
 }) {
   const { t } = useTranslation("buddies");
   const [selected, setSelected] = useState<string | null>(null);
   /** The buddy chosen on each model's list; a model keeps its choice while its drawer closes. */
   const [chosen, setChosen] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
+  const [nodeScope, setNodeScope] = useState<string>();
   const [enabledOnly, setEnabledOnly, setEnabledOnlyForView] = useViewPreference("models.enabledOnly");
   const [showUnavailable, setShowUnavailable, setShowUnavailableForView] = useViewPreference("models.showUnavailable");
   /** Harnesses the user folded or unfolded, overriding the default. */
@@ -71,20 +75,25 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
   const [removalError, setRemovalError] = useState<{ failure: unknown } | null>(null);
   const removalTrigger = useRef<HTMLButtonElement | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const scopedNode = snapshot.executionNodes.find(node => node.nodeId === nodeScope);
+  const nodeId = scopedNode?.nodeId;
+  const allNodes = !scopedNode && snapshot.executionNodes.length > 1;
+  const harnesses = allNodes ? [] : actions.rowsFor(nodeId);
+  const coolingGroups = new Set(useCooling(snapshot.quotaGroups).map(group => group.groupId));
   const sourceKey = historySourceKey(snapshot);
   const history = useBuddyHistory(api, snapshot.csrfToken, sourceKey,
-    { query, harness: "", enabled: active && showUnavailable, autoOpen: showUnavailable });
-  const data = editor.view;
-  const recorded = historyView(snapshot, history.page);
+    { query, harness: "", nodeId, enabled: active && showUnavailable, autoOpen: showUnavailable });
+  const data = nodeId ? { ...editor.view, buddies: editor.view.buddies.filter(buddy => buddy.nodeId === nodeId) } : editor.view;
+  const recorded = withHistory(snapshot, history.page);
   const listed = listedModels(data.buddies, { query, enabledOnly, showUnavailable });
   const listedKeys = new Set(listed.map(modelService => modelService.key));
-  const blocks = harnessBlocks({ listed: modelServices(data.buddies), data, recorded, harnesses: actions.rows, folded, fresh })
+  const blocks = harnessBlocks({ listed: modelServices(data.buddies), data, recorded, harnesses, folded, fresh })
     .map(block => ({ ...block, modelCount: block.models.length, models: block.models.filter(row => listedKeys.has(row.key)) }));
-  const healthBlocks = actions.rows.filter(health => !data.buddies.some(buddy => buddy.harness === health.harness))
+  const healthBlocks = harnesses.filter(health => !data.buddies.some(buddy => buddy.harness === health.harness))
     .map(health => ({ harness: health.harness, name: harnessName(health.harness), state: health.status === "ready" ? null : health.status,
       reasons: [], folded: folded[health.harness] ?? true, models: [], modelCount: 0, providers: Object.keys(health.billingByProvider ?? {}), enabled: 0, total: 0 }));
   const sections = [...blocks, ...healthBlocks].map(block => {
-    const health = actions.rows.find(row => row.harness === block.harness);
+    const health = harnesses.find(row => row.harness === block.harness);
     const state = health && health.status !== "ready" ? health.status : block.state;
     return { ...block, state };
   }).sort((a, b) => Number(!!a.state) - Number(!!b.state));
@@ -97,7 +106,7 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
   // continue on their own; the hook's display budget is the hard stop, and this
   // counter keeps a server that repeats a cursor from being asked forever.
   const autoPages = useRef(0);
-  useEffect(() => { autoPages.current = 0; }, [query, sourceKey]);
+  useEffect(() => { autoPages.current = 0; }, [query, sourceKey, nodeId]);
   useEffect(() => {
     if (!showUnavailable) { autoPages.current = 0; return; }
     if (!active || history.error || history.loading || !history.hasMore) return;
@@ -112,19 +121,20 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
   useEffect(() => {
     if (!active || !location.target || handledLocation.current === buddyHash(location)) return;
     {
-      const target = data.buddies.find(buddy => location.targetKind === "model" ? modelServiceKey(buddy) === location.target : buddy.buddyId === location.target);
+      const target = editor.view.buddies.find(buddy => location.targetKind === "model" ? modelServiceKey(buddy) === location.target : buddy.buddyId === location.target);
       if (!target) return;
-      const modelService = modelServices(data.buddies).find(row => row.key === modelServiceKey(target))!;
+      const modelService = modelServices(editor.view.buddies).find(row => row.key === modelServiceKey(target))!;
       const first = modelService.buddies.find(buddy => buddy.enabled) ?? modelService.buddies[0];
       const buddyId = location.targetKind === "model" ? first.buddyId : target.buddyId;
       setSelected(modelServiceKey(target)); setChosen(previous => ({ ...previous, [modelServiceKey(target)]: buddyId }));
       setQuery(""); setEnabledOnlyForView(false);
+      if (nodeId && target.nodeId !== nodeId) setNodeScope(target.nodeId);
       if (!target.available) setShowUnavailableForView(true);
       setFolded(previous => ({ ...previous, [target.harness]: false }));
       setFocusRequest(previous => ({ id: buddyRowId(buddyId), n: (previous?.n ?? 0) + 1 }));
     }
     handledLocation.current = buddyHash(location);
-  }, [location, active, data.buddies, actions.rows]);
+  }, [location, active, editor.view.buddies, nodeId]);
   useEffect(() => {
     if (!active || !focusRequest) return;
     const target = document.getElementById(focusRequest.id);
@@ -150,7 +160,8 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
     handledLocation.current = buddyHash(next);
     onNavigate(next);
   }
-  const refusal = !editor.sessionWritable ? t("loginExpired") : !mutationsAvailable ? t("models.refused") : "";
+  const refusal = !editor.sessionWritable ? t("loginExpired") : !mutationsAvailable ? t("models.refused")
+    : scopedNode?.trustState === "revoked" ? t("nodeScope.revoked") : "";
   const removalLock = !editor.sessionWritable ? t("loginExpired") : !mutationsAvailable ? t("removal.refused")
     : busy || editor.busy || editor.confirming || actions.busy ? t("removal.busy") : "";
   const removalChips = removal ? removal.chip ? [removal.chip] : removal.row.chips : [];
@@ -206,7 +217,7 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
     if (refusal) { setRefused(true); return; }
     setBusy(true); editor.setAuxiliaryBusy(true); setError(""); setRefused(false); note.clear();
     try {
-      await api.command("model_catalog_refresh", {}, snapshot.csrfToken);
+      await api.command("model_catalog_refresh", nodeId ? { nodeId } : {}, snapshot.csrfToken);
       // The program publishes the catalogue itself; this page only reads the
       // snapshot again and moves its draft onto it. It never uploads a buddy.
       const next = await refresh();
@@ -235,9 +246,9 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
                 <Checkbox checked={enabledOnly} onCheckedChange={checked => setEnabledOnly(checked === true)} />{t("models.enabledOnly")}
               </label>
               {unavailableCount > 0 && <label className="flex items-center gap-2 whitespace-nowrap">
-                <Checkbox checked={showUnavailable} aria-label={`${t("models.showUnavailable")} ${unavailableCount}`}
+                <Checkbox checked={showUnavailable} aria-label={nodeId ? t("models.showUnavailable") : `${t("models.showUnavailable")} ${unavailableCount}`}
                   onCheckedChange={checked => setShowUnavailable(checked === true)} />
-                {t("models.showUnavailable")}<span className="text-ink3 tabular-nums">{unavailableCount}</span>
+                {t("models.showUnavailable")}{!nodeId && <span className="text-ink3 tabular-nums">{unavailableCount}</span>}
               </label>}
             </div>
             <div data-slot="catalogue-actions" className="ml-auto flex items-center gap-2">
@@ -247,6 +258,9 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
             </div>
           </div>
         </div>
+        {snapshot.executionNodes.length > 1 && <div className="mx-auto mt-2 max-w-[1040px] border-t pt-1">
+          <NodeScope nodes={snapshot.executionNodes} includeAll value={nodeId} onChange={setNodeScope} />
+        </div>}
       </div>
       {(reading || readFailure || (showUnavailable && history.limitReached) || guard || error || note.text) && <div className="notice-collapse shrink-0"
         data-fading={(!reading && !readFailure && !(showUnavailable && history.limitReached) && !guard && !error && note.fading) || undefined}
@@ -261,7 +275,7 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
           {note.text && <p className="text-ink2" role="status">{note.text}</p>}
         </div></div></div>
       </div>}
-      {active && actions.scope === "models" && (actions.guard || actions.error || actions.note) && <div data-slot="harness-feedback"
+      {active && actions.scope === "models" && actions.actionNodeId === nodeId && (actions.guard || actions.error || actions.note) && <div data-slot="harness-feedback"
         className="notice-collapse shrink-0" data-fading={(!actions.guard && !actions.error && actions.noteFading) || undefined}
         style={!actions.guard && !actions.error && actions.noteFading ? { transitionDuration: `${NOTICE_FADE_MS}ms` } : undefined}>
         <div><div className="border-b bg-card px-3 py-2 text-xs sm:px-6"><div className="mx-auto flex max-w-[1040px] flex-wrap items-center gap-x-5 gap-y-1">
@@ -273,18 +287,23 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
       <ScrollArea data-slot="catalog-models" className="min-h-0 min-w-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
         <div className="mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6">
           {sections.map(block => {
-            const health = actions.rows.find(row => row.harness === block.harness);
+            const health = harnesses.find(row => row.harness === block.harness);
             return <Collapsible asChild key={block.harness} open={!block.folded}
               onOpenChange={open => setFolded(previous => ({ ...previous, [block.harness]: !open }))}>
               <section aria-label={block.name} data-slot="harness-section" className="overflow-clip rounded-(--radius-card) border bg-card">
                 <HarnessHeader block={block} health={health} state={block.state}
                   gate={{ canWrite: !actions.refusal, refusal: actions.refusal, busy: actions.busy }}
-                  onRetry={provider => void actions.run({ kind: "retry", harness: block.harness, provider })} onNavigate={onNavigate} />
+                  onRetry={provider => void actions.run({ kind: "retry", harness: block.harness, provider, nodeId })}
+                  onNavigate={next => { if (nodeId) onHarnessNode?.(nodeId); onNavigate(next); }} />
                 <CollapsibleContent>
                   {block.models.map(row => <Collapsible key={row.key} open={selected === row.key}>
-                    <ModelLine showProvider={block.providers.length > 1} row={row} harnessState={block.state} recorded={recorded} data={data} expanded={selected === row.key} onSelect={() => selectModel(row)} />
+                    <ModelLine showProvider={block.providers.length > 1} row={row}
+                      cooling={!!row.quotaGroup && coolingGroups.has(row.quotaGroup.groupId)}
+                      harnessState={block.state} data={data} expanded={selected === row.key}
+                      onSelect={() => selectModel(row)} onNavigate={onNavigate} />
                     <CollapsibleContent>
-                      {active && <ModelDrawer row={row} data={data} recorded={recorded} editor={editor} onNavigate={onNavigate}
+                      {active && <ModelDrawer row={row} cooling={!!row.quotaGroup && coolingGroups.has(row.quotaGroup.groupId)}
+                        data={data} recorded={recorded} editor={editor} onNavigate={onNavigate}
                         harnessState={block.state ? `${block.name} ${harnessStateText(block.state, t)}` : undefined}
                         selectedBuddyId={(row.chips.find(chip => chip.buddy.buddyId === chosen[row.key]) ?? row.chips[0]).buddy.buddyId}
                         onSelectBuddy={buddyId => selectBuddy(row.key, buddyId)} removalLock={removalLock}

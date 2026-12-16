@@ -3,7 +3,7 @@ import i18n from "i18next";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConsoleApi } from "./api";
 import { ApiError, errorText, validPreferences } from "./api";
-import { isModelServiceConcurrencyEntry, modelServiceKey } from "./console-data";
+import { modelServiceKey } from "./console-data";
 import { buddyReadSchema, modelSchema, modelCorrespondenceSchema } from "./types";
 import type { ModelService, BuddyPage, Snapshot } from "./types";
 
@@ -31,8 +31,6 @@ function parseBuddyPage(value: unknown): BuddyPage {
     && page.models.every(row => modelSchema.safeParse(row).success)
     && Array.isArray(page.modelCorrespondences)
     && page.modelCorrespondences.every(row => modelCorrespondenceSchema.safeParse(row).success)
-    && Array.isArray(page.modelServiceConcurrency)
-    && page.modelServiceConcurrency.every(isModelServiceConcurrencyEntry)
     && (page.nextCursor === null || typeof page.nextCursor === "string");
   if (!valid) throw new ApiError("INVALID_RESPONSE", () => i18n.t("console:theBuddyHistoryReplyIsIncompleteCheck"));
   return page;
@@ -88,7 +86,6 @@ export function mergePage(previous: BuddyPage | null, next: BuddyPage): BuddyPag
     preferences: addMissing(previous.preferences, next.preferences),
     models: addMissingModels(previous.models, next.models),
     modelCorrespondences: addMissingModelServices(previous.modelCorrespondences, next.modelCorrespondences),
-    modelServiceConcurrency: addMissingModelServices(previous.modelServiceConcurrency, next.modelServiceConcurrency),
     nextCursor: next.nextCursor,
   };
 }
@@ -98,6 +95,8 @@ type BuddyHistoryFilters = {
   query: string;
   /** Harness (harness) filter, applied by the server before pagination. */
   harness: string;
+  /** Execution node scope, when the catalog is narrowed to one machine. */
+  nodeId?: string;
   /** False keeps a hidden view from fetching in the background. */
   enabled: boolean;
   /** A restored browser preference requests the same bounded history. */
@@ -112,7 +111,6 @@ export function historySourceKey(snapshot: Snapshot): string {
     preferences: snapshot.preferences,
     models: snapshot.models,
     modelCorrespondences: snapshot.modelCorrespondences,
-    modelServiceConcurrency: snapshot.modelServiceConcurrency.map(({ nodeId, harness, provider, model, limit }) => [nodeId, harness, provider, model, limit]),
     configuration: snapshot.configuration,
     unavailableBuddyCount: snapshot.unavailableBuddyCount,
   });
@@ -138,7 +136,8 @@ export function useBuddyHistory(
 ) {
   const query = boundBuddyQuery(filters.query);
   const harness = filters.harness.trim();
-  const filterKey = `${query}\u0000${harness}`;
+  const { nodeId } = filters;
+  const filterKey = `${query}\u0000${harness}\u0000${nodeId ?? ""}`;
   const [stored, setStored] = useState<StoredPage>({
     sourceKey,
     key: filterKey,
@@ -153,8 +152,8 @@ export function useBuddyHistory(
   const sequence = useRef(0);
   /** Filter generation whose first page was already requested; no retry loop. */
   const requestedKey = useRef<string | null>(null);
-  const params = useRef({ query, harness, sourceKey, key: filterKey });
-  params.current = { query, harness, sourceKey, key: filterKey };
+  const params = useRef({ query, harness, nodeId, sourceKey, key: filterKey });
+  params.current = { query, harness, nodeId, sourceKey, key: filterKey };
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
@@ -162,7 +161,7 @@ export function useBuddyHistory(
 
   const fetchPage = useCallback(async (after: string | undefined, replace: boolean) => {
     const request = ++sequence.current;
-    const { query: search, harness: harness, sourceKey: source, key } = params.current;
+    const { query: search, harness, nodeId, sourceKey: source, key } = params.current;
     setLoading(true);
     setError("");
     try {
@@ -171,6 +170,7 @@ export function useBuddyHistory(
         limit: BUDDY_PAGE_SIZE,
         ...(search ? { query: search } : {}),
         ...(harness ? { harness: harness } : {}),
+        ...(nodeId ? { nodeId } : {}),
         ...(after ? { after } : {}),
       }, csrf.current);
       const next = parseBuddyPage(value);

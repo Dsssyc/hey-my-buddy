@@ -23,13 +23,17 @@
     "id": "fixture-session"
   },
   "preferences": [],
-  "modelServiceConcurrency": [],
+  "quotaGroups": [],
+  "nodeNetwork": {"configured": false, "state": "offline", "boardId": "fixture-board", "relayId": null, "bridgeUrl": null},
+  "harnessesByNode": {},
   "executionNodes": [{
     "nodeId": "node-local",
     "alias": "local",
     "isLocal": true,
     "platform": "synthetic",
     "arch": "synthetic",
+    "trustState": "active",
+    "relayRoute": null,
     "createdAt": "2026-11-01T00:00:00Z",
     "updatedAt": "2026-11-01T00:00:00Z"
   }],

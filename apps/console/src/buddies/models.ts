@@ -4,10 +4,10 @@ import { reasonText } from "../i18n/reason";
 import { modelServiceName } from "../buddy-name";
 import type { TFunction } from "i18next";
 import { matchesModelService, harnessGroups } from "../buddy-display";
-import { MODEL_SERVICE_CONCURRENCY_DEFAULT, concurrencyEntryFor, modelServicePending, modelServices } from "../console-data";
+import { modelServiceKey, modelServicePending, modelServices } from "../console-data";
 import type { ModelServiceGroup } from "../console-data";
 import { effortText } from "../buddy-name";
-import type { ConsoleView, HarnessHealth, PreferenceMode, Buddy, Snapshot } from "../types";
+import type { ConsoleView, HarnessHealth, PreferenceMode, Buddy, QuotaGroup, Snapshot } from "../types";
 
 /** One buddy on the reasoning-effort scale of one model. */
 export type BuddyChip = {
@@ -30,10 +30,7 @@ export type ModelRow = {
   pending: boolean;
   pendingSince: string | null;
   fresh: boolean;
-  /** The draft's limit; what the user typed stays here even while it is not a valid limit. */
-  limit: number;
-  /** Published occupancy; null while the board has not reported this model. */
-  occupancy: number | null;
+  quotaGroup: QuotaGroup | undefined;
 };
 
 /** The rows of one harness, which fold into a single row. */
@@ -81,12 +78,11 @@ export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh
   listed: ModelServiceGroup[]; data: ConsoleView; recorded: Snapshot; harnesses: HarnessHealth[];
   folded: Record<string, boolean>; fresh: ReadonlySet<string>;
 }): HarnessBlock[] {
+  const quotas = new Map(recorded.quotaGroups.flatMap(group => group.members.map(member => [modelServiceKey(member), group] as const)));
   const blocks = harnessGroups(listed, data.buddies).map((group): HarnessBlock => {
     const health = harnesses.find(row => row.harness === group.harness);
     const models = group.modelServices.map((modelService): ModelRow => {
       const pending = modelServicePending(modelService.buddies);
-      const limit = concurrencyEntryFor(data.modelServiceConcurrency, modelService.buddies[0])?.limit ?? MODEL_SERVICE_CONCURRENCY_DEFAULT;
-      const active = concurrencyEntryFor(recorded.modelServiceConcurrency, modelService.buddies[0])?.active;
       return {
         key: modelService.key,
         modelService,
@@ -107,8 +103,7 @@ export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh
         pending: pending.pending,
         pendingSince: pending.since,
         fresh: fresh.has(modelService.key),
-        limit,
-        occupancy: Number.isInteger(active) ? active! : null,
+        quotaGroup: quotas.get(modelService.key),
       };
     });
     const buddies = models.flatMap(model => model.chips);

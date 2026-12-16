@@ -1,6 +1,6 @@
 # hey-my-buddy
 
-Agent buddies share delegated work through one blackboard: a Host buddy delegates a micro task and accepts its result, a Router buddy may choose the Worker buddy for it, Worker buddies execute its turns, and every fact they exchange is recorded on the blackboard. [ADR-013](docs/decisions/013-buddy-roles-and-blackboard-terminology.md) records why these terms were chosen. [ADR-021](docs/decisions/021-router-buddy-planes-and-routing-evidence.md) adds a buddy's identity, the Router's three planes, the routing knowledge terms and the macro task and micro task terms; its status says how much of that is implemented. [ADR-026](docs/decisions/026-delegation-authority.md) adds the Lead buddy and delegation authority. [ADR-027](docs/decisions/027-model-catalog-trust.md) adds the model catalog and its pending state. [ADR-038](docs/decisions/038-execution-nodes-and-cross-machine-delegation.md) adds execution nodes, the five-tuple buddy identity and explicit execution targets; its status says how much of that is implemented.
+Agent buddies share delegated work through one blackboard: a Host buddy delegates a micro task and accepts its result, a Router buddy may choose the Worker buddy for it, Worker buddies execute its turns, and every fact they exchange is recorded on the blackboard. [ADR-013](docs/decisions/013-buddy-roles-and-blackboard-terminology.md) records why these terms were chosen. [ADR-021](docs/decisions/021-router-buddy-planes-and-routing-evidence.md) adds a buddy's identity, the Router's three planes, the routing knowledge terms and the macro task and micro task terms; its status says how much of that is implemented. [ADR-026](docs/decisions/026-delegation-authority.md) adds the Lead buddy and delegation authority. [ADR-027](docs/decisions/027-model-catalog-trust.md) adds the model catalog and its pending state. [ADR-038](docs/decisions/038-execution-nodes-and-cross-machine-delegation.md) adds execution nodes, the five-part buddy identity, explicit execution targets and quota groups; its status says how much of that is implemented.
 
 ## Language
 
@@ -17,6 +17,9 @@ _Avoid_: Buddy, Buddy service; `看板` (for a blackboard or what it stores)
 **执行节点 / execution node**:
 The service on one participating machine (including the blackboard's own machine) that owns harness discovery, local execution capacity, checkouts, per-attempt execution processes, real stop evidence and result archives on that machine, reached through the named `NodeControl` contract. Every execution node carries an immutable `nodeId` and a user-editable `nodeAlias` (default `local` on the blackboard's own machine).
 _Avoid_: worker node, agent node, 执行器 / executor (for the node service)
+
+**节点别名 / node alias**:
+The user-editable name of an execution node, unique on its blackboard. The console displays it as `nodeAlias` in complete buddy names, and a Host may use it to name an explicit execution target. The node's immutable `nodeId` preserves identity through a rename.
 
 **状态目录 / state directory**:
 The private directory where one blackboard keeps its data on disk. It lies under the user's home by default; `HMB_STATE_DIR` selects another one.
@@ -154,6 +157,9 @@ The blackboard's record of which model each model service's name stands for. Equ
 **模型服务 / model service**:
 One provider's service of one model. The blackboard knows a provider only by the name a harness gives it, so it identifies a model service by `(nodeId, harness, provider, model)`, for example `local / dsh / deepseek-official / deepseek-flash`; a buddy is a model service used through that harness at one reasoning effort. Buddy kind evaluation and model profiles remain shared across execution nodes.
 _Avoid_: family, 模型家族 (a model family is commonly a series of several models); model (for one provider's service of it)
+
+**额度组 / quota group**:
+A user-managed group of one or more model services that share a provider account or concurrency allowance, or an empty group awaiting members. Each model service belongs to one group across all its effort levels. Members can run on different execution nodes. The blackboard counts unresolved attempts and records provider quota cooling for the group.
 
 **提供方 / provider**:
 Whoever serves models to a harness: a model's own vendor or another party. In a buddy's identity it is the name the harness gives that source.

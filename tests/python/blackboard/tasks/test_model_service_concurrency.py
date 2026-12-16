@@ -62,6 +62,10 @@ class ModelServiceConcurrencyTestCase(StoreConcurrencyTestCase):
         )
 
     def model_service_row(self, payload: dict, model_service: tuple[str, str, str]) -> dict:
+        if "quotaGroups" in payload:
+            group = next(group for group in payload["quotaGroups"] for member in group["members"]
+                         if (member["harness"], member["provider"], member["model"]) == model_service)
+            return {**group, "limit": group["effectiveLimit"]}
         rows = payload.get("modelServiceConcurrency", payload.get("models"))
         return next(
             row
@@ -76,16 +80,17 @@ class PublicationInterfaceTests(ModelServiceConcurrencyTestCase):
         self.board_ = self.board(max_concurrent=8)
         self.board_.call("model_catalog_refresh", {})
 
-    def test_snapshot_reports_one_row_per_represented_model_service_with_defaults(self):
+    def test_snapshot_reports_default_quota_groups_and_service_members(self):
         snapshot = console_reads.console_snapshot_projection(self.board_.service)[0]
-        rows = {(row["harness"], row["provider"], row["model"]): row for row in snapshot["modelServiceConcurrency"]}
-        # The fixture catalog represents two dsh model services; every row carries exactly
-        # the frozen fields, effort variants collapse, and defaults apply.
-        self.assertEqual(set(rows), {MODEL_SERVICE_A, MODEL_SERVICE_B})
-        for row in rows.values():
-            self.assertEqual(set(row), {"nodeId", "harness", "provider", "model", "limit", "active", "quotaGroupId", "quotaGroupName"})
-            self.assertEqual(row["limit"], 2)
-            self.assertEqual(row["active"], 0)
+        groups = snapshot["quotaGroups"]
+        self.assertEqual(
+            {(member["harness"], member["provider"], member["model"])
+             for group in groups for member in group["members"]}, {MODEL_SERVICE_A, MODEL_SERVICE_B},
+        )
+        for group in groups:
+            self.assertEqual(len(group["members"]), 1)
+            self.assertEqual(group["effectiveLimit"], 2)
+            self.assertEqual(group["active"], 0)
 
     def test_model_buddies_pages_carry_the_same_model_service_rows(self):
         first = self.board_.call("buddy_list", {"limit": 1})
@@ -256,10 +261,9 @@ class PolicyPatchTests(ModelServiceConcurrencyTestCase):
             connection.execute(
                 "UPDATE model_services SET unavailable_code='catalog.model-unavailable',unavailable_params_json='{}' WHERE model=?", (MODEL_SERVICE_B[2],)
             )
-        # The unavailable model service is no longer represented in the response, but the
-        # stored setting remains and applies again when the model service returns.
+        # The quota group still exposes its unavailable member and the recorded limit.
         snapshot = console_reads.console_snapshot_projection(board.service)[0]
-        self.assertNotIn(MODEL_SERVICE_B, {(row["harness"], row["provider"], row["model"]) for row in snapshot["modelServiceConcurrency"]})
+        self.assertEqual(self.model_service_row(snapshot, MODEL_SERVICE_B)["limit"], 7)
         with board.store.db.read() as connection:
             row = connection.execute(
                 "SELECT concurrency_limit FROM quota_groups WHERE group_id=(SELECT quota_group_id FROM model_services WHERE model=?)", (MODEL_SERVICE_B[2],)

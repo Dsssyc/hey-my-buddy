@@ -1,7 +1,7 @@
+import { nodeSnapshotFields } from "../node-fixtures";
 import { reasonText } from "../i18n/reason";
 import i18n from "i18next";
 import { describe, expect, it } from "vitest";
-import { historyView } from "../draft";
 import type { ConsoleView, HarnessHealth, Buddy, Snapshot } from "../types";
 import { harnessBlocks, harnessStateText, listedModels, modelIdentity, reasonTexts } from "./models";
 
@@ -34,10 +34,9 @@ function buddies(): Buddy[] {
 
 function snapshot(list: Buddy[] = buddies()): Snapshot {
   return {
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "s" },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "s" },
 
     configuration: null, buddies: list, preferences: [],  models: [], modelCorrespondences: [], decisions: [],
-    modelServiceConcurrency: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "flash", limit: 3, active: 1 }],
     tasks: { pendingCount: 0 }, capabilities: {},
   };
 }
@@ -50,7 +49,7 @@ const harnesses: HarnessHealth[] = [
 
 function blocks(options: { recorded?: Snapshot; data?: ConsoleView; folded?: Record<string, boolean>; fresh?: string[]; health?: HarnessHealth[] } = {}) {
   const recorded = options.recorded ?? snapshot();
-  const data = options.data ?? historyView(recorded, null);
+  const data = options.data ?? recorded;
   return harnessBlocks({
     listed: listedModels(data.buddies, { query: "", enabledOnly: false, showUnavailable: true }),
     data, recorded, harnesses: options.health ?? harnesses, folded: options.folded ?? {}, fresh: new Set(options.fresh ?? []),
@@ -127,20 +126,9 @@ describe("the table's blocks", () => {
     expect(harnessStateText("unavailable", t)).toBe("不可用");
   });
 
-  it("reads the limit from the draft and the occupancy from what is published, unknown when unreported", () => {
-    const recorded = snapshot();
-    const data = { ...historyView(recorded, null), modelServiceConcurrency: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "flash", limit: 7 }] };
-    const dsh = blocks({ recorded, data }).find(block => block.harness === "dsh")!;
-    const flash = dsh.models.find(model => model.modelService.buddies[0].model === "flash")!;
-    expect([flash.limit, flash.occupancy]).toEqual([7, 1]);
-    // A model the board has not reported keeps the default limit and an unknown occupancy, never 0.
-    const pro = dsh.models.find(model => model.modelService.buddies[0].model === "pro")!;
-    expect([pro.limit, pro.occupancy]).toEqual([2, null]);
-  });
-
   it("marks a buddy whose switch or own preference differs from what is published, and nothing else", () => {
     const recorded = snapshot();
-    const view = historyView(recorded, null);
+    const view = recorded;
     const data: ConsoleView = {
       ...view,
       buddies: view.buddies.map(entry => entry.buddyId === "dsh:deepseek-official:flash:max" ? { ...entry, enabled: true } : entry),

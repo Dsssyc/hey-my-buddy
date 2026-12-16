@@ -1,18 +1,16 @@
 import { expect } from "@playwright/test";
-import type { Snapshot } from "../src/types";
 import { open, test } from "./preview";
 
 const macroTask = "macro-11111111-1111-4111-8111-111111111111";
+const target = `#tasks/${macroTask}/preview-run-a1/2`;
 
 test.use({ locale: "en-US", colorScheme: "dark", reducedMotion: "reduce" });
-test.beforeEach(async ({ context }, testInfo) => {
-  await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": testInfo.testId });
-});
 
-test("renames the execution node and displays the five-part buddy name after refresh", async ({ page }) => {
+test("renames the local node and leaves the local task header clear", async ({ page, context }, testInfo) => {
+  await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": testInfo.testId });
   await open(page, "#settings");
   const nodes = page.getByRole("region", { name: "Execution nodes", exact: true });
-  await expect(nodes).toContainText("Local node");
+  await expect(nodes).toContainText("Board relay unconfigured");
   await expect(nodes).toContainText("synthetic / synthetic");
   const alias = nodes.getByRole("textbox", { name: "Alias" });
   await alias.fill("Workshop");
@@ -22,33 +20,66 @@ test("renames the execution node and displays the five-part buddy name after ref
   await expect(alias).toHaveValue("Workshop");
   await page.goto("#buddies/router/routing");
   await expect(page.getByRole("link", { name: "Workshop / codex / openai / gpt-5-mini / high", exact: true })).toBeVisible();
-  await page.goto(`#tasks/${macroTask}/preview-run-a1/2`);
-  await expect(page.locator('[data-slot="execution-target"] dd')).toHaveText("Workshop · Local node");
+  await page.goto(target);
+  await expect(page.locator('[data-slot="execution-target"]')).toHaveCount(0);
 });
 
-test("publishes the model service limit with its immutable execution node ID", async ({ page }) => {
-  await open(page, "#buddies/models");
-  const snapshot = await (await page.request.get("/api/console")).json() as Snapshot;
-  const nodeId = snapshot.executionNodes[0].nodeId;
-  await page.getByRole("button", { name: "local / codex / openai / gpt-5-codex", exact: true }).click();
-  await page.getByRole("spinbutton", { name: "Concurrency limit" }).fill("6");
-  const reply = page.waitForResponse(response => response.url().endsWith("/api/command")
-    && response.request().postDataJSON().operation === "user_policy_publish");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  const saved = await reply;
-  expect(saved.ok()).toBe(true);
-  expect(saved.request().postDataJSON().params.modelServiceConcurrency).toEqual([
-    { nodeId, harness: "codex", provider: "openai", model: "gpt-5-codex", limit: 6 },
-  ]);
-  await expect.poll(async () => {
-    const current = await (await page.request.get("/api/console")).json() as Snapshot;
-    return current.modelServiceConcurrency.find(row => row.nodeId === nodeId && row.model === "gpt-5-codex")?.limit;
-  }).toBe(6);
-});
+test.describe("configured network", () => {
+  test.beforeEach(async ({ context }, testInfo) => {
+    await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": `nodes-${testInfo.testId}` });
+  });
 
-test("shows the frozen execution target from a schema 45 task", async ({ page }) => {
-  await open(page, `#tasks/${macroTask}/preview-run-a1/2`);
-  const target = page.locator('[data-slot="execution-target"]');
-  await expect(target.locator("dt")).toHaveText("Execution target");
-  await expect(target.locator("dd")).toHaveText("local · Local node");
+  test("pairs, requests stop with the idle guard, and revokes a remote node", async ({ page }) => {
+    await open(page, "#settings");
+    const nodes = page.getByRole("region", { name: "Execution nodes", exact: true });
+    await expect(nodes).toContainText("Board relay online");
+    await expect(nodes).toContainText("bridge.synthetic.invalid");
+    await expect(nodes.getByRole("listitem", { name: "Retired runner" })).toContainText("Revoked");
+    const nodeId = "00000000-0000-4000-8000-000000000050";
+    const token = "a".repeat(64);
+    await nodes.getByRole("button", { name: "Pair node" }).click();
+    const pair = page.getByRole("dialog", { name: "Pair node" });
+    await pair.getByLabel("Node ID", { exact: true }).fill(nodeId);
+    await pair.getByLabel("Node alias").fill("Test runner");
+    await pair.getByLabel("Relay route").fill(`hmb-node-${nodeId}`);
+    await expect(pair.getByLabel("Pairing token")).toHaveAttribute("type", "password");
+    await pair.getByLabel("Pairing token").fill(token);
+    await pair.getByRole("button", { name: "Pair node" }).click();
+    await expect(pair).toHaveCount(0);
+    const remote = nodes.getByRole("listitem", { name: "Test runner" });
+    await expect(remote).toContainText("Trusted");
+    await expect(remote).not.toContainText(token);
+    await remote.getByRole("button", { name: "Stop node" }).click();
+    const stop = page.getByRole("dialog", { name: "Stop Test runner?" });
+    await expect(stop.getByRole("checkbox", { name: "Only stop when idle" })).toBeChecked();
+    await stop.getByRole("button", { name: "Stop node" }).click();
+    await expect(nodes.getByRole("status").filter({ hasText: "Remote node stop requested." })).toBeVisible();
+    await remote.getByRole("button", { name: "Revoke" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Revoke" }).click();
+    await expect(remote).toContainText("Revoked");
+    await expect(remote.getByRole("button", { name: "Stop node" })).toHaveCount(0);
+  });
+
+  test("scopes catalog and harnesses and displays a remote task's node alias", async ({ page }) => {
+    await open(page, "#buddies/models");
+    const models = page.getByRole("region", { name: "Models", exact: true });
+    const model = (node: string) => models.getByRole("button", { name: `${node} / codex / openai / gpt-5-codex`, exact: true });
+    await expect(model("local")).toBeVisible();
+    await expect(model("Windows lab")).toBeVisible();
+    await models.getByRole("button", { name: "Windows lab", exact: true }).click();
+    await expect(model("local")).toHaveCount(0);
+    await model("Windows lab").click();
+    await expect(models.getByRole("region", { name: "Windows lab / codex / openai / gpt-5-codex", exact: true })
+      .getByRole("link", { name: "Codex subscription" })).toHaveAttribute("href", /#buddies\/quota\//);
+    await page.goto("#buddies/harness");
+    const harnesses = page.getByRole("region", { name: "Harnesses", exact: true });
+    await harnesses.getByRole("button", { name: "Windows lab", exact: true }).click();
+    await expect(harnesses.locator("[data-slot=harness-path]")).toHaveText("C:/synthetic-preview/codex.exe");
+    const checked = page.waitForResponse(response => response.url().endsWith("/api/command")
+      && response.request().postDataJSON().operation === "capabilities");
+    await harnesses.getByRole("button", { name: "Check all" }).click();
+    expect((await checked).request().postDataJSON().params).toEqual({ refresh: true, nodeId: "00000000-0000-4000-8000-000000000046" });
+    await page.goto(target);
+    await expect(page.locator('[data-slot="execution-target"] dd')).toHaveText("Windows lab");
+  });
 });

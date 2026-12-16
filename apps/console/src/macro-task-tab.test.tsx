@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { TooltipProvider } from "./components/ui/tooltip";
 import type { ReactElement } from "react";
 import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
@@ -11,11 +12,11 @@ import { clockTime } from "./macro-task-display";
 
 function snapshotFixture(): Snapshot {
   return {
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "session-a" },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "session-a" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies: [], preferences: [], models: [], modelCorrespondences: [], decisions: [],
- modelServiceConcurrency: [], tasks: { pendingCount: 0 },
+ tasks: { pendingCount: 0 },
     capabilities: {},
   };
 }

@@ -257,7 +257,7 @@ for (const theme of ["dark", "light"] as const) {
       expect(await viewport.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
       await expect(drawer.locator("[data-slot=scroll-area-scrollbar]")).toBeVisible();
       expect(await drawer.locator("[data-slot=scroll-area-scrollbar]").evaluate(node => getComputedStyle(node).opacity)).toBe("1");
-      await selectedIsInside(drawer);
+      await expect(() => selectedIsInside(drawer)).toPass();
       await fixedWidthList(drawer);
       if (theme === "dark") await page.screenshot({ path: `${screenshots}/catalog-opus-five-1440-dark.png` });
       // Keyboard selection remains local: focus the first row without scrolling ancestors,
@@ -266,11 +266,11 @@ for (const theme of ["dark", "light"] as const) {
       await drawer.getByRole("button", { name: "low", exact: true }).evaluate(node => (node as HTMLElement).focus({ preventScroll: true }));
       await page.keyboard.press("Enter");
       await expect(drawer.getByRole("button", { name: "low", exact: true })).toHaveAttribute("aria-pressed", "true");
-      await selectedIsInside(drawer);
+      await expect(() => selectedIsInside(drawer)).toPass();
       expect(await page.locator("[data-slot=catalog-models] > [data-slot=scroll-area-viewport]").evaluate(node => node.scrollTop)).toBe(pageScroll);
     });
 
-    test("keeps the pending timestamp with service controls and puts range errors and notices underneath", async ({ page }) => {
+    test("keeps the pending timestamp and quota link above the efforts", async ({ page }) => {
       await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
       await open(page, "#buddies/models");
       await page.getByRole("button", { name: "local / zcode / zai / glm-5", exact: true }).click();
@@ -280,15 +280,9 @@ for (const theme of ["dark", "light"] as const) {
       const [timestamp, meter] = [await frame(line.locator("time")), await frame(line.getByRole("meter"))];
       expect(timestamp.y).toBeLessThan(meter.y + meter.height);
       expect(timestamp.y + timestamp.height).toBeGreaterThan(meter.y);
-      const limit = drawer.getByRole("spinbutton");
-      await limit.fill("0");
-      const error = drawer.locator("[data-slot=model-service]").getByRole("alert");
-      expect((await frame(error)).y).toBeGreaterThanOrEqual((await frame(line)).y + (await frame(line)).height);
-      await limit.fill("3");
-      await expect(error).toHaveCount(0);
-      const note = drawer.getByRole("note");
-      expect((await frame(note)).y).toBeGreaterThanOrEqual((await frame(line)).y + (await frame(line)).height);
-      expect((await frame(note)).y + (await frame(note)).height).toBeLessThanOrEqual((await frame(drawer.locator("[data-slot=buddy-list]"))).y);
+      await expect(line.getByRole("link", { name: "zcode / zai / glm-5" })).toHaveAttribute("href", /^#buddies\/quota\//);
+      await expect(drawer.getByRole("spinbutton")).toHaveCount(0);
+      expect((await frame(line)).y + (await frame(line)).height).toBeLessThanOrEqual((await frame(drawer.locator("[data-slot=buddy-list]"))).y);
     });
 
     test("uses natural list height for five efforts on a narrow screen", async ({ page }) => {
@@ -302,7 +296,7 @@ for (const theme of ["dark", "light"] as const) {
       expect(await viewport.evaluate(node => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
       const [list, panel] = [await frame(drawer.locator("[data-slot=buddy-list]")), await frame(drawer.locator("[data-slot=buddy-panel]"))];
       expect(list.y + list.height).toBeLessThanOrEqual(panel.y);
-      await selectedIsInside(drawer);
+      await expect(() => selectedIsInside(drawer)).toPass();
       await expectNoSidewaysScroll(page);
     });
 

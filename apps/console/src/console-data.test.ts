@@ -2,9 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import i18n from "i18next";
 import { workflowOwnerText } from "./actor";
 import {
-  MODEL_SERVICE_CONCURRENCY_DEFAULT,
-  concurrencyEntryFor,
-  concurrencyLimit,
   modelServices,
   preferredVariant,
   taskProject,
@@ -88,31 +85,5 @@ describe("console grouping and recorded attribution", () => {
       project: { kind: "git", id: "repo-id", path: "/source/project", label: "Project" }, buddy: null };
     expect(taskProject(task)).toEqual(task.lineage.project);
     expect(workflowOwnerText(task)).toBe("Host");
-  });
-});
-
-describe("shared model concurrency", () => {
-  it("accepts positive safe integer limits and defaults to 2", () => {
-    expect(MODEL_SERVICE_CONCURRENCY_DEFAULT).toBe(2);
-    expect(concurrencyLimit(1)).toBe(1);
-    expect(concurrencyLimit(32)).toBe(32);
-    expect(concurrencyLimit(33)).toBe(33);
-    expect(concurrencyLimit(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
-    for (const invalid of [0, Number.MAX_SAFE_INTEGER + 1, -2, 2.5, "4", null, undefined]) {
-      expect(concurrencyLimit(invalid)).toBeNull();
-    }
-  });
-
-  it("finds a model service entry by its node, harness, provider and model, ignoring effort", () => {
-    const entries = [
-      { nodeId: "node-local", harness: "dsh", provider: "p", model: "m", limit: 2, active: 1 },
-      { nodeId: "node-local", harness: "dsh", provider: "p", model: "other", limit: 3, active: 0 },
-    ];
-    const withEffort = { nodeId: "node-local", harness: "dsh", provider: "p", model: "m", effort: "high" };
-    expect(concurrencyEntryFor(entries, withEffort)).toBe(entries[0]);
-    expect(concurrencyEntryFor(entries, { nodeId: "node-local", harness: "zcode", provider: "p", model: "m" })).toBeNull();
-    expect(concurrencyEntryFor(entries, { nodeId: "node-local", harness: "dsh", provider: "q", model: "m" })).toBeNull();
-    expect(concurrencyEntryFor(entries, { ...withEffort, nodeId: "node-other" })).toBeNull();
-    expect(concurrencyEntryFor(undefined, withEffort)).toBeNull();
   });
 });

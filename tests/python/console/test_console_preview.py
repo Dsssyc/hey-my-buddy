@@ -51,12 +51,11 @@ class LeadStopPreviewTests(unittest.TestCase):
         self.assertTrue(any(node['mergedIntoId'] for node in original['domainNodes']))
         self.assertIn('domains', preview.SCENARIOS)
 
-    def test_catalogue_redo_examples_keep_missing_measurements_and_declared_versions(self):
+    def test_catalogue_examples_include_default_groups_and_declared_versions(self):
         snapshot = preview.console_snapshot('normal', True)
-        services = {(row['harness'], row['provider'], row['model']) for row in snapshot['modelServiceConcurrency']}
-        self.assertNotIn(('codex', 'openai', 'gpt-5-mini'), services)
-        self.assertIn(('codex', 'openai', 'gpt-5-mini'),
-                      {(row['harness'], row['provider'], row['model']) for row in snapshot['buddies']})
+        services = {(row['harness'], row['provider'], row['model'])
+                    for group in snapshot['quotaGroups'] for row in group['members']}
+        self.assertEqual(services, {(row['harness'], row['provider'], row['model']) for row in snapshot['buddies']})
         harnesses = {row['harness']: row for row in snapshot['harnesses']}
         self.assertEqual(harnesses['dsh']['permissionsVerifiedVersion'], '0.2.2-rc.1')
         self.assertIsNone(harnesses['zcode']['permissionsVerifiedVersion'])
@@ -71,13 +70,24 @@ class LeadStopPreviewTests(unittest.TestCase):
         for buddy in snapshot['buddies']:
             self.assertEqual((buddy['nodeId'], buddy['nodeAlias'], buddy['isLocal']),
                              (local['nodeId'], local['alias'], True))
-        for row in snapshot['modelServiceConcurrency'] + snapshot['modelCorrespondences']:
+        for row in [member for group in snapshot['quotaGroups'] for member in group['members']] + snapshot['modelCorrespondences']:
             self.assertEqual(row['nodeId'], local['nodeId'])
         target = {key: local[key] for key in ('nodeId', 'alias', 'isLocal')}
         run = preview.task_view(preview.FIXTURES['runs']['preview-run-a1'])
         self.assertEqual(run['lineage']['executionTarget'], target)
         workflow = preview.command_result('normal', 'workflow_get', {'runId': 'preview-run-a1'})
         self.assertEqual(workflow['executionTarget'], target)
+
+    def test_multinode_preview_shares_quota_and_keeps_revoked_nodes_visible(self):
+        snapshot = preview.console_snapshot('nodes', True)
+        nodes = {node['nodeId']: node for node in snapshot['executionNodes']}
+        self.assertEqual(nodes[preview.REMOTE_NODE_ID]['trustState'], 'active')
+        self.assertEqual(nodes[preview.REVOKED_NODE_ID]['trustState'], 'revoked')
+        self.assertEqual(set(snapshot['harnessesByNode']), {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID})
+        shared = next(group for group in snapshot['quotaGroups'] if group['name'] == 'Codex subscription')
+        self.assertEqual(shared['active'], 2)
+        self.assertEqual({row['nodeId'] for row in shared['members']}, {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID})
+        self.assertEqual(snapshot['nodeNetwork']['state'], 'online')
 
     def test_preview_policy_publishes_node_scoped_changes_and_replays_receipts(self):
         state = preview.PreviewState()
@@ -103,8 +113,9 @@ class LeadStopPreviewTests(unittest.TestCase):
         self.assertEqual((node['nodeId'], node['alias']), (rename['nodeId'], rename['alias']))
         self.assertEqual({row['nodeAlias'] for row in after['buddies']}, {rename['alias']})
         page = preview.command_result('normal', 'buddy_list', {}, state)
-        limit = next(row for row in page['modelServiceConcurrency'] if all(row[key] == value for key, value in service.items()))
-        self.assertEqual(limit['limit'], 6)
+        group = next(group for group in after['quotaGroups'] if
+                     any(all(member[key] == value for key, value in service.items()) for member in group['members']))
+        self.assertEqual(group['effectiveLimit'], 6)
         correspondence = next(row for row in page['modelCorrespondences'] if all(row[key] == value for key, value in service.items()))
         self.assertEqual(correspondence['modelId'], preview.MODEL_IDS['gpt-5-mini'])
         workflow = preview.command_result('normal', 'workflow_get', {'runId': 'preview-run-a1'}, state)

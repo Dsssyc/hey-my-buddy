@@ -9,6 +9,7 @@ from ...protocol.reasons import reason
 from ...errors import BoardError
 from . import models
 from ..store.db import local_node_id, utc_now
+from ..tasks.scheduling import MODEL_LIMIT_DEFAULT
 
 PATCH_FIELDS = frozenset({'buddySettings', 'preferenceChanges', 'modelCorrespondenceChanges',
                           'configuration', 'modelServiceConcurrency', 'nodeSettings'})
@@ -248,6 +249,29 @@ def publish(evaluation, connection, *, now: str, params: dict) -> dict:
     }
     return {'counts': counts}
 
+
+def quota_group_views(connection, active):
+    """Read group controls, observed occupancy and model service membership."""
+    groups = {}
+    for row in connection.execute("SELECT * FROM quota_groups ORDER BY name,group_id"):
+        group_id = row["group_id"]
+        groups[group_id] = {
+            "groupId": group_id, "name": row["name"], "limit": row["concurrency_limit"],
+            "effectiveLimit": row["concurrency_limit"] or MODEL_LIMIT_DEFAULT,
+            "active": active.get(group_id, 0), "coolingUntil": row["cooling_until"],
+            "consecutiveRejections": row["consecutive_rejections"], "members": [],
+        }
+    for row in connection.execute(
+        "SELECT m.quota_group_id,m.node_id AS nodeId,n.alias AS nodeAlias,m.harness,m.provider,m.model,"
+        " COALESCE(SUM(b.enabled),0) AS enabledEffortCount"
+        " FROM model_services m JOIN execution_nodes n USING(node_id)"
+        " LEFT JOIN buddies b USING(node_id,harness,provider,model)"
+        " GROUP BY m.node_id,m.harness,m.provider,m.model"
+        " ORDER BY n.alias,m.harness,m.provider,m.model"
+    ):
+        member = dict(row)
+        groups[member.pop("quota_group_id")]["members"].append(member)
+    return list(groups.values())
 
 def _quota_name_available(connection, name, group_id):
     if connection.execute('SELECT 1 FROM quota_groups WHERE name=? AND group_id<>?', (name, group_id)).fetchone():

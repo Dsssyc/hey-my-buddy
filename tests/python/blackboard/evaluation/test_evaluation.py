@@ -388,7 +388,7 @@ class ConsoleCoreTests(BoardTestCase):
         board = self.board()
         core = board.evaluation.console_core()
         for key in ("configuration", "buddies",
-                    "modelServiceConcurrency", "unavailableBuddyCount", "preferences", "models", "modelCorrespondences",
+                    "quotaGroups", "unavailableBuddyCount", "preferences", "models", "modelCorrespondences",
                     "decisions"):
             self.assertIn(key, core)
         snapshot = board.evaluation.snapshot({})

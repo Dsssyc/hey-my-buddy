@@ -106,9 +106,9 @@ export function Header({ view, workflow, endMs, error, busy, onRefresh, onBack, 
       </div>
       <div className="ml-auto flex min-w-0 max-w-full shrink-0 items-center gap-x-4 @max-[650px]:w-full @max-[650px]:flex-wrap @max-[650px]:gap-2">
         <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums @max-[650px]:basis-full">
-          {executionTarget && <div className="flex min-w-0 gap-1.5" data-slot="execution-target">
+          {executionTarget && !executionTarget.isLocal && <div className="flex min-w-0 gap-1.5" data-slot="execution-target">
             <dt className="shrink-0 text-ink3">{t("header.executionTarget")}</dt>
-            <dd className="min-w-0 wrap-anywhere">{executionTarget.alias}{executionTarget.isLocal && <span className="text-ink3"> · {t("header.localExecutionTarget")}</span>}</dd>
+            <dd className="min-w-0 wrap-anywhere">{executionTarget.alias}</dd>
           </div>}
           {leadOwner && <div className="flex min-w-0 gap-1.5"><dt className="shrink-0 text-ink3">{t("delegation.owner")}</dt><dd className="min-w-0 wrap-anywhere">{workflowOwnerText(view.task)}</dd></div>}
           <div className="flex gap-1.5"><dt className="text-ink3">{t("header.elapsed")}</dt><dd>{Number.isFinite(start) ? formatDuration(Math.max(0, endMs - start)) : t("unrecorded")}</dd></div>

@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "../node-fixtures";
 import i18n from "i18next";
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -79,7 +80,7 @@ it("updates a retained task-detail parser error without starting another read", 
 it("updates a completed harness check notice including its status without repeating the action", async () => {
   const harnessRefresh = vi.fn().mockResolvedValue([{ harness: "codex", status: "ready" }]);
   const api = { harnessRefresh } as unknown as ConsoleApi;
-  const snapshot = { csrfToken: "csrf", harnesses: [] } as unknown as Snapshot;
+  const snapshot = { ...nodeSnapshotFields, csrfToken: "csrf", harnesses: [] } as unknown as Snapshot;
   const { result } = renderHook(() => useHarnessActions({ snapshot, api, refresh: async () => null, mutationsAvailable: true, sessionWritable: true }));
   await act(async () => result.current.run({ kind: "check", harness: "codex" }));
   const chinese = result.current.note;

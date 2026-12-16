@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { isReason } from "./reason";
 import type { Reason } from "./reason";
-import { isModelServiceConcurrencyEntry } from "./console-data";
 
 export const safeCount = z.int().nonnegative();
 // Number.isInteger intentionally accepts integers beyond Number.MAX_SAFE_INTEGER.
@@ -100,8 +99,14 @@ export const executionTargetSchema = z.strictObject({ nodeId: nonblankString, al
 export type ExecutionTarget = z.infer<typeof executionTargetSchema>;
 const executionNodeSchema = executionTargetSchema.extend({
   platform: nonblankString, arch: nonblankString, createdAt: dateString, updatedAt: dateString,
+  trustState: z.enum(["active", "revoked"]), relayRoute: nonblankString.nullable(),
 });
 export type ExecutionNode = z.infer<typeof executionNodeSchema>;
+const nodeNetworkSchema = z.strictObject({
+  configured: z.boolean(), state: z.enum(["online", "offline"]),
+  boardId: nonblankString, relayId: nonblankString.nullable(), bridgeUrl: nonblankString.nullable(),
+});
+export type NodeNetwork = z.infer<typeof nodeNetworkSchema>;
 
 export type Buddy = {
   nodeId: string;
@@ -369,14 +374,13 @@ type Shutdown = {
  * Effort variants share one model service and never enter the key.
  */
 export type ModelService = { nodeId: string; harness: string; provider: string; model: string };
-/** The user-owned per-model-service concurrent-task limit (positive safe integer, default 2). */
-export type ModelServiceConcurrencySetting = ModelService & { limit: number };
-/**
- * One snapshot/page observation entry per represented model service. `active`
- * counts unresolved attempts and is observation only; a draft never carries or
- * publishes it.
- */
-export type ModelServiceConcurrencyEntry = ModelServiceConcurrencySetting & { active: number };
+const quotaMemberSchema = modelServiceSchema.extend({ nodeAlias: nonblankString, enabledEffortCount: safeCount });
+export type QuotaMember = z.infer<typeof quotaMemberSchema>;
+const quotaGroupSchema = z.object({
+  groupId: nonblankString, name: nonblankString, limit: integer.positive().nullable(), effectiveLimit: integer.positive(),
+  active: safeCount, coolingUntil: dateString.nullable(), consecutiveRejections: safeCount, members: z.array(quotaMemberSchema),
+});
+export type QuotaGroup = z.infer<typeof quotaGroupSchema>;
 const routingMode = z.enum(["fast", "review"]);
 export type RoutingMode = z.infer<typeof routingMode>;
 /** The current Router settings and service observation fields. */
@@ -466,10 +470,12 @@ const buddyNodeSchema = z.object({
 
 export const snapshotReadSchema = z.object({
   csrfToken: z.string(), runtimeIdentity: nonblankString, eventCursor: safeCount, configuration: configurationSchema.nullable(),
-  executionNodes: z.array(executionNodeSchema), buddies: z.array(buddyReadSchema), preferences: preferencesSchema,
+  executionNodes: z.array(executionNodeSchema), nodeNetwork: nodeNetworkSchema,
+  harnessesByNode: z.record(nonblankString, z.array(z.unknown())),
+  buddies: z.array(buddyReadSchema), preferences: preferencesSchema,
   models: z.array(modelSchema),
   modelCorrespondences: z.array(modelCorrespondenceSchema),
-  modelServiceConcurrency: z.array(z.custom<ModelServiceConcurrencyEntry>(isModelServiceConcurrencyEntry)),
+  quotaGroups: z.array(quotaGroupSchema),
   tasks: z.object({ pendingCount: safeCount }),
   maintenance: maintenanceSchema.optional(), domainNodes: z.array(domainNodeSchema).optional(), kindEvaluations: z.array(kindEvaluationSchema).optional(),
   // Drafts share this field's nullable type; a server read still requires settings.
@@ -498,15 +504,9 @@ export type Draft = Pick<
   "buddies" | "preferences" | "modelCorrespondences" | "configuration"
 > & {
   modelCorrespondenceChanges: ModelCorrespondenceChange[];
-  /**
-   * User limit settings keyed by the exact model service tuple. Occupancy (`active`)
-   * is never carried here, so a draft cannot publish it.
-   */
-  modelServiceConcurrency: ModelServiceConcurrencySetting[];
 };
 /** Full console view: recorded facts with the human draft's user fields. */
-export type ConsoleView = Omit<Snapshot, "modelServiceConcurrency"> & {
-  modelServiceConcurrency: ModelServiceConcurrencySetting[];
+export type ConsoleView = Snapshot & {
   modelCorrespondenceChanges?: ModelCorrespondenceChange[];
 };
 /** One page of retained buddy identities, including unavailable history. */
@@ -515,8 +515,6 @@ export type BuddyPage = {
   preferences: Preference[];
   models: Model[];
   modelCorrespondences: ModelCorrespondence[];
-  /** Concurrent-task entries for the model services this page represents. */
-  modelServiceConcurrency: ModelServiceConcurrencyEntry[];
   nextCursor: string | null;
 };
 

@@ -2,22 +2,22 @@ import { expect } from "@playwright/test";
 import { TOOLBAR_ITEMS, expectNoSidewaysScroll, expectTextUncut, expectWholeAndApart, open, test } from "./preview";
 
 const languages = [
-  { locale: "zh-CN", sections: ["Harness", "模型", "Router", "评价"], enabled: "启用" },
-  { locale: "en-US", sections: ["Harnesses", "Models", "Router", "Evaluation"], enabled: "Enabled" },
+  { locale: "zh-CN", sections: ["Harness", "模型", "额度组", "Router", "评价"], enabled: "启用" },
+  { locale: "en-US", sections: ["Harnesses", "Models", "Quota groups", "Router", "Evaluation"], enabled: "Enabled" },
 ];
 
 for (const { locale, sections, enabled } of languages) {
   test.describe(`the Buddy page header in ${locale} at 1440px`, () => {
     test.use({ locale, viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 
-    test("keeps one full-width header and a flush underline across all four sections", async ({ page }) => {
+    test("keeps one full-width header and a flush underline across all five sections", async ({ page }) => {
       await open(page, "#buddies/harness");
       const main = page.getByRole("main");
       const header = main.locator('[data-slot="buddy-header"]');
       const navigation = header.getByRole("navigation");
       const links = navigation.getByRole("link");
       await expect(navigation).toHaveCount(1);
-      await expect(links).toHaveCount(4);
+      await expect(links).toHaveCount(5);
       expect(await links.evaluateAll(nodes => nodes.map(node => node.firstChild?.textContent))).toEqual(sections);
       await expect(header.getByRole("status")).toContainText(enabled);
       const baseline = (await header.boundingBox())!;
@@ -25,7 +25,7 @@ for (const { locale, sections, enabled } of languages) {
       expect(baseline.y).toBe(banner.y + banner.height);
       expect(baseline.height).toBe(36);
       expect(baseline.width).toBe(1440);
-      const views = ["harness", "models", "router", "evaluation"];
+      const views = ["harness", "models", "quota", "router", "evaluation"];
       for (const [index, view] of views.entries()) {
         await links.nth(index).click();
         await expect(page).toHaveURL(new RegExp(`#buddies/${view}$`));

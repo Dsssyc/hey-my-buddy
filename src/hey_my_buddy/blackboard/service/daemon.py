@@ -266,7 +266,8 @@ class Daemon:
     def network_status(self):
         relay = self.relay
         status = relay.status() if relay is not None else offline_relay_status()
-        return status | {"configured": relay is not None, "boardId": self.node.board_id}
+        return status | {"configured": relay is not None, "boardId": self.node.board_id,
+                         "bridgeUrl": relay.config.get("bridge") if relay is not None else None}
 
     def configure_network(self, params):
         path = network_config_path(self.directory)

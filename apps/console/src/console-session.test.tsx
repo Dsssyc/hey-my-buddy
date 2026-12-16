@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { LOCAL_TARGET } from "./task-detail/task-detail.fixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -71,7 +72,7 @@ function fixture(options: {
 } = {}) {
   const buddies = catalog();
   let state: Snapshot = {
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: session(),
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: session(),
 
     configuration: { explorationEvery: 5, routerBuddyIds: [flashOff], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies,
@@ -80,7 +81,6 @@ function fixture(options: {
     models: [{ modelId: "deepseek-flash", displayName: "deepseek-flash", names: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash" }], profile: null, latestProfileRun: null }],
     modelCorrespondences: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", correspondenceId: "flash-map", modelId: "deepseek-flash", createdAt: "2026-11-01T00:00:00Z", source: "same-name", evidenceUrl: null, evidenceDate: null, canUndo: false }],
     preferences: [{ buddyId: flashOff, mode: "prefer", note: "原人工意见" }], decisions: [],
-    modelServiceConcurrency: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 1 }],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
   };
@@ -112,7 +112,7 @@ function fixture(options: {
     }
     if (operation === "message_list") return { messages: [], cursor: 0 };
     if (operation === "buddy_list") {
-      return { buddies: [], models: [], modelCorrespondences: [], preferences: [], modelServiceConcurrency: [], nextCursor: null };
+      return { buddies: [], models: [], modelCorrespondences: [], preferences: [], nextCursor: null };
     }
     if (operation === "selection_get") {
       return { decision: { decisionId: String(params.decisionId), status: "completed",
@@ -181,9 +181,8 @@ function envelope(consoleSession: unknown, include = true) {
   return {
     configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600,
       defaultRoutingMode: "fast", modelResponseWaitSeconds: 60, profileBuddyId: null },
-
-    buddies: [], models: [], modelCorrespondences: [], preferences: [], modelServiceConcurrency: [], tasks: { pendingCount: 0 },
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "runtime-one", eventCursor: 0,
+    buddies: [], models: [], modelCorrespondences: [], preferences: [], tasks: { pendingCount: 0 },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "runtime-one", eventCursor: 0,
     ...(include ? { consoleSession } : {}),
   };
 }

@@ -33,6 +33,10 @@ from .live_registry import LiveRegistry
 
 PROTOCOL_VERSION = 2
 
+CONSOLE_NODE_OPERATIONS = frozenset({
+    "node.network", "node.pair", "node.revoke", "node.stop", "node.list", "node.rename",
+})
+
 #: Operations exposed on ``BuddyControl``. Used for capability reporting and to
 #: reject a typo loudly instead of silently ignoring it.
 CONTROL_OPERATIONS = (
@@ -143,7 +147,8 @@ class _BaseResource:
             workflow_module.set_request_scope(scope)
             try:
                 common_cli = {"health", "capabilities", "harness.set", "quota.redetect", "runtime.info", "storage.plan", "storage.apply", "project.relocate", "worker.sessions", "service.control", "console"}
-                if operation.startswith("node.") and scope["kind"] != workflow_module.SERVICE_KIND:
+                if (operation.startswith("node.") and scope["kind"] != workflow_module.SERVICE_KIND
+                        and not (scope["kind"] == workflow_module.CONSOLE_KIND and operation in CONSOLE_NODE_OPERATIONS)):
                     raise BoardError("FORBIDDEN", "Node management requires local service authority")
                 if operation in common_cli or operation.startswith(("quota.group.", "node.")):
                     from ...protocol.requests import parse_request, dump_request
@@ -174,6 +179,10 @@ class _BaseResource:
         except RecursionError:
             return schemas.encode({"error": {"code": "INVALID_ARGUMENT", "message": "Request is too deeply nested"}})
         except Exception as error:
+            if operation == "node.pair":
+                # Neither exception text nor a traceback from the credential exchange is public.
+                logging.error("node.pair failed inside the service (%s)", type(error).__name__)
+                return schemas.encode({"error": {"code": "INTERNAL_ERROR", "message": "Node pairing failed inside the service"}})
             logging.exception("%s failed inside the service", operation)
             detail = f"{type(error).__name__}: {str(error)[:4000]}"
             return schemas.encode(
@@ -654,8 +663,19 @@ class BoardService(_BaseResource):
                                      quota_group_delete)
 
     def node_network(self, request_json: str) -> str:
-        return self._guard("node.network", request_json,
-                           lambda params: self._require_node_network().configure_network(params))
+        def handler(params):
+            if workflow_module.console_authority_from_scope():
+                if params.get("action", "status") != "status":
+                    raise BoardError("FORBIDDEN", "Changing Board networking requires local service authority")
+                return self.network_status()
+            return self._require_node_network().configure_network(params)
+        return self._guard("node.network", request_json, handler)
+
+    def network_status(self):
+        if self.network is not None:
+            return self.network.network_status()
+        with self.store.db.read() as db:
+            return offline_relay_status() | {"configured": False, "boardId": board_id(db)}
 
     def _require_node_network(self):
         if self.network is None:
@@ -673,11 +693,14 @@ class BoardService(_BaseResource):
             if params.get("boardId", identity) != identity:
                 raise BoardError("INVALID_ARGUMENT", "Pairing credentials belong to another Board")
             self._require_node_network()
-            candidate = self.nodes.candidate(node_id, params["relayRoute"], params["token"])
             try:
-                info = candidate.call("node_info")
-            finally:
-                candidate.client.close()
+                candidate = self.nodes.candidate(node_id, params["relayRoute"], params["token"])
+                try:
+                    info = candidate.call("node_info")
+                finally:
+                    candidate.client.close()
+            except BoardError as error:
+                raise BoardError(error.code, "Could not verify the execution node for pairing", nodeId=node_id) from None
             if params.get("ledgerId") not in (None, info["ledgerId"]):
                 raise BoardError("NODE_LEDGER_MISMATCH", "Pairing credentials name a different dispatch ledger")
             with self._node_settings_lock:
@@ -704,6 +727,8 @@ class BoardService(_BaseResource):
             if row["trust_state"] != "active":
                 raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=node_id)
             if row["is_local"]:
+                if workflow_module.console_authority_from_scope():
+                    raise BoardError("FORBIDDEN", "Stopping the local execution node requires local service authority")
                 if self.node is None:
                     raise BoardError("NODE_CONTROL_UNAVAILABLE", "Local execution node is unavailable", nodeId=node_id)
                 with self._local_node_stop_lock:
@@ -723,14 +748,8 @@ class BoardService(_BaseResource):
         return self._guard("node.stop", request_json, handler)
 
     def node_list(self, request_json: str) -> str:
-        def handler(_):
-            if self.network is None:
-                with self.store.db.read() as db:
-                    status = offline_relay_status() | {"configured": False, "boardId": board_id(db)}
-            else:
-                status = self.network.network_status()
-            return {"nodes": self.store.list_nodes(), "network": status}
-        return self._guard("node.list", request_json, handler)
+        return self._guard("node.list", request_json,
+                           lambda _: {"nodes": self.store.list_nodes(), "network": self.network_status()})
 
     def node_rename(self, request_json: str) -> str:
         return self._guard("node.rename", request_json,

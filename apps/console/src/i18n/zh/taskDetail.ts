@@ -1,7 +1,6 @@
 /** The detail of a micro task, organised by turn: its step strip above the chosen content. */
 export default {
   "header.executionTarget": "执行目标",
-  "header.localExecutionTarget": "本机",
   queueReason: {
     "unknown": "等待调度",
     "awaiting-execution": "等待执行名额",

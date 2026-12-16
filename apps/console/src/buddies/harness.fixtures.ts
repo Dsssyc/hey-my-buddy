@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "../node-fixtures";
 import { modelFacts } from "./model-fixtures";
 import { render, screen } from "@testing-library/react";
 import { createElement } from "react";
@@ -51,14 +52,12 @@ export function snapshot(rows: HarnessHealth[] = harnesses(), enabled = true): H
   const buddy: Buddy = { nodeAlias: "local", isLocal: true, effortRank: null, buddyId: mediumId, alias: null, ...sonnet, effort: "medium", available: true,
     enabled, capabilities: ["execution:claude", "decision"], contextWindow: 200_000, description: "", source: "catalog:fixture" };
   return {
-    executionNodes: [], csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [mediumId], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review", modelResponseWaitSeconds: 60, profileBuddyId: null },
     buddies: [buddy],
     preferences: [], ...modelFacts([buddy]), decisions: [],
-
-    modelServiceConcurrency: [{ ...sonnet, limit: 2, active: 0 }],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
     harnesses: rows,

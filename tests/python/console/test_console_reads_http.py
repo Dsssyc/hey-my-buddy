@@ -358,6 +358,23 @@ class ConsoleReadCacheTests(ConsoleTestCase, WorkflowTestCase):
         self.assertEqual(body, b"")
         self.assertEqual(projection.call_count, before)
 
+    def test_relay_state_changes_expire_the_read_without_a_board_write(self):
+        board = self.board()
+        browser = self.open(board)
+        now = [time.time()]
+        board.console._clock = lambda: now[0]
+        board.console.read_cache._clock = lambda: now[0]
+        network = {"configured": True, "running": True, "boardId": "network-board", "relayId": "network-relay"}
+        board.service.network = mock.Mock(network_status=lambda: network)
+        status, headers, body = browser.get("/api/console")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["nodeNetwork"]["state"], "online")
+        network["running"] = False
+        now[0] += 11
+        status, _, body = browser.get("/api/console", headers={"If-None-Match": headers["etag"]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["nodeNetwork"]["state"], "offline")
+
     def test_idle_polling_keeps_borrowing_the_health_scan(self):
         """A cache hit must not starve the 180-second harness scan (R01).
 

@@ -476,7 +476,7 @@ describe("check feedback dismissal", () => {
     const state = f.state();
     function View() {
       const actions = useHarnessActions({ snapshot: state, api: f.api, refresh: async () => null, mutationsAvailable: true, sessionWritable: true });
-      return <TooltipProvider><HarnessView actions={actions} active hidden={false} location={{ view: "harness" }} /></TooltipProvider>;
+      return <TooltipProvider><HarnessView nodes={state.executionNodes} nodeId={undefined} onNodeChange={() => {}} actions={actions} active hidden={false} location={{ view: "harness" }} /></TooltipProvider>;
     }
     render(<View />);
     return f;

@@ -327,7 +327,7 @@ def record(evaluation, discovered, sequence=None, *, health_generation=None, nod
 
 
 def buddies(evaluation, params):
-    schemas.reject_unknown(params, {'limit', 'after', 'includeUnavailable', 'query', 'harness', 'enabled'}, 'buddy.list')
+    schemas.reject_unknown(params, {'limit', 'after', 'includeUnavailable', 'query', 'harness', 'enabled', 'nodeId'}, 'buddy.list')
     limit = params.get('limit', 100)
     if type(limit) is not int or not 1 <= limit <= 200:
         raise BoardError('INVALID_ARGUMENT', 'limit must be between 1 and 200')
@@ -337,6 +337,7 @@ def buddies(evaluation, params):
     include = schemas.optional_bool(params, 'includeUnavailable', False)
     query = schemas.optional_string(params, 'query', max_length=200) or ''
     harness = schemas.optional_string(params, 'harness', max_length=32)
+    node_id = schemas.optional_string(params, 'nodeId', max_length=36)
     enabled = schemas.optional_bool(params, 'enabled', False)
     complete_query = query.casefold() if len(query.split(" / ")) == len(schemas.BUDDY_NAME_FIELDS) else None
     terms = [term.casefold() for term in query.split()]
@@ -356,7 +357,7 @@ def buddies(evaluation, params):
                 named_with_alias = schemas.buddy_name({**identity, "alias": row["alias"]}).casefold()
                 return complete_query in (complete_name, named_with_alias)
             return all(any(term in field for field in (*fields, complete_name)) for term in terms)
-        candidates = sorted(buddy_state.rows(db, harness=harness), key=lambda row: row['buddy_id'])
+        candidates = sorted(buddy_state.rows(db, harness=harness, node_id=node_id), key=lambda row: row['buddy_id'])
         rows = list(islice((row for row in candidates if matches(row)), limit + 1))
         references = removal_references(db)
         values = [evaluation._buddy_view(row, references) for row in rows[:limit]]

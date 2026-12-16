@@ -98,6 +98,12 @@ CONSOLE_OPERATIONS = (
     "quota_group_update",
     "quota_group_assign",
     "quota_group_delete",
+    "node_network",
+    "node_pair",
+    "node_revoke",
+    "node_stop",
+    "node_list",
+    "node_rename",
     "user_policy_publish",
     "reminder_settings_set",
     "maintenance_start",
@@ -442,7 +448,16 @@ class Console:
                 f"{refused[0]} is not accepted from the browser; console authority is attached by the console server",
             )
         params["consoleAuthority"] = {"sessionId": session.cookie}
-        return call_operation(self.service, operation, params)
+        if operation == "node_pair" and "token" in params:
+            # The service's own private auth uses the wire field "token".
+            params["nodeToken"] = params.pop("token")
+        result = call_operation(self.service, operation, params)
+        if operation in ("node_network", "node_list"):
+            from .reads import node_network_view
+            if operation == "node_network":
+                return node_network_view(result)
+            result["network"] = node_network_view(result["network"])
+        return result
 
     def _compose_snapshot(self, session: BrowserSession, projection: dict) -> dict:
         """The projection plus this session's private overlay fields."""

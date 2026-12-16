@@ -34,10 +34,11 @@ export function BuddyHeader({ location, attention, onNavigate, harnessCount, ena
 }) {
   const { t } = useTranslation("buddies");
   const hints = attentionHints(attention, t);
-  return <div data-slot="buddy-header" className="flex h-9 shrink-0 items-center justify-between gap-3 border-b bg-card px-3 sm:gap-6 sm:px-6"><UnderlineNav aria-label={t("sections.label")} className="flex h-full shrink-0 items-center gap-3.5 bg-card sm:gap-[22px]">
+  return <div data-slot="buddy-header" className="flex h-9 shrink-0 items-center justify-between gap-3 border-b bg-card px-3 sm:gap-6 sm:px-6"><UnderlineNav aria-label={t("sections.label")} className="flex h-full min-w-0 items-center gap-2.5 overflow-x-auto bg-card sm:gap-[22px]">
     <ViewLink view="harness" label={t("sections.harness")} current={location.view === "harness"} className={sectionClass} onNavigate={onNavigate} />
     <ViewLink view="models" label={t("sections.models")} current={location.view === "models"} className={sectionClass}
       onNavigate={onNavigate} />
+    <ViewLink view="quota" label={t("sections.quota")} current={location.view === "quota"} className={sectionClass} onNavigate={onNavigate} />
     <ViewLink view="router" label={t("sections.router")} current={location.view === "router"} className={sectionClass} hint={hints.roles} onNavigate={onNavigate} />
     <ViewLink view="evaluation" label={t("sections.evaluation")} current={location.view === "evaluation"} className={sectionClass} onNavigate={onNavigate} />
   </UnderlineNav><span className="max-sm:hidden whitespace-nowrap text-xs text-ink2 tabular-nums" role="status">{t("sections.summary", { n: harnessCount, enabled, total })}</span></div>;

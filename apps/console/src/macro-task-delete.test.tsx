@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import type { ComponentProps, ReactElement } from "react";
 import { createRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -16,9 +17,9 @@ import type { MacroTaskSummary, MacroTaskTimeline } from "./macro-task-types";
 import type { DeletionBlocker, DeletionBlockerKind, MacroTaskDeletionPreview } from "./macro-task-deletion";
 
 function snapshotFixture(): Snapshot {
-  return { executionNodes: [], csrfToken: "synthetic-csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "session-fixture" },
+  return { ...nodeSnapshotFields, csrfToken: "synthetic-csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "session-fixture" },
     configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review", modelResponseWaitSeconds: 60, profileBuddyId: null },
-    buddies: [], preferences: [], models: [], modelCorrespondences: [], modelServiceConcurrency: [], decisions: [], tasks: { pendingCount: 0 }, capabilities: {} };
+    buddies: [], preferences: [], models: [], modelCorrespondences: [], decisions: [], tasks: { pendingCount: 0 }, capabilities: {} };
 }
 function preview(extra: Partial<MacroTaskDeletionPreview> = {}): MacroTaskDeletionPreview {
   return { macroTaskId: "macro-1", microTaskCount: 73, unconcludedFailureCount: 2,

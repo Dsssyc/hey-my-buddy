@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import i18n from "i18next";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, createApi, errorText, parseRoutingHealth, readVerificationText, validRoutingConfiguration } from "./api";
@@ -37,8 +38,8 @@ describe("L4 ordered Router list configuration", () => {
 
 describe("snapshot upgrade boundary and routing health", () => {
   const configuration = { explorationEvery: 5, routerBuddyIds: ["head"], routerRetryIntervalSeconds: 600, defaultRoutingMode: "fast", modelResponseWaitSeconds: 60, profileBuddyId: null };
-  const snapshot = { executionNodes: [], csrfToken: "csrf", runtimeIdentity: "runtime-one", eventCursor: 0, consoleSession: { id: "session" }, configuration, buddies: [],
-    preferences: [], models: [], modelCorrespondences: [], modelServiceConcurrency: [],
+  const snapshot = { ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "runtime-one", eventCursor: 0, consoleSession: { id: "session" }, configuration, buddies: [],
+    preferences: [], models: [], modelCorrespondences: [],
     tasks: { pendingCount: 0 } };
   const health = { available: false, reason: { code: "router-consecutive-failures", params: {} }, windowSize: 20, sampleCount: 3,
     failureCount: 3, consecutiveFailures: 3, abstentionCount: 0, cancelledCount: 0,
@@ -236,8 +237,8 @@ describe("local read verification evidence", () => {
 });
 
 describe("conditional reads (ETag / If-None-Match / 304)", () => {
-  const snapshot = { executionNodes: [], csrfToken: "csrf", runtimeIdentity: "runtime-one", eventCursor: 0, consoleSession: { id: "session" }, configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600, defaultRoutingMode: "fast", modelResponseWaitSeconds: 30, profileBuddyId: null },
-    buddies: [], preferences: [], models: [], modelCorrespondences: [], modelServiceConcurrency: [], tasks: { pendingCount: 3 } };
+  const snapshot = { ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "runtime-one", eventCursor: 0, consoleSession: { id: "session" }, configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600, defaultRoutingMode: "fast", modelResponseWaitSeconds: 30, profileBuddyId: null },
+    buddies: [], preferences: [], models: [], modelCorrespondences: [], tasks: { pendingCount: 3 } };
   function jsonResponse(value: unknown, etag?: string) {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (etag) headers.ETag = etag;
