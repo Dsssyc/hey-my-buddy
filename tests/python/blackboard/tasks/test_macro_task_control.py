@@ -534,7 +534,7 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         node.client.call.return_value = {'accepted': True, 'ledgerId': ledger_id}
         scheduler = ExecutionScheduler(board.service, node, live_registry=board.service.live_registry)
         binding = {'attemptId': attempt['attempt_id']}
-        dispatch = dict(attempt) | {'ledger_id': ledger_id}
+        dispatch = dict(attempt) | {'ledger_id': ledger_id, 'dispatch_state': 'accepted'}
         scheduler._send_stop(dispatch, binding)
         fact = node.client.call.call_args.args[1]
         self.assertEqual(fact['ledgerId'], ledger_id)

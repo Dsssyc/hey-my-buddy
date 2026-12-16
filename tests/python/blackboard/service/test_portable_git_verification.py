@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tarfile
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.service.portable_dispatch import _bundle
@@ -229,3 +229,47 @@ class PortableGitVerificationTests(BoardTestCase):
         self.assertEqual(recovered["diffSha256"], original["diffSha256"])
         self.assertEqual(read_bytes(patch), original_bytes)
         self.assertEqual(workspace._line(source, "rev-parse", "--verify", original["ref"]), original["commit"])
+
+    def test_materialize_worktree_failure_rolls_back_without_masking_the_error(self):
+        source = self.repository("rollback-source")
+        (source / "tracked.txt").write_bytes(b"rollback bytes\n")
+        workspace._git(source, "add", "tracked.txt")
+        workspace._git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                       "commit", "-qm", "Rollback base")
+        manifest = self.manifest(source)
+        client = Mock()
+        client.call.return_value = {"commits": []}
+        node = self.workdir("rollback-node")
+        bundle = self.directory / "rollback.bundle"
+        metadata = _bundle(client, {"boardId": "board", "nodeId": "node"}, manifest, bundle)
+        transfer = self.directory / "rollback-input.tar"
+        with tarfile.open(transfer, "w") as archive:
+            archive.add(bundle, arcname="workspace.bundle")
+        failure = BoardError("WORKSPACE_UNSUPPORTED", "Simulated checkout verification failure")
+        with tarfile.open(transfer) as archive, \
+             patch.object(workspace, "_checkout_observation", side_effect=failure):
+            with self.assertRaises(BoardError) as raised:
+                _materialize(node, "attempt-rollback", metadata, archive, archive.getmember("workspace.bundle"))
+        self.assertIs(raised.exception, failure)
+        self.assertTrue(raised.exception.details["preparationCleanup"]["removed"])
+        checkout = node / "workspaces" / manifest["workspaceId"] / "checkout"
+        self.assertFalse(checkout.exists())
+
+    def test_index_copy_uses_native_path_before_checking_existence(self):
+        source = self.repository("native-index-source")
+        (source / "file.txt").write_bytes(b"index bytes\n")
+        workspace._git(source, "add", "file.txt")
+        workspace._git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                       "commit", "-qm", "Index base")
+        index_path = Path(workspace._line(source, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+        seen = []
+        original_native = workspace.native_path
+
+        def record_native(path):
+            seen.append(Path(path))
+            return original_native(path)
+
+        with patch.object(workspace, "native_path", side_effect=record_native), \
+             workspace._index(source, state_dir=self.directory, copy=True) as env:
+            self.assertTrue(Path(env["GIT_INDEX_FILE"]).is_file())
+        self.assertGreaterEqual(seen.count(index_path), 2)

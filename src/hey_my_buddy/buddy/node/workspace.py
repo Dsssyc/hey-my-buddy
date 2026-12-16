@@ -9,6 +9,7 @@ from ... import workspace
 from ...checkout_processes import allocation_created_at, require_idle_checkout
 from ...errors import BoardError
 from ...json_codec import decode_strict_json
+from ...paths import native_path
 from ...private_dirs import ensure_private_dir, linked, session_record_path
 from ...private_files import open_read, read_bytes
 from ...protocol.node_client import private_node_path, publish_node_artifact
@@ -121,7 +122,7 @@ def _materialize(state, attempt_id, meta, archive, bundle):
         workspace._write_once(directory / "request.json", workspace._json(request))
         if linked(repository):
             raise BoardError("WORKSPACE_UNSAFE", "Execution node cache is linked")
-        if not repository.is_dir():
+        if not native_path(repository).is_dir():
             workspace._git(repository.parent, "init", "--bare",
                            "--object-format=" + ("sha256" if len(meta["inputCommit"]) == 64 else "sha1"),
                            str(repository))
@@ -134,7 +135,7 @@ def _materialize(state, attempt_id, meta, archive, bundle):
             workspace._git(repository, "bundle", "verify", str(temporary))
             workspace._git(repository, "bundle", "unbundle", str(temporary))
         finally:
-            temporary.unlink(missing_ok=True)
+            native_path(temporary).unlink(missing_ok=True)
         for commit, tree in ((meta["inputCommit"], meta["inputTree"]), (meta["stagedCommit"], meta["stagedTree"])):
             if workspace._line(repository, "rev-parse", commit + "^{tree}") != tree:
                 raise ValueError("Portable workspace tree does not match its commit")
@@ -146,14 +147,16 @@ def _materialize(state, attempt_id, meta, archive, bundle):
             workspace._pin(repository, prefix + suffix, commit)
             workspace._pin(repository, prefix + "retained/" + suffix, commit)
         reason = "hey-my-buddy:" + allocation_id
-        if checkout.exists():
+        if native_path(checkout).exists():
             registration = workspace._worktree_record(repository, checkout)
             if not registration or registration.get("locked") != reason or "detached" not in registration:
                 raise BoardError("WORKSPACE_CONFLICT", "Execution node does not own the checkout")
             workspace._git(checkout, "checkout", "--detach", "--force", meta["inputCommit"])
             workspace._git(checkout, "clean", "-ffdx")
         else:
-            workspace._prepare_worktree({"repositoryPath": str(repository)}, checkout, meta, reason, state_dir=state)
+            pinned = meta | {"snapshot": {"repositoryPath": str(repository), "stagedCommit": meta["stagedCommit"],
+                                          "inputRef": prefix + "input", "stagedRef": prefix + "staged"}}
+            workspace._prepare_worktree({"repositoryPath": str(repository)}, checkout, pinned, reason, state_dir=state)
         # Checkout bytes follow inputCommit. Retain the source index as a
         # separate Git snapshot, as for a local isolated worktree.
         cwd = workspace._checkout_cwd(checkout, Path(*relative.parts))
@@ -175,22 +178,22 @@ def cleanup(state, workspace_id):
     from ...private_dirs import remove_tree
 
     directory = private_node_path(state, f"workspaces/{workspace_id}")
-    if not directory.exists():
+    if not native_path(directory).exists():
         return True
     request = decode_strict_json(read_bytes(directory / "request.json"))
     if request["workspaceId"] != workspace_id:
         raise BoardError("WORKSPACE_CONFLICT", "The cache request belongs to another workspace")
     repository = repository_path(state, request["projectId"])
     with workspace._lock(repository.parent):
-        if not repository.is_dir():
-            if (directory / "checkout").exists():
+        if not native_path(repository).is_dir():
+            if native_path(directory / "checkout").exists():
                 raise BoardError("WORKSPACE_CONFLICT", "A checkout exists without its owning repository")
             remove_tree(directory)
             return True
         if request["allocationId"] == workspace_id:
             checkout = directory / "checkout"
             workspace._recover_windows_removal_sibling(checkout)
-            if checkout.is_dir():
+            if native_path(checkout).is_dir():
                 require_idle_checkout(checkout, allocated_at=allocation_created_at(directory))
             reasons = workspace.deletion_remove_checkout(repository, checkout, workspace_id=workspace_id,
                                                          project_id=request["projectId"],

@@ -66,9 +66,7 @@ def _repository_current(manifest: dict, *, candidates=(), remote=False) -> Path 
     return Path(repository) if repository is not None else None
 
 
-def board_repository_paths(connection, identifier, *, remote=False):
-    if not remote:
-        return projects.known_repository_paths(connection, identifier)
+def board_repository_paths(connection, identifier):
     return projects.known_repository_paths(connection, identifier)
 
 
@@ -327,10 +325,9 @@ def _delete_retained_outputs(store, by_id, artifacts, owned_runs, project_paths)
                 skipped.append(_skip('allocation', str(directory), 'OWNER_UNPROVEN', identifier))
                 continue
             project_id = owner['project_id']
-            key = project_id, remote
-            if key not in project_paths:
-                project_paths[key] = board_repository_paths(connection, project_id, remote=remote)
-            repository = _repository_current(owner, candidates=project_paths[key], remote=remote)
+            if project_id not in project_paths:
+                project_paths[project_id] = board_repository_paths(connection, project_id)
+            repository = _repository_current(owner, candidates=project_paths[project_id], remote=remote)
             if repository is None:
                 skipped.append(_skip('ref', ref, 'DEPENDENCY_RETAINED', identifier))
                 continue
@@ -438,7 +435,7 @@ def delete_workspaces(store, manifests: list[dict], artifacts: list[dict], *,
                 blocked_roots[root] = identifier
                 continue
             with workspace._lock(directory, create=False):
-                repository = _repository_current(manifest, candidates=project_paths.get((manifest['project_id'], False), ()))
+                repository = _repository_current(manifest, candidates=project_paths.get(manifest['project_id'], ()))
                 checkout = directory / 'checkout'
                 if workspace._path_present(checkout):
                     from ...checkout_processes import allocation_created_at, require_idle_checkout
@@ -462,7 +459,7 @@ def delete_workspaces(store, manifests: list[dict], artifacts: list[dict], *,
                 if identifier != blocked_roots[root] and workspace._path_present(directory):
                     skipped.append(_skip('allocation', str(directory), 'DEPENDENCY_RETAINED', identifier))
                 continue
-            repository = _repository_current(manifest, candidates=project_paths.get((manifest['project_id'], remote), ()),
+            repository = _repository_current(manifest, candidates=project_paths.get(manifest['project_id'], ()),
                                              remote=remote)
             if repository is not None:
                 ref_skips = _delete_refs(repository, identifier, expected[identifier])

@@ -75,7 +75,7 @@ def deletion_sql_inputs(case, manifests, artifacts=()):
     with store.db.read() as connection:
         owners = [dict(row) for row in connection.execute(
             f'WITH manifest_owners AS ({MANIFEST_OWNERS_CTE})'
-            ' SELECT o.*,r.standalone_project_id AS project_id FROM manifest_owners o'
+            ' SELECT o.*,r.target_node_id AS node_id,r.standalone_project_id AS project_id FROM manifest_owners o'
             ' JOIN workflow_runs r ON r.run_id=o.owner_run_id')
             if (row['workspace_id'], row['manifest_sha256']) in pairs]
         records = [dict(row) for row in connection.execute(

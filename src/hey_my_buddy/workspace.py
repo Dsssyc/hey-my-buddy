@@ -8,7 +8,7 @@ ignored environments and caches are excluded unless selected. This is not an OS
 sandbox or a claim that every physical file remains unchanged.
 """
 from contextlib import ExitStack, contextmanager
-from .paths import is_absolute_path, native_path
+from .paths import is_absolute_path, native_path, resolved_path
 from . import locking
 from . import private_dirs, private_files
 from collections import Counter
@@ -432,7 +432,7 @@ def _index(root, *, state_dir, copy=False, git_dir=None):
             # The index timestamp is Git's racy-clean watermark. A plain byte
             # copy with a newer timestamp could hide a same-size recent edit.
             source = Path(_line(root, "rev-parse", "--path-format=absolute", "--git-path", "index", git_dir=git_dir))
-            if source.exists():
+            if native_path(source).exists():
                 with native_path(source).open("rb") as original, native_path(index).open("wb") as copied:
                     info = os.fstat(original.fileno())
                     shutil.copyfileobj(original, copied)
@@ -908,9 +908,10 @@ def _checkout_cwd(target, relative):
 def _prepare_worktree(source, target, pinned, reason, *, state_dir):
     root = Path(source["repositoryPath"])
     entries = _entries(root, pinned["inputCommit"])
-    if target.exists() or target.is_symlink():
+    native_target = native_path(target)
+    if native_target.exists() or native_target.is_symlink():
         record = _worktree_record(root, target)
-        if target.is_symlink() or not record or record.get("locked") != reason or "detached" not in record:
+        if native_target.is_symlink() or not record or record.get("locked") != reason or "detached" not in record:
             raise BoardError("WORKSPACE_CONFLICT", "The worktree target is not owned by this preparation", path=str(target))
         identity = _inspect(str(target))
         observed = _observe(target, [], state_dir=state_dir)
@@ -934,7 +935,7 @@ def _prepare_worktree(source, target, pinned, reason, *, state_dir):
             write_error = error
         observed = _checkout_observation(target, entries, state_dir=state_dir, git_error=write_error)
     except Exception as error:
-        if identity is None and _path_present(target) and not target.is_symlink():
+        if identity is None and _path_present(target) and not native_target.is_symlink():
             try:
                 identity = _new_worktree_identity(target, source)
             except Exception as proof_error:
@@ -958,8 +959,8 @@ def _new_worktree_identity(target, source):
     git_dir = Path(pointer[len("gitdir: "):])
     if not is_absolute_path(git_dir):
         git_dir = target / git_dir
-    facts = target.stat()
-    return {"gitDir": str(git_dir.resolve()), "repositoryPath": source["repositoryPath"],
+    facts = native_path(target).stat()
+    return {"gitDir": str(resolved_path(Path(os.path.normpath(git_dir)))), "repositoryPath": source["repositoryPath"],
             "physical": (facts.st_dev, facts.st_ino)}
 
 
@@ -974,8 +975,9 @@ def _preparation_rollback(error, target, identity, pinned, reason):
              "repositoryPath": pinned["snapshot"]["repositoryPath"], "lock": reason}
     try:
         actual = _inspect(str(target))
-        physical = target.stat()
-        if (target.is_symlink() or actual["checkoutRoot"] != str(target)
+        native_target = native_path(target)
+        physical = native_target.stat()
+        if (native_target.is_symlink() or actual["checkoutRoot"] != str(target)
                 or (physical.st_dev, physical.st_ino) != identity["physical"]):
             raise BoardError("WORKSPACE_UNSAFE", "The new allocation path changed")
         if identity["repositoryPath"] != actual["repositoryPath"]:

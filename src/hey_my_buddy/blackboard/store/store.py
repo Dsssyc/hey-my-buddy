@@ -106,8 +106,9 @@ def task_queue_reason(connection: sqlite3.Connection, task) -> str | None:
     ).fetchone())
 
 
-def _overlaps(left: str, right: str, path_type=Path) -> bool:
+def _overlaps(left: str, right: str, path_type=None) -> bool:
     """True when one canonical path is the other or lives inside it."""
+    path_type = Path if path_type is None else path_type
     left_path, right_path = path_type(left), path_type(right)
     return left_path.is_relative_to(right_path) or right_path.is_relative_to(left_path)
 

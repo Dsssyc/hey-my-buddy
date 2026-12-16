@@ -182,6 +182,8 @@ class ExecutionScheduler:
                         break
                     if not stopping_node or node_running(self.store.directory):
                         self._reconcile()
+                    if self._stopping.is_set():
+                        break
                     self.store.clear_service_issue(stage)
                 except (BoardError, rpc_error.CCBaseError, OSError, sqlite3.OperationalError) as error:
                     if not self._stopping.is_set():

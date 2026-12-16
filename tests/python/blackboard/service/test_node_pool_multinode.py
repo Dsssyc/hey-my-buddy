@@ -184,3 +184,7 @@ class NodePoolTests(BoardTestCase):
                     stopper.join(5)
                 else:
                     scheduler.stop()
+                for worker in tuple(scheduler._workers.values()):
+                    worker.join(timeout=5)
+                    if worker._hints.ident is not None:
+                        worker._hints.join(5)

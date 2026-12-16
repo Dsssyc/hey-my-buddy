@@ -80,20 +80,23 @@ class BoundaryTests(BoardTestCase):
         after = parse_boundary("2026-10-07T12:00:00.000Z")
         projection = {
             "buddies": [{"providerCooling": {"coolingUntil": "2026-10-07T12:30:00.000Z"}}],
-            "harnesses": [{"providers": [{"coolingUntil": "2026-10-07T12:20:00.000Z"}],
-                           "expiresAt": "2026-10-07T12:10:00.000Z",
-                           "scanAfter": "2026-10-07T12:02:00.000Z"}],
+            "quotaGroups": [{"coolingUntil": "2026-10-07T12:25:00.000Z"}],
+            "harnessesByNode": {"local": [{"providers": [{"coolingUntil": "2026-10-07T12:20:00.000Z"}],
+                                           "expiresAt": "2026-10-07T12:10:00.000Z",
+                                           "scanAfter": "2026-10-07T12:02:00.000Z"}]},
             "routingHealth": {"routers": [{"skipUntil": "2026-10-07T12:05:00.000Z",
                                           "retryAt": "2026-10-07T12:05:00.000Z"}]},
         }
         self.assertEqual(collect_deadline(projection, after=after), parse_boundary("2026-10-07T12:02:00.000Z"))
-        del projection["harnesses"][0]["scanAfter"]
+        del projection["harnessesByNode"]["local"][0]["scanAfter"]
         self.assertEqual(collect_deadline(projection, after=after), parse_boundary("2026-10-07T12:05:00.000Z"))
         projection["routingHealth"]["routers"] = []
         self.assertEqual(collect_deadline(projection, after=after), parse_boundary("2026-10-07T12:10:00.000Z"))
-        del projection["harnesses"][0]["expiresAt"]
+        del projection["harnessesByNode"]["local"][0]["expiresAt"]
         self.assertEqual(collect_deadline(projection, after=after), parse_boundary("2026-10-07T12:20:00.000Z"))
-        projection["harnesses"][0]["providers"] = []
+        projection["harnessesByNode"]["local"][0]["providers"] = []
+        self.assertEqual(collect_deadline(projection, after=after), parse_boundary("2026-10-07T12:25:00.000Z"))
+        projection["quotaGroups"] = [{"coolingUntil": None}]
         self.assertEqual(collect_deadline(projection, after=after), parse_boundary("2026-10-07T12:30:00.000Z"))
         projection["buddies"][0]["providerCooling"] = None
         self.assertEqual(collect_deadline(projection, after=after), float("inf"))
@@ -101,15 +104,16 @@ class BoundaryTests(BoardTestCase):
     def test_collect_deadline_ignores_foreign_nested_fields(self):
         projection = {
             "buddies": [{"providerCooling": None, "description": {"retryAt": False}}],
-            "harnesses": [{"providers": [], "expiresAt": None, "scanAfter": None,
-                           "discovery": {"expiresAt": "tomorrow", "coolingUntil": 123,
-                                         "skipUntil": {}, "retryAt": [], "scanAfter": "2026-10-07T12:00:01Z"}}],
+            "quotaGroups": [{"coolingUntil": None, "extra": {"coolingUntil": "2026-10-07T12:00:01.000Z"}}],
+            "harnessesByNode": {"local": [{"providers": [], "expiresAt": None, "scanAfter": None,
+                                           "discovery": {"expiresAt": "tomorrow", "coolingUntil": 123,
+                                                         "skipUntil": {}, "retryAt": [], "scanAfter": "2026-10-07T12:00:01Z"}}]},
             "routingHealth": {"routers": [], "reason": {"params": {"retryAt": "foreign"}}},
             "arbitrary": {"expiresAt": "2026-10-07T12:00:01.000Z"},
         }
         after = parse_boundary("2026-10-07T12:00:00.000Z")
         self.assertEqual(collect_deadline(projection, after=after), float("inf"))
-        projection["harnesses"][0]["scanAfter"] = "2026-10-07T12:02:00.000Z"
+        projection["harnessesByNode"]["local"][0]["scanAfter"] = "2026-10-07T12:02:00.000Z"
         self.assertEqual(collect_deadline(projection, after=after), parse_boundary("2026-10-07T12:02:00.000Z"))
 
 

@@ -316,10 +316,9 @@ def _scope_summary(store, scope, connection):
         for identifier, manifest in manifests.items():
             project_id = manifest['project_id']
             remote = remote_allocation(local, manifest)
-            key = project_id, remote
-            if key not in project_paths:
-                project_paths[key] = board_repository_paths(connection, project_id, remote=remote)
-            repository = _repository_current(manifest, candidates=project_paths[key], remote=remote)
+            if project_id not in project_paths:
+                project_paths[project_id] = board_repository_paths(connection, project_id)
+            repository = _repository_current(manifest, candidates=project_paths[project_id], remote=remote)
             if repository is None:
                 refs_known = False
                 break
@@ -446,10 +445,8 @@ def _delete_remote_workspaces(store, scope):
 def _delete_workspaces(store, scope):
     from .macro_task_deletion_workspace import delete_workspaces
     with store.db.read() as connection:
-        local = local_node_id(connection)
-        projects_and_nodes = {(m['project_id'], remote_allocation(local, m)) for m in scope.manifests}
-        project_paths = {(project, remote): board_repository_paths(connection, project, remote=remote)
-                         for project, remote in projects_and_nodes}
+        project_paths = {project: board_repository_paths(connection, project)
+                         for project in {m['project_id'] for m in scope.manifests}}
     return delete_workspaces(store, scope.manifests, scope.artifacts,
                              project_paths=project_paths,
                              owned_runs=scope.runs)
