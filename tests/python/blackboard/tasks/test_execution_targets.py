@@ -275,21 +275,38 @@ class ExecutionTargetTests(WorkflowTestCase):
         self.assertNotEqual(per_node[FIXTURE_NODE_ID][0], group)
         self.assertEqual(per_node[FIXTURE_NODE_ID][1], 1)
 
-    def test_remote_rejection_blocks_local_admission_until_shared_cooling_clears(self):
+    def test_remote_cooling_excludes_local_routing_and_allows_explicit_continuation(self):
         from hey_my_buddy.blackboard.routing import quota_routing
 
         task = self.submit_target(title="Local during remote cooling", buddy=NAME)
+        first = self.claim(self.board_, run_id=task["runId"])
+        self.finish_turn(self.board_, first, seal=False)
+
         with self.store.db.write() as db:
             quota_routing.record_rejection(db, BUDDY["harness"], BUDDY["provider"], {},
                                            model=BUDDY["model"], node_id=REMOTE, now=self.store.now())
-        held = self.board_.service.admit_execution(task_id=task["runId"])
-        self.assertEqual(held["reason"], "quota-cooling")
-        self.assertIsNone(held["claim"])
-        with self.store.db.write() as db:
-            quota_routing.clear_on_success(db, BUDDY["harness"], BUDDY["provider"],
-                                           model=BUDDY["model"], started_at="2099-01-01T00:00:00.000Z")
-            self.assertIsNone(quota_routing.cooling(db, BUDDY | {"nodeId": REMOTE}, now=self.store.now()))
-        self.assertIsNotNone(self.board_.service.admit_execution(task_id=task["runId"])["claim"])
+            cooldown = quota_routing.cooling(db, BUDDY | {"nodeId": REMOTE}, now=self.store.now())
+
+        route = {"task": "Choose a local buddy", "expectedSeconds": 60}
+        local_buddy = self.ids[FIXTURE_NODE_ID][0]
+        held = self.store.decisions.request_select(route | {"requestId": "while-cooling"})
+        decision = self.board_.call("selection_get", {"decisionId": held["decisionId"]})["decision"]
+        self.assertEqual(decision["status"], "needs-host")
+        self.assertEqual(decision["reason"], {"code": "all-candidates-cooling",
+                                               "params": {"retryAt": cooldown["coolingUntil"]}})
+        self.assertEqual([item["buddyId"] for item in decision["routingBasis"]["coolingBuddies"]], [local_buddy])
+
+        self.continue_run(self.board_, task, buddy=NAME)
+        resumed = self.board_.service.admit_execution(task_id=task["runId"])
+        self.assertIsNotNone(resumed["claim"])
+        self.assertEqual(resumed["claim"]["attempt"]["generation"], 2)
+
+        self.assertTrue(self.board_.console_call("quota_redetect", {
+            "requestId": "clear-remote-cooling", "groupId": cooldown["groupId"],
+        })["cleared"])
+        selected = self.store.decisions.request_select(route | {"requestId": "after-cooling"})["decision"]
+        self.assertEqual(selected["status"], "completed")
+        self.assertEqual(selected["selectedBuddy"]["buddyId"], local_buddy)
 
     def test_group_join_shares_quota_and_cooling_across_providers(self):
         from hey_my_buddy.blackboard.routing import quota_routing

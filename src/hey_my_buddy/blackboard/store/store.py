@@ -893,9 +893,7 @@ class BoardStore:
     def _admission_blocker(self, connection: sqlite3.Connection, spec: dict, *, exclude_task: str | None = None, node_id=None) -> str | None:
         """Why this specification cannot start right now, or ``None`` when it can.
 
-        The machine-wide ceiling is checked first, then the specification's own model
-        model service, so the queue reason names the limit that is actually full. Workspace
-        admission applies to all work unchanged.
+        Check the node ceiling, shared quota-group capacity, and workspace overlap in order.
         """
         if self.upgrading():
             raise BoardError('UPGRADE_IN_PROGRESS', 'Admission is fenced until the coordinated upgrade finishes')
@@ -906,10 +904,8 @@ class BoardStore:
         if self._node_at_capacity(connection, node_id):
             return scheduling.REASON_TOTAL_CAPACITY
         model_service = scheduling.model_service(spec)
-        if model_service is not None:
-            blocker = self._quota_group_blocker(connection, (node_id, *model_service))
-            if blocker is not None:
-                return blocker
+        if model_service is not None and self._quota_group_at_capacity(connection, (node_id, *model_service)):
+            return scheduling.REASON_MODEL_CAPACITY
         return "cwd-overlap" if self._overlapping_claim(connection, spec["cwd"], exclude_task=exclude_task) else None
 
     def _node_at_capacity(self, connection, node_id):
@@ -928,21 +924,13 @@ class BoardStore:
         limit = group["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT
         return self._model_active_counts(connection).get(group["group_id"], 0) >= limit
 
-    def _quota_group_blocker(self, connection, model_service):
-        from ..routing.quota_routing import cooling
-
-        if self._quota_group_at_capacity(connection, model_service):
-            return scheduling.REASON_MODEL_CAPACITY
-        buddy = dict(zip(("nodeId", "harness", "provider", "model"), model_service, strict=True))
-        if cooling(connection, buddy, now=self.now()) is not None:
-            return "quota-cooling"
-        return None
-
     def _model_service_admission_blocker(self, connection: sqlite3.Connection, model_service: tuple[str, str, str, str]) -> str | None:
         """Check the resolved decision model service before committing its claim."""
         if self._node_at_capacity(connection, model_service[0]):
             return scheduling.REASON_TOTAL_CAPACITY
-        return self._quota_group_blocker(connection, model_service)
+        if self._quota_group_at_capacity(connection, model_service):
+            return scheduling.REASON_MODEL_CAPACITY
+        return None
 
     def _claim_candidates(
         self, connection: sqlite3.Connection, *, after: dict | None = None, through_rowid: int | None = None, local_only=False
