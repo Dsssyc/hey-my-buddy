@@ -200,8 +200,9 @@ class _BoardControl:
 
     def repo_refs(self, request):
         fact = self._decode("repo_refs", request)
-        repository = self.node.root / "boards" / fact["boardId"] / "repositories" / (fact["projectId"] + ".git")
-        repository = private_node_path(self.node.root, str(repository))
+        from .workspace import repository_path
+
+        repository = repository_path(self.node.root / "boards" / fact["boardId"], fact["projectId"])
         if not native_path(repository).exists():
             return encode_envelope({"commits": []})
         if linked(repository):
@@ -410,7 +411,8 @@ class NodeDaemon:
             if previous is not None:
                 return previous
             state = ensure_private_dir(self.root / "boards" / key.board_id)
-            found = None if request["failedOnly"] else discovery.discover(name, state_dir=state)
+            found = None if request["failedOnly"] else discovery.discover(
+                name, state_dir=state, manual_path=material.get("harnessPath"))
             result = self.ledger.record_harness_preparation(key, fact["commandId"], name, request, found)
         self.wake.set()
         return result
@@ -430,6 +432,10 @@ class NodeDaemon:
                 return {"accepted": False, "cleaned": False}
             self.cleaning_workspaces.add(board_id)
         try:
+            if self.board_state is None:
+                from .workspace import cleanup
+
+                return {"accepted": True, "cleaned": cleanup(state, workspace_id)}
             manifest = decode_strict_json(read_bytes(path))
             manifest = resolve_manifest(state, {"workspaceId": workspace_id, "manifestSha256": manifest["manifestSha256"]})
             outcome = workspace.cleanup_remove(state, manifest)

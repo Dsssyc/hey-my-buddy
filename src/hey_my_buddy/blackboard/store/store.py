@@ -106,9 +106,9 @@ def task_queue_reason(connection: sqlite3.Connection, task) -> str | None:
     ).fetchone())
 
 
-def _overlaps(left: str, right: str) -> bool:
+def _overlaps(left: str, right: str, path_type=Path) -> bool:
     """True when one canonical path is the other or lives inside it."""
-    left_path, right_path = Path(left), Path(right)
+    left_path, right_path = path_type(left), path_type(right)
     return left_path.is_relative_to(right_path) or right_path.is_relative_to(left_path)
 
 
@@ -857,11 +857,20 @@ class BoardStore:
         }
 
     def _overlapping_claim(self, connection: sqlite3.Connection, cwd: str,
-                           *, exclude_task: str | None = None) -> sqlite3.Row | None:
+                           *, exclude_task: str | None = None, node_id=None) -> sqlite3.Row | None:
+        from pathlib import PurePosixPath, PureWindowsPath
+        from ...paths import windows_platform
+
+        if node_id is None:
+            row = connection.execute("SELECT target_node_id FROM workflow_runs WHERE run_id=?", (exclude_task,)).fetchone()
+            node_id = row[0] if row is not None else local_node_id(connection)
+        node = connection.execute("SELECT platform,is_local FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+        path_type = Path if node["is_local"] else PureWindowsPath if windows_platform(node["platform"]) else PurePosixPath
         for claim in connection.execute(
-            "SELECT task_id, resource FROM resource_claims WHERE state IN ('held','retained') ORDER BY rowid"
+            "SELECT c.task_id,c.resource FROM resource_claims c JOIN attempts a USING(attempt_id)"
+            " WHERE c.state IN ('held','retained') AND a.node_id=? ORDER BY c.rowid", (node_id,)
         ):
-            if claim["task_id"] != exclude_task and _overlaps(cwd, claim["resource"]):
+            if claim["task_id"] != exclude_task and _overlaps(cwd, claim["resource"], path_type):
                 return claim
         return None
 
@@ -906,7 +915,7 @@ class BoardStore:
         model_service = scheduling.model_service(spec)
         if model_service is not None and self._quota_group_at_capacity(connection, (node_id, *model_service)):
             return scheduling.REASON_MODEL_CAPACITY
-        return "cwd-overlap" if self._overlapping_claim(connection, spec["cwd"], exclude_task=exclude_task) else None
+        return "cwd-overlap" if self._overlapping_claim(connection, spec["cwd"], exclude_task=exclude_task, node_id=node_id) else None
 
     def _node_at_capacity(self, connection, node_id):
         # The remote execution node enforces its physical ceiling when it accepts
@@ -933,7 +942,7 @@ class BoardStore:
         return None
 
     def _claim_candidates(
-        self, connection: sqlite3.Connection, *, after: dict | None = None, through_rowid: int | None = None, local_only=False
+        self, connection: sqlite3.Connection, *, after: dict | None = None, through_rowid: int | None = None, local_stopped=False
     ) -> tuple[list[sqlite3.Row], set[tuple[str, str, str, str]]]:
         """Bounded queued candidates in arrival order, skipping full model services.
 
@@ -949,8 +958,8 @@ class BoardStore:
         """
         local = local_node_id(connection)
         full = self._full_model_services(connection)
-        if local_only:
-            full = {service for service in full if service[0] == local}
+        if local_stopped:
+            full = {service for service in full if service[0] != local}
         model_service_clauses = []
         model_service_values: list[object] = []
         for node_id, harness, provider, model in sorted(full):
@@ -969,12 +978,12 @@ class BoardStore:
                 connection.execute(
                     "SELECT t.* FROM tasks t LEFT JOIN workflow_runs r ON r.run_id=t.task_id"
                     f" WHERE t.state='queued' AND {class_predicate}"
-                    + (" AND (r.target_node_id IS NULL OR r.target_node_id=?)" if local_only else "")
+                    + (" AND r.target_node_id!=?" if local_stopped else "")
                     + ((" AND " + " AND ".join(model_service_clauses)) if model_service_clauses else "")
                     + (" AND t.rowid<=?" if through_rowid is not None else "")
                     + (" AND (t.created_at,t.task_id)>(?,?)" if cursor is not None else "")
                     + " ORDER BY t.created_at, t.task_id LIMIT ?",
-                    (scheduling.DECISION_ADAPTER, *((local,) if local_only else ()), *model_service_values,
+                    (scheduling.DECISION_ADAPTER, *((local,) if local_stopped else ()), *model_service_values,
                      *((through_rowid,) if through_rowid is not None else ()),
                      *(cursor if cursor is not None else ()), self.CLAIM_CANDIDATE_LIMIT),
                 ).fetchall()
@@ -982,7 +991,7 @@ class BoardStore:
         rows.sort(key=lambda row: (row["created_at"], row["task_id"]))
         return rows, full
 
-    def _remaining_candidates(self, connection, first, through_rowid, *, local_only):
+    def _remaining_candidates(self, connection, first, through_rowid, *, local_stopped):
         """Scan later windows when early queued work is blocked on resources."""
         rows = first
         cursors = {}
@@ -991,7 +1000,7 @@ class BoardStore:
                 key = "t.adapter IS ?" if task["adapter"] == scheduling.DECISION_ADAPTER else "t.adapter IS NOT ?"
                 cursors[key] = (task["created_at"], task["task_id"])
                 yield task
-            rows, _full = self._claim_candidates(connection, after=cursors, through_rowid=through_rowid, local_only=local_only)
+            rows, _full = self._claim_candidates(connection, after=cursors, through_rowid=through_rowid, local_stopped=local_stopped)
 
     def _retain_claims(self, connection: sqlite3.Connection, attempt_id: str) -> None:
         connection.execute(
@@ -1008,13 +1017,14 @@ class BoardStore:
     def attempt_dispatch(connection, attempt_id: str) -> sqlite3.Row | None:
         return connection.execute("SELECT d.*,a.node_id FROM attempt_dispatches d JOIN attempts a USING(attempt_id) WHERE d.attempt_id=?", (attempt_id,)).fetchone()
 
-    def insert_attempt_dispatch(self, connection, attempt_id: str, request_sha256: str, input_ref: dict) -> sqlite3.Row:
+    def insert_attempt_dispatch(self, connection, attempt_id: str, request_sha256: str | None, input_ref: dict | None) -> sqlite3.Row:
         """Record dispatch intent under the attempt's frozen node in the caller's transaction."""
         now = self.now()
         return connection.execute(
             "INSERT INTO attempt_dispatches(attempt_id,request_sha256,input_ref_json,dispatch_state,created_at,updated_at)"
-            " VALUES(?,?,?,'pending-unstarted',?,?) RETURNING *",
-            (attempt_id, request_sha256, canonical_json(input_ref), now, now),
+            " VALUES(?,?,?,?,?,?) RETURNING *",
+            (attempt_id, request_sha256, canonical_json(input_ref) if input_ref is not None else None,
+             "preparing-input" if input_ref is None else "pending-unstarted", now, now),
         ).fetchone()
 
     def update_attempt_dispatch(self, connection, attempt_id: str, *, dispatch_state: str,
@@ -1511,40 +1521,12 @@ class BoardStore:
             self._update_message(connection, row, actor="attempt-finished", state="unavailable", reason=reason)
 
     # -- service admission ---------------------------------------------------
-    def _prepare_local_dispatch(self, task_id: str | None) -> None:
-        """Apply the local admission gate before any native buddy validation."""
-        with self.db.read() as connection:
-            local = local_node_id(connection)
-            if task_id is not None:
-                candidates = connection.execute(
-                    "SELECT run_id FROM workflow_runs WHERE target_node_id=? AND run_id=?", (local, task_id),
-                ).fetchall()
-            else:
-                # Bound each preparation stage independently, as in the
-                # workflow's unfiltered scan. Scope each call to its local run.
-                candidates = connection.execute(
-                    "WITH pending AS ("
-                    " SELECT r.run_id, r.buddy_json IS NULL AS needs_route,"
-                    " ROW_NUMBER() OVER (PARTITION BY r.buddy_json IS NULL ORDER BY t.created_at,t.task_id) AS position"
-                    " FROM workflow_runs r JOIN tasks t ON t.task_id=r.run_id"
-                    " WHERE r.target_node_id=? AND t.state='queued' AND r.state='executing' AND ("
-                    " (r.buddy_json IS NOT NULL AND r.validated_buddy_revision IS NOT r.buddy_revision)"
-                    " OR (r.buddy_json IS NULL AND r.current_routing_id IS NULL AND EXISTS ("
-                    " SELECT 1 FROM workflow_routes old JOIN evaluation_decisions d ON d.decision_id=old.decision_id"
-                    " WHERE old.run_id=r.run_id AND old.state='fenced' AND d.reason_code='work-paused'))))"
-                    " SELECT run_id FROM pending WHERE position<=50 ORDER BY needs_route DESC,position",
-                    (local,),
-                ).fetchall()
-        for run in candidates:
-            self.workflow.prepare_dispatch({"taskId": run["run_id"]})
-
-    def admit_execution(self, nonce: str | None = None, task_id: str | None = None, *, local_only=False) -> dict:
+    def admit_execution(self, nonce: str | None = None, task_id: str | None = None, *,
+                        local_stopped=False, dispatch_prepared=False) -> dict:
         """Prepare dispatch outside SQLite, then admit one execution atomically."""
         params = {"taskId": task_id} if task_id is not None else {}
-        if local_only:
-            self._prepare_local_dispatch(task_id)
-        else:
-            self.workflow.prepare_dispatch(params)
+        if not dispatch_prepared:
+            self.workflow.prepare_dispatch(params, local_stopped=local_stopped)
         from ..tasks.workflow import ClaimStashCoverageRetry
         retry_selector = task_id
         for coverage_round in range(2):
@@ -1552,7 +1534,7 @@ class BoardStore:
             try:
                 return self._admit_in_transaction(
                     nonce=nonce, explicit_task=task_id, stash_facts=stash_facts,
-                    restrict_to=retry_selector if coverage_round else None, local_only=local_only,
+                    restrict_to=retry_selector if coverage_round else None, local_stopped=local_stopped,
                 )
             except ClaimStashCoverageRetry as retry:
                 retry_selector = retry.task_id
@@ -1565,7 +1547,7 @@ class BoardStore:
 
     def _admit_in_transaction(
         self, *, nonce: str | None, explicit_task: str | None, stash_facts: dict,
-        restrict_to: str | None = None, local_only=False,
+        restrict_to: str | None = None, local_stopped=False,
     ) -> dict:
         """The claim's one write transaction; a stash-coverage miss rolls it back.
 
@@ -1581,8 +1563,6 @@ class BoardStore:
         from ...protocol.capabilities import adapter_capabilities
 
         with self.db.write() as connection:
-            if local_only and self._total_active(connection) >= self.max_concurrent:
-                return {"claim": None, "reason": scheduling.REASON_TOTAL_CAPACITY}
             local = local_node_id(connection)
             full_model_services: set[tuple[str, str, str, str]] = set()
             if explicit_task:
@@ -1604,10 +1584,10 @@ class BoardStore:
                 # transaction. Only work present at this scan's start belongs to
                 # its candidate windows; the next admission sees the new dispatch.
                 through_rowid = connection.execute("SELECT COALESCE(MAX(rowid),0) FROM tasks").fetchone()[0]
-                candidates, full_model_services = self._claim_candidates(connection, through_rowid=through_rowid, local_only=local_only)
+                candidates, full_model_services = self._claim_candidates(connection, through_rowid=through_rowid, local_stopped=local_stopped)
             had_candidates = bool(candidates)
             if not explicit_task and restrict_to is None:
-                candidates = self._remaining_candidates(connection, candidates, through_rowid, local_only=local_only)
+                candidates = self._remaining_candidates(connection, candidates, through_rowid, local_stopped=local_stopped)
             chosen: sqlite3.Row | None = None
             chosen_generation = 0
             chosen_attempt_id: str | None = None
@@ -1620,8 +1600,8 @@ class BoardStore:
                     raise BoardError("NOT_FOUND", "Unknown taskId")
                 run = self.workflow._run_optional(connection, task["task_id"])
                 node_id = run["target_node_id"] if run is not None else local
-                if local_only and node_id != local:
-                    blocker = "execution-target" if explicit_task else blocker
+                if local_stopped and node_id == local:
+                    blocker = "node-stopping" if explicit_task else blocker
                     continue
                 spec = self.workflow.effective_spec(connection, task)
                 if task["state"] != "queued":
@@ -1711,7 +1691,7 @@ class BoardStore:
                 if not had_candidates:
                     # Nothing was even scannable. Name the limit that is holding work
                     # instead of reporting that the board is idle.
-                    if local_only and self._total_active(connection) >= self.max_concurrent:
+                    if not local_stopped and self._total_active(connection) >= self.max_concurrent:
                         blocker = scheduling.REASON_TOTAL_CAPACITY
                     elif full_model_services:
                         blocker = scheduling.REASON_MODEL_CAPACITY
@@ -1829,9 +1809,15 @@ class BoardStore:
                         "input": turn_claim["input"],
                         "priorSessions": turn_claim["priorSessions"],
                     }
-                    response["claim"]["agentCredential"] = turn_claim["credential"]
+                    if turn_claim["credential"] is not None:
+                        response["claim"]["agentCredential"] = turn_claim["credential"]
                 if nonce is None:
-                    self._freeze_node_dispatch(connection, response["claim"])
+                    if chosen_node_id == local:
+                        self._freeze_node_dispatch(connection, response["claim"])
+                    else:
+                        from ..service.portable_dispatch import freeze_preparation
+
+                        freeze_preparation(self, connection, response["claim"], session_group_id)
                 head = self._head_of(connection)
         self._notify(head)
         return response
@@ -2008,13 +1994,15 @@ class BoardStore:
                     or attempt["cancel_requested_at"] or attempt["force_requested_at"]
                     or json.loads(dispatch["input_ref_json"]).get("executionInput") != reference):
                 raise BoardError("NODE_INPUT_REFUSED", "Input does not belong to an active dispatch")
-        return dispatch_input_path(self.directory / "dispatch-inputs", fact)
+            return dispatch_input_path(self.directory / "dispatch-inputs", fact,
+                                       portable=fact["nodeId"] != local_node_id(connection))
 
-    def discard_node_input(self, binding):
+    def discard_node_input(self, binding, *, portable=False):
         from ...protocol.node_client import dispatch_input_path
 
-        path = native_path(dispatch_input_path(self.directory / "dispatch-inputs", binding))
+        path = native_path(dispatch_input_path(self.directory / "dispatch-inputs", binding, portable=portable))
         path.unlink(missing_ok=True)
+        path.with_name("preparation.json").unlink(missing_ok=True)
         if path.parent.exists():
             path.parent.rmdir()
 
@@ -2391,12 +2379,13 @@ class BoardStore:
         self._notify(head)
         return {"received": True}
 
-    def finalize_execution_receipt(self, attempt_id: str, receipt: dict, evidence: dict, *, archive_members=None) -> dict:
+    def finalize_execution_receipt(self, attempt_id: str, receipt: dict, evidence: dict, *, archive_members=None, projected_report=None) -> dict:
         """The caller proved the execution root and native boundary stopped."""
         from ...protocol.execution import REFUSED
 
         report = receipt["report"]
-        params = {**report, "attemptId": attempt_id, "shutdownConfirmed": True}
+        params = {**(projected_report if projected_report is not None else report),
+                  "attemptId": attempt_id, "shutdownConfirmed": True}
         evidence = {**evidence, "receiptShutdownConfirmed": report.get("shutdownConfirmed", False)}
         node_archive = "archiveSha256" in evidence or archive_members is not None
         if node_archive:
@@ -2995,6 +2984,11 @@ class BoardStore:
                 raise BoardError("CONFLICT", "An acknowledged execution must be settled from process evidence")
             if (stop_evidence or {}).get("kind") == "execution-node":
                 self._require_node_settlement(connection, attempt, stop_evidence)
+            if (stop_evidence or {}).get("kind") == "board-input-not-dispatched":
+                dispatch = self.attempt_dispatch(connection, attempt_id)
+                if (dispatch is None or dispatch["dispatch_state"] != "preparing-input"
+                        or not (attempt["cancel_requested_at"] or attempt["force_requested_at"])):
+                    raise BoardError("CONFLICT", "Only a cancelled, unsent preparation can be released locally")
             now = self.now()
             self._transition_attempt(connection, attempt, "finished")
             connection.execute(

@@ -430,12 +430,15 @@ class _ExecutionLive:
 
 class Execution:
     def __init__(self, claim: dict, state_dir: Path, nonce: str, *,
-                 session_record_path: str | None = None, client=None, directory=None, log=None):
+                 session_record_path: str | None = None, remote=False, node_workspace=None,
+                 client=None, directory=None, log=None):
         from ...protocol.rpc_config import configure_server, configure_client
         configure_server(state_dir)
         configure_client(state_dir)
         self.claim, self.state_dir, self.nonce = claim, Path(state_dir), nonce
         self.session_record_path = session_record_path
+        self.remote = remote
+        self.node_workspace = node_workspace
         self.client = client
         self._log = log or (lambda message: None)
         self.control = _ExecutionControl(self)
@@ -605,6 +608,8 @@ class Execution:
         # happened to be written, which can fail after a child is already running.
         holder: dict = {"handle": None, "adapter": None, "started": False, "start_invoked": False}
         try:
+            if self.remote and self.node_workspace is None and not Path(spec["cwd"]).is_dir():
+                raise BoardError("WORKSPACE_UNAVAILABLE", "cwd is not a directory on the execution node", cwd=spec["cwd"])
             return self._execute_guarded(claim, task, spec, attempt, directory, holder)
         except BaseException as error:  # noqa: BLE001 - every failure becomes a receipt
             handle = holder.get("handle") or getattr(error, "execution_handle", None)
@@ -811,6 +816,7 @@ class Execution:
             turn=claim["turn"] if "turn" in claim else None,
             agent_credential=claim.get("agentCredential"),
             session_record_path=self.session_record_path,
+            node_workspace=self.node_workspace,
             model_response_wait=model_wait,
             accepted_stop=self.accepted_stop,
         )
@@ -983,7 +989,7 @@ class Execution:
             grace_expired=handle.grace_expired,
         )
         from .partial_outputs import enrich
-        if enrich(context, outcome) and termination_reason == TERMINATION_COMPLETED:
+        if enrich(context, outcome, cumulative=self.node_workspace is None) and termination_reason == TERMINATION_COMPLETED:
             termination_reason = TERMINATION_WORKSPACE_ERROR
         if termination_reason in (TERMINATION_WRAP_UP, TERMINATION_GRACE_EXPIRED, TERMINATION_FORCED_STOP,
                                   TERMINATION_CONSOLE_STOP, TERMINATION_SERVICE_STOP, TERMINATION_UNKNOWN_STOP,
@@ -991,9 +997,18 @@ class Execution:
             outcome.status = "cancelled"
         if "partialOutput" in outcome.result:
             outcome.result["partialOutput"]["reason"] = termination_reason
+        if self.node_workspace is not None and outcome.status != "ok" and "workspaceSeal" in outcome.result:
+            outcome.result["partialWorkspaceSeal"] = outcome.result.pop("workspaceSeal")
         for key in ("workspaceSeal", "partialWorkspaceSeal"):
             if isinstance(outcome.result.get(key), dict):
-                outcome.result[key] = record_reference(self.state_dir, outcome.result[key])
+                if self.node_workspace is None:
+                    outcome.result[key] = record_reference(self.state_dir, outcome.result[key])
+                else:
+                    from ..node.workspace import portable_seal
+
+                    outcome.result[key] = portable_seal(
+                        context.effective_workspace, outcome.result[key],
+                        partial=key == "partialWorkspaceSeal")
         report = outcome.to_report()
         if holder.get('harnessHistory'):
             report['result'] = {**(report.get('result') or {}), 'harnessAttempts': holder['harnessHistory']}
@@ -1260,6 +1275,8 @@ def main():
     remote = material.get("remote", False)
     if not isinstance(remote, bool):
         raise BoardError("INVALID_ARGUMENT", "Execution input remote flag must be a boolean")
+    if remote and ("credentialFile" in material or "agentCredential" in material["claim"]):
+        raise BoardError("UNAUTHORIZED", "Remote execution cannot carry a Blackboard credential")
     if "credentialFile" in material:
         with os.fdopen(open_regular_fd(Path(material["credentialFile"]), os.O_RDONLY), 'rb') as stream:
             credential = decode_strict_json(stream.read())
@@ -1273,6 +1290,7 @@ def main():
     client = NodeExecutionClient(sink)
     execution = Execution(material["claim"], state, "", client=client, directory=client.directory,
                           session_record_path=material["sessionRecordPath"],
+                          remote=remote, node_workspace=material.get("executionWorkspace"),
                           log=lambda message: print(message, flush=True))
     def interrupted(_signal, _frame):
         execution.request_stop("unknown", None, from_signal=True)

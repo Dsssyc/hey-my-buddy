@@ -9,7 +9,7 @@ from ...protocol.workspace_manifest import turn_manifest
 
 def _workspace(context):
     return context.effective_workspace or turn_manifest(
-        Path(context.environment["HMB_STATE_DIR"]), context.turn_input)
+        Path(context.environment["HMB_STATE_DIR"]), context.turn_input, node_workspace=context.node_workspace)
 
 
 def capture(context, outcome):
@@ -26,19 +26,20 @@ def capture(context, outcome):
     try:
         manifest = _workspace(context)
         seal = payload.pop("workspaceSeal", None) or workspace.seal(
-            Path(state), manifest, context.task_id, context.attempt_id)
+            Path(state), manifest, context.task_id, context.attempt_id,
+            **({"portable": True} if context.node_workspace is not None else {}))
         # Model output alone does not prove workspace work. Changed managed
         # files are the concrete evidence for a partial output.
-        if seal and seal.get("changedPaths"):
+        if seal and (seal.get("changedPaths") or seal["snapshot"].get("scopeViolations")):
             payload["partialWorkspaceSeal"] = seal
             payload["partialOutput"] = {"partial": True, "verified": False, "final": False}
     except BoardError as error:
         payload["partialSealError"] = error.payload()
 
 
-def enrich(context, outcome):
+def enrich(context, outcome, *, cumulative=True):
     capture(context, outcome)
-    if not outcome.shutdown_confirmed or not context.turn_input:
+    if not cumulative or not outcome.shutdown_confirmed or not context.turn_input:
         return False
     original = context.turn_input.get("context", {}).get("microTaskInputCommit")
     seal = outcome.result.get("workspaceSeal") or outcome.result.get("partialWorkspaceSeal")

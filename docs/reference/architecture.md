@@ -178,7 +178,7 @@ Dependency management is uv-only with a frozen lock. `packaging/runtime-assets.j
 
 ## Current limits
 
-[ADR-038](../decisions/038-execution-nodes-and-cross-machine-delegation.md) Phase 1 converges single-machine execution onto the local execution node with contract `0.80.0`, schema 45 and IPC 18. Cross-machine `c4` pairing and remote nodes (Phase 2), non-Git deliverable manifests and cross-node `quotaGroup` (Phase 3), and multi-blackboard sync (Phase 4) remain unimplemented. Installation and upgrade evidence belong to the install records.
+[ADR-038](../decisions/038-execution-nodes-and-cross-machine-delegation.md) keeps one authoritative blackboard with contract `0.80.0`, schema 45 and IPC 18. A remote Worker is admitted against its named execution node and reaches `preparing-input` before that node’s reconciliation loop negotiates and freezes the portable input. The blackboard pins input and staged commit refs in the source repository, and the remote node materializes the checkout from its private Git cache. The blackboard verifies a normal or interrupted Git seal in an isolated object store before it publishes local refs, records and patches. Host review and integration use those local facts after the execution node goes offline. Phase 3 covers non-Git deliverable manifests, and Phase 4 covers multi-blackboard sync. Installation and upgrade evidence belong to the install records.
 
 - Native acceptance is limited to the recorded environments; Windows code and fixtures do not establish Windows hardware verification.
 - One daemon owns a state directory (lifetime locks); a schema or contract mismatch is refused instead of migrated silently. The default fresh board is `~/.local/share/hey-my-buddy/state`.

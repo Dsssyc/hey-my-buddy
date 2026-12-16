@@ -58,7 +58,7 @@ def sealed_worker_commit(record: dict) -> str | None:
 def project_id(manifest: dict) -> str:
     if manifest.get("kind") == "none":
         return manifest["projectId"]
-    return manifest["projectId"] if manifest["version"] in (4, 5, 6) else manifest["repositoryId"]
+    return manifest["projectId"] if manifest["version"] in (4, 5, 6, 7) else manifest["repositoryId"]
 
 
 def manifest_ref(manifest: dict) -> ManifestRef:
@@ -104,7 +104,7 @@ def resolve_manifest(state_dir: Path, ref: ManifestRef) -> dict:
     except (ValueError, UnicodeError) as error:
         raise BoardError("WORKSPACE_MANIFEST_CHANGED", "The referenced workspace manifest is malformed") from error
     if (not isinstance(manifest, dict) or manifest.get("workspaceId") != ref["workspaceId"]
-            or type(manifest.get("version")) is not int or manifest["version"] not in (1, 2, 3, 4, 5, 6)):
+            or type(manifest.get("version")) is not int or manifest["version"] not in (1, 2, 3, 4, 5, 6, 7)):
         raise BoardError("WORKSPACE_MANIFEST_CHANGED", "The workspace manifest identity changed")
     digest = hashlib.sha256(_manifest_bytes({key: value for key, value in manifest.items()
                                             if key != "manifestSha256"})).hexdigest()
@@ -114,13 +114,13 @@ def resolve_manifest(state_dir: Path, ref: ManifestRef) -> dict:
     return manifest
 
 
-def turn_manifest(state_dir: Path, turn_input: dict) -> dict:
+def turn_manifest(state_dir: Path, turn_input: dict, *, node_workspace=None) -> dict:
     """Resolve a Git reference or return a none turn's explicit execution context."""
     version = turn_input["version"]
     if type(version) is not int:
         raise BoardError("TURN_INVALID", "Unsupported turn input version")
     if version == 4:
-        return resolve_manifest(state_dir, turn_input["executionWorkspace"])
+        return resolve_manifest(state_dir, node_workspace if node_workspace is not None else turn_input["executionWorkspace"])
     from .turn_input import NONE_TURN_INPUT_VERSION, none_execution_workspace
     if version == NONE_TURN_INPUT_VERSION:
         return none_execution_workspace(turn_input.get("executionWorkspace"))

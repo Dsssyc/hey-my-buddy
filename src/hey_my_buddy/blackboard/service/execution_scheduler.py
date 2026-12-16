@@ -188,7 +188,7 @@ class ExecutionScheduler:
                         self._issue(stage, error)
                 if self._stopping.is_set():
                     break
-                if self.node.is_local and self._admitting():
+                if self.node.is_local and self._admitting(for_admission=True):
                     try:
                         self._admit_available()
                         self.store.clear_service_issue("admission")
@@ -208,14 +208,14 @@ class ExecutionScheduler:
         except (BoardError, OSError, sqlite3.OperationalError):
             logging.exception("Could not record %s for execution %s: %s", stage, attempt_id, error)
 
-    def _admitting(self):
+    def _admitting(self, *, for_admission=False):
         return not (self._stopping.is_set() or self.service.control.get("stopping")
                     or self.service.control.get("restart_requested")
-                    or (self.node.is_local and self.service.control.get("local_node_stop_requested"))
+                    or (not for_admission and self.node.is_local and self.service.control.get("local_node_stop_requested"))
                     or self.store.upgrading())
 
     def _admit_available(self):
-        while self._admitting():
+        while self._admitting(for_admission=True):
             try:
                 result = self.service.admit_execution()
             except BoardError as error:
@@ -225,7 +225,8 @@ class ExecutionScheduler:
             if result["claim"] is None:
                 return
             # Admission commits before either this dispatch or a reattachment.
-            self._reconcile()
+            if result["claim"]["attempt"]["nodeId"] == self.node.node_id:
+                self._reconcile()
 
     def _forward_stops(self):
         # This thread can forward cancellation while reconciliation is pulling a
@@ -292,6 +293,9 @@ class ExecutionScheduler:
             return None
         if row["execution_state"] == "finished":
             return None
+        if row["dispatch_state"] == "preparing-input":
+            self._release_preparation(row["attempt_id"])
+            return None
         if node_requested and row["force_reason"] == "deadline":
             return None
         grace = row["grace_deadline"]
@@ -325,6 +329,10 @@ class ExecutionScheduler:
         state = row["dispatch_state"]
         if row["execution_state"] == "finished" and row["shutdown_confirmed"]:
             self._cleanup(row, binding)
+            return
+
+        if state == "preparing-input":
+            self._prepare(row, binding)
             return
 
         if state in ("pending-unstarted", "busy-backoff"):
@@ -390,6 +398,36 @@ class ExecutionScheduler:
     def _require_same_ledger(self, row, response):
         if response.get("ledgerId") != self._pinned_ledger(row):
             raise BoardError("NODE_LEDGER_MISMATCH", "Attempt observation has a different or missing node ledger identity")
+
+    def _release_preparation(self, attempt_id):
+        self.store.release_execution(attempt_id, reason="input-preparation-cancelled",
+                                     stop_evidence={"kind": "board-input-not-dispatched"})
+        self.wake()
+
+    def _prepare(self, row, binding):
+        from .portable_dispatch import package
+
+        attempt_id = row["attempt_id"]
+        if row["cancel_requested_at"] or row["force_requested_at"]:
+            self._release_preparation(attempt_id)
+            self._cleanup(row, binding)
+            return
+        if not self._admitting() or not self.store.node_is_active(row["node_id"]):
+            return
+        request, launch = package(self.store, self.client, binding)
+        with self.store.db.write() as connection:
+            attempt = self.store._attempt_row(connection, attempt_id)
+            if attempt["cancel_requested_at"] or attempt["force_requested_at"]:
+                self.wake()
+                return
+            if not self.store.node_is_active(row["node_id"], connection=connection):
+                return
+            connection.execute(
+                "UPDATE attempt_dispatches SET request_sha256=?,input_ref_json=?,"
+                " dispatch_state='pending-unstarted',updated_at=? WHERE attempt_id=? AND dispatch_state='preparing-input'",
+                (request, canonical_json(launch), self.store.now(), attempt_id),
+            )
+        self.wake()
 
     def _dispatch(self, row, binding):
         attempt_id = row["attempt_id"]
@@ -476,8 +514,23 @@ class ExecutionScheduler:
             proof = archive | self._stop_evidence(binding, observation)
             members = {member["source"]: member | {"location": str(retained / member["path"])}
                        for member in local_manifest["members"] if member["source"] is not None}
-            self.store.finalize_execution_receipt(attempt_id, receipt, proof, archive_members=members)
+            projected = None if self.node.is_local or row["workspace_id"] is None else self._portable_result(
+                row, binding, retained, receipt["report"])
+            self.store.finalize_execution_receipt(attempt_id, receipt, proof, archive_members=members,
+                                                  projected_report=projected)
             self._cleanup(row | {"archive_sha256": archive_sha}, binding)
+
+    def _portable_result(self, row, binding, retained, report):
+        from ...protocol.workspace_manifest import turn_manifest
+        from .portable_result import project_report
+
+        with self.store.db.read() as connection:
+            turn = connection.execute("SELECT input_json FROM workflow_turns WHERE attempt_id=?",
+                                      (row["attempt_id"],)).fetchone()
+        turn_input = decode_strict_json(turn["input_json"])
+        manifest = turn_manifest(self.store.directory, turn_input)
+        return project_report(self.store.directory, manifest, binding, retained, report,
+                              original_commit=turn_input["context"]["microTaskInputCommit"])
 
     def _restore_evidence(self, row, retained, members):
         directory = self.store.directory
@@ -487,7 +540,7 @@ class ExecutionScheduler:
         if row["session_group_id"] is not None:
             allowed.add(session_record_path(directory, row["session_group_id"], attempt_id))
         outputs = None
-        if row["workspace_id"] is not None:
+        if self.node.is_local and row["workspace_id"] is not None:
             output_id = hashlib.sha256(canonical_json([task_id, attempt_id]).encode()).hexdigest()
             outputs = directory / "workspaces" / row["workspace_id"] / "outputs" / output_id
         for member in members:
@@ -525,7 +578,7 @@ class ExecutionScheduler:
             if not reply["accepted"]:
                 raise BoardError("NODE_CLEANUP_REFUSED", "Execution Node did not confirm archive cleanup")
         cleanup_attempt_credentials(self.store.directory, attempt_private_adapter(row), row["task_id"], attempt_id)
-        self.store.discard_node_input(binding)
+        self.store.discard_node_input(binding, portable=not self.node.is_local)
         self._unbind(attempt_id)
         self._stops_sent.pop(attempt_id, None)
         self.client.forget_attempt(binding)

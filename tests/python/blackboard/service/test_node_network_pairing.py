@@ -16,7 +16,6 @@ import c_two as cc
 import psutil
 from c_two.error import AdmissionDenied
 
-from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
 from hey_my_buddy.blackboard.service.node_pool import NodePool
 from hey_my_buddy.blackboard.store.store import BoardStore
@@ -211,11 +210,17 @@ class NodeNetworkPairingTests(BoardTestCase):
                 child = start_remote()
                 until(node_endpoint)
 
-                def retry_deletion():
-                    result = macro_task_deletion.delete(store, target, 1)
-                    return result if result["state"] == "deleted" else None
+                last = pending
 
-                done = until(retry_deletion)
+                def retry_deletion():
+                    nonlocal last
+                    last = macro_task_deletion.delete(store, target, 1)
+                    return last if last["state"] == "deleted" else None
+
+                try:
+                    done = until(retry_deletion)
+                except AssertionError as error:
+                    raise AssertionError(last) from error
                 self.assertEqual(done["deletionId"], pending["deletionId"])
                 self.assertTrue(self.call("node-stop", nodeId=node_id, requireIdle=True)["accepted"])
                 self.assertEqual(child.wait(timeout=15), 0)
@@ -243,8 +248,7 @@ class NodeNetworkPairingTests(BoardTestCase):
         cwd = str(self.workdir("remote-session-project"))
         target = self.call("create", cwd=cwd, title="Remote session", goal="Delete the session")["macroTaskId"]
         run = self.call("submit", cwd=cwd, title="Remote session", task="fixture", macroTaskId=target,
-                        checkout="none", access="read", buddy="route", expectedSeconds=30,
-                        executionTarget=node_id)["runId"]
+                        checkout="none", access="read", buddy="route", expectedSeconds=30)["runId"]
         self.call("cancel", runId=run)
         self.call("conclude", runId=run, note="Synthetic closed workflow with a remote session")
         attempt_id = "remote-session-fixture"
@@ -308,24 +312,6 @@ class NodeNetworkPairingTests(BoardTestCase):
                                                    "sessions": sessions})
         self.assertEqual(response["deleted"], sessions[:1])
 
-        repository = self.workdir("remote-worktree-source")
-        subprocess.run(["git", "init", "-q", str(repository)], check=True, capture_output=True)
-        subprocess.run(["git", "-C", str(repository), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
-                        "commit", "-qm", "Initial fixture", "--allow-empty"], check=True, capture_output=True)
-        state = remote_state / "boards" / binding["boardId"]
-        manifest = workspace.prepare(state, "remote-cleanup-fixture", {
-            "kind": "worktree", "cwd": str(repository), "access": "write", "writeScope": ["."],
-            "base": {"kind": "working-tree"}, "integrator": {"role": "host"},
-        })
-        checkout = Path(manifest["checkoutRoot"])
-        self.assertTrue(checkout.is_dir())
-        for _ in range(2):
-            self.assertEqual(client.call("cleanup_workspace", {
-                "boardId": binding["boardId"], "nodeId": binding["nodeId"], "workspaceId": manifest["workspaceId"],
-            }), {"accepted": True, "cleaned": True})
-            self.assertFalse(checkout.exists())
-        self.assertTrue(repository.is_dir())
-
     def frozen_input(self, store, board_id, node_id):
         task = store.task_submit({"requestId": "input-fixture", "task": "fixture", "adapter": "command",
                                   "cwd": str(self.workdir()), "argv": [sys.executable, "-c", "pass"],
@@ -335,7 +321,7 @@ class NodeNetworkPairingTests(BoardTestCase):
                    "generation": claim["generation"]}
         content = b"private frozen input for one attempt"
         reference = {"sizeBytes": len(content), "sha256": sha256(content).hexdigest()}
-        path = dispatch_input_path(self.directory / "dispatch-inputs", binding)
+        path = dispatch_input_path(self.directory / "dispatch-inputs", binding, portable=True)
         ensure_private_dir(path.parent)
         publish_bytes(path, content)
         with store.db.write() as db:

@@ -38,8 +38,8 @@ def attempt_directory(root, fact):
     return root / "attempts" / digest
 
 
-def dispatch_input_path(root, fact):
-    return attempt_directory(root, fact) / "execution-input.json"
+def dispatch_input_path(root, fact, *, portable=False):
+    return attempt_directory(root, fact) / ("input.tar" if portable else "execution-input.json")
 
 
 def pull_board_input(endpoint, token, fact, destination):

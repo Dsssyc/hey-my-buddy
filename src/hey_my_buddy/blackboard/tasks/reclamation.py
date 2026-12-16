@@ -43,33 +43,35 @@ def workspace_candidates(store, task_ids=None) -> list[str]:
         return [task_id for task_id in task_ids if connection.execute(query + ' AND r.run_id=?', (task_id,)).fetchone()]
 
 
-def _remote_workspace(connection, run_id):
-    return connection.execute(
+def _remote_workspaces(connection, run_id):
+    return tuple(dict(row) for row in connection.execute(
         f"WITH manifest_owners AS ({MANIFEST_OWNERS_CTE}), run_bindings AS ({RUN_BINDINGS_CTE})"
         " SELECT o.*,r.target_node_id AS node_id,"
         " EXISTS (SELECT 1 FROM workflow_turns wt JOIN attempts a USING(attempt_id)"
-        " WHERE wt.workspace_id=o.workspace_id AND a.node_id=r.target_node_id) AS admitted_on_node"
+        " WHERE wt.workspace_id=o.workspace_id AND a.node_id=r.target_node_id"
+        " AND NOT EXISTS (SELECT 1 FROM attempt_dispatches d WHERE d.attempt_id=a.attempt_id"
+        " AND d.dispatch_state='preparing-input')) AS admitted_on_node"
         " FROM workflow_runs r JOIN run_bindings b USING(run_id)"
         " JOIN manifest_owners current ON current.workspace_id=b.workspace_id"
         " AND current.manifest_sha256=b.manifest_sha256"
         " JOIN manifest_owners o ON o.owner_run_id=COALESCE(current.owner_run_id,r.run_id)"
         " AND o.workspace_kind='worktree' AND o.checkout_root=current.checkout_root"
-        " WHERE r.run_id=? ORDER BY (o.workspace_id=current.workspace_id) DESC, o.workspace_id LIMIT 1", (run_id,),
-    ).fetchone()
+        " WHERE r.run_id=? ORDER BY (o.workspace_id=current.workspace_id) DESC, o.workspace_id", (run_id,),
+    ))
 
 
 def _reclaim_workspace(store, run_id):
     with store.db.read() as db:
-        owner = _remote_workspace(db, run_id)
-        remote = owner is not None and remote_allocation(store.directory, local_node_id(db), dict(owner))
+        owners = _remote_workspaces(db, run_id)
+        remote = bool(owners and remote_allocation(local_node_id(db), owners[0]))
     if not remote:
         return store.workflow._reclaim_checkout(run_id=run_id)
 
     with store.db.write() as db:
         reject_deleting_run(db, run_id)
-        current = _remote_workspace(db, run_id)
-        if current is None or dict(current) != dict(owner):
+        if _remote_workspaces(db, run_id) != owners:
             return {"removed": False, "reasons": ["workspace-changed"]}
+        owner = owners[0]
         workspace_id, path = owner['workspace_id'], owner['checkout_root']
         plan = db.execute("SELECT * FROM workspace_cleanup_plans WHERE run_id=? AND path=? ORDER BY rowid DESC LIMIT 1",
                           (run_id, path)).fetchone()
@@ -98,7 +100,9 @@ def _reclaim_workspace(store, run_id):
     store._notify(head)
 
     try:
-        cleanup_node_workspace(store, owner["node_id"], workspace_id)
+        for allocation in owners:
+            if allocation["admitted_on_node"]:
+                cleanup_node_workspace(store, allocation["node_id"], allocation["workspace_id"])
     except BoardError as error:
         if error.code in ("C4_UNAVAILABLE", "NODE_REVOKED", "NODE_UNPAIRED", "NODE_CONTROL_UNAVAILABLE",
                           "NODE_CLIENT_CLOSED", "NODE_CONNECT_PENDING", "NODE_RECONNECT_BACKOFF",
@@ -477,7 +481,7 @@ def allocation_plan(store, item, *, inventory=False):
             item['references'] = _scan_allocation_references(connection, [item])[0]
     item['reasons'].extend(item.get('references', ()))
     checkout = directory / 'checkout'
-    if not item['reasons'] and workspace._path_present(checkout):
+    if manifest["version"] != 7 and not item['reasons'] and workspace._path_present(checkout):
         from ...checkout_processes import allocation_created_at, require_idle_checkout
         try:
             require_idle_checkout(checkout, allocated_at=allocation_created_at(directory))

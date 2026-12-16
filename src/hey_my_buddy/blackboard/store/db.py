@@ -1444,17 +1444,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_relay_route_unique ON executio
 ATTEMPT_DISPATCH_SCHEMA = """
 CREATE TABLE attempt_dispatches (
     attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id) ON DELETE RESTRICT,
-    request_sha256 TEXT NOT NULL CHECK (length(request_sha256) = 64),
-    input_ref_json TEXT NOT NULL CHECK (json_valid(input_ref_json) AND json_type(input_ref_json) = 'object'),
+    request_sha256 TEXT CHECK (length(request_sha256) = 64),
+    input_ref_json TEXT CHECK (input_ref_json IS NULL OR (json_valid(input_ref_json) AND json_type(input_ref_json) = 'object')),
     current_call_id TEXT,
     dispatch_state TEXT NOT NULL
-        CHECK (dispatch_state IN ('pending-unstarted','inflight-unknown','busy-backoff','accepted')),
+        CHECK (dispatch_state IN ('preparing-input','pending-unstarted','inflight-unknown','busy-backoff','accepted')),
     retry_after TEXT,
     receipt_sha256 TEXT CHECK (receipt_sha256 IS NULL OR length(receipt_sha256) = 64),
     archive_sha256 TEXT CHECK (archive_sha256 IS NULL OR length(archive_sha256) = 64),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    CHECK ((dispatch_state = 'busy-backoff') = (retry_after IS NOT NULL))
+    CHECK ((dispatch_state = 'busy-backoff') = (retry_after IS NOT NULL)),
+    CHECK ((request_sha256 IS NULL) = (input_ref_json IS NULL)),
+    CHECK ((dispatch_state = 'preparing-input') = (request_sha256 IS NULL AND input_ref_json IS NULL))
 );
 CREATE INDEX attempt_dispatches_state_idx ON attempt_dispatches(dispatch_state, retry_after);
 """

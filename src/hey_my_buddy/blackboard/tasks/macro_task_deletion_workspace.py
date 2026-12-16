@@ -38,13 +38,8 @@ def _skip(kind: str, path: str, code: str, workspace_id: str | None = None) -> d
             "reason": reason(_SKIP_CODES[code])}
 
 
-def remote_allocation(state, local_id, manifest):
-    if manifest['workspace_kind'] != 'worktree' or manifest.get('node_id', local_id) == local_id:
-        return False
-    # During the production admission gate a submission can stage a checkout
-    # on the Board before any execution on its target node.
-    staged = str(state.resolve() / 'workspaces' / manifest['workspace_id'] / 'checkout')
-    return manifest.get('admitted_on_node', True) or manifest['checkout_root'] != staged
+def remote_allocation(local_id, manifest):
+    return manifest['workspace_kind'] == 'worktree' and manifest['node_id'] != local_id
 
 
 def cleanup_node_workspace(store, node_id, workspace_id):
@@ -74,11 +69,7 @@ def _repository_current(manifest: dict, *, candidates=(), remote=False) -> Path 
 def board_repository_paths(connection, identifier, *, remote=False):
     if not remote:
         return projects.known_repository_paths(connection, identifier)
-    # The current project location is a Board fact. Historical checkout
-    # publications can carry paths from the execution node.
-    row = connection.execute("SELECT path FROM projects WHERE project_id=? AND kind='git'",
-                             (identifier,)).fetchone()
-    return (row['path'],) if row is not None else ()
+    return projects.known_repository_paths(connection, identifier)
 
 
 def _fixed_refs(manifest: dict) -> dict[str, str]:
@@ -262,7 +253,7 @@ def _remove_foreign_output_directory(directory: Path, names: set[str], identifie
     return []
 
 
-def _delete_retained_outputs(store, by_id, artifacts, owned_runs, project_paths, remote_ids) -> list[dict]:
+def _delete_retained_outputs(store, by_id, artifacts, owned_runs, project_paths) -> list[dict]:
     """Remove exact Board files for borrowed and remotely owned outputs."""
     state = store.directory.resolve()
     scope_ids = json.dumps(sorted(owned_runs))
@@ -281,14 +272,12 @@ def _delete_retained_outputs(store, by_id, artifacts, owned_runs, project_paths,
             if artifact['kind'] not in ('output', 'resolved-output', 'partial-output', 'abandoned-site'):
                 continue
             identifier = artifact['output_workspace_id']
-            if identifier in by_id and identifier not in remote_ids:
+            if identifier in by_id:
                 continue
             ref = output_references(artifact)[0]
             owner = connection.execute(
                 f'WITH manifest_owners AS ({MANIFEST_OWNERS_CTE})'
-                ' SELECT o.*,r.target_node_id AS node_id,COALESCE(m.project_id,r.standalone_project_id) AS project_id,'
-                ' EXISTS (SELECT 1 FROM workflow_turns wt JOIN attempts a USING(attempt_id)'
-                ' WHERE wt.workspace_id=o.workspace_id AND a.node_id=r.target_node_id) AS admitted_on_node'
+                ' SELECT o.*,r.target_node_id AS node_id,COALESCE(m.project_id,r.standalone_project_id) AS project_id'
                 ' FROM manifest_owners o JOIN workflow_runs r ON r.run_id=o.owner_run_id'
                 ' LEFT JOIN macro_tasks m ON m.macro_task_id=r.macro_task_id'
                 ' WHERE o.workspace_id=? AND o.manifest_sha256=?',
@@ -297,8 +286,8 @@ def _delete_retained_outputs(store, by_id, artifacts, owned_runs, project_paths,
                 skipped.append(_skip('ref', ref, 'REF_UNPROVEN', identifier))
                 continue
             owner = dict(owner)
-            remote = remote_allocation(state, local, owner)
-            if not remote and not _state_owner_proven(connection, state, owner):
+            remote = remote_allocation(local, owner)
+            if not _state_owner_proven(connection, state, owner):
                 skipped.append(_skip('allocation', str(state / 'workspaces' / identifier),
                                      'OWNER_UNPROVEN', identifier))
                 continue
@@ -342,7 +331,7 @@ def _delete_retained_outputs(store, by_id, artifacts, owned_runs, project_paths,
             if key not in project_paths:
                 project_paths[key] = board_repository_paths(connection, project_id, remote=remote)
             repository = _repository_current(owner, candidates=project_paths[key], remote=remote)
-            if repository is None and not remote:
+            if repository is None:
                 skipped.append(_skip('ref', ref, 'DEPENDENCY_RETAINED', identifier))
                 continue
             if repository is not None:
@@ -366,11 +355,11 @@ def _delete_retained_outputs(store, by_id, artifacts, owned_runs, project_paths,
     return skipped
 
 
-def _record_proven(state: Path, manifest: dict) -> bool:
+def _record_proven(state: Path, manifest: dict, *, portable=False) -> bool:
     identifier = manifest['workspace_id']
     directory = state / "workspaces" / identifier
     structural = (manifest['workspace_kind'] in ('worktree', 'existing')
-            and (manifest['workspace_kind'] != 'worktree' or
+            and (portable or manifest['workspace_kind'] != 'worktree' or
                  manifest['checkout_root'] == str(directory / 'checkout'))
             and manifest['owner_run_id']
             and manifest['project_id']
@@ -387,7 +376,8 @@ def _record_proven(state: Path, manifest: dict) -> bool:
     if not isinstance(request_id, str) or not request_id or '\0' in request_id:
         return False
     expected = 'ws-' + workspace._sha(workspace._json([str(state), request_id]))[:32]
-    return (expected == identifier and request['intent']['kind'] == manifest['workspace_kind']
+    return (expected == identifier
+            and (request.get('version') == 7 if portable else request['intent']['kind'] == manifest['workspace_kind'])
             and pinned['inputCommit'] == manifest['input_commit']
             and pinned['snapshot']['stagedCommit'] == manifest['staged_commit'])
 
@@ -420,16 +410,14 @@ def delete_workspaces(store, manifests: list[dict], artifacts: list[dict], *,
             by_id[identifier] = manifest
         with store.db.read() as connection:
             local = local_node_id(connection)
-            remote_ids = {identifier for identifier, owner in by_id.items() if remote_allocation(state, local, owner)}
+            remote_ids = {identifier for identifier, owner in by_id.items() if remote_allocation(local, owner)}
             for identifier, owner in by_id.items():
-                if identifier in remote_ids:
-                    continue
                 if not _state_owner_proven(connection, state, owner):
                     skipped.append(_skip('allocation', str(state / 'workspaces' / identifier),
                                          'OWNER_UNPROVEN', identifier))
         if skipped:
             return skipped
-        skipped.extend(_delete_retained_outputs(store, by_id, artifacts, owned_runs, project_paths, remote_ids))
+        skipped.extend(_delete_retained_outputs(store, by_id, artifacts, owned_runs, project_paths))
         if skipped:
             return skipped
         expected = _expected_refs(by_id, artifacts)
@@ -482,18 +470,16 @@ def delete_workspaces(store, manifests: list[dict], artifacts: list[dict], *,
                 if ref_skips or _refs(repository, identifier):
                     skipped.append(_skip('allocation', str(directory), 'DEPENDENCY_RETAINED', identifier))
                     continue
-            if remote:
-                continue
             if not workspace._path_present(directory):
                 _remove_tombstone(state, identifier)
                 continue
             tomb = _tombstone(state, identifier)
-            if workspace._path_present(tomb) or not _record_proven(state, manifest):
+            if workspace._path_present(tomb) or not _record_proven(state, manifest, portable=remote):
                 skipped.append(_skip('allocation', str(directory), 'OWNER_UNPROVEN', identifier))
                 continue
-            with workspace._lock(directory, create=False):
+            with workspace._lock(directory, create=False, recover_checkout=not remote):
                 checkout = directory / 'checkout'
-                if workspace._path_present(checkout):
+                if not remote and workspace._path_present(checkout):
                     if repository is not None:
                         skipped.append(_skip('allocation', str(directory), 'DEPENDENCY_RETAINED', identifier))
                         continue

@@ -50,6 +50,23 @@ class Schema44To45Tests(unittest.TestCase):
         connection.execute('PRAGMA foreign_keys=ON')
         return connection.execute('SELECT node_id FROM execution_nodes WHERE is_local=1').fetchone()[0]
 
+    def test_preparing_dispatch_requires_both_frozen_fields_to_be_absent(self):
+        connection = self.schema44()
+        self.upgrade(connection)
+        attempt_id = connection.execute("SELECT attempt_id FROM attempts LIMIT 1").fetchone()[0]
+        insert = ("INSERT INTO attempt_dispatches(attempt_id,dispatch_state,request_sha256,input_ref_json,"
+                  "created_at,updated_at) VALUES(?,?,?,?,?,?)")
+        connection.execute(insert, (attempt_id, "preparing-input", None, None, NOW, NOW))
+        for state, digest, reference in (("preparing-input", "a" * 64, "{}"),
+                                         ("pending-unstarted", None, None),
+                                         ("pending-unstarted", "a" * 64, None),
+                                         ("pending-unstarted", None, "{}")):
+            with self.subTest(state=state, digest=digest, reference=reference), self.assertRaises(sqlite3.IntegrityError):
+                connection.execute("UPDATE attempt_dispatches SET dispatch_state=?,request_sha256=?,input_ref_json=?"
+                                   " WHERE attempt_id=?", (state, digest, reference, attempt_id))
+        connection.execute("UPDATE attempt_dispatches SET dispatch_state='pending-unstarted',request_sha256=?,"
+                           "input_ref_json='{}' WHERE attempt_id=?", ("a" * 64, attempt_id))
+
     def snapshot(self, connection):
         return {table: [dict(row) for row in connection.execute(f'SELECT rowid,* FROM {table} ORDER BY rowid')]
                 for table in (*NODE_TABLES, *SEALED_TABLES, "provider_cooling")}

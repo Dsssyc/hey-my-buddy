@@ -115,7 +115,7 @@ def _git_timeout(args):
     # Content, index and directory operations scale with the input. Small
     # metadata/control calls retain the bounded wait.
     unbounded = {"add", "reset", "checkout-index", "restore", "read-tree", "write-tree",
-                 "update-index", "ls-files", "ls-tree", "diff", "cat-file"}
+                 "update-index", "ls-files", "ls-tree", "diff", "cat-file", "bundle", "fetch", "checkout", "clean"}
     return None if (args[0] in unbounded or args[:2] == ("worktree", "remove")) else _GIT_TIMEOUT_SECONDS
 
 
@@ -280,7 +280,8 @@ def ensure_project_id(repository, *, preferred=None):
 
 def locate_repository(manifest, *, cwd=None, candidates=(), repair=True, removal_started=False):
     """Locate this allocation, reconnecting only its own private checkout link."""
-    common = repository_at(manifest["checkoutRoot"])
+    portable = manifest.get("version") == 7
+    common = None if portable else repository_at(manifest["checkoutRoot"])
     if common is not None:
         return common if read_project_id(common) == manifest_project_id(manifest) else None
     expected_ref = f"refs/hey-my-buddy/workspaces/{manifest['workspaceId']}/retained/input"
@@ -302,7 +303,7 @@ def locate_repository(manifest, *, cwd=None, candidates=(), repair=True, removal
         # Read-only callers only need objects and refs, not a working gitfile.
         # A vanished or linked checkout and an applying removal at its original
         # repository are judged by the cleanup boundary, not reconstructed here.
-        reconnect = (manifest["kind"] == "worktree" and repair
+        reconnect = (not portable and manifest["kind"] == "worktree" and repair
                      and _path_present(Path(manifest["checkoutRoot"]))
                      and not private_dirs.linked(Path(manifest["checkoutRoot"]))
                      and not (removal_started and repository == manifest["snapshot"]["repositoryPath"]))
@@ -566,14 +567,15 @@ def _exact_untracked(root, paths, index):
     return present
 
 
-def _observe(root, selectors=(), *, exact=(), recovery_scope=(), require_selected=False, state_dir, git_dir=None, capture=()):
+def _observe(root, selectors=(), *, exact=(), recovery_scope=(), require_selected=False, state_dir,
+             git_dir=None, capture=(), select_ignored=True):
     # One copy supplies both the recorded index and Git's worktree observation.
     # capture selects content for an output tree without changing the frozen
     # input selectors or the original-byte evidence in its fingerprint.
     head = _line(root, "rev-parse", "--verify", "HEAD^{commit}", git_dir=git_dir)
     with _index(root, state_dir=state_dir, copy=True, git_dir=git_dir) as environment:
         index = _entries(root, env=environment, git_dir=git_dir)
-        paths = sorted(set(_untracked(root, selectors, env=environment, git_dir=git_dir))
+        paths = sorted(set(_untracked(root, selectors if select_ignored else (), env=environment, git_dir=git_dir))
                        | set(_exact_untracked(root, exact, index)))
         if index:
             _git(root, "update-index", "--no-assume-unchanged", "-z", "--stdin",
@@ -624,9 +626,11 @@ def _commit_tree(root, tree, parent, message):
     return _line(root, "commit-tree", tree, "-p", parent, "--no-gpg-sign", data=(message + "\n").encode(), env=environment)
 
 
-def _diff(root, before, after):
+def _diff(root, before, after, *, portable=False):
+    environment = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                   "GIT_ATTR_NOSYSTEM": "1"} if portable else None
     return _git(root, "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv",
-                "--no-color", "--src-prefix=a/", "--dst-prefix=b/", before, after, "--")
+                "--no-color", "--src-prefix=a/", "--dst-prefix=b/", before, after, "--", env=environment)
 
 
 def _read(path):
@@ -656,7 +660,7 @@ def _write_once(path, data):
 
 
 @contextmanager
-def _lock(directory, *, create=True):
+def _lock(directory, *, create=True, recover_checkout=True):
     flags = os.O_RDWR | (os.O_CREAT if create else 0)
     path = directory / ".lock"
     try:
@@ -675,7 +679,7 @@ def _lock(directory, *, create=True):
             raise BoardError("WORKSPACE_BUSY", "The workspace lock was removed while acquiring it") from error
         if (held.st_dev, held.st_ino) != (current.st_dev, current.st_ino):
             raise BoardError("WORKSPACE_BUSY", "The workspace lock changed while acquiring it")
-        if _workspace_identifier(directory.name):
+        if recover_checkout and _workspace_identifier(directory.name):
             # A crashed Windows removal, or a crash between the idle probe's two
             # renames, can have left the checkout under its reserved removal
             # name; every proof under this lock addresses the canonical path,
@@ -779,7 +783,7 @@ def _workspace_directory(state_dir, request_id):
     return workspace_id, directory
 
 
-def _snapshot(source, intent, workspace_id, *, state_dir, handoff=None):
+def _snapshot(source, intent, workspace_id, *, state_dir, handoff=None, portable=False):
     root = Path(source["checkoutRoot"])
     base = _commit(root, intent["base"].get("ref", "HEAD"))
     base_entries = _entries(root, base)
@@ -802,7 +806,7 @@ def _snapshot(source, intent, workspace_id, *, state_dir, handoff=None):
             # Recovery admits only nonignored files in this authorized scope.
             recovery_scope = intent["writeScope"]
         observed = _observe(root, selectors, exact=exact, recovery_scope=recovery_scope,
-                            require_selected=True, state_dir=state_dir)
+                            require_selected=True, state_dir=state_dir, select_ignored=not portable)
         if observed["head"] != source["headCommit"]:
             raise BoardError("WORKSPACE_CHANGED", "The source HEAD changed during preparation")
         staged_tree = _tree(root, observed["index"], state_dir=state_dir)
@@ -1021,22 +1025,27 @@ def _record_preparation_cleanup(error, target, facts):
 def _validate_manifest(manifest):
     fields = {"version", "workspaceId", "kind", "path", "checkoutRoot", "access",
               "baseCommit", "inputCommit", "inputTree", "writeScope", "integrator", "targetRef", "exclusionPolicy", "snapshot", "manifestSha256"}
-    if not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] not in (1, 2, 3, 4, 5, 6):
+    if not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] not in (1, 2, 3, 4, 5, 6, 7):
         raise BoardError("INVALID_WORKSPACE", "Invalid workspace manifest schema")
-    fields.update({"projectId"} if manifest["version"] in (4, 5, 6) else {"checkoutId", "repositoryId"})
+    fields.update({"projectId"} if manifest["version"] in (4, 5, 6, 7) else {"checkoutId", "repositoryId"})
     if manifest["version"] in (1, 2) and manifest.get("access") == "full":
         fields.add("accessReason")
+    portable = manifest["version"] == 7
+    if portable:
+        fields.add("portable")
     if set(manifest) != fields:
         raise BoardError("INVALID_WORKSPACE", "Invalid workspace manifest schema")
     expected = _sha(_json({key: value for key, value in manifest.items() if key != "manifestSha256"}))
     if expected != manifest["manifestSha256"]:
         raise BoardError("WORKSPACE_MANIFEST_CHANGED", "The workspace manifest hash does not match its contents")
-    if manifest["version"] in (2, 3, 4, 5, 6):
-        _actor_identity(manifest["integrator"], "Workspace integrator", ("host", "lead"), role_only_host=manifest["version"] == 6)
+    if manifest["version"] in (2, 3, 4, 5, 6, 7):
+        _actor_identity(manifest["integrator"], "Workspace integrator", ("host", "lead"), role_only_host=manifest["version"] >= 6)
     if manifest["exclusionPolicy"] != _EXCLUSION_POLICY:
         raise BoardError("INVALID_WORKSPACE", "Unsupported workspace exclusion policy")
     snapshot_fields = {"repositoryPath", "stagedCommit", "stagedTree", "inputRef", "stagedRef",
                        "executionFingerprint", "excludedEntries"}
+    if portable:
+        snapshot_fields.remove("executionFingerprint")
     if manifest["version"] < 5:
         snapshot_fields.add("executionSelectors")
     if not isinstance(manifest["snapshot"], dict) or not snapshot_fields <= manifest["snapshot"].keys():
@@ -1072,6 +1081,14 @@ def verify(manifest: dict, *, state_dir, require_unchanged: bool = True) -> dict
     """
     with _errors():
         _validate_manifest(manifest)
+        if manifest["version"] == 7:
+            repository = _repository(manifest)
+            for commit, tree in ((manifest["inputCommit"], manifest["inputTree"]),
+                                 (manifest["snapshot"]["stagedCommit"], manifest["snapshot"]["stagedTree"])):
+                if _line(repository, "rev-parse", commit + "^{tree}") != tree:
+                    raise BoardError("WORKSPACE_MANIFEST_CHANGED", "The pinned input tree is inconsistent")
+            return {"valid": True, "workspaceId": manifest["workspaceId"],
+                    "checkoutRoot": manifest["checkoutRoot"], "projectId": manifest["projectId"], "unchanged": None}
         actual, _observation = _verify(manifest, state_dir=state_dir, require_unchanged=require_unchanged)
         return {"valid": True, "workspaceId": manifest["workspaceId"], "checkoutRoot": actual["checkoutRoot"],
                 "projectId": actual["projectId"],
@@ -1135,7 +1152,7 @@ def _observation_inputs(manifest, repository=None):
 
 @contextmanager
 def submission_preparation(state_dir: Path, request_id: str, intent: dict, *,
-                           _preparation=None, before_prepare=None, handoff=None):
+                           _preparation=None, before_prepare=None, handoff=None, portable_target=None):
     """Hold the original allocation lock through preparation and admission.
 
     Both kinds are new allocations when no manifest existed before this
@@ -1148,9 +1165,13 @@ def submission_preparation(state_dir: Path, request_id: str, intent: dict, *,
         workspace_id, directory = _workspace_directory(state_dir, request_id)
     prepared = {}
     with ExitStack() as stack:
-        stack.enter_context(_lock(directory))
+        stack.enter_context(_lock(directory, recover_checkout=portable_target is None))
+        if portable_target is not None and handoff is not None:
+            allocation = Path(state_dir) / "workspaces" / handoff[0]["portable"]["allocationId"]
+            if allocation != directory:
+                stack.enter_context(_lock(allocation, create=False, recover_checkout=False))
         with _errors():
-            borrowed = _borrowed_submission_allocation(state_dir, intent)
+            borrowed = _borrowed_submission_allocation(state_dir, intent) if portable_target is None else None
             if borrowed is not None:
                 allocation = borrowed[0]
                 if allocation != directory:
@@ -1161,7 +1182,12 @@ def submission_preparation(state_dir: Path, request_id: str, intent: dict, *,
             new = _record(directory / "manifest.json") is None
             if new and before_prepare is not None:
                 before_prepare(directory)
-            if _preparation is None:
+            if portable_target is not None:
+                manifest = _prepare_portable(state_dir, directory, workspace_id, request_id, intent, portable_target,
+                                             handoff=handoff)
+                if _preparation is not None:
+                    _preparation["replayed"] = not new
+            elif _preparation is None:
                 manifest = _prepare_locked(directory, workspace_id, request_id, intent, state_dir=state_dir, handoff=handoff)
             else:
                 manifest = _prepare_locked(directory, workspace_id, request_id, intent, _preparation, state_dir=state_dir, handoff=handoff)
@@ -1189,7 +1215,7 @@ def submission_revoke_plan(state_dir, manifest):
         request = _record(directory / "request.json")
         pinned = _record(directory / "input.json")
         expected_id = "ws-" + _sha(_json([str(state), request["requestId"]]))[:32]
-        if (expected_id != manifest["workspaceId"] or request["intent"]["kind"] != manifest["kind"]
+        if (expected_id != manifest["workspaceId"] or (request["intent"]["kind"] != manifest["kind"] and manifest["version"] != 7)
                 or pinned["inputCommit"] != manifest["inputCommit"]
                 or pinned["inputTree"] != manifest["inputTree"]
                 or pinned["snapshot"]["stagedCommit"] != manifest["snapshot"]["stagedCommit"]):
@@ -1200,9 +1226,10 @@ def submission_revoke_plan(state_dir, manifest):
         # boundary returns it to the canonical name, so the sibling is that
         # removal's own target, never additional evidence and never a second
         # standing path this plan has to accept.
-        _recover_windows_removal_sibling(directory / "checkout")
+        if manifest["version"] != 7:
+            _recover_windows_removal_sibling(directory / "checkout")
         expected = {".lock", "request.json", "input.json", "manifest.json"}
-        checkout_present = manifest["kind"] == "worktree" and _path_present(directory / "checkout")
+        checkout_present = manifest["version"] != 7 and manifest["kind"] == "worktree" and _path_present(directory / "checkout")
         if checkout_present:
             expected.add("checkout")
         if {path.name for path in directory.iterdir()} != expected:
@@ -1304,11 +1331,69 @@ def _borrowed_submission_allocation(state_dir, intent):
                                  facts.st_dev, facts.st_ino, facts.st_mode)
 
 
-def prepare(state_dir: Path, request_id: str, intent: dict, *, _preparation=None, before_prepare=None, handoff=None) -> dict:
+def prepare(state_dir: Path, request_id: str, intent: dict, *, _preparation=None, before_prepare=None,
+            handoff=None, portable_target=None) -> dict:
     """Prepare once, then replay the same request's frozen input manifest."""
     with submission_preparation(state_dir, request_id, intent, _preparation=_preparation,
-                                before_prepare=before_prepare, handoff=handoff) as prepared:
+                                before_prepare=before_prepare, handoff=handoff, portable_target=portable_target) as prepared:
         return prepared["manifest"]
+
+
+def _prepare_portable(state, directory, workspace_id, request_id, intent, target, *, handoff):
+    """Freeze Git objects and ownership locally for a checkout on another node."""
+    from .portable_workspace import preflight_tree
+
+    manifest_path = directory / "manifest.json"
+    portable = {"platform": target["platform"], "arch": target["arch"]}
+    request = {"version": 7, "requestId": request_id, "intent": intent, "target": dict(portable)}
+    _write_once(directory / "request.json", _json(request))
+    stored = _record(manifest_path)
+    if stored is not None:
+        verify(stored, state_dir=state)
+        return stored
+    pinned = _record(directory / "input.json")
+    if pinned is None:
+        if handoff is None:
+            source = _inspect(intent["cwd"])
+            source["projectId"] = ensure_project_id(source["repositoryPath"])
+            captured = _snapshot(source, intent, workspace_id, state_dir=state, portable=True)
+            portable["cwd"] = Path(intent["cwd"]).relative_to(source["checkoutRoot"]).as_posix()
+            portable["allocationId"] = workspace_id
+        else:
+            previous, output = handoff
+            repository = _repository(previous)
+            commit = previous["inputCommit"] if output is None else output["commit"]
+            if output is not None:
+                verify_sealed_output(previous, previous, output)
+            source = {"repositoryPath": str(repository), "path": str(repository), "projectId": previous["projectId"]}
+            tree = _line(repository, "rev-parse", commit + "^{tree}")
+            captured = {"baseCommit": commit, "inputCommit": commit, "inputTree": tree,
+                        "snapshot": {"repositoryPath": str(repository), "stagedCommit": commit, "stagedTree": tree,
+                                     "excludedEntries": {}, "inputRef": f"refs/hey-my-buddy/workspaces/{workspace_id}/input",
+                                     "stagedRef": f"refs/hey-my-buddy/workspaces/{workspace_id}/staged"}}
+            portable.update(cwd=previous["portable"]["cwd"], allocationId=previous["portable"]["allocationId"])
+        repository = source["repositoryPath"]
+        commits = {"input": captured["inputCommit"], "staged": captured["snapshot"]["stagedCommit"]}
+        for commit in dict.fromkeys(commits.values()):
+            preflight_tree(repository, commit, portable["platform"], portable["arch"])
+        for name, commit in commits.items():
+            _pin(repository, f"refs/hey-my-buddy/workspaces/{workspace_id}/retained/{name}", commit)
+        pinned = {"source": source, "portable": portable, **captured}
+        _write_once(directory / "input.json", _json(pinned))
+    source, portable, snapshot = pinned["source"], pinned["portable"], pinned["snapshot"]
+    repository = snapshot["repositoryPath"]
+    _pin(repository, snapshot["inputRef"], pinned["inputCommit"])
+    _pin(repository, snapshot["stagedRef"], snapshot["stagedCommit"])
+    checkout = directory.parent / portable["allocationId"] / "checkout"
+    manifest = {"version": 7, "workspaceId": workspace_id, "kind": "worktree",
+                "path": str(checkout / portable["cwd"]), "checkoutRoot": str(checkout),
+                "projectId": source["projectId"], "access": intent["access"], "writeScope": intent["writeScope"],
+                "integrator": intent["integrator"], "targetRef": intent["targetRef"],
+                "exclusionPolicy": dict(_EXCLUSION_POLICY), "portable": portable, "snapshot": snapshot,
+                **{key: pinned[key] for key in ("baseCommit", "inputCommit", "inputTree")}}
+    manifest["manifestSha256"] = _sha(_json(manifest))
+    _write_once(manifest_path, _json(manifest))
+    return manifest
 
 
 def _prepare_locked(directory, workspace_id, request_id, intent, preparation=None, *, state_dir, handoff=None):
@@ -1521,7 +1606,7 @@ def _finish_output(repository, output, directory, *, manifest, fresh=False):
     return output
 
 
-def seal(state_dir: Path, manifest: dict, task_id: str, attempt_id: str) -> dict:
+def seal(state_dir: Path, manifest: dict, task_id: str, attempt_id: str, *, portable=False) -> dict:
     """Seal a stopped attempt's managed output, preserving its fixed Git ref/diff.
 
     PRECONDITION: the caller has proved process shutdown and still owns the
@@ -1529,7 +1614,7 @@ def seal(state_dir: Path, manifest: dict, task_id: str, attempt_id: str) -> dict
     shutdown. The same identity replays its immutable output even after later
     edits or removal of the execution worktree.
     """
-    return _seal_output(state_dir, manifest, task_id, attempt_id, suffix="", kind=None)
+    return _seal_output(state_dir, manifest, task_id, attempt_id, suffix="", kind=None, portable=portable)
 
 
 def host_seal(state_dir: Path, manifest: dict, task_id: str, attempt_id: str, *, allowed_paths=(),
@@ -1553,7 +1638,7 @@ def host_seal(state_dir: Path, manifest: dict, task_id: str, attempt_id: str, *,
 
 def _seal_output(state_dir: Path, manifest: dict, task_id: str, attempt_id: str, *,
                  suffix: str, kind: str | None, allowed_paths: tuple = (), allowed_excluded=(),
-                 admission_check=None) -> dict:
+                 admission_check=None, portable=False) -> dict:
     with _errors():
         _validate_manifest(manifest)
         workspace_id = manifest["workspaceId"]
@@ -1577,14 +1662,14 @@ def _seal_output(state_dir: Path, manifest: dict, task_id: str, attempt_id: str,
             root = Path(manifest["checkoutRoot"])
             if observation is None:
                 observation = _observe(root, **_observation_inputs(manifest), state_dir=state_dir,
-                                       capture=[*manifest["writeScope"], *allowed_paths])
+                                       capture=["."] if portable else [*manifest["writeScope"], *allowed_paths])
             if manifest["access"] == "read":
-                entries, changed, excluded_changes = _entries(root, manifest["inputTree"]), [], []
+                entries, changed, excluded_changes, outside = _entries(root, manifest["inputTree"]), [], [], []
             else:
                 try:
-                    entries, changed, excluded_changes, _adopted = _output_entries(
+                    entries, changed, excluded_changes, outside = _output_entries(
                         root, manifest, observation, allowed_paths=allowed_paths,
-                        allowed_excluded=allowed_excluded, state_dir=state_dir)
+                        allow_outside_scope=portable, allowed_excluded=allowed_excluded, state_dir=state_dir)
                 except BoardError as error:
                     # The failed site keeps a durable record of exactly
                     # which managed paths diverged and from which authorized state.
@@ -1601,7 +1686,7 @@ def _seal_output(state_dir: Path, manifest: dict, task_id: str, attempt_id: str,
             commit = (head if worker_commit else manifest["inputCommit"] if tree == manifest["inputTree"]
                       else _commit_tree(root, tree, manifest["inputCommit"], workspace_id + " output " + directory.name))
             commit_kind = "worker" if worker_commit else "evidence"
-            patch_data = _diff(repository, manifest["inputCommit"], commit)
+            patch_data = _diff(repository, manifest["inputCommit"], commit, portable=portable)
             snapshot = {"version": 2, "commitKind": commit_kind, "headCommit": head, "indexSha256": _sha(_json(observation["index"])),
                         "observationSha256": observation["fingerprint"], "tree": tree, "changedPaths": changed,
                         "excludedChangedPaths": excluded_changes, "manifestSha256": manifest["manifestSha256"],
@@ -1609,6 +1694,8 @@ def _seal_output(state_dir: Path, manifest: dict, task_id: str, attempt_id: str,
                         "workspaceId": workspace_id, "taskId": task_id, "attemptId": attempt_id,
                         "baseCommit": manifest["baseCommit"], "inputCommit": manifest["inputCommit"],
                         "commit": commit, "diffSha256": _sha(patch_data)}
+            if portable:
+                snapshot["scopeViolations"] = outside
             output = {"version": 2, "commitKind": commit_kind, "workspaceId": workspace_id, "taskId": task_id, "attemptId": attempt_id,
                       "manifestSha256": manifest["manifestSha256"], "baseCommit": manifest["baseCommit"],
                       "inputCommit": manifest["inputCommit"], "commit": commit, "tree": tree, "changedPaths": changed,

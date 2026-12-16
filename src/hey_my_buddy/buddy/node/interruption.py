@@ -38,12 +38,18 @@ def interrupted_report(key, row, material):
                 log_paths[name] = str(path)
         if "turn" in claim:
             turn = claim["turn"]["input"]
-            manifest = turn_manifest(state, turn)
+            manifest = turn_manifest(state, turn, node_workspace=material.get("executionWorkspace"))
             if manifest.get("workspaceId"):
                 try:
-                    sealed = workspace.seal(state, manifest, key.task_id, key.attempt_id)
-                    workspace.cumulative_patch(manifest, sealed, turn["context"]["microTaskInputCommit"])
-                    partial["partialWorkspaceSeal"] = record_reference(state, sealed)
+                    sealed = workspace.seal(state, manifest, key.task_id, key.attempt_id,
+                                            **({"portable": True} if material.get("remote") else {}))
+                    if material.get("remote"):
+                        from .workspace import portable_seal
+
+                        partial["partialWorkspaceSeal"] = portable_seal(manifest, sealed, partial=True)
+                    else:
+                        workspace.cumulative_patch(manifest, sealed, turn["context"]["microTaskInputCommit"])
+                        partial["partialWorkspaceSeal"] = record_reference(state, sealed)
                 except BoardError as failure:
                     if failure.code not in ("WORKSPACE_SCOPE_VIOLATION", "WORKSPACE_CHANGED"):
                         raise

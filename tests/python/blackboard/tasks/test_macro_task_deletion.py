@@ -853,9 +853,13 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         run = self.submit(board, request_id="remote-workspace", kind="worktree",
                           create_macro={"title": "Remote workspace", "goal": "Settle the checkout"})
         run_id = run["runId"]
-        board.call("workflow_cancel", {"runId": run_id})
+        claim = self.claim(board, run_id=run_id)
+        self.finish_turn(board, claim)
+        attempt_id = claim["claim"]["attempt"]["attemptId"]
         with patch.object(board.store.workflow, "_reclaim_checkout", return_value={"removed": False}):
-            board.call("workflow_conclude", {"runId": run_id, "note": "Ready for cleanup"})
+            view = board.call("workflow_get", {"runId": run_id})
+            board.call("workflow_conclude", {"runId": run_id, "artifactId": view["finalArtifactId"],
+                                              "note": "Ready for cleanup"})
         remote = "00000000-0000-4000-8000-000000000045"
         remote_root = "C:/Node/workspace/checkout"
         now = board.store.now()
@@ -863,6 +867,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             db.execute("INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at)"
                        " VALUES(?,'remote','win32','AMD64',?,?)", (remote, now, now))
             db.execute("UPDATE workflow_runs SET target_node_id=? WHERE run_id=?", (remote, run_id))
+            db.execute("UPDATE attempts SET node_id=? WHERE attempt_id=?", (remote, attempt_id))
             db.execute("UPDATE workflow_artifacts SET checkout_root=? WHERE run_id=? AND kind='input'",
                        (remote_root, run_id))
             workspace_id = db.execute("SELECT workspace_id FROM workflow_artifacts WHERE run_id=? AND kind='input'",

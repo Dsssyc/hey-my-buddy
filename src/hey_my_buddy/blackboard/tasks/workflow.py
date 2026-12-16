@@ -1537,7 +1537,7 @@ class WorkflowCoordinator:
     def _dispatch_identity(run) -> tuple:
         return tuple(run[key] for key in ("current_routing_id", "buddy_revision", "buddy_json", "state", "current_turn_id", "current_attempt_id"))
 
-    def prepare_dispatch(self, params: dict) -> None:
+    def prepare_dispatch(self, params: dict, *, local_stopped=False) -> None:
         """Validate each new resolved tuple once, outside write transactions.
 
         Persist the exact buddy revision under a snapshot fence. Polls do
@@ -1546,12 +1546,14 @@ class WorkflowCoordinator:
         """
         selector = params.get("taskId") or params.get("runId")
         with self.db.read() as connection:
+            node_filter = " AND r.target_node_id!=?" if local_stopped else ""
+            nodes = (local_node_id(connection),) if local_stopped else ()
             runs = connection.execute(
                 "SELECT r.* FROM workflow_runs r JOIN tasks t ON t.task_id=r.run_id"
                 " WHERE t.state='queued' AND r.state='executing' AND r.buddy_json IS NOT NULL"
-                " AND r.validated_buddy_revision IS NOT r.buddy_revision"
+                " AND r.validated_buddy_revision IS NOT r.buddy_revision" + node_filter
                 + (" AND r.run_id=?" if selector else " ORDER BY t.created_at,t.task_id LIMIT 50"),
-                (selector,) if selector else (),
+                (*nodes, *((selector,) if selector else ())),
             ).fetchall()
         with self.db.write() as connection:
             for run in connection.execute("SELECT r.* FROM workflow_runs r JOIN tasks t ON t.task_id=r.run_id"
@@ -1559,8 +1561,9 @@ class WorkflowCoordinator:
                                           " AND r.current_routing_id IS NULL AND EXISTS(SELECT 1 FROM workflow_routes old"
                                           " JOIN evaluation_decisions d ON d.decision_id=old.decision_id"
                                           " WHERE old.run_id=r.run_id AND old.state='fenced' AND d.reason_code='work-paused')"
+                                          + node_filter
                                           + (" AND r.run_id=?" if selector else " ORDER BY t.created_at,t.task_id LIMIT 50"),
-                                          (selector,) if selector else ()).fetchall():
+                                          (*nodes, *((selector,) if selector else ()))).fetchall():
                 if (work_pauses.for_task(connection, run["run_id"]) is None
                         and self._terminal_ancestor(connection, run["run_id"]) is None
                         and all(self._stop_proven(connection, item) for item in self._routing_tasks(connection, run["run_id"]))):
@@ -1695,17 +1698,27 @@ class WorkflowCoordinator:
             if lead:
                 self._active_credential(connection, lead)
             macro_task_id = self._run_row(connection, lead["runId"])["macro_task_id"] if lead else normalized["macroTaskId"]
-        identity = projects.identify_for_board(self.board, normalized['cwd'], module=workspace_module())
+            target = resolve_execution_target(connection, normalized.get("executionTarget", "local"))
+        target_node_id = target["node_id"]
+        remote = not target["is_local"]
+        if remote and normalized["checkout"] == "existing":
+            raise BoardError("INVALID_ARGUMENT", "An existing checkout requires the local execution node")
+        if remote and normalized.get("delegationAuthority"):
+            raise BoardError("INVALID_ARGUMENT", "Delegation authority requires the local execution node")
+        if remote and normalized["checkout"] == "none":
+            identity = projects.identify_remote_folder(normalized["cwd"], target)
+        else:
+            from ...paths import is_absolute_path
+
+            if not is_absolute_path(normalized["cwd"]):
+                raise BoardError("INVALID_ARGUMENT", "cwd must be absolute on the Blackboard")
+            identity = projects.identify_for_board(self.board, normalized["cwd"], module=workspace_module())
         namespace = ('project:' + identity['projectId'] if macro_task_id in (None, 'standalone')
                      else 'macro:' + macro_task_id)
         key = projects.creation_key(['adr032-submit-v1', namespace, normalized['title'], normalized['task']])
         with self.db.read() as connection:
             if lead:
                 self._active_credential(connection, lead)
-            target = resolve_execution_target(connection, normalized.get("executionTarget", "local"))
-            target_node_id = target["node_id"]
-            if normalized.get("delegationAuthority", False) and not target["is_local"]:
-                raise BoardError("INVALID_ARGUMENT", "Delegation authority requires the local execution node")
             existing = connection.execute("SELECT * FROM workflow_runs WHERE creation_key=?", (key,)).fetchone()
             if existing is not None:
                 if lead and connection.execute(
@@ -1716,8 +1729,6 @@ class WorkflowCoordinator:
                 require_same_execution_target(connection, existing, target_node_id)
                 reject_deleting_run(connection, existing["run_id"])
                 return self._action_view(connection, existing, already_exists=True)
-        if not target["is_local"] and normalized["checkout"] == "existing":
-            raise BoardError("INVALID_ARGUMENT", "An existing checkout requires the local execution node")
         if normalized["checkout"] != "none" and identity["projectKind"] != "git":
             raise BoardError("WORKSPACE_UNSUPPORTED", "A Git checkout requires a Git project", field="checkout")
         normalized["cwd"] = identity["cwd"]
@@ -1740,7 +1751,7 @@ class WorkflowCoordinator:
         request_id = "creation-" + key
         if intent["kind"] == "worktree":
             self._cleanup_fence(intent["cwd"])
-        with self._submission_preparation(request_id, intent) as prepared:
+        with self._submission_preparation(request_id, intent, target=target if remote else None) as prepared:
             response = self.board.task_submit(
                 {"requestId": request_id}, task_id=str(uuid.uuid4()),
                 micro_task={"spec": spec, "executionWorkspace": intent, "manifest": prepared["manifest"],
@@ -1753,7 +1764,7 @@ class WorkflowCoordinator:
                                          already_exists=response["duplicate"])
 
     @contextmanager
-    def _submission_preparation(self, request_id, intent):
+    def _submission_preparation(self, request_id, intent, *, target=None):
         if intent["kind"] == "none":
             yield {"manifest": None, "newAllocation": False}
             return
@@ -1773,7 +1784,8 @@ class WorkflowCoordinator:
                 self._verify_read_snapshot(manifest, actual["checkoutRoot"], reader_id)
         with workspace_module().submission_preparation(
                 self.board.directory, request_id, {**intent, "base": {"kind": "working-tree"}},
-                before_prepare=self._prepare_allocation) as prepared:
+                before_prepare=self._prepare_allocation,
+                **({"portable_target": target} if target is not None else {})) as prepared:
             try:
                 yield prepared
             except Exception as error:
@@ -3808,7 +3820,7 @@ class WorkflowCoordinator:
         if run_row["checkout"] == "none":
             return None
         manifest = self._run_manifest(connection, run_row)
-        if manifest["access"] == "read" or not task["selected_attempt_id"]:
+        if manifest.get("version") == 7 or manifest["access"] == "read" or not task["selected_attempt_id"]:
             # Read-only work and an unstarted checkout have no changes to seal.
             # Ending a reader does not depend on its checkout still matching
             # the frozen input, and a partial output needs an attempt identity.
@@ -3889,6 +3901,8 @@ class WorkflowCoordinator:
                 return {"removed": True, "alreadyRemoved": bool((done["result"] or {}).get("alreadyRemoved")),
                         "path": done["path"],
                         "planId": done["planId"], "retention": done["retention"]}
+            if run["target_node_id"] != local_node_id(connection):
+                return {"removed": False, "reasons": ["node-workspace-cleanup-pending"]}
             missing = previous_plan is not None and not workspace_module()._path_present(
                 self.board.directory / "workspaces" / previous_plan["workspace_id"])
             if missing:
@@ -4171,9 +4185,19 @@ class WorkflowCoordinator:
                 request = self._request_row(connection,run_id,request_id)
                 self._check_origin(connection,run,("workflow_requests",request,"request_id"))
 
-        result=workspace_module().resolve(self.board.directory,manifest,task_id=run_id,attempt_id=conflict["attempt_id"],
-                                          action=params["resolution"],paths=params.get("paths",[]),observed_fingerprint=params["observedFingerprint"],
-                                          note=params.get("note"),actor=actor,admission_check=admit_resolution)
+        if manifest.get("version") == 7:
+            from ..service.portable_result import resolve_conflict
+
+            result = resolve_conflict(
+                self.board.directory, manifest, {"taskId": run_id, "attemptId": conflict["attempt_id"]},
+                json.loads(conflict["evidence_json"]), action=params["resolution"], paths=params.get("paths", []),
+                resolved_paths=json.loads(conflict["resolved_paths_json"]),
+                observed_fingerprint=params["observedFingerprint"], actor=actor, note=params.get("note"),
+                admission_check=admit_resolution)
+        else:
+            result=workspace_module().resolve(self.board.directory,manifest,task_id=run_id,attempt_id=conflict["attempt_id"],
+                                              action=params["resolution"],paths=params.get("paths",[]),observed_fingerprint=params["observedFingerprint"],
+                                              note=params.get("note"),actor=actor,admission_check=admit_resolution)
         record=result.get("artifact")
         if params["resolution"]!="abandon" and isinstance(record,dict):
             record["cumulativePatch"]=workspace_module().cumulative_patch(manifest,record,original_commit)
@@ -4435,7 +4459,7 @@ class WorkflowCoordinator:
         if directory is None:
             yield
             return
-        with module._lock(directory, create=False):
+        with module._lock(directory, create=False, recover_checkout=allocation.get("version") != 7):
             yield
 
     def _missing_cleanup_proof(self, connection, run_row, plan):
@@ -4779,9 +4803,10 @@ class WorkflowCoordinator:
                         (DECISION_ADAPTER, self.board.CLAIM_CANDIDATE_LIMIT),
                     ).fetchall())
                 rows.sort(key=lambda row: (row["created_at"], row["task_id"]))
+            local = local_node_id(connection)
         repositories: dict[str, dict | None] = {}
         for row in rows:
-            if row["checkout"] == "none":
+            if row["checkout"] == "none" or row["target_node_id"] != local:
                 continue
             manifest = self._run_manifest(None, row)
             path = manifest["snapshot"]["repositoryPath"]
@@ -4807,7 +4832,7 @@ class WorkflowCoordinator:
         row = connection.execute(
             "SELECT * FROM workflow_runs WHERE run_id=?", (task_id,)
         ).fetchone()
-        if row is None or row["checkout"] == "none":
+        if row is None or row["checkout"] == "none" or row["target_node_id"] != local_node_id(connection):
             return None
         return self._run_manifest(connection, row)["snapshot"]["repositoryPath"]
 
@@ -4820,8 +4845,8 @@ class WorkflowCoordinator:
         with self.db.read() as connection:
             row = connection.execute(
                 "SELECT t.input_json FROM attempts a JOIN workflow_turns t ON t.attempt_id=a.attempt_id"
-                " WHERE a.attempt_id=?",
-                (params["attemptId"],),
+                " WHERE a.attempt_id=? AND a.node_id=?",
+                (params["attemptId"], local_node_id(connection)),
             ).fetchone()
         if row is None:
             return None
@@ -5023,7 +5048,8 @@ class WorkflowCoordinator:
         # verbatim, and nothing can re-derive or swap it for this turn later.
         repository_path = ((execution_workspace.get("snapshot") or {}).get("repositoryPath")
                            if isinstance(execution_workspace, dict) else None)
-        if isinstance(repository_path, str) and repository_path:
+        local = run_row["target_node_id"] == local_node_id(connection)
+        if local and repository_path:
             collected = (stash_facts or {}).get("repositories", {}).get(repository_path) \
                 if isinstance(stash_facts, dict) else None
             if not isinstance(collected, dict):
@@ -5084,7 +5110,7 @@ class WorkflowCoordinator:
                 " WHERE continuation_id=?",
                 (attempt_id, turn_id, now, continuation["continuation_id"]),
             )
-        credential = self._issue_credential(connection, run_row, attempt_id, generation, turn_id)
+        credential = self._issue_credential(connection, run_row, attempt_id, generation, turn_id) if local else None
         return {
             "turnId": turn_id,
             "turnIndex": turn_index,
@@ -5157,7 +5183,7 @@ class WorkflowCoordinator:
         failure site is never promoted to a baseline, and a resolution already pins
         the handoff that the next continuation prepares from.
         """
-        if continuation["kind"] != "manual":
+        if continuation["kind"] != "manual" or run_row["target_node_id"] != local_node_id(connection):
             return None
         previous = connection.execute(
             "SELECT t.*, a.execution_state, a.shutdown_confirmed FROM workflow_turns t"
@@ -5301,6 +5327,7 @@ class WorkflowCoordinator:
                 intent = None
                 handoff = None
                 recovered_attempt = None
+                portable_target = previous.get("portable")
                 try:
                     recovered_attempt = self._failed_turn_input(connection, run, row)
                     intent, output = self._continuation_intent(connection, run, row, recovered_attempt=recovered_attempt)
@@ -5353,10 +5380,13 @@ class WorkflowCoordinator:
                                 recovery_scope_violation = error.code == "WORKSPACE_SCOPE_VIOLATION"
                                 raise
                         preparation = {}
+                        if portable_target is not None and handoff is None:
+                            handoff = previous, None
                         manifest = workspace_module().prepare(
                             self.board.directory, f"{row['run_id']}:{row['continuation_id']}", intent,
                             _preparation=preparation, before_prepare=self._prepare_allocation,
-                            **({"handoff": handoff} if handoff is not None else {}))
+                            **({"handoff": handoff} if handoff is not None else {}),
+                            **({"portable_target": portable_target} if portable_target is not None else {}))
                         replayed = preparation["replayed"]
                     if (manifest["checkoutRoot"] != previous["checkoutRoot"]
                             or project_id(manifest) != project_id(previous)

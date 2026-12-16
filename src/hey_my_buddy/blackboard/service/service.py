@@ -1006,7 +1006,7 @@ class BoardService(_BaseResource):
 
     # -- executions ---------------------------------------------------------
     def admit_execution(self, nonce: str | None = None, task_id: str | None = None) -> dict:
-        if self.automatic_discovery:
+        if self.automatic_discovery and not self.control.get("local_node_stop_requested"):
             # Refresh the queued harness before admission freezes its continuation.
             with self.store.db.read() as db:
                 names = {row[0] for row in db.execute(
@@ -1016,13 +1016,15 @@ class BoardService(_BaseResource):
                     (local_node_id(db),))}
             for name in sorted(names & set(HARNESS_NAMES)):
                 self.harnesses.refresh(name, preflight=True)
+        params = {"taskId": task_id} if task_id else {}
+        self.store.workflow.prepare_continuation_workspace(params)
+        self.store.workflow.prepare_dispatch(params, local_stopped=bool(self.control.get("local_node_stop_requested")))
         with self._admission_lock:
             if self.control.get("stopping") or self.control.get("restart_requested"):
                 return {"claim": None, "reason": "service-stopping"}
-            if self.control.get("local_node_stop_requested"):
-                return {"claim": None, "reason": "node-stopping"}
-            self.store.workflow.prepare_continuation_workspace({"taskId": task_id} if task_id else {})
-            return self.store.admit_execution(nonce, task_id=task_id, local_only=True)
+            return self.store.admit_execution(
+                nonce, task_id=task_id, local_stopped=bool(self.control.get("local_node_stop_requested")),
+                dispatch_prepared=True)
 
     def execution_profile(self, request_json: str) -> str:
         return self._guard("execution.profile", request_json, self.store.profile.answer)

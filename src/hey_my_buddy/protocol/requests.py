@@ -6,7 +6,7 @@ transport credentials before parsing a request, then derives creation identity.
 from __future__ import annotations
 
 import os
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 import re
 from typing import Annotated, ClassVar, Literal
 
@@ -146,7 +146,7 @@ class AmendRequest(Request):
 
 
 class _Submission(Request):
-    cwd: Cwd = Field(description="Existing absolute work directory")
+    cwd: str = Field(description="Absolute work directory on the execution node for checkout none")
     title: Title
     task: Text = Field(description="Nonempty task, at most 1 MiB UTF-8")
     buddy: BuddyName = Field(description=BUDDY_NAME_DESCRIPTION)
@@ -168,6 +168,11 @@ class _Submission(Request):
     def _combinations(self):
         supplied = self.model_fields_set
         git = self.checkout != "none"
+        if git or self.executionTarget.casefold() == "local":
+            _cwd(self.cwd)
+        elif "\0" in self.cwd or not (PurePosixPath(self.cwd).is_absolute()
+                                          or PureWindowsPath(self.cwd).is_absolute()):
+            raise ValueError("must be an absolute directory path")
         if git and ("inputs" not in supplied or self.inputs is None):
             raise ValueError("inputs is required for worktree/existing, and may be []")
         if not git and ("inputs" in supplied or "writeScope" in supplied):

@@ -48,7 +48,8 @@ def inquiry_paths(context: ExecutionContext) -> dict:
 
 
 def verify_workspace(context: ExecutionContext) -> None:
-    manifest = turn_manifest(Path(context.environment["HMB_STATE_DIR"]), context.turn_input)
+    manifest = turn_manifest(Path(context.environment["HMB_STATE_DIR"]), context.turn_input,
+                             node_workspace=context.node_workspace)
     if context.turn_input["version"] == NONE_TURN_INPUT_VERSION:
         context.effective_workspace = manifest
         return
@@ -64,7 +65,8 @@ def seal_workspace(context: ExecutionContext) -> tuple[dict | None, str | None]:
         return None, None
     state_dir = context.environment["HMB_STATE_DIR"]
     try:
-        seal = workspace.seal(Path(state_dir), manifest, context.task_id, context.attempt_id)
+        seal = workspace.seal(Path(state_dir), manifest, context.task_id, context.attempt_id,
+                              **({"portable": True} if context.node_workspace is not None else {}))
     except BoardError as error:
         return None, f"{error.code}: {error.message}"
     if not isinstance(seal, dict) or not seal.get("manifestSha256"):

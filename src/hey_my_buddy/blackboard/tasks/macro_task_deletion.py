@@ -146,7 +146,9 @@ def _collect(connection, target, state_dir, *, read_evidence=True):
         ' WHERE run_id IN (SELECT value FROM json_each(?)) AND workspace_id IS NOT NULL)'
         ' SELECT DISTINCT o.*,r.target_node_id AS node_id,COALESCE(m.project_id,r.standalone_project_id) AS project_id,'
         ' EXISTS (SELECT 1 FROM workflow_turns wt JOIN attempts a USING(attempt_id)'
-        ' WHERE wt.workspace_id=o.workspace_id AND a.node_id=r.target_node_id) AS admitted_on_node'
+        ' WHERE wt.workspace_id=o.workspace_id AND a.node_id=r.target_node_id'
+        " AND NOT EXISTS (SELECT 1 FROM attempt_dispatches d WHERE d.attempt_id=a.attempt_id"
+        " AND d.dispatch_state='preparing-input')) AS admitted_on_node"
         ' FROM manifest_owners o JOIN refs ON refs.workspace_id=o.workspace_id'
         ' AND refs.digest=o.manifest_sha256'
         ' JOIN workflow_runs r ON r.run_id=o.owner_run_id'
@@ -204,7 +206,7 @@ def _storage_in_use(store, connection, scope):
     workspace_ids = {m['workspace_id'] for m in scope.manifests}
     local = local_node_id(connection)
     checkouts = {m['checkout_root'] for m in scope.manifests if m['workspace_kind'] == 'worktree'
-                 and not remote_allocation(store.directory, local, m)
+                 and not remote_allocation(local, m)
                  and m['checkout_root'] == str(store.directory.resolve() / 'workspaces' /
                                                 m['workspace_id'] / 'checkout')}
     holders = {}
@@ -289,7 +291,7 @@ def _scope_summary(store, scope, connection):
 
     local = local_node_id(connection)
     checkouts = len({(m['node_id'], m['checkout_root']) for m in scope.manifests
-                     if m['workspace_kind'] == 'worktree' and (remote_allocation(store.directory, local, m) or
+                     if m['workspace_kind'] == 'worktree' and (remote_allocation(local, m) or
                      m['checkout_root'] == str(store.directory.resolve() / 'workspaces' / m['workspace_id'] / 'checkout'))})
     manifests = {}
     refs = {}
@@ -311,7 +313,7 @@ def _scope_summary(store, scope, connection):
         project_paths = {}
         for identifier, manifest in manifests.items():
             project_id = manifest['project_id']
-            remote = remote_allocation(store.directory, local, manifest)
+            remote = remote_allocation(local, manifest)
             key = project_id, remote
             if key not in project_paths:
                 project_paths[key] = board_repository_paths(connection, project_id, remote=remote)
@@ -401,7 +403,7 @@ def _delete_remote_workspaces(store, scope):
     with store.db.read() as connection:
         local = local_node_id(connection)
     allocations = {(m['node_id'], m['workspace_id']) for m in scope.manifests
-                   if remote_allocation(store.directory, local, m)}
+                   if remote_allocation(local, m) and m['admitted_on_node']}
     for node_id, workspace_id in sorted(allocations):
         cleanup_node_workspace(store, node_id, workspace_id)
     return []
@@ -411,7 +413,7 @@ def _delete_workspaces(store, scope):
     from .macro_task_deletion_workspace import delete_workspaces
     with store.db.read() as connection:
         local = local_node_id(connection)
-        projects_and_nodes = {(m['project_id'], remote_allocation(store.directory, local, m)) for m in scope.manifests}
+        projects_and_nodes = {(m['project_id'], remote_allocation(local, m)) for m in scope.manifests}
         project_paths = {(project, remote): board_repository_paths(connection, project, remote=remote)
                          for project, remote in projects_and_nodes}
     return delete_workspaces(store, scope.manifests, scope.artifacts,
@@ -637,12 +639,12 @@ def delete(store, target: str, micro_task_count: int) -> dict:
             local = local_node_id(connection)
         from ... import workspace
         with ExitStack() as locks:
-            for identifier in sorted({m['workspace_id'] for m in initial_scope.manifests
-                                      if not remote_allocation(store.directory, local, m)}):
+            allocations = {m['workspace_id']: remote_allocation(local, m) for m in initial_scope.manifests}
+            for identifier, portable in sorted(allocations.items()):
                 directory = workspace.allocation_lock_directory(store.directory,identifier)
                 if directory is not None:
                     try:
-                        locks.enter_context(workspace._lock(directory,create=False))
+                        locks.enter_context(workspace._lock(directory, create=False, recover_checkout=not portable))
                     except BoardError as error:
                         if error.code == 'WORKSPACE_BUSY':
                             with store.db.read() as connection:
@@ -679,7 +681,7 @@ def delete(store, target: str, micro_task_count: int) -> dict:
     if store.node_pool is not None or store.local_node is not None or any(
             session['nodeId'] != local for session in scope.sessions):
         node_phases.append(('native-session', _delete_sessions))
-    if any(remote_allocation(store.directory, local, manifest) for manifest in scope.manifests):
+    if any(remote_allocation(local, manifest) for manifest in scope.manifests):
         node_phases.append(('workspace', _delete_remote_workspaces))
     for phase, operation in node_phases:
         try:

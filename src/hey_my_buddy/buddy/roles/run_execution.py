@@ -454,7 +454,7 @@ def worker_request(control: dict, module, *, wrap_up: bool = False):
     from ..harnesses.registry import worker_format
     format = worker_format(control["harness"])
     declaration = harness_declaration(control["harness"])
-    workspace = turn_manifest(Path(control["stateDir"]), turn_input)
+    workspace = turn_manifest(Path(control["stateDir"]), turn_input, node_workspace=control.get("nodeWorkspace"))
     prompt_input = {**turn_input, "executionWorkspace": workspace}
     permission = workspace["access"]
     mode = turn_input.get("resumeMode")
@@ -842,6 +842,7 @@ class WorkerRunExecutor:
             "taskFile": str(context.task_file()),
             "inquiry": {key: inquiry[key] for key in ("resultsPath",)},
             "priorSessions": context.prior_sessions,
+            "nodeWorkspace": context.node_workspace,
             "credentialFile": str(context.credential_file()) if context.agent_credential else None,
             "spec": {key: context.spec[key] for key in ("provider", "model", "effort")},
         }

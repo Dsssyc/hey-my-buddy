@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import time
+import tarfile
 import uuid
 
 from c_two.error import CCBaseError
@@ -297,7 +298,7 @@ class Supervisor:
                         or not isinstance(value, str) or "\0" in value for name, value in extras.items()):
                     raise ValueError("invalid envFile environment")
                 environment.update(extras)
-        except (OSError, ValueError, BoardError) as error:
+        except (OSError, ValueError, KeyError, BoardError, tarfile.TarError) as error:
             _LOG.warning("Launch material for %s was refused: %s", key.attempt_id, error)
             self.archives.observe_stop(key, "launch-material-invalid", None)
             return
@@ -343,7 +344,7 @@ class Supervisor:
                        "budgetAt": None if budget is None else time.monotonic() + budget,
                        "graceSeconds": launch.get("graceSeconds", 5.0)}, immutable=True)
             try:
-                process = owned_popen(argv, cwd=launch.get("cwd", str(self.board_state if production else self.root)),
+                process = owned_popen(argv, cwd=launch.get("cwd", str(self.attempt_state(key) if production else self.root)),
                                       env=environment, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, **ownership)
             except (OSError, WorkingDirectoryRejected, WindowsCommandLineTooLong) as error:
                 evidence = getattr(error, "owned_popen_evidence", None)
@@ -386,32 +387,19 @@ class Supervisor:
         return self.board_state or self.root / "boards" / key.board_id
 
     def _prepare_input(self, key, download):
+        state = self.attempt_state(key)
+        if self.board_state is None:
+            from .workspace import prepare_input
+
+            return prepare_input(key, state, download)
         with native_path(download).open("rb") as stream:
             raw = stream.read(8 * MAX_CONTROL_BYTES + 1)
         if len(raw) > 8 * MAX_CONTROL_BYTES:
             raise BoardError("NODE_INPUT_TOO_LARGE", "Execution launch JSON exceeds its bound")
         material = decode_strict_json(raw)
-        if material["binding"] != key.fact():
-            raise ValueError("execution input belongs to a different attempt")
-        state = self.attempt_state(key)
-        if self.board_state is not None:
-            if Path(material["stateDir"]) != state:
-                raise ValueError("local launch input belongs to a different state root")
-        else:
-            from ...protocol.harness_names import HARNESS_NAMES
-            from ...protocol.workspace_manifest import turn_manifest
-
-            if "credentialFile" in material or "agentCredential" in material["claim"]:
-                raise ValueError("remote launch cannot carry a board credential")
-            claim = material["claim"]
-            if claim["task"]["spec"]["adapter"] not in HARNESS_NAMES:
-                raise ValueError("remote launch requires a Worker harness")
-            manifest = turn_manifest(state, claim["turn"]["input"])
-            if not Path(manifest["path"]).is_relative_to(state / "workspaces"):
-                raise ValueError("remote launch does not name a node-owned checkout")
-            claim["task"]["spec"]["cwd"] = manifest["path"]
-            material.update(stateDir=str(state), sessionRecordPath=None)
-        material["remote"] = self.board_state is None
+        if material["binding"] != key.fact() or Path(material["stateDir"]) != state:
+            raise ValueError("local launch input belongs to a different attempt or state root")
+        material["remote"] = False
         return material
 
     def submit_progress(self, key, fact):

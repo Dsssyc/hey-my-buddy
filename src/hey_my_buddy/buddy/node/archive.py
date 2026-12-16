@@ -113,10 +113,17 @@ def stage_execution_artifacts(material, directory, binding, report):
                 and path.name not in _CREDENTIAL_FILES and path.name != RECEIPT):
             paths.add(path)
     result = report.get('result') or {}
+    portable = set()
     for name in ('workspaceSeal', 'partialWorkspaceSeal'):
         if name not in result:
             continue
         reference = result[name]
+        if material.get("remote") and reference.get("kind") == "portable-git-seal.v1":
+            from .workspace import portable_members
+
+            portable.update(portable_members(state, material["executionWorkspace"]["workspaceId"], task_id, attempt_id,
+                                             partial=name == "partialWorkspaceSeal"))
+            continue
         try:
             record = read_record_reference(state, reference)
         except BoardError:
@@ -125,6 +132,10 @@ def stage_execution_artifacts(material, directory, binding, report):
             path = fact_path(state, reference['recordFile'])
             paths.update({path, path.with_suffix('.patch'), *path.parent.glob('cumulative-*.patch')})
     staged = []
+    for source, name in sorted(portable):
+        with open_read(source) as stream:
+            saved = publish_node_artifact(stream, directory / name)
+        staged.append((Path(saved["path"]), {"path": name, "sha256": saved["sha256"], "source": name}))
     for source in sorted(paths):
         relative = source.relative_to(state)
         try:

@@ -27,7 +27,7 @@ class PartialOutputSafetyTests(unittest.TestCase):
     def context(self):
         return SimpleNamespace(turn_input={"version": 4, "executionWorkspace": {
                                    "workspaceId": "ws-" + "a" * 32, "manifestSha256": "b" * 64}},
-                               effective_workspace={"path": "/private/fixture"},
+                               effective_workspace={"path": "/private/fixture"}, node_workspace=None,
                                environment={"HMB_STATE_DIR": "/private/fixture-state"},
                                task_id="run", attempt_id="attempt")
 
@@ -51,7 +51,7 @@ class PartialOutputSafetyTests(unittest.TestCase):
     def test_model_responded_without_changed_paths_publishes_no_partial_output(self):
         # Model output alone does not prove that managed files changed;
         # an unchanged checkout carries no work evidence to publish.
-        module = SimpleNamespace(seal=Mock(return_value={"changedPaths": []}))
+        module = SimpleNamespace(seal=Mock(return_value={"changedPaths": [], "snapshot": {}}))
         result = AdapterOutcome("failed", result={"modelResponded": True, "code": "transport-error"},
                                 shutdown_confirmed=True)
         with patch("hey_my_buddy.buddy.runtime.partial_outputs.workspace", new=module):
@@ -82,7 +82,7 @@ class PartialOutputSafetyTests(unittest.TestCase):
         with patch("hey_my_buddy.buddy.runtime.partial_outputs.turn_manifest", return_value=resolved) as read, patch(
                 "hey_my_buddy.buddy.runtime.partial_outputs.workspace", new=module):
             capture(context, result)
-        read.assert_called_once_with(Path(context.environment["HMB_STATE_DIR"]), context.turn_input)
+        read.assert_called_once_with(Path(context.environment["HMB_STATE_DIR"]), context.turn_input, node_workspace=None)
         module.seal.assert_called_once_with(Path(context.environment["HMB_STATE_DIR"]), resolved, "run", "attempt")
 
     def test_out_of_scope_failure_preserves_conflict_instead_of_a_partial_output(self):

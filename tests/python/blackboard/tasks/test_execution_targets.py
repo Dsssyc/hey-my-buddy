@@ -1,12 +1,14 @@
 """Two execution nodes exercising the service and its persisted routing bounds."""
 from datetime import datetime, timedelta
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
 from support import FIXTURE_NODE_ID
 from hey_my_buddy.blackboard.catalog import catalog_store
 from hey_my_buddy.blackboard.evaluation.models import current_model
-from hey_my_buddy.blackboard.store.db import execution_target
+from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
+from hey_my_buddy.blackboard.store.db import board_id, execution_target
 from hey_my_buddy.blackboard.tasks import reminders
 from hey_my_buddy.errors import BoardError
 
@@ -46,7 +48,10 @@ class ExecutionTargetTests(WorkflowTestCase):
         return self.board_.console_call("user_policy_publish", {"commandId": key, **params})
 
     def params(self, **changes):
-        return {"cwd": str(self.workdir("execution-target")), "title": "Target routing", "task": "Inspect",
+        target = changes.get("executionTarget", "local")
+        remote = target in (REMOTE, "remote")
+        cwd = r"C:\execution-target" if remote else str(self.workdir("execution-target"))
+        return {"cwd": cwd, "title": "Target routing", "task": "Inspect",
                 "macroTaskId": "standalone", "checkout": "none", "access": "read", "expectedSeconds": 1,
                 "buddy": "route", **changes}
 
@@ -62,9 +67,14 @@ class ExecutionTargetTests(WorkflowTestCase):
         self.assertEqual(remote["buddy"]["nodeId"], REMOTE)
         self.assertEqual(remote["buddy"]["effort"], "high")
         self.assertEqual(remote["executionTarget"], {"nodeId": REMOTE, "alias": "remote", "isLocal": False})
-        self.assertIsNone(self.board_.service.admit_execution("n" * 32, task_id=remote["runId"])["claim"])
-        claim = self.store.admit_execution("n" * 32, task_id=remote["runId"])["claim"]
+        claim = self.board_.service.admit_execution(task_id=remote["runId"])["claim"]
         self.assertEqual(claim["attempt"]["nodeId"], REMOTE)
+        self.assertNotIn("agentCredential", claim)
+        with self.store.db.read() as db:
+            dispatch = self.store.attempt_dispatch(db, claim["attempt"]["attemptId"])
+            self.assertEqual(dispatch["dispatch_state"], "preparing-input")
+            self.assertIsNone(dispatch["request_sha256"])
+            self.assertIsNone(dispatch["input_ref_json"])
 
     def test_explicit_buddy_rejects_cross_node_and_four_part_names(self):
         for name in ("remote / " + NAME.removeprefix("local / "), NAME.removeprefix("local / ")):
@@ -72,28 +82,47 @@ class ExecutionTargetTests(WorkflowTestCase):
                 self.submit_target(buddy=name)
             self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
 
-    def test_local_admission_leaves_remote_buddy_validation_pending(self):
+    def test_stopped_local_node_does_not_fence_remote_admission(self):
         remote = self.submit_target(title="Remote to validate", executionTarget=REMOTE,
                                     buddy="remote / " + NAME.removeprefix("local / "))
         local = self.submit_target(title="Local to validate", buddy=NAME)
-        with self.store.db.write() as db:
-            db.execute("UPDATE workflow_runs SET validated_buddy_revision=NULL WHERE run_id IN (?,?)",
-                       (local["runId"], remote["runId"]))
-        validate = self.store.workflow._validated_buddy
+        self.board_.service.control["local_node_stop_requested"] = True
+        self.assertIsNone(self.board_.service.admit_execution(task_id=local["runId"])["claim"])
+        claim = self.board_.service.admit_execution()["claim"]
+        self.assertEqual(claim["attempt"]["taskId"], remote["runId"])
 
-        def validate_local(buddy):
-            self.assertEqual(buddy["nodeId"], FIXTURE_NODE_ID)
-            return validate(buddy)
-
-        with patch.object(self.store.workflow, "_validated_buddy", side_effect=validate_local) as validation:
-            self.assertIsNone(self.board_.service.admit_execution(task_id=remote["runId"])["claim"])
-            claim = self.board_.service.admit_execution()["claim"]
-            self.assertEqual(claim["attempt"]["taskId"], local["runId"])
-            validation.assert_called_once()
+    def test_cancelled_input_preparation_settles_without_calling_the_node(self):
+        run = self.submit_target(executionTarget=REMOTE, buddy="remote / " + NAME.removeprefix("local / "))
+        attempt = self.board_.service.admit_execution(task_id=run["runId"])["claim"]["attempt"]
+        self.board_.call("workflow_cancel", {"runId": run["runId"]})
         with self.store.db.read() as db:
-            row = db.execute("SELECT validated_buddy_revision FROM workflow_runs WHERE run_id=?",
-                             (remote["runId"],)).fetchone()
-            self.assertIsNone(row["validated_buddy_revision"])
+            binding = {"boardId": board_id(db), "nodeId": REMOTE}
+        client = Mock()
+        node = SimpleNamespace(node_id=REMOTE, is_local=False, binding=binding, client=client)
+        scheduler = ExecutionScheduler(self.board_.service, node, live_registry=None)
+        prepared, = self.store.dispatch_snapshots(REMOTE)
+        scheduler._observe(prepared)
+        client.call.assert_not_called()
+        client.dispatch_attempt.assert_not_called()
+        with self.store.db.read() as db:
+            settled = db.execute("SELECT execution_state,shutdown_confirmed,cleanup_pending FROM attempts"
+                                 " WHERE attempt_id=?", (attempt["attemptId"],)).fetchone()
+            self.assertEqual(tuple(settled), ("finished", 1, 0))
+
+    def test_remote_none_validates_against_target_platform(self):
+        local = self.submit_target(buddy=NAME)
+        remote = self.submit_target(executionTarget=REMOTE, cwd=r"\\server\share\work")
+        self.assertNotEqual(local["runId"], remote["runId"])
+        for cwd in ("/not-a-windows-root", r"C:relative", "relative", "C:\\nul\0path"):
+            with self.subTest(cwd=cwd), self.assertRaises(BoardError) as raised:
+                self.submit_target(executionTarget=REMOTE, cwd=cwd)
+            self.assertEqual(raised.exception.code, "INVALID_ARGUMENT")
+        with self.store.db.write() as db:
+            db.execute("UPDATE execution_nodes SET platform='Linux' WHERE node_id=?", (REMOTE,))
+        self.submit_target(executionTarget=REMOTE, title="POSIX target", cwd="/only/on/remote")
+        with self.assertRaises(BoardError) as raised:
+            self.submit_target(executionTarget=REMOTE, cwd=r"C:\windows")
+        self.assertEqual(raised.exception.code, "INVALID_ARGUMENT")
 
     def test_alias_rename_updates_live_names_and_preserves_continuation_replay(self):
         run = self.submit_target(buddy=NAME)
@@ -145,9 +174,11 @@ class ExecutionTargetTests(WorkflowTestCase):
             self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
 
     def test_duplicate_submit_checks_the_target_at_both_boundaries(self):
-        first = self.submit_target(buddy=NAME)
+        cwd = str(self.workdir("execution-target"))
+        macro = self.board_.call("workflow_create", {"cwd": cwd, "title": "Duplicate target", "goal": "Fixture"})["macroTaskId"]
+        first = self.submit_target(buddy=NAME, macroTaskId=macro)
         with self.assertRaises(BoardError) as fast:
-            self.submit_target(executionTarget="remote")
+            self.submit_target(executionTarget="remote", macroTaskId=macro)
         self.assertEqual(fast.exception.details["executionTarget"], first["executionTarget"])
         # Run the competing submission after the remote submission's early read
         # but before it enters task_submit's write transaction.
@@ -155,14 +186,21 @@ class ExecutionTargetTests(WorkflowTestCase):
 
         def race(params, **fields):
             with patch.object(self.store, "task_submit", initial_submit):
-                original = self.submit_target(title="Race", buddy=NAME)
+                original = self.submit_target(title="Race", buddy=NAME, macroTaskId=macro)
             self.assertEqual(original["executionTarget"], first["executionTarget"])
             return initial_submit(params, **fields)
 
         with patch.object(self.store, "task_submit", side_effect=race), self.assertRaises(BoardError) as concurrent:
-            self.submit_target(title="Race", executionTarget=REMOTE)
+            self.submit_target(title="Race", executionTarget=REMOTE, macroTaskId=macro)
         self.assertEqual(concurrent.exception.code, "CONFLICT")
         self.assertEqual(concurrent.exception.details["executionTarget"], first["executionTarget"])
+
+    def test_remote_existing_is_refused_before_checkout_preparation(self):
+        with self.assertRaises(BoardError) as raised:
+            self.submit_target(executionTarget=REMOTE, checkout="existing", inputs=[],
+                               cwd=str(self.workdir("existing-remote")))
+        self.assertEqual(raised.exception.code, "INVALID_ARGUMENT")
+        self.assertIn("existing checkout", raised.exception.message)
 
     def test_lead_router_maintenance_and_profile_stay_local(self):
         with self.assertRaisesRegex(BoardError, "local execution node"):
@@ -234,7 +272,7 @@ class ExecutionTargetTests(WorkflowTestCase):
         local = self.submit_target(title="Local shared", buddy=NAME)
         remote = self.submit_target(title="Remote shared", executionTarget=REMOTE,
                                     buddy="remote / " + NAME.removeprefix("local / "),
-                                    cwd=str(self.workdir("remote-shared")))
+                                    cwd=r"C:\remote-shared")
         remote_claim = self.store.admit_execution("r" * 32, task_id=remote["runId"])["claim"]
         attempt_id = remote_claim["attempt"]["attemptId"]
 

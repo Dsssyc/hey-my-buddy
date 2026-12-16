@@ -3,19 +3,38 @@ from __future__ import annotations
 
 import hashlib
 import os
-from pathlib import Path
+import re
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from ...errors import BoardError
 from ...json_codec import canonical_json
+from ...paths import windows_platform
 from ...protocol.workspace_manifest import project_id
 from ... import workspace
 from .workspace_bindings import MANIFEST_OWNERS_CTE
 
 
-def folder_id(path: str) -> str:
+def folder_id(path: str, *, node_id: str | None = None) -> str:
     """The stable identity of a folder at its canonical absolute path."""
+    if node_id is not None:
+        return creation_key(["hey-my-buddy:remote-folder-project:v1", node_id, path])
     return hashlib.sha256(("hey-my-buddy:folder-project:v1\0" + os.path.normcase(path))
                           .encode("utf-8")).hexdigest()
+
+
+def identify_remote_folder(cwd: str, target) -> dict:
+    path_type = PureWindowsPath if windows_platform(target["platform"]) else PurePosixPath
+    path = path_type(cwd)
+    drive = path.drive if path_type is PureWindowsPath else None
+    windows_root = drive is None or re.fullmatch(r"[A-Za-z]:|\\\\[^? .\\][^\\]*\\[^\\]+", drive)
+    if not path.is_absolute() or not windows_root:
+        raise BoardError("INVALID_ARGUMENT", "cwd must be absolute on the execution node",
+                         nodeId=target["node_id"], platform=target["platform"], cwd=cwd)
+    name = str(path)
+    identifier = folder_id(name.casefold() if path_type is PureWindowsPath else name,
+                           node_id=target["node_id"])
+    return {"projectId": identifier, "projectKind": "folder", "cwd": name,
+            "projectPath": name, "repositoryPath": None}
 
 
 def creation_key(parts: list[str]) -> str:

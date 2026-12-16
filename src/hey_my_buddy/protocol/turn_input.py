@@ -1,6 +1,6 @@
 """Identity frozen in a service-written Worker turn input."""
 import json
-import os
+from pathlib import PurePosixPath, PureWindowsPath
 
 from ..errors import BoardError
 
@@ -14,7 +14,8 @@ def none_execution_workspace(value: object) -> dict:
     if not isinstance(value, dict) or set(value) not in (required, required | {"accessNote"}):
         raise BoardError("TURN_INVALID", "The none turn has invalid execution workspace fields")
     if (value["kind"] != "none" or not isinstance(value["path"], str)
-            or not os.path.isabs(value["path"]) or not value["path"]
+            or "\0" in value["path"] or not (PurePosixPath(value["path"]).is_absolute()
+                                             or PureWindowsPath(value["path"]).is_absolute())
             or not isinstance(value["projectId"], str) or not value["projectId"]
             or value["projectKind"] not in ("git", "folder")
             or value["access"] not in ("read", "write", "full")):

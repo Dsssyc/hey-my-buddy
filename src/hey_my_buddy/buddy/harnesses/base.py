@@ -41,6 +41,7 @@ class ExecutionContext:
     #: Execution-local supervision, never serialized or passed to a harness.
     model_response_wait: Any = None
     accepted_stop: Any = None
+    node_workspace: dict | None = None
     effective_workspace: dict | None = field(default=None, init=False)
 
     @property
@@ -50,7 +51,7 @@ class ExecutionContext:
         if turn_input is not None:
             from ...protocol.workspace_manifest import turn_manifest
             if self.effective_workspace is None:
-                self.effective_workspace = turn_manifest(Path(self.environment["HMB_STATE_DIR"]), turn_input)
+                self.effective_workspace = turn_manifest(Path(self.environment["HMB_STATE_DIR"]), turn_input, node_workspace=self.node_workspace)
             return self.effective_workspace["path"]
         return self.spec["cwd"]
 

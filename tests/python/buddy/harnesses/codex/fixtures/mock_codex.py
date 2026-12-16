@@ -99,10 +99,13 @@ def outcome(case):
 
 
 def main():
-    if "--version" in sys.argv:
-        print("codex-cli fixture")
-        return
     case = os.environ.get("HMB_CODEX_FIXTURE_CASE", "ok")
+    if "--version" in sys.argv:
+        print("codex-cli 0.157.0" if case == "portable-workspace" else "codex-cli fixture")
+        return
+    if case == "portable-workspace" and sys.argv[1:] == ["login", "status"]:
+        print("Logged in using ChatGPT")
+        return
     native_config = {"mcp_servers": {"user-tool": {"command": "fixture-mcp"}},
                      "features": {"apps": True}, "web_search": "enabled", "approval_policy": "on-request"}
     if case == "custom-provider":
@@ -286,6 +289,29 @@ def main():
                           "turnId": turn_id, "status": {"type": "active"}}})
             send({"id": ident, "result": {"turn": {"id": turn_id, "status": "inProgress", "items": []}}})
             send({"method": "turn/started", "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "inProgress", "items": []}}})
+            if case == "portable-workspace":
+                cwd = Path(params.get("cwd") or state["threads"][thread_id]["cwd"])
+                prompt = params["input"][0]["text"]
+                if "PORTABLE_FOLDER" in prompt:
+                    assert (cwd / "folder-input").read_text() == "folder evidence"
+                else:
+                    assert (cwd / "tracked.txt").read_text() == "unstaged\n"
+                    assert (cwd / "selected.txt").read_text() == "selected\n"
+                    assert not (cwd / "ignored.log").exists()
+                    assert (cwd / "binary.dat").read_bytes() == b"\x00\xff"
+                    if "PORTABLE_TURN_TWO" in prompt:
+                        assert (cwd / "output.txt").read_text() == "turn one\n"
+                        (cwd / "output.txt").write_text("turn two\n")
+                        Path(os.environ["HMB_PORTABLE_TURN_TWO"]).touch()
+                        while not Path(os.environ["HMB_PORTABLE_RELEASE"]).exists():
+                            time.sleep(0.05)
+                    else:
+                        (cwd / "output.txt").write_text("turn one\n")
+                    if "PORTABLE_HOLD" in prompt:
+                        Path(os.environ["HMB_PORTABLE_STARTED"]).touch()
+                        while True:
+                            time.sleep(0.1)
+
             if case == "content-policy":
                 turn = {"id": turn_id, "status": "failed", "items": [], "error": {
                     "message": "  The provider rejected this request under its content policy.  ",
