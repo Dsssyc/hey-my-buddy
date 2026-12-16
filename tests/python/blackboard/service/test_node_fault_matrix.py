@@ -1,0 +1,503 @@
+"""ADR-038 fault injection across the Blackboard, Nodes, and execution roots."""
+from contextlib import closing, contextmanager
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import unittest
+from unittest.mock import patch
+
+import c_two as cc
+import psutil
+
+from buddy.node import fixture_codex
+from fake_executable import make_fake_executable
+from protocol.test_c4_relay import bridge, test_binary, until
+from support import BoardTestCase
+
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.service.daemon import _BoardInput
+from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
+from hey_my_buddy.blackboard.service.node_pool import NodePool
+from hey_my_buddy.blackboard.store.db import board_id, local_node_id
+from hey_my_buddy.buddy.node.cli import node_init
+from hey_my_buddy.buddy.node.workspace import repository_path
+from hey_my_buddy.paths import native_path
+from hey_my_buddy.private_dirs import ensure_private_dir
+from hey_my_buddy.protocol.c4_relay import read_private_json
+from hey_my_buddy.protocol.execution import RECEIPT, fsync_json
+from hey_my_buddy.protocol.local_node import configure_local_node
+from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, attempt_directory
+from hey_my_buddy.protocol.node_control import BoardInput, MAX_CHUNK_BYTES
+from hey_my_buddy.protocol.transport import call_service
+
+
+class NodeProcess:
+    def __init__(self, root, environment, state_arg, client, binding):
+        self.root = root
+        self.environment = environment
+        self.state_arg = state_arg
+        self.client = client
+        self.binding = binding
+        self.child = self.process = self.relay = None
+
+    def start(self):
+        (self.root / "record-spawns").touch()
+        if self.state_arg == "--remote":
+            publication = self.root / "network" / "relay.json"
+            publication.unlink(missing_ok=True)
+        with (self.root / "matrix-node.log").open("ab") as log:
+            self.child = subprocess.Popen(
+                [sys.executable, "-m", "buddy.node.fixture_daemon", str(self.root), self.state_arg],
+                env=self.environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        if self.state_arg == "--remote":
+            relay = until(lambda: read_private_json(publication))
+            self.relay = psutil.Process(relay["pid"])
+
+        def info():
+            if self.child.poll() is not None:
+                raise AssertionError((self.root / "matrix-node.log").read_text(errors="replace"))
+            return self.client.call("node_info", self.binding)
+
+        self.process = psutil.Process(until(info)["pid"])
+        return self
+
+    def stop(self, *, kill=False):
+        if self.child is None or self.child.poll() is not None:
+            return
+        if kill:
+            # The Windows venv launcher can be the Popen child while the
+            # authoritative PID belongs to its Python process.
+            if self.process is not None and self.process.pid != self.child.pid:
+                self.process.kill()
+                self.process.wait(timeout=15)
+            else:
+                self.child.kill()
+            self.child.wait(timeout=15)
+            if self.relay is not None:
+                try:
+                    self.relay.kill()
+                    self.relay.wait(timeout=15)
+                except psutil.NoSuchProcess:
+                    pass
+        else:
+            response = self.client.call("node_stop", self.binding | {"requireIdle": False})
+            if not response["accepted"]:
+                raise AssertionError(response)
+            if self.child.wait(timeout=15) != 0:
+                raise AssertionError((self.root / "matrix-node.log").read_text(errors="replace"))
+        self.process = self.relay = None
+
+    def close(self):
+        try:
+            if self.process is not None:
+                try:
+                    self.stop()
+                finally:
+                    self.stop(kill=True)
+            else:
+                self.stop(kill=True)
+        finally:
+            self.client.close()
+
+    def observation(self, binding, **expected):
+        def matches():
+            view = self.client.query_attempt(binding)
+            return view if all(view.get(key) == value for key, value in expected.items()) else None
+
+        return until(matches)
+
+    def attempt(self, binding):
+        return native_path(attempt_directory(self.root, binding))
+
+
+class NodeFaultMatrixTests(BoardTestCase):
+    def row(self, run):
+        with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute(
+                "SELECT a.*,d.dispatch_state,d.receipt_sha256,d.archive_sha256 FROM attempts a"
+                " JOIN attempt_dispatches d USING(attempt_id)"
+                " WHERE a.task_id=? ORDER BY a.generation DESC LIMIT 1", (run,),
+            ).fetchone()
+        return dict(row) if row else {}
+
+    def binding(self, node, run):
+        row = until(lambda: self.row(run))
+        return node.binding | {"taskId": run, "attemptId": row["attempt_id"], "generation": row["generation"]}
+
+    @staticmethod
+    def spawns(attempt):
+        return (attempt / "node-spawns").read_text(encoding="utf-8").splitlines()
+
+    def retained(self, binding):
+        return native_path(self.directory / "attempts" / binding["taskId"] / binding["attemptId"] / "node-result")
+
+    def local_execution(self, mode):
+        board = self.board()
+        store = board.store
+        with store.db.read() as db:
+            local = configure_local_node(self.directory, board_id(db), local_node_id(db), "local", 2)
+        node = NodeProcess(local.root, self.child_environment({"HMB_FAULT_EXECUTION_MODE": mode}),
+                           str(self.directory), local.client, local.binding)
+        self.addCleanup(node.close)
+        node.start()
+
+        resource = _BoardInput(store, local.board_id, {local.node_id: local.token})
+        ipc_root = None if os.name == "nt" else str(ensure_private_dir(self.directory / "input-ipc"))
+        runtime = cc.Runtime(inherit_env=False)
+        self.addCleanup(runtime.shutdown, timeout=5)
+        runtime.set_local_endpoint(root=ipc_root)
+        runtime.set_server(admission_hook=resource.admit, max_payload_size=2 * MAX_CHUNK_BYTES)
+        runtime.register(BoardInput, resource, name=BoardInput.__name__)
+        fsync_json(self.directory / "board-input.json", {"address": runtime.server_address(), "ipcRoot": ipc_root})
+
+        task = board.submit_execution(requestId="matrix-receipt", task="Matrix receipt", adapter="command",
+                                      cwd=str(self.workdir()), argv=[sys.executable, "-c", "pass"],
+                                      expectedSeconds=60)["task"]
+        run = task["runId"]
+        self.assertIsNotNone(store.admit_execution(task_id=run)["claim"])
+        nodes = NodePool(store, local, relay=lambda: None)
+        scheduler = ExecutionScheduler(board.service, nodes.local, live_registry=board.live_registry)
+        binding = self.binding(node, run)
+        attempt = node.attempt(binding)
+        self.addCleanup(self.release_local_child, node, binding, attempt)
+        return node, store, scheduler, binding, attempt
+
+    def release_local_child(self, node, binding, attempt):
+        (node.root / "release-ready").touch()
+        files = attempt / "files"
+        if files.is_dir():
+            (files / "exit").touch()
+            (files / "finish").touch()
+        if node.child.poll() is not None:
+            node.start()
+        view = node.client.query_attempt(binding)
+        if not view["stopped"] and view["status"] != "unknown":
+            node.client.call("cancel_attempt", binding | {"ledgerId": view["ledgerId"], "force": True})
+            node.observation(binding, stopped=True)
+
+    def test_fixed_normal_receipt_and_artifact_survive_node_death_before_ready(self):
+        node, _store, scheduler, binding, attempt = self.local_execution("artifact-once")
+        (node.root / "block-ready").touch()
+        scheduler._reconcile()
+        until((node.root / "ready-blocked").exists)
+        files = attempt / "files"
+        receipt = (files / RECEIPT).read_bytes()
+        artifact = (files / "artifact.bin").read_bytes()
+        self.assertEqual(artifact, b"matrix artifact\x00\xff\n")
+        members = read_private_json(files / "archive-members.json")
+        self.assertEqual(members["receiptSha256"], sha256(receipt).hexdigest())
+        self.assertEqual(members["artifacts"], [{"path": "artifact.bin", "sha256": sha256(artifact).hexdigest()}])
+        self.assertFalse((attempt / "archive" / "archive.ready").exists())
+        before = self.spawns(attempt)
+        self.assertEqual(len(before), 1)
+        node.stop(kill=True)
+        (node.root / "block-ready").unlink()
+        node.start()
+
+        archived = node.observation(binding, status="archived", archiveKind="normal", stopped=True)
+        tar = node.client.pull_archive(binding | {"archiveSha256": archived["archiveSha256"]},
+                                       self.directory / "recovered.tar")
+        with tarfile.open(tar) as archive:
+            manifest = json.load(archive.extractfile("manifest.json"))
+            member, = [fact for fact in manifest["files"] if fact["path"] == "artifact.bin"]
+            self.assertEqual(archive.extractfile("receipt").read(), receipt)
+            self.assertEqual(archive.extractfile(member["entry"]).read(), artifact)
+        scheduler._reconcile()
+        row = self.row(binding["taskId"])
+        self.assertEqual((row["execution_state"], row["shutdown_confirmed"], row["cleanup_pending"]),
+                         ("finished", 1, 0))
+        report = json.loads(row["result_json"])
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(self.retained(binding).joinpath(RECEIPT).read_bytes(), receipt)
+        self.assertEqual(native_path(Path(report["artifacts"][0]["location"])).read_bytes(), artifact)
+        self.assertEqual(self.spawns(attempt), before)
+
+    def test_board_cancels_archived_alive_and_cleans_after_the_holder_stops(self):
+        node, store, scheduler, binding, attempt = self.local_execution("hold")
+        scheduler._reconcile()
+        until((attempt / "files" / "started").exists)
+        (attempt / "files" / "finish").touch()
+        node.observation(binding, status="archived", archiveKind="normal", stopped=False)
+        store.task_cancel({"runId": binding["taskId"], "note": "Cancel after result publication"})
+        scheduler._reconcile()
+
+        row = self.row(binding["taskId"])
+        self.assertEqual((row["execution_state"], row["shutdown_confirmed"]), ("finalizing", 0))
+        cancelled = node.client.query_attempt(binding)
+        self.assertTrue(cancelled["cancelRequested"])
+        self.assertTrue((attempt / "archive" / "archive.ready").is_file())
+
+        node.observation(binding, status="archived", stopped=True)
+        self.assertFalse((attempt / "files" / "exit").exists())
+        scheduler._reconcile()
+        row = self.row(binding["taskId"])
+        self.assertEqual((row["execution_state"], row["shutdown_confirmed"], row["cleanup_pending"]),
+                         ("finished", 1, 0))
+        self.assertEqual(json.loads(row["result_json"])["status"], "ok")
+        self.assertEqual(node.client.query_attempt(binding)["status"], "cleaned")
+        self.assertFalse((attempt / "archive" / "result.tar").exists())
+
+    def test_archive_cleanup_retries_after_the_real_node_loses_its_reply(self):
+        node, _store, scheduler, binding, attempt = self.local_execution("artifact")
+        scheduler._reconcile()
+        node.observation(binding, status="archived", stopped=True)
+        call_real_node = node.client.call
+        cleanup_replies = []
+
+        def lose_first_cleanup_reply(method, fact, **kwargs):
+            reply = call_real_node(method, fact, **kwargs)
+            if method == "cleanup_archive":
+                cleanup_replies.append(reply)
+                if len(cleanup_replies) == 1:
+                    raise cc.error.CallDeadlineExceeded("Injected cleanup reply loss")
+            return reply
+
+        with patch.object(node.client, "call", side_effect=lose_first_cleanup_reply):
+            scheduler._reconcile()
+            row = self.row(binding["taskId"])
+            self.assertEqual((row["execution_state"], row["shutdown_confirmed"], row["cleanup_pending"]),
+                             ("finished", 1, 1))
+            self.assertEqual(cleanup_replies, [{"accepted": True, "status": "cleaned", "alreadyCleaned": False}])
+            self.assertEqual(node.client.query_attempt(binding)["status"], "cleaned")
+            for name in ("result.tar", "archive.ready"):
+                self.assertFalse((attempt / "archive" / name).exists())
+
+            scheduler._reconcile()
+            self.assertEqual(cleanup_replies, [
+                {"accepted": True, "status": "cleaned", "alreadyCleaned": False},
+                {"accepted": True, "status": "cleaned", "alreadyCleaned": True},
+            ])
+            self.assertEqual(self.row(binding["taskId"])["cleanup_pending"], 0)
+            self.assertEqual(self.row(binding["taskId"])["result_json"], row["result_json"])
+            self.assertFalse(scheduler.store.dispatch_snapshots(node.binding["nodeId"]))
+
+    def call(self, operation, **params):
+        return call_service(operation, params, state_dir=self.directory)
+
+    def harness(self, name):
+        state = self.workdir(name)
+        executable = make_fake_executable(state, "codex", source=(
+            "from pathlib import Path\nimport sys\n"
+            f"sys.path.insert(0, {str(Path(fixture_codex.__file__).parents[2])!r})\n"
+            "from buddy.node.fixture_codex import main\n"
+            f"main(Path({str(state)!r}))\n"))
+        return state, str(executable)
+
+    @contextmanager
+    def remote_node(self, *, other_board=False):
+        remote_fixture, remote_codex = self.harness("remote-codex")
+        local_fixture, local_codex = self.harness("local-codex")
+        options = {"HMB_CODEX_CLI": local_codex, "HMB_MAX_CONCURRENT": "4"}
+        with bridge(self.directory, test_binary(self)) as mesh, self.daemon(env=options):
+            board = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
+            root = self.directory / "remote"
+            init = node_init({"stateDir": str(root), "nodeAlias": "matrix", "boardId": board["boardId"],
+                              "network": mesh | {"relayId": "matrix", "seeds": [board["seedUrl"]]}})
+            second = None
+            if other_board:
+                other = self.board(directory=ensure_private_dir(self.directory / "other-board"))
+                with other.store.db.read() as db:
+                    second = node_init({"stateDir": str(root), "nodeAlias": "matrix", "boardId": board_id(db)})
+            node_id = init["nodeId"]
+
+            def endpoint():
+                relay = read_private_json(self.directory / "network" / "relay.json")
+                return NodeEndpoint(node_id, relay["url"], relay["ipcRoot"], init["relayRoute"])
+
+            client = NodeClient(board["boardId"], {node_id: NodeTarget(init["token"], endpoint)}, timeout=3)
+            env = self.child_environment({"HMB_CODEX_CLI": remote_codex})
+            node = NodeProcess(root, env, "--remote", client, {"boardId": board["boardId"], "nodeId": node_id})
+            try:
+                node.start()
+                self.assertEqual(until(lambda: self.call("node-pair", **init))["trustState"], "active")
+                self.set_harness(node_id, remote_codex)
+                if second:
+                    self.assertNotEqual(init["token"], second["token"])
+                    second = NodeClient(second["boardId"], {node_id: NodeTarget(second["token"], endpoint)})
+                yield node, remote_fixture, (local_fixture, local_codex), second
+            finally:
+                for path in (remote_fixture / "release", local_fixture / "release",
+                             root / "release-portable-seal", root / "release-stream"):
+                    path.touch()
+                if isinstance(second, NodeClient):
+                    second.close()
+                node.close()
+
+    def set_harness(self, node_id, executable):
+        health = self.call("harness-set", harness="codex", nodeId=node_id, path=executable)["harness"]
+        self.assertEqual(health["status"], "ready", health)
+        with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
+            db.execute("UPDATE buddies SET enabled=1 WHERE node_id=? AND harness='codex'", (node_id,))
+
+    def submit(self, source, node_id, alias, task, *, model="fixture-model", git=False):
+        return self.call("submit", cwd=str(source), title=task, task=task, macroTaskId="standalone",
+                         checkout="worktree" if git else "none", access="write" if git else "read",
+                         **({"writeScope": ["."], "inputs": []} if git else {}),
+                         expectedSeconds=90, executionTarget=node_id,
+                         buddy=f"{alias} / codex / openai / {model} / low")["runId"]
+
+    def source(self, *, git=False):
+        source = self.workdir("source")
+        (source / "folder-input").write_text("folder evidence", encoding="utf-8")
+        if git:
+            workspace._git(source, "init", "-q")
+            (source / "tracked.txt").write_bytes(b"base\n")
+            (source / ".gitattributes").write_bytes(b"*.txt text eol=lf\n")
+            workspace._git(source, "add", ".")
+            workspace._git(source, "-c", "user.name=Matrix", "-c", "user.email=matrix@example.test",
+                           "commit", "-qm", "Base")
+        return source
+
+    def settled(self, run, *, state=None, timeout=40):
+        def result():
+            row = self.row(run)
+            return row if row.get("shutdown_confirmed") and not row["cleanup_pending"] else None
+
+        try:
+            row = until(result, timeout=timeout)
+        except AssertionError as failure:
+            with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                issues = db.execute("SELECT stage,code,message FROM execution_issues").fetchall()
+            raise AssertionError((self.row(run), issues)) from failure
+        if state:
+            self.assertEqual(self.call("get", runId=run)["state"], state)
+        return row
+
+    def test_remote_portable_seal_resumes_after_node_is_killed_during_sealing(self):
+        with self.remote_node() as (node, fixture, _local, _other):
+            source = self.source(git=True)
+            (node.root / "block-portable-seal").touch()
+            run = self.submit(source, node.binding["nodeId"], "matrix", "MATRIX_EDIT MATRIX_HOLD", git=True)
+            until((fixture / "held").exists)
+            binding = self.binding(node, run)
+            attempt = node.attempt(binding)
+            before = self.spawns(attempt)
+            self.assertEqual(len(before), 1)
+            marker = read_private_json(attempt / "spawn.marker")
+            self.assertEqual(marker["attempt"], binding)
+            psutil.Process(marker["processIdentity"]["pid"]).kill()
+            fixed = until(lambda: read_private_json(node.root / "portable-sealing"))
+            self.assertEqual(fixed["attemptId"], binding["attemptId"])
+            pending = node.observation(binding, status="sealing", stopped=True)
+            self.assertNotIn("archiveSha256", pending)
+            self.assertFalse((attempt / "archive" / "archive.ready").exists())
+            self.assertEqual(self.row(run)["shutdown_confirmed"], 0)
+
+            node.stop(kill=True)
+            (node.root / "block-portable-seal").unlink()
+            (node.root / "block-stream").touch()
+            node.start()
+            archived = node.observation(binding, status="archived", archiveKind="interrupted", stopped=True)
+            self.assertEqual(self.row(run)["shutdown_confirmed"], 0)
+            (node.root / "release-stream").touch()
+            row = self.settled(run, state="failed")
+            self.assertEqual(archived["stopReason"], pending["stopReason"])
+            self.assertEqual(archived["ledgerId"], pending["ledgerId"])
+            self.assertEqual(self.spawns(attempt), before)
+            receipt = read_private_json(self.retained(binding) / RECEIPT)
+            report = receipt["report"]
+            self.assertEqual(report["terminationReason"], "interrupted")
+            self.assertEqual(report["result"]["partialWorkspaceSeal"]["kind"], "portable-git-seal.v1")
+            self.assertEqual(row["receipt_sha256"], archived["receiptSha256"])
+            partial, = [item for item in self.call("get", runId=run)["artifacts"] if item["kind"] == "partial-output"]
+            with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                commit, = db.execute("SELECT output_commit FROM workflow_artifacts WHERE artifact_id=?",
+                                     (partial["artifactId"],)).fetchone()
+            self.assertEqual(commit, fixed["commit"])
+            self.assertEqual(workspace._git(source, "show", f"{commit}:tracked.txt"), b"matrix portable edit\n")
+
+    def test_foreign_board_cannot_delete_native_session_or_portable_workspace(self):
+        with self.remote_node(other_board=True) as (node, fixture, _local, other):
+            source = self.source(git=True)
+            run = self.submit(source, node.binding["nodeId"], "matrix", "MATRIX_EDIT", git=True)
+            row = self.settled(run, state="delivered")
+            session = {"harness": "codex", "sessionId": json.loads(row["result_json"])["result"]["sessionId"]}
+            owner = node.binding["boardId"]
+            with closing(sqlite3.connect(node.root / "node.sqlite3")) as db:
+                self.assertEqual(db.execute("SELECT board_id,harness,session_id FROM board_sessions").fetchall(),
+                                 [(owner, "codex", session["sessionId"])])
+            state = node.root / "boards" / owner
+            allocation, = native_path(state / "workspaces").glob("ws-*")
+            request = read_private_json(allocation / "request.json")
+            cache = repository_path(state, request["projectId"])
+            session_file = fixture / "sessions" / f'{session["sessionId"]}.json'
+            session_bytes = session_file.read_bytes()
+            refs = workspace._git(cache, "show-ref")
+            worktrees = workspace._git(cache, "worktree", "list", "--porcelain")
+            self.assertEqual((allocation / "checkout" / "tracked.txt").read_bytes(), b"matrix portable edit\n")
+
+            foreign = node.binding | {"boardId": other.board_id}
+            self.assertEqual(other.call("node_info", foreign)["boardId"], other.board_id)
+            self.assertEqual(other.call("delete_sessions", foreign | {"sessions": [session]}), {"deleted": []})
+            clean = {"workspaceId": request["workspaceId"]}
+            self.assertEqual(other.call("cleanup_workspace", foreign | clean), {"accepted": True, "cleaned": True})
+            self.assertEqual(session_file.read_bytes(), session_bytes)
+            self.assertEqual(read_private_json(allocation / "request.json"), request)
+            self.assertEqual((allocation / "checkout" / "tracked.txt").read_bytes(), b"matrix portable edit\n")
+            self.assertEqual(workspace._git(cache, "show-ref"), refs)
+            self.assertEqual(workspace._git(cache, "worktree", "list", "--porcelain"), worktrees)
+
+            self.assertEqual(node.client.call("delete_sessions", node.binding | {"sessions": [session]}),
+                             {"deleted": [session]})
+            self.assertFalse(session_file.exists())
+            self.assertEqual(node.client.call("cleanup_workspace", node.binding | clean),
+                             {"accepted": True, "cleaned": True})
+            self.assertFalse(allocation.exists())
+            self.assertTrue(native_path(cache).is_dir())
+            self.assertEqual(workspace._git(cache, "for-each-ref", "--format=%(refname)",
+                                          f"refs/hey-my-buddy/workspaces/{clean['workspaceId']}/",
+                                          f"refs/hey-my-buddy/inputs/{clean['workspaceId']}/"), b"")
+
+    def test_offline_remote_holds_only_its_shared_quota_group(self):
+        with self.remote_node() as (node, fixture, (_local_state, executable), _other):
+            remote = node.binding["nodeId"]
+            with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                local, alias = db.execute("SELECT node_id,alias FROM execution_nodes WHERE is_local=1").fetchone()
+            self.set_harness(local, executable)
+            with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
+                groups = {(node_id, model): group for node_id, model, group in db.execute(
+                    "SELECT node_id,model,quota_group_id FROM model_services"
+                    " WHERE harness='codex' AND provider='openai'")}
+                shared = groups[remote, "fixture-model"]
+                distinct = groups[local, "other-model"]
+                self.assertEqual(groups[local, "fixture-model"], shared)
+                self.assertNotEqual(distinct, shared)
+                db.executemany("UPDATE quota_groups SET concurrency_limit=1 WHERE group_id=?",
+                               [(shared,), (distinct,)])
+
+            source = self.source()
+            running = self.submit(source, remote, "matrix", "MATRIX_HOLD")
+            until((fixture / "held").exists)
+            binding = self.binding(node, running)
+            attempt = node.attempt(binding)
+            before = self.spawns(attempt)
+            self.assertEqual(len(before), 1)
+            node.stop()
+            until(lambda: self.row(running).get("execution_state") == "uncertain")
+            self.assertEqual(self.row(running)["shutdown_confirmed"], 0)
+
+            blocked = self.submit(source, local, alias, "Shared local quota")
+            until(lambda: self.call("get", runId=blocked)["queueReason"] == "model-capacity")
+            independent = self.submit(source, local, alias, "Distinct local quota", model="other-model")
+            self.settled(independent, state="delivered", timeout=25)
+            queued = self.call("get", runId=blocked)
+            self.assertEqual(queued["status"], "queued")
+            self.assertEqual(queued["queueReason"], "model-capacity")
+            self.assertEqual(self.row(blocked), {})
+            self.assertEqual(self.row(running)["shutdown_confirmed"], 0)
+
+            node.start()
+            (fixture / "release").touch()
+            self.settled(running, state="delivered")
+            self.assertEqual(self.spawns(attempt), before)
+            self.settled(blocked, state="delivered")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,7 +25,7 @@ from ...protocol.c4_relay import (
     write_private_json,
 )
 from ...protocol.contracts import CONTROL_NAME, CONTRACT_VERSION, BuddyControl
-from ...protocol.local_node import configure_local_node, stop_local_node
+from ...protocol.local_node import configure_local_node, node_running, stop_local_node
 from ...protocol.node_control import (
     BOARD_ID_METADATA, INPUT_BINDING_METADATA, MAX_CHUNK_BYTES, NODE_ID_METADATA, BoardInput,
     decode_envelope, encode_chunk, validate_input_binding, validate_node_identity,
@@ -173,6 +173,7 @@ class Daemon:
         self.directory = check_state_root(self.directory, create=True)
         self.control["rpc_profile"] = rpc_config.configure_server(self.directory)
         self.acquire_exclusive()
+        rollback_local_node = False
         try:
             self.store.initialize()
             with self.store.db.read() as connection:
@@ -180,6 +181,7 @@ class Daemon:
                 local = local_node(connection)
             self.node = configure_local_node(self.directory, identity, local['node_id'], local['alias'],
                                              self.store.max_concurrent)
+            rollback_local_node = not node_running(self.directory)
             self.node.ensure()
             self._start_input_runtime()
             try:
@@ -221,10 +223,11 @@ class Daemon:
             self._router_maintenance.thread.start()
             self._maintenance = threading.Thread(target=self._maintain, name="workspace-maintenance", daemon=True)
             self._maintenance.start()
+            rollback_local_node = False
             self.stopping.wait()
             return 0
         finally:
-            self.cleanup()
+            self.cleanup(rollback_local_node=rollback_local_node)
 
     def _start_input_runtime(self):
         self.input_runtime = cc.Runtime(inherit_env=False)
@@ -421,13 +424,18 @@ class Daemon:
             for attempt in self.store.active_work()["attempts"]
         ]
 
-    def cleanup(self) -> None:
+    def cleanup(self, *, rollback_local_node: bool = False) -> None:
         self.stopping.set()
         self.store.stop_waiters()
         with self._network_lock:
             self._stop_relay()
         if self.scheduler is not None:
             self.scheduler.stop()
+        if rollback_local_node:
+            try:
+                stop_local_node(self.directory, require_idle=True)
+            except (BoardError, OSError, cc.error.CCBaseError):
+                logging.exception("Could not stop the idle local Execution Node after a failed Board startup")
         if self.nodes is not None:
             self.nodes.close()
         elif self.node is not None:

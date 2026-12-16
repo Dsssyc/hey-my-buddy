@@ -7,6 +7,7 @@ import time
 
 from hey_my_buddy.buddy.node.sink_client import ExecutionSinkClient
 from hey_my_buddy.json_codec import canonical_json, decode_strict_json
+from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_files import publish_bytes, read_bytes
 from hey_my_buddy.protocol.execution import RECEIPT, self_process_identity
 from hey_my_buddy.protocol.process_identity import install_native_process_journal, native_process_journal_path
@@ -26,12 +27,12 @@ def reference(directory, name, data):
 
 
 def main():
-    mode = sys.argv[1]
+    mode = os.environ["HMB_FAULT_EXECUTION_MODE"] if sys.argv[1] == "--startup" else sys.argv[1]
     assert "HMB_AGENT_CREDENTIAL_FILE" not in os.environ
     assert "C2_RELAY_ANCHOR_ADDRESS" not in os.environ
     client = ExecutionSinkClient.from_environment()
     directory = client.directory
-    with (directory / "spawns").open("a", encoding="utf-8") as log:
+    with native_path(directory / "spawns").open("a", encoding="utf-8") as log:
         log.write(f"{os.getpid()}\n")
         log.flush()
         os.fsync(log.fileno())
@@ -57,16 +58,21 @@ def main():
             client.close()
             return
         wait_for(directory / "finish")
+    report = {"status": "ok", "shutdownConfirmed": True, "result": {}}
+    artifacts = []
+    if mode in {"artifact", "artifact-once"}:
+        artifacts.append(reference(directory, "artifact.bin", b"matrix artifact\x00\xff\n"))
+        report["artifacts"] = [{"kind": "file", "location": str(directory / "artifact.bin")}]
     receipt = reference(directory, RECEIPT, canonical_json({
         **binding, "version": 2, "createdAt": "2000-01-01T00:00:00Z",
-        "report": {"status": "ok", "shutdownConfirmed": True, "result": {}},
+        "report": report,
     }).encode())
     if mode == "receipt-only":
         os._exit(18)
-    artifacts = []
     if mode == "large":
         artifacts.append(reference(directory, "artifact.bin", os.urandom(16 * 1024 * 1024)))
-    assert client.call("submit_result", receipt=receipt, artifacts=artifacts)["accepted"]
+    retry_seconds = 0 if mode == "artifact-once" else 15
+    assert client.call("submit_result", retry_seconds=retry_seconds, receipt=receipt, artifacts=artifacts)["accepted"]
     publish_bytes(directory / "acknowledged", b"")
     if mode == "hold":
         wait_for(directory / "exit")
