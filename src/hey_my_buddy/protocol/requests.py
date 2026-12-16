@@ -548,6 +548,102 @@ class RelocateRequest(Request):
     cwd: Cwd = Field(description="Directory in the moved Git project; its existing marker identifies it")
 
 
+NodeId = Annotated[str, Field(pattern=r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
+NodeToken = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+RelayId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
+NetworkText = Annotated[str, AfterValidator(lambda value: _bounded(value, 4096))]
+
+
+class RelayNetwork(Request):
+    """Configuration for the private local c4 relay."""
+    c4Path: NetworkText | None = None
+    bindPort: Annotated[int, Field(ge=1, le=65535)] | None = None
+    bridge: NetworkText | None = None
+    bridgeToken: NetworkText | None = None
+    clusterSecret: NetworkText | None = None
+    seeds: Annotated[list[NetworkText], Field(max_length=64)] = Field(default_factory=list)
+    relayId: RelayId | None = None
+    advertiseUrl: NetworkText | None = None
+    edgeBind: NetworkText | None = None
+    memoryBudgetBytes: Annotated[int, Field(ge=0)] | None = None
+    fileSpillBudgetBytes: Annotated[int, Field(ge=0)] | None = None
+
+    @model_validator(mode="after")
+    def _mesh(self):
+        if self.bridge is not None and self.clusterSecret is None:
+            raise ValueError("bridge requires clusterSecret")
+        if self.bridge in (None, "") and self.bridgeToken is not None:
+            raise ValueError("bridgeToken requires bridge")
+        return self
+
+
+class NodeRunRequest(Request):
+    """Run the standalone execution node in the foreground."""
+    stateDir: Cwd
+
+
+class NodeRotateRequest(NodeRunRequest):
+    """Rotate one Board's authentication token at the execution node."""
+    boardId: NodeId
+
+
+class NodeInitRequest(NodeRotateRequest):
+    """Initialize a standalone node and generate pairing credentials."""
+    nodeAlias: NetworkText
+    capacity: Annotated[int, Field(ge=1, le=256)] | None = None
+    network: RelayNetwork | None = None
+
+
+class NodeNetworkRequest(Request):
+    """Configure, inspect or disable networking, or retire a peer relay."""
+    action: Literal["configure", "status", "disable", "force-leave"] = "status"
+    network: RelayNetwork | None = None
+    relayId: RelayId | None = None
+
+    @model_validator(mode="after")
+    def _action(self):
+        if (self.network is not None) != (self.action == "configure"):
+            raise ValueError("network is required for configure and only applies to configure")
+        if (self.relayId is not None) != (self.action == "force-leave"):
+            raise ValueError("relayId is required for force-leave and only applies to force-leave")
+        return self
+
+
+class NodeSelectionRequest(Request):
+    """Identify an execution node by its immutable UUID."""
+    nodeId: NodeId
+
+
+class NodePairRequest(NodeSelectionRequest):
+    """Pair with an execution node or update its credential."""
+    nodeAlias: NetworkText
+    relayRoute: RelayId
+    token: NodeToken
+    ledgerId: NodeId | None = None
+    boardId: NodeId | None = None
+
+    @model_validator(mode="after")
+    def _route(self):
+        if self.relayRoute != f"hmb-node-{self.nodeId}":
+            raise ValueError("relayRoute must match nodeId")
+        return self
+
+
+class NodePairWireRequest(NodePairRequest):
+    token: NodeToken = Field(validation_alias="nodeToken")
+
+
+class NodeStopRequest(NodeSelectionRequest):
+    """Ask an execution node to drain and stop."""
+    requireIdle: bool = False
+    drainSeconds: Annotated[int, Field(ge=0, le=3600)] = 0
+
+
+class NodeRenameRequest(NodeSelectionRequest):
+    """Rename the execution node in the Board's directory."""
+    nodeAlias: NetworkText
+
+
 HOST_REQUESTS: dict[str, type[Request]] = {
     "create": CreateRequest, "amend": AmendRequest, "submit": SubmitRequest,
     "await": AwaitRequest, "get": GetRequest, "inquire": InquireRequest,
@@ -563,6 +659,9 @@ OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "worker-sessions": EmptyRequest,
     "restart": ServiceControlRequest, "stop": ServiceControlRequest,
     "relocate": RelocateRequest,
+    "node-init": NodeInitRequest, "node-run": NodeRunRequest, "node-rotate-key": NodeRotateRequest,
+    "node-network": NodeNetworkRequest, "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
+    "node-stop": NodeStopRequest, "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
 }
 ROLE_REQUESTS: dict[str, type[Request]] = {
     "submit": LeadSubmitRequest, "get": RoleGetRequest, "await": AwaitRequest,
@@ -608,6 +707,7 @@ OPERATION_TO_METHOD = {
     "worker_sessions": "worker-sessions",
     "project_relocate": "relocate",
     "service_control": "stop",
+    **{method.replace("-", "_"): method for method in OPERATIONS_REQUESTS if method.startswith("node-")},
 }
 
 
@@ -624,6 +724,8 @@ def request_model(name: str, *, audience: Literal["host", "operations", "role", 
             return QUOTA_WIRE_REQUESTS[method]
         if method == "conclude":
             return ConcludeWireRequest
+        if method == "node-pair":
+            return NodePairWireRequest
         if method == "console":
             return ConsoleWireRequest
         if normalized_name == "service_control":

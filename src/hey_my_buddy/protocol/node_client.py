@@ -48,11 +48,12 @@ def pull_board_input(endpoint, token, fact, destination):
     with ExitStack() as resources:
         resources.callback(runtime.shutdown, timeout=2)
         runtime.set_local_endpoint(root=endpoint["ipcRoot"])
-        proxy = runtime.connect(BoardInput, address=endpoint["address"], name=BoardInput.__name__, timeout=2)
+        proxy = runtime.connect(BoardInput, address=endpoint["address"],
+                                name=endpoint.get("name", BoardInput.__name__), timeout=5)
         resources.callback(cc.close, proxy)
         metadata = {BOARD_ID_METADATA: fact["boardId"], NODE_ID_METADATA: fact["nodeId"], "token": token,
                     INPUT_BINDING_METADATA: canonical_json(fact)}
-        with cc.with_call_options(proxy, metadata=metadata, timeout=10) as client, encode_envelope(fact) as request:
+        with cc.with_call_options(proxy, metadata=metadata, timeout=30) as client, encode_envelope(fact) as request:
             stream = client.pull_input(request)
             try:
                 return _download_chunks(stream, destination, fact["sha256"], size=fact["sizeBytes"],
@@ -245,6 +246,7 @@ class _Target:
         self.endpoint_root = None
         self.configured = False
         self.raw = None
+        self.relay_address = None
         self.subscription = None
         self.transition = False
         self.closed = False
@@ -332,6 +334,8 @@ class _Target:
 
     def connection(self):
         until = time.monotonic() + self.timeout
+        stale = None
+        endpoint = None
         with self.condition:
             while self.transition and not self.closed:
                 remaining = until - time.monotonic()
@@ -341,13 +345,22 @@ class _Target:
             if self.closed:
                 raise BoardError("NODE_CLIENT_CLOSED", "Execution node client is closed")
             if self.raw is not None:
-                return self.raw
-            if time.monotonic() < self.next_open:
+                if self.relay_address is None:
+                    return self.raw
+                endpoint = self.config.endpoint()
+                if endpoint.address == self.relay_address:
+                    return self.raw
+                stale = self.raw
+                self.raw = self.subscription = None
+            if stale is None and time.monotonic() < self.next_open:
                 raise BoardError("NODE_RECONNECT_BACKOFF", "Execution node is in reconnect backoff")
             self.transition = True
         raw = None
         try:
-            endpoint = self.config.endpoint()
+            if stale is not None:
+                self._close_raw(stale)
+            if endpoint is None:
+                endpoint = self.config.endpoint()
             if endpoint.node_id != self.node_id:
                 raise BoardError("NODE_IDENTITY_MISMATCH", "Endpoint belongs to a different execution node")
             if not self.configured:
@@ -368,6 +381,7 @@ class _Target:
                 if self.closed:
                     raise BoardError("NODE_CLIENT_CLOSED", "Execution node client is closed")
                 self.raw = raw
+                self.relay_address = endpoint.address if endpoint.address.startswith(("http://", "https://")) else None
                 self.subscription = subscription
                 self.observations.update(reconciled)
                 self.opened_at = time.monotonic()
@@ -417,7 +431,8 @@ class _Target:
             self.retire(raw)
         self._reap()
         with self.condition:
-            return not self.transition and self._slots() == 0
+            drained = not self.transition and self._slots() == 0
+        return drained and self.runtime.shutdown(timeout=self.close_timeout)["completed"]
 
     def unary(self, raw, method, fact, *, timeout, call_id=None):
         with cc.with_call_options(raw, timeout=timeout, metadata=self.metadata) as client:

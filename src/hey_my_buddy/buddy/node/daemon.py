@@ -12,6 +12,7 @@ import time
 import uuid
 
 import c_two as cc
+from c_two import error as rpc_error
 
 from ..harnesses import discovery, registry
 from ...errors import BoardError
@@ -19,6 +20,7 @@ from ...json_codec import canonical_json, decode_strict_json
 from ...private_dirs import ensure_private_dir, linked, open_lock_fd
 from ...private_files import read_bytes
 from ...paths import native_path
+from ...protocol.c4_relay import C4RelaySupervisor, read_private_json
 from ...protocol.execution import fsync_json, private_adapter
 from ...protocol.client import BoardClient
 from ...protocol.live import InquiryPayload, LiveRequest, MAX_OBSERVE_LIMIT
@@ -325,24 +327,37 @@ class NodeDaemon:
         self._harness_locks = {name: threading.Lock() for name in registry.adapters()}
         self.cleaning_workspaces = set()
         self._detach_at = None
+        self.relay = None
+        self._publisher = None
 
     def _load(self):
         path = self.root / "node-config.json"
         config = decode_strict_json(read_bytes(path))
         self.node_id = config["nodeId"]
         self.alias = config["nodeAlias"]
-        self.boards = config["boards"]
+        boards = config["boards"]
+        self.network = config.get("network")
+        self.relay_route = config.get("relayRoute")
         capacity = config["capacity"]
-        if config.keys() - {"nodeId", "nodeAlias", "capacity", "boards", "ledgerId"} or not self.boards:
+        if config.keys() - {"nodeId", "nodeAlias", "capacity", "boards", "ledgerId",
+                            "relayRoute", "network", "boardInputs"} or not boards:
             raise ValueError("invalid node configuration")
         if not isinstance(self.alias, str) or not self.alias or type(capacity) is not int or not 1 <= capacity <= 256:
             raise ValueError("invalid node alias or node capacity")
-        for board, token in self.boards.items():
+        if self.network is not None:
+            if self.board_state is not None or self.relay_route != f"hmb-node-{self.node_id}":
+                raise ValueError("networked mode requires a standalone execution node route")
+            from ...protocol.requests import RelayNetwork
+            try:
+                self.network = RelayNetwork.model_validate(self.network).model_dump(exclude_none=True)
+            except ValueError:
+                raise BoardError("INVALID_ARGUMENT", "Invalid standalone relay configuration") from None
+        for board, token in boards.items():
             validate_node_identity(board, self.node_id)
             if not isinstance(token, str) or len(token) != 64 or any(char not in "0123456789abcdef" for char in token):
                 raise ValueError("board token must be 32 bytes encoded as lowercase hex")
             ensure_private_dir(self.root / "inbox" / board)
-        if len(set(self.boards.values())) != len(self.boards):
+        if len(set(boards.values())) != len(boards):
             raise ValueError("board credentials must be distinct")
         if "ledgerId" in config:
             validate_node_identity(self.node_id, config["ledgerId"])
@@ -362,14 +377,24 @@ class NodeDaemon:
     def fetch_input(self, key, reference, destination):
         from ...protocol.node_client import pull_board_input
 
+        config = self._configuration()
         if self.board_state is not None:
             endpoint = decode_strict_json(read_bytes(self.board_state / "board-input.json"))
+        elif self.relay is not None:
+            route = config["boardInputs"].get(key.board_id, {}).get("route")
+            if route != f"hmb-board-input-{key.board_id}":
+                raise BoardError("NODE_INPUT_UNAVAILABLE", "Execution node has no valid input route for this board")
+            relay = self.relay.endpoint()
+            endpoint = {"address": relay["url"], "ipcRoot": relay["ipcRoot"], "name": route}
         else:
             endpoint_source = self.input_endpoints.get(key.board_id)
             if endpoint_source is None:
                 raise BoardError("NODE_INPUT_UNAVAILABLE", "Execution node has no input endpoint for this board")
             endpoint = endpoint_source()
-        pull_board_input(endpoint, self.boards[key.board_id], key.fact() | reference, destination)
+        token = config["boards"].get(key.board_id)
+        if token is None:
+            raise BoardError("NODE_INPUT_UNAVAILABLE", "Execution node has no credential for this board")
+        pull_board_input(endpoint, token, key.fact() | reference, destination)
 
     def prepare_harness(self, key, fact):
         material = attempt_material(self.root, key)
@@ -413,11 +438,20 @@ class NodeDaemon:
             with self._stop_lock:
                 self.cleaning_workspaces.remove(board_id)
 
+    def _configuration(self):
+        config = read_private_json(self.root / "node-config.json")
+        if config["nodeId"] != self.node_id or config["ledgerId"] != self.ledger.ledger_id:
+            raise BoardError("NODE_IDENTITY_MISMATCH", "Running execution node identity is immutable")
+        return config
+
     def _board_admission(self, context):
         board = context.metadata.get(BOARD_ID_METADATA)
         supplied = context.metadata.get("token")
-        expected = self.boards.get(board)
-        if expected is None or supplied is None or not secrets.compare_digest(
+        try:
+            expected = self._configuration()["boards"].get(board)
+        except (OSError, ValueError, KeyError, BoardError):
+            return cc.AdmissionDecision.deny("node board credential unavailable")
+        if not isinstance(expected, str) or supplied is None or not secrets.compare_digest(
                 supplied.encode(), expected.encode()):
             return cc.AdmissionDecision.deny("node board credential refused")
         if context.target == "dispatch_attempt" and context.call_id is None:
@@ -464,6 +498,22 @@ class NodeDaemon:
         if not receipt["completed"]:
             raise RuntimeError(f"Node IPC shutdown did not complete: {receipt}")
 
+    def _register_relay(self, url, ipc_root):
+        runtime = cc.Runtime(inherit_env=False)
+        try:
+            runtime.set_local_endpoint(root=ipc_root)
+            runtime.set_relay_anchor(url)
+            runtime.set_server(admission_hook=self._board_admission, max_payload_size=2 * MAX_CHUNK_BYTES,
+                               outcome_max_retained_bytes=4 * MAX_CHUNK_BYTES)
+            registration = runtime.register(NodeControl, _BoardControl(self), name=self.relay_route,
+                                            concurrency=cc.ConcurrencyConfig(mode="parallel"))
+            self._publisher = registration.publisher("node_changed")
+            self.wake.set()
+        except BaseException:
+            self._shutdown(runtime)
+            raise
+        return runtime
+
     def run(self):
         self.root = check_state_root(self.root, create=True)
         endpoint = self.root / "node.json"
@@ -476,7 +526,9 @@ class NodeDaemon:
             sink_endpoint.unlink(missing_ok=True)
             startup_error.unlink(missing_ok=True)
             try:
-                self._load()
+                from .cli import node_config_lock
+                with node_config_lock(self.root):
+                    self._load()
                 resources.callback(self.ledger.close)
                 self.archives = Archives(self.root, self.ledger)
                 self.archives.recover()
@@ -484,13 +536,18 @@ class NodeDaemon:
                 resources.callback(self.supervisor.close)
                 _, private = self._register(resources, NodeExecutionSink, _ExecutionSink(self), "exec-ipc",
                                             self._execution_admission)
-                registration, control = self._register(resources, NodeControl, _BoardControl(self),
-                                                       "board-ipc", self._board_admission)
-                publisher = registration.publisher("node_changed")
                 fsync_json(sink_endpoint, private)
                 resources.callback(sink_endpoint.unlink, missing_ok=True)
-                fsync_json(endpoint, {**control, "nodeId": self.node_id, "pid": os.getpid()})
-                resources.callback(endpoint.unlink, missing_ok=True)
+                if self.network is None:
+                    registration, control = self._register(resources, NodeControl, _BoardControl(self),
+                                                           "board-ipc", self._board_admission)
+                    self._publisher = registration.publisher("node_changed")
+                    fsync_json(endpoint, {**control, "nodeId": self.node_id, "pid": os.getpid()})
+                    resources.callback(endpoint.unlink, missing_ok=True)
+                else:
+                    self.relay = C4RelaySupervisor(self.root / "network", self.network, self._register_relay)
+                    self.relay.start()
+                    resources.callback(self.relay.stop)
             except Exception as error:
                 problem = {"runtimeIdentity": self.runtime_id, "pid": os.getpid(), "error": str(error)}
                 if isinstance(error, BoardError):
@@ -504,10 +561,16 @@ class NodeDaemon:
                 outstanding = self.ledger.unsettled()
                 active = any(not row["stopped"] or row["status"] == "sealing" for row in outstanding)
                 seq = self.ledger.sequence()
-                if seq != last:
-                    with encode_hint(seq) as hint:
-                        publisher.publish(hint)
-                    last = seq
+                publisher = self._publisher
+                if (publisher, seq) != last:
+                    try:
+                        with encode_hint(seq) as hint:
+                            publisher.publish(hint)
+                    except rpc_error.CCBaseError:
+                        if self.relay is None:
+                            raise
+                    else:
+                        last = (publisher, seq)
                 if self.draining.is_set() and (time.monotonic() >= self._detach_at or not active):
                     return
                 timeout = 0.05 if active else 0.5 if outstanding else 5.0

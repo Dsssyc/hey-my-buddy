@@ -1,0 +1,282 @@
+"""Private lifecycle for a c4 relay and the C-Two runtime registered on it."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, ProxyHandler, build_opener
+import uuid
+
+from ..errors import BoardError
+from ..json_codec import canonical_json, decode_strict_json
+from ..private_dirs import ensure_private_dir, open_regular_fd
+from ..private_files import publish_bytes, read_bytes
+
+_VERSION = re.compile(r"c4 (\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?")
+_MINIMUM = (0, 9, 0, 0, 7)
+_SEED = re.compile(rb"C-Two relay mesh seed (iroh://[0-9a-f]+)\b")
+_LOOPBACK = build_opener(ProxyHandler({}))
+
+
+def resolve_c4_binary(c4_path=None):
+    binary = shutil.which(os.path.abspath(c4_path) if c4_path is not None else "c4")
+    if binary is None:
+        raise BoardError("C4_UNAVAILABLE", f"Could not find {c4_path or 'c4'}")
+    try:
+        result = subprocess.run([binary, "--version"], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BoardError("C4_UNAVAILABLE", f"Could not run {binary} --version") from error
+    observed = result.stdout.strip() or result.stderr.strip()
+    match = _VERSION.fullmatch(observed)
+    if result.returncode == 0 and match:
+        major, minor, patch, release = match.groups()
+        version = (int(major), int(minor), int(patch), int(release is None), int(release or 0))
+        if version >= _MINIMUM:
+            return str(Path(binary).absolute())
+    raise BoardError("C4_VERSION_UNSUPPORTED", f"{binary} reported {observed[:200]!r}; require c4 >= 0.9.0-rc.7")
+
+
+def read_private_json(path):
+    return decode_strict_json(read_bytes(path))
+
+
+def write_private_json(path, value):
+    ensure_private_dir(path.parent)
+    publish_bytes(path, canonical_json(value).encode("utf-8"))
+
+
+def network_config_path(state):
+    return state / "network" / "config.json"
+
+
+def node_credential_path(state, node_id):
+    return state / "nodes" / f"{node_id}.json"
+
+
+def free_loopback_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+def _json_request(url, path, *, body=None, timeout=1):
+    data = None if body is None else json.dumps(body).encode()
+    request = Request(url + path, data=data, headers={"Content-Type": "application/json"})
+    with _LOOPBACK.open(request, timeout=timeout) as response:
+        return json.load(response)
+
+
+class C4RelaySupervisor:
+    """Own the child, its publication, and one relay-bound runtime per spawn."""
+
+    def __init__(self, network_dir, config, on_relay_ready, *, startup_timeout=15):
+        self.directory = ensure_private_dir(network_dir)
+        self.config = config
+        self.relay_id = config.get("relayId", str(uuid.uuid4()))
+        self.binary = resolve_c4_binary(config.get("c4Path"))
+        self.on_relay_ready = on_relay_ready
+        self.startup_timeout = startup_timeout
+        self.state_dir = self.directory / "relay-state"
+        self.log_path = self.directory / "c4-relay.log"
+        self.publication = self.directory / "relay.json"
+        self.port = config.get("bindPort") or free_loopback_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.ipc_root = None
+        self._child = None
+        self._runtime = None
+        self._endpoint = None
+        self._peer_seeds = {}
+        self._peer_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._supervise, name="c4-relay-supervisor", daemon=True)
+
+    def _command(self):
+        command = [self.binary, "relay", "--bind", f"127.0.0.1:{self.port}", "--relay-id", self.relay_id]
+        if os.name != "nt":
+            self.ipc_root = str(ensure_private_dir(self.directory / "relay-ipc"))
+            command.extend(("--ipc-root", self.ipc_root))
+        config = self.config
+        if config.get("bridge") or config.get("edgeBind"):
+            # c4 creates its own TokenUser-only directory on Windows.
+            ensure_private_dir(self.state_dir.parent if os.name == "nt" else self.state_dir)
+            command.extend(("--state-dir", str(self.state_dir)))
+        for field, option in (
+            ("bridge", "--bridge"), ("edgeBind", "--edge-bind"), ("bridgeToken", "--bridge-token"),
+            ("clusterSecret", "--cluster-secret"), ("advertiseUrl", "--advertise-url"),
+            ("memoryBudgetBytes", "--memory-budget-bytes"), ("fileSpillBudgetBytes", "--file-spill-budget-bytes"),
+        ):
+            if field in config:
+                command.extend((option, str(config[field])))
+        with self._peer_lock:
+            seeds = list(dict.fromkeys([*config.get("seeds", ()), *self._peer_seeds.values()]))
+        if seeds:
+            command.extend(("--seeds", ",".join(seeds)))
+        return command
+
+    def _spawn(self):
+        command = self._command()
+        with os.fdopen(open_regular_fd(self.log_path, os.O_CREAT | os.O_WRONLY), "wb") as log:
+            log.truncate(0)
+            try:
+                self._child = subprocess.Popen(command, cwd=self.directory, stdin=subprocess.DEVNULL,
+                                               stdout=log, stderr=subprocess.STDOUT, close_fds=True)
+            except OSError as error:
+                raise BoardError("C4_UNAVAILABLE", f"Could not start {self.binary}") from error
+        deadline = time.monotonic() + self.startup_timeout
+        seed = None
+        while not self._stop.is_set() and time.monotonic() < deadline and self._child.poll() is None:
+            try:
+                healthy = _json_request(self.url, "/health").get("status") == "ok"
+            except (OSError, ValueError):
+                healthy = False
+            if healthy:
+                if self.config.get("bridge"):
+                    match = _SEED.search(read_bytes(self.log_path))
+                    seed = match[1].decode() if match else None
+                if seed is not None or not self.config.get("bridge"):
+                    break
+            self._stop.wait(0.05)
+        else:
+            raise BoardError("C4_START_FAILED", "Local c4 relay did not become healthy; inspect c4-relay.log")
+        try:
+            self._runtime = self.on_relay_ready(self.url, self.ipc_root)
+            events = self._runtime.connection_events()
+        except Exception as error:
+            raise BoardError("C4_REGISTRATION_FAILED", "Could not register the local endpoint on c4",
+                             errorType=type(error).__name__, transportCode=getattr(error, "code", None)) from None
+        endpoint = {"url": self.url, "ipcRoot": self.ipc_root, "relayId": self.relay_id,
+                    "seedUrl": seed, "pid": self._child.pid}
+        write_private_json(self.publication, endpoint)
+        self._endpoint = endpoint
+        return events
+
+    def start(self):
+        self.publication.unlink(missing_ok=True)
+        try:
+            self._events = self._spawn()
+        except BaseException:
+            self._retire()
+            raise
+        self._thread.start()
+
+    def _retire(self):
+        self._endpoint = None
+        self.publication.unlink(missing_ok=True)
+        if self._child is not None:
+            if self._child.poll() is None:
+                self._child.terminate()
+                try:
+                    self._child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self._child.kill()
+            self._child.wait()
+            self._child = None
+        if self._runtime is not None:
+            outcome = self._runtime.shutdown(timeout=5)
+            if not outcome["completed"]:
+                raise RuntimeError("Relay runtime shutdown did not complete")
+            self._runtime = None
+
+    def _remember_peers(self):
+        try:
+            peers = _json_request(self.url, "/_peers", timeout=0.4)
+        except (OSError, ValueError):
+            return
+        self._remember_seeds(peers)
+
+    def _remember_seeds(self, peers):
+        # A relay that was reached as a seed can also bootstrap from the peers
+        # it learned before a crash, while c4 retains the same mesh identity.
+        with self._peer_lock:
+            for peer in peers:
+                address = peer["address"].get("iroh")
+                if address is not None and peer["status"] == "Alive":
+                    self._peer_seeds[peer["relay_id"]] = f"iroh://{address['endpoint_id']}"
+
+    def _supervise(self):
+        delay = 0.1
+        events = self._events
+        try:
+            while not self._stop.is_set():
+                started = time.monotonic()
+                next_peer_read = started
+                try:
+                    while not self._stop.is_set():
+                        event = events.recv(timeout=0.2)
+                        if self._child.poll() is not None:
+                            break
+                        if event is not None and event.kind == "closed":
+                            try:
+                                healthy = _json_request(self.url, "/health", timeout=0.4).get("status") == "ok"
+                            except (OSError, ValueError):
+                                healthy = False
+                            if not healthy:
+                                break
+                        if self.config.get("bridge") and time.monotonic() >= next_peer_read:
+                            self._remember_peers()
+                            next_peer_read = time.monotonic() + 0.5
+                finally:
+                    events.close()
+                    events = None
+                    self._retire()
+                delay = 0.1 if time.monotonic() - started > 10 else min(delay * 2, 5)
+                while not self._stop.wait(delay):
+                    try:
+                        events = self._spawn()
+                    except BoardError as error:
+                        logging.warning("Could not restart c4 relay: %s", error.message)
+                        self._retire()
+                        delay = min(delay * 2, 5)
+                    else:
+                        break
+                if self._stop.is_set():
+                    return
+        finally:
+            if events is not None:
+                events.close()
+            self._retire()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread.ident is not None:
+            self._thread.join()
+
+    def endpoint(self):
+        endpoint = self._endpoint
+        if endpoint is None:
+            raise BoardError("C4_UNAVAILABLE", "Local c4 relay is offline")
+        return endpoint.copy()
+
+    def force_leave(self, relay_id):
+        endpoint = self.endpoint()
+        try:
+            response = _json_request(endpoint["url"], "/_admin/force-leave", body={"relay_id": relay_id})
+        except HTTPError as error:
+            raise BoardError("C4_FORCE_LEAVE_FAILED", f"Local c4 relay returned HTTP {error.code}") from None
+        except (OSError, ValueError):
+            raise BoardError("C4_FORCE_LEAVE_FAILED", "Local c4 relay did not confirm peer retirement") from None
+        with self._peer_lock:
+            self._peer_seeds.pop(relay_id, None)
+        return response
+
+    def status(self):
+        status = dict(running=False, url=None, relayId=self.relay_id, seedUrl=None, peers=[], routes=[])
+        try:
+            endpoint = self.endpoint()
+            peers = _json_request(endpoint["url"], "/_peers")
+            routes = _json_request(endpoint["url"], "/_routes")["routes"]
+            if self.config.get("bridge"):
+                self._remember_seeds(peers)
+        except (BoardError, OSError, ValueError):
+            return status
+        return dict(running=True, url=endpoint["url"], relayId=self.relay_id, seedUrl=endpoint["seedUrl"],
+                    peers=peers, routes=routes)

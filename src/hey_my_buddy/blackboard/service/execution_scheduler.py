@@ -18,6 +18,7 @@ from ...json_codec import canonical_json, decode_strict_json
 from ...private_dirs import attempt_root, ensure_private_dir, cleanup_attempt_credentials, session_record_path
 from ...private_files import open_read, read_bytes
 from ...protocol.execution import RECEIPT, fsync_json, read_execution_receipt
+from ...protocol.local_node import node_running
 from ...protocol.node_client import (
     private_node_path, publish_node_artifact, unpack_execution_archive,
 )
@@ -71,9 +72,12 @@ class ExecutionScheduler:
         while not self._stopping.is_set():
             self._wake.clear()
             try:
-                self.node.ensure(timeout=2)
-                with self._reconcile_lock:
-                    self._reconcile()
+                stopping_node = self.service.control.get("local_node_stop_requested")
+                if not stopping_node:
+                    self.node.ensure(timeout=2)
+                if not stopping_node or node_running(self.store.directory):
+                    with self._reconcile_lock:
+                        self._reconcile()
                 self.store.clear_service_issue("reconnection")
             except (BoardError, rpc_error.CCBaseError, OSError, sqlite3.OperationalError) as error:
                 if not self._stopping.is_set():
@@ -97,7 +101,8 @@ class ExecutionScheduler:
 
     def _admitting(self):
         return not (self._stopping.is_set() or self.service.control.get("stopping")
-                    or self.service.control.get("restart_requested") or self.store.upgrading())
+                    or self.service.control.get("restart_requested")
+                    or self.service.control.get("local_node_stop_requested") or self.store.upgrading())
 
     def _admit_available(self):
         while self._admitting():
@@ -255,7 +260,6 @@ class ExecutionScheduler:
             raise BoardError("NODE_LEDGER_MISMATCH", "Attempt observation has a different or missing node ledger identity")
 
     def _dispatch(self, row, binding):
-        ledger_id = self._pinned_ledger(row)
         attempt_id = row["attempt_id"]
         suffix = uuid.uuid4().hex
         call_id = f"{self.node.board_id}_{suffix}"
@@ -263,6 +267,9 @@ class ExecutionScheduler:
         # process is lost, the same node must answer Query before another send.
         with self.store.db.write() as connection:
             attempt = self.store._attempt_row(connection, attempt_id)
+            if not self.store.node_is_active(attempt["node_id"], connection=connection):
+                raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=attempt["node_id"])
+            ledger_id = self._pinned_ledger(row)
             if attempt["cancel_requested_at"] or attempt["force_requested_at"]:
                 self.wake()
                 return

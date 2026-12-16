@@ -28,13 +28,27 @@ class SurfaceTests(unittest.TestCase):
             "accept", "conclude", "cancel", "console",
         })
         self.assertEqual(set(cli.METHODS), set(HOST_REQUESTS) | set(OPERATIONS_REQUESTS) | set(ROLE_REQUESTS))
-        self.assertEqual(set(transport.METHOD_MAP), set(cli.METHODS) - {"await", "install", "paths"})
+        self.assertEqual(set(transport.METHOD_MAP), set(cli.METHODS) - {"await", "install", "paths", "node-init", "node-run", "node-rotate-key"})
         for retired in ("decide", "takeover", "reclaim", "goal-amend", "scope-amend",
                         "workspace-resolve", "status", "result", "events", "wait", "watch",
                         "execution-retry", "execution-acknowledge", "wait-capacity"):
             with self.subTest(retired=retired):
                 self.assertNotIn(retired, cli.METHODS)
                 self.assertNotIn(retired, transport.METHOD_MAP)
+
+    def test_node_initialization_and_rotation_do_not_start_the_board(self):
+        from uuid import uuid4
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(cli, "_call_service") as call:
+            board_id = str(uuid4())
+            params = {"stateDir": str(Path(root).resolve() / "node"), "boardId": board_id}
+            status, first = invoke("node-init", params | {"nodeAlias": "laptop"})
+            self.assertEqual(status, 0, first)
+            status, rotated = invoke("node-rotate-key", params)
+            self.assertEqual(status, 0, rotated)
+            self.assertEqual(first["nodeId"], rotated["nodeId"])
+            self.assertRegex(rotated["token"], r"^[0-9a-f]{64}$")
+            self.assertNotEqual(first["token"], rotated["token"])
+            call.assert_not_called()
 
     def test_private_observation_routes_do_not_become_cli_methods(self):
         self.assertEqual(transport.INTERNAL_METHOD_MAP["task_observe"], "task_observe")

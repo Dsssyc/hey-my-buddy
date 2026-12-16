@@ -56,6 +56,8 @@ METHOD_MAP: dict[str, str] = {
     "storage-apply": "storage_apply",
     "relocate": "project_relocate",
     "worker-sessions": "worker_sessions",
+    "node-network": "node_network", "node-pair": "node_pair", "node-revoke": "node_revoke",
+    "node-stop": "node_stop", "node-list": "node_list", "node-rename": "node_rename",
     # -- Host lifecycle -------------------------------------------------
     "create": "workflow_create",
     "amend": "workflow_amend",
@@ -189,6 +191,8 @@ def _read_endpoint(directory: Path) -> dict | None:
 def _invoke(service, endpoint: dict, operation: str, params: dict) -> dict:
     # The token travels with the operation's own parameters and is verified by the
     # resource before any schema validation happens.
+    if operation == "node_pair" and "token" in params:
+        params = {key: value for key, value in params.items() if key != "token"} | {"nodeToken": params["token"]}
     payload = {"token": endpoint["token"], **params}
     if operation in {'capabilities', 'buddy_list', 'model_catalog_refresh', 'workflow_submit'}:
         payload['_harnessPathHint'] = os.environ.get('PATH', '')

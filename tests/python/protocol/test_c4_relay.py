@@ -1,0 +1,186 @@
+"""Relay lifecycle and cross-relay C-Two calls against the minimum supported c4."""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+import uuid
+
+import c_two as cc
+from c_two import error as rpc_error
+
+from hey_my_buddy.buddy.node.daemon import _BoardControl
+from hey_my_buddy.errors import BoardError
+from hey_my_buddy.protocol.c4_relay import C4RelaySupervisor, resolve_c4_binary
+from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget
+from hey_my_buddy.protocol.node_control import BOARD_ID_METADATA, NodeControl
+from support import BoardTestCase
+
+
+def until(action, *, timeout=25):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            result = action()
+        except (BoardError, rpc_error.CCBaseError, FileNotFoundError) as error:
+            last = error
+        else:
+            if result:
+                return result
+            last = result
+        time.sleep(0.1)
+    raise AssertionError(f"Condition did not become true: {last}")
+
+
+def test_binary(case):
+    try:
+        return resolve_c4_binary()
+    except BoardError as error:
+        case.skipTest(error.message)
+
+
+@contextmanager
+def bridge(root, binary):
+    log = root / "bridge.log"
+    state = root / "bridge"
+    with log.open("wb") as writer:
+        child = subprocess.Popen([binary, "bridge", "--bind", "127.0.0.1:0", "--quic-bind", "off",
+                                  "--state-dir", str(state)], stdin=subprocess.DEVNULL,
+                                 stdout=writer, stderr=subprocess.STDOUT)
+    def credentials():
+        output = log.read_text(encoding="utf-8")
+        if child.poll() is not None:
+            raise AssertionError(f"c4 bridge exited with {child.returncode}")
+        url = re.search(r"--bridge '([^']+)'", output)
+        if url and (state / "bridge-token").exists():
+            return {"bridge": url[1], "bridgeToken": (state / "bridge-token").read_text().strip(),
+                    "clusterSecret": secrets.token_hex(32)}
+        return None
+    try:
+        yield until(credentials)
+    finally:
+        if child.poll() is None:
+            child.terminate()
+        child.wait(timeout=5)
+
+
+class RelayTests(BoardTestCase):
+    def test_release_and_release_candidate_order(self):
+        with patch("hey_my_buddy.protocol.c4_relay.shutil.which", return_value="c4"), \
+                patch("hey_my_buddy.protocol.c4_relay.subprocess.run") as run:
+            for version, accepted in (("0.9.0-rc.6", False), ("0.9.0-rc.7", True), ("0.9.0", True),
+                                      ("0.9.1", True), ("0.8.9", False)):
+                with self.subTest(version=version):
+                    run.return_value = Mock(stdout=f"c4 {version}\n", returncode=0)
+                    if accepted:
+                        self.assertEqual(Path(resolve_c4_binary()).name, "c4")
+                    else:
+                        with self.assertRaises(BoardError) as failure:
+                            resolve_c4_binary()
+                        self.assertEqual(failure.exception.code, "C4_VERSION_UNSUPPORTED")
+                        self.assertIn(version, failure.exception.message)
+
+    def test_platform_specific_directory_ownership(self):
+        module = "hey_my_buddy.protocol.c4_relay"
+        with patch(f"{module}.resolve_c4_binary", return_value="c4"):
+            relay = C4RelaySupervisor(self.directory, {"bridge": "https://example.test", "clusterSecret": "secret"},
+                                      Mock())
+        with patch(f"{module}.os") as windows, \
+                patch(f"{module}.ensure_private_dir", side_effect=lambda path: path) as ensure:
+            windows.name = "nt"
+            argv = relay._command()
+            self.assertNotIn("--ipc-root", argv)
+            self.assertEqual(argv[argv.index("--state-dir") + 1], str(relay.state_dir))
+            ensure.assert_called_once_with(relay.state_dir.parent)
+            self.assertFalse(relay.state_dir.exists())
+        with patch(f"{module}.os") as posix, patch(f"{module}.ensure_private_dir", side_effect=lambda path: path):
+            posix.name = "posix"
+            self.assertIn("--ipc-root", relay._command())
+
+    def test_peer_call_child_restart_registration_and_force_leave(self):
+        binary = test_binary(self)
+        board_id, node_id, ledger_id = (str(uuid.uuid4()) for _ in range(3))
+        route = f"hmb-node-{node_id}"
+        binding = {"boardId": board_id, "nodeId": node_id}
+        registrations = []
+        connection_events = []
+
+        class ObserveEvents:
+            def __init__(self, events):
+                self.events = events
+
+            def recv(self, *, timeout):
+                event = self.events.recv(timeout=timeout)
+                if event is not None:
+                    connection_events.append(event.kind)
+                return event
+
+            def close(self):
+                self.events.close()
+
+        def board_ready(url, root):
+            runtime = cc.Runtime(inherit_env=False)
+            runtime.set_local_endpoint(root=root)
+            runtime.set_relay_anchor(url)
+            return runtime
+
+        def node_ready(url, root):
+            runtime = board_ready(url, root)
+            runtime.set_server(admission_hook=lambda context: cc.AdmissionDecision.allow(
+                extension=(context.metadata[BOARD_ID_METADATA], False)))
+            ledger = SimpleNamespace(ledger_id=ledger_id, capacity=4, active_count=lambda _: 0)
+            node = SimpleNamespace(node_id=node_id, alias="remote", ledger=ledger, runtime=None,
+                                   runtime_id=ledger_id, board_state=None)
+            runtime.register(NodeControl, _BoardControl(node), name=route)
+            registrations.append(runtime)
+            return SimpleNamespace(connection_events=lambda: ObserveEvents(runtime.connection_events()),
+                                   shutdown=runtime.shutdown)
+
+        with bridge(self.directory, binary) as config:
+            board = C4RelaySupervisor(self.directory / "board", config | {"relayId": "board"}, board_ready)
+            board.start()
+            try:
+                node = C4RelaySupervisor(self.directory / "node", config | {
+                    "relayId": "node", "seeds": [board.endpoint()["seedUrl"]]}, node_ready)
+                node.start()
+                client = NodeClient(board_id, {node_id: NodeTarget(
+                    "a" * 64, lambda: NodeEndpoint(node_id, board.url, board.ipc_root, route))}, timeout=2)
+                try:
+                    until(lambda: client.call("node_info", binding))
+                    first = node.endpoint()
+                    node._child.kill()
+                    until(lambda: node.endpoint()["pid"] != first["pid"])
+                    self.assertEqual(node.endpoint()["seedUrl"], first["seedUrl"])
+                    self.assertGreaterEqual(len(registrations), 2)
+                    self.assertIn("closed", connection_events)
+                    self.assertEqual(until(lambda: client.call("node_info", binding))["ledgerId"], ledger_id)
+                    self.assertTrue(board.status()["peers"])
+
+                    first_url = board.url
+                    board.stop()
+                    board = C4RelaySupervisor(self.directory / "board", config | {
+                        "relayId": "board", "seeds": [node.endpoint()["seedUrl"]]}, board_ready)
+                    board.start()
+                    self.assertNotEqual(board.url, first_url)
+                    self.assertEqual(until(lambda: client.call("node_info", binding), timeout=75)["ledgerId"], ledger_id)
+
+                    node._child.kill()
+                    node._stop.set()
+                    until(lambda: board.force_leave("node") or True, timeout=90)
+                    until(lambda: not any(peer["relay_id"] == "node" and peer["status"] == "Alive"
+                                          for peer in board.status()["peers"]))
+                finally:
+                    client.close()
+                    node.stop()
+                self.assertFalse((node.directory / "relay.json").exists())
+            finally:
+                board.stop()
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

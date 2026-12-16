@@ -900,6 +900,8 @@ class BoardStore:
             raise BoardError('UPGRADE_IN_PROGRESS', 'Admission is fenced until the coordinated upgrade finishes')
         if node_id is None:
             node_id = local_node_id(connection)
+        if not self.node_is_active(node_id, connection=connection):
+            return "node-revoked"
         if self._node_at_capacity(connection, node_id):
             return scheduling.REASON_TOTAL_CAPACITY
         model_service = scheduling.model_service(spec)
@@ -1127,6 +1129,8 @@ class BoardStore:
                 task_id = task_id or str(uuid.uuid4())
                 now = self.now()
                 blocker = self._admission_blocker(connection, spec, node_id=micro_task["targetNodeId"] if micro_task else None)
+                if blocker == "node-revoked":
+                    raise BoardError("NODE_REVOKED", "Execution target is not trusted", nodeId=micro_task["targetNodeId"])
                 connection.execute(
                     "INSERT INTO tasks(task_id, request_id, spec_json, input_fingerprint,"
                     " fingerprint_version, adapter, cwd,"
@@ -1845,6 +1849,84 @@ class BoardStore:
                 " WHERE a.node_id=? AND (a.execution_state!='finished' OR a.cleanup_pending=1"
                 " OR a.shutdown_confirmed=0) ORDER BY a.created_at,a.attempt_id", (node_id,))]
 
+    def node_is_active(self, node_id, *, connection=None):
+        if connection is None:
+            with self.db.read() as db:
+                return self.node_is_active(node_id, connection=db)
+        return connection.execute(
+            "SELECT 1 FROM execution_nodes WHERE node_id=? AND trust_state='active'", (node_id,),
+        ).fetchone() is not None
+
+    def node_record(self, node_id):
+        with self.db.read() as connection:
+            row = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+        if row is None:
+            raise BoardError("NOT_FOUND", "Unknown execution node", nodeId=node_id)
+        return dict(row)
+
+    def list_nodes(self):
+        with self.db.read() as connection:
+            return [self._node_view(row) for row in connection.execute(
+                "SELECT * FROM execution_nodes ORDER BY is_local DESC, alias COLLATE NOCASE, node_id")]
+
+    @staticmethod
+    def _node_view(row):
+        return {"nodeId": row["node_id"], "nodeAlias": row["alias"], "isLocal": bool(row["is_local"]),
+                "platform": row["platform"], "arch": row["arch"], "trustState": row["trust_state"],
+                "relayRoute": row["relay_route"], "ledgerId": row["ledger_id"],
+                "createdAt": row["created_at"], "updatedAt": row["updated_at"]}
+
+    def pair_node(self, params, info):
+        from ...protocol.c4_relay import node_credential_path, read_private_json, write_private_json
+        from ..evaluation.user_policy import _rename_nodes
+
+        node_id = params["nodeId"]
+        path = node_credential_path(self.directory, node_id)
+        with self.db.write() as connection:
+            now = self.now()
+            if node_id == local_node_id(connection):
+                raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be paired")
+            existing = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+            if existing is not None and existing["ledger_id"] not in (None, info["ledgerId"]):
+                raise BoardError("NODE_LEDGER_MISMATCH", "Execution node has a different dispatch ledger", nodeId=node_id)
+            connection.execute(
+                "INSERT INTO execution_nodes (node_id,alias,platform,arch,relay_route,ledger_id,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET trust_state='active',"
+                " platform=excluded.platform,arch=excluded.arch,relay_route=excluded.relay_route,"
+                " ledger_id=excluded.ledger_id,updated_at=excluded.updated_at",
+                (node_id, existing["alias"] if existing else node_id, info["platform"], info["arch"],
+                 params["relayRoute"], info["ledgerId"], now, now),
+            )
+            _rename_nodes(connection, [{"nodeId": node_id, "alias": params["nodeAlias"]}], now)
+            try:
+                previous = read_private_json(path)
+            except FileNotFoundError:
+                self.db.after_rollback(connection, lambda: path.unlink(missing_ok=True))
+            else:
+                self.db.after_rollback(connection, lambda: write_private_json(path, previous))
+            write_private_json(path, {"nodeId": node_id, "token": params["token"],
+                                      "relayRoute": params["relayRoute"], "pairedAt": now})
+        return self._node_view(self.node_record(node_id))
+
+    def revoke_node(self, node_id):
+        from ...protocol.c4_relay import node_credential_path
+        with self.db.write() as connection:
+            row = connection.execute("SELECT is_local FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+            if row is None:
+                raise BoardError("NOT_FOUND", "Unknown execution node", nodeId=node_id)
+            if row["is_local"]:
+                raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be revoked")
+            connection.execute("UPDATE execution_nodes SET trust_state='revoked',updated_at=? WHERE node_id=?",
+                               (self.now(), node_id))
+        node_credential_path(self.directory, node_id).unlink(missing_ok=True)
+        return self._node_view(self.node_record(node_id))
+
+    def rename_node(self, node_id, alias):
+        from ..evaluation.user_policy import _rename_nodes
+        with self.db.write() as connection:
+            _rename_nodes(connection, [{"nodeId": node_id, "alias": alias}], self.now())
+        return self._node_view(self.node_record(node_id))
+
     def node_ledger_id(self, node_id):
         with self.db.read() as connection:
             return connection.execute("SELECT ledger_id FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()[0]
@@ -1870,6 +1952,8 @@ class BoardStore:
         from ...protocol.node_client import dispatch_input_path
 
         with self.db.read() as connection:
+            if not self.node_is_active(fact["nodeId"], connection=connection):
+                raise BoardError("NODE_REVOKED", "Execution node is not trusted")
             attempt = self._attempt_row(connection, fact["attemptId"])
             self._require_effective_attempt(connection, attempt)
             dispatch = self.attempt_dispatch(connection, fact["attemptId"])

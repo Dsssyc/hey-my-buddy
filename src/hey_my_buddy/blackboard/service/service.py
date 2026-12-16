@@ -17,12 +17,14 @@ from typing import Any, Callable
 
 import re
 
+from c_two import error as rpc_error
+
 from ...install import runtime
 from ...protocol import schemas
 from ...protocol.harness_names import HARNESS_NAMES
 from ..tasks import macro_tasks, micro_task, workflow as workflow_module
 from ...buddy.harnesses.registry import capability_report
-from ..store.db import SCHEMA_VERSION, local_node_id, utc_now
+from ..store.db import SCHEMA_VERSION, local_node_id, resolve_execution_target, utc_now
 from ...errors import BoardError
 from ..store.store import BoardStore
 from .live_registry import LiveRegistry
@@ -43,6 +45,12 @@ CONTROL_OPERATIONS = (
     "quota_group_update",
     "quota_group_assign",
     "quota_group_delete",
+    "node_network",
+    "node_pair",
+    "node_revoke",
+    "node_stop",
+    "node_list",
+    "node_rename",
     "service_control",
     "console",
     "reminder_settings_set",
@@ -133,7 +141,9 @@ class _BaseResource:
             workflow_module.set_request_scope(scope)
             try:
                 common_cli = {"health", "capabilities", "harness.set", "quota.redetect", "runtime.info", "storage.plan", "storage.apply", "project.relocate", "worker.sessions", "service.control", "console"}
-                if operation in common_cli or operation.startswith("quota.group."):
+                if operation.startswith("node.") and scope["kind"] != workflow_module.SERVICE_KIND:
+                    raise BoardError("FORBIDDEN", "Node management requires local service authority")
+                if operation in common_cli or operation.startswith(("quota.group.", "node.")):
                     from ...protocol.requests import parse_request, dump_request
                     params = dump_request(parse_request(operation.replace(".", "_"), params, audience="service"))
                 if self.store.upgrading():
@@ -150,6 +160,7 @@ class _BaseResource:
                     health is not None
                     and getattr(self, 'automatic_discovery', False)
                     and operation not in PURE_OBSERVATION_OPERATIONS
+                    and not operation.startswith("node.")
                 )
                 with bound(health.all()) if bind_harnesses else nullcontext():
                     result = handler(params)
@@ -218,12 +229,16 @@ class BoardService(_BaseResource):
         automatic_discovery: bool = False,
         admission_lock: threading.RLock | None = None,
         node=None,
+        network=None,
     ):
         super().__init__(store)
         self.token = token
         self.live_registry = live_registry
         self.control = control
         self.on_stop = on_stop
+        self.network = network
+        self._node_settings_lock = threading.Lock()
+        self._local_node_stop_lock = threading.Lock()
         self.on_restart = on_restart
         self.console_factory = console_factory
         self.runtime_directory = runtime_directory
@@ -605,6 +620,77 @@ class BoardService(_BaseResource):
         return self._quota_operation('quota.group.delete', 'quota.group.delete', request_json,
                                      quota_group_delete)
 
+    def node_network(self, request_json: str) -> str:
+        return self._guard("node.network", request_json, lambda params: self.network.configure_network(params))
+
+    def _remote_node_call(self, node_id, route, token, method, **fields):
+        client = self.network.remote_node_client(node_id, route, token)
+        try:
+            return client.call(method, {"boardId": self.node.board_id, "nodeId": node_id, **fields})
+        except rpc_error.CCBaseError as error:
+            raise BoardError("NODE_CONTROL_UNAVAILABLE", f"Could not complete {method} on the execution node",
+                             nodeId=node_id, transportCode=getattr(error, "code", None)) from None
+        finally:
+            client.close()
+
+    def node_pair(self, request_json: str) -> str:
+        def handler(params):
+            node_id = params["nodeId"]
+            if node_id == self.node.node_id:
+                raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be paired")
+            if params.get("boardId", self.node.board_id) != self.node.board_id:
+                raise BoardError("INVALID_ARGUMENT", "Pairing credentials belong to another Board")
+            info = self._remote_node_call(node_id, params["relayRoute"], params["token"], "node_info")
+            if params.get("ledgerId") not in (None, info["ledgerId"]):
+                raise BoardError("NODE_LEDGER_MISMATCH", "Pairing credentials name a different dispatch ledger")
+            with self._node_settings_lock:
+                return self.store.pair_node(params, info)
+        return self._guard("node.pair", request_json, handler)
+
+    def node_revoke(self, request_json: str) -> str:
+        def handler(params):
+            with self._node_settings_lock:
+                return self.store.revoke_node(params["nodeId"])
+        return self._guard("node.revoke", request_json, handler)
+
+    def node_stop(self, request_json: str) -> str:
+        def handler(params):
+            from ...protocol.c4_relay import node_credential_path, read_private_json
+
+            node_id = params["nodeId"]
+            fields = {"requireIdle": params.get("requireIdle", False), "drainSeconds": params.get("drainSeconds", 0)}
+            row = self.store.node_record(node_id)
+            if row["trust_state"] != "active":
+                raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=node_id)
+            if row["is_local"]:
+                with self._local_node_stop_lock:
+                    with self._admission_lock:
+                        self.control["local_node_stop_requested"] = True
+                    accepted = False
+                    try:
+                        reply = self.node.call("node_stop", **fields)
+                        accepted = reply["accepted"]
+                    finally:
+                        if not accepted:
+                            self.control["local_node_stop_requested"] = False
+            else:
+                try:
+                    credential = read_private_json(node_credential_path(self.store.directory, node_id))
+                except FileNotFoundError:
+                    raise BoardError("NODE_UNPAIRED", "Execution node credentials are unavailable", nodeId=node_id) from None
+                reply = self._remote_node_call(node_id, credential["relayRoute"], credential["token"],
+                                               "node_stop", **fields)
+            return {"nodeId": node_id, **reply}
+        return self._guard("node.stop", request_json, handler)
+
+    def node_list(self, request_json: str) -> str:
+        return self._guard("node.list", request_json,
+                           lambda _: {"nodes": self.store.list_nodes(), "network": self.network.network_status()})
+
+    def node_rename(self, request_json: str) -> str:
+        return self._guard("node.rename", request_json,
+                           lambda params: self.store.rename_node(params["nodeId"], params["nodeAlias"]))
+
     def _quota_operation(self, operation, event, request_json, mutate):
         def handler(params):
             if operation != 'quota.redetect':
@@ -681,7 +767,11 @@ class BoardService(_BaseResource):
 
     def workflow_submit(self, request_json: str) -> str:
         def handler(params):
-            normalized=self.store.workflow.normalize_submission(params)
+            normalized = self.store.workflow.normalize_submission(params)
+            with self.store.db.read() as connection:
+                target = resolve_execution_target(connection, normalized.get("executionTarget", "local"))
+                if target["trust_state"] != "active":
+                    raise BoardError("NODE_REVOKED", "Execution target is not trusted", nodeId=target["node_id"])
             return self.store.workflow.submit_normalized(normalized,
                 prepare_buddy=self._touch_harnesses)
         return self._guard("workflow.submit", request_json, handler)
@@ -857,6 +947,8 @@ class BoardService(_BaseResource):
         with self._admission_lock:
             if self.control.get("stopping") or self.control.get("restart_requested"):
                 return {"claim": None, "reason": "service-stopping"}
+            if self.control.get("local_node_stop_requested"):
+                return {"claim": None, "reason": "node-stopping"}
             if self.automatic_discovery:
                 # Refresh the queued harness before admission freezes its continuation.
                 with self.store.db.read() as db:

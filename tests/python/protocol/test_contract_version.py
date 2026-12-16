@@ -107,6 +107,14 @@ class ContractVersionTests(unittest.TestCase):
         self.assertEqual(contract_signature_digest(CONTRACT_SOURCE.read_text(encoding="utf-8")), fixture["sha256"])
         self.assertEqual(node_signatures(NODE_SOURCE.read_text(encoding="utf-8")), fixture["node"])
 
+    def test_node_management_contract_exposes_only_board_operations(self):
+        from hey_my_buddy.protocol.contracts import BuddyControl
+
+        names = set(vars(BuddyControl))
+        self.assertEqual({name for name in names if name.startswith("node_")}, {
+            "node_network", "node_pair", "node_revoke", "node_stop", "node_list", "node_rename",
+        })
+
     def test_bare_imports_do_not_load_fastdb_or_numpy(self):
         for module in ("c_two", "hey_my_buddy.protocol.contracts"):
             with self.subTest(module=module):

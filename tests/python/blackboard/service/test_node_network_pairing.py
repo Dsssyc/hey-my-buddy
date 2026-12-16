@@ -1,0 +1,239 @@
+"""Board and standalone execution node management through a private c4 bridge."""
+from hashlib import sha256
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+import uuid
+
+import c_two as cc
+import psutil
+from c_two.error import AdmissionDenied
+
+from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
+from hey_my_buddy.blackboard.store.store import BoardStore
+from hey_my_buddy.buddy.node.cli import node_init, node_rotate_key
+from hey_my_buddy.errors import BoardError
+from hey_my_buddy.private_dirs import ensure_private_dir
+from hey_my_buddy.private_files import publish_bytes
+from hey_my_buddy.protocol.c4_relay import network_config_path, node_credential_path, read_private_json
+from hey_my_buddy.protocol.node_client import (
+    NodeClient, NodeEndpoint, NodeTarget, attempt_binding, attempt_directory, dispatch_input_path, pull_board_input,
+)
+from hey_my_buddy.protocol.node_control import dispatch_request_digest
+from hey_my_buddy.protocol.transport import call_service
+from protocol.test_c4_relay import bridge, test_binary, until
+from support import BoardTestCase
+
+
+class NodeNetworkPairingTests(BoardTestCase):
+    def call(self, operation, **params):
+        return call_service(operation, params, state_dir=self.directory)
+
+    def test_unconfigured_board_needs_no_c4(self):
+        # Only the interpreter is needed to start the local node.
+        with self.daemon(env={"PATH": str(self.workdir("empty-path"))}):
+            result = self.call("node-list")
+            self.assertEqual(len(result["nodes"]), 1)
+            self.assertTrue(result["nodes"][0]["isLocal"])
+            self.assertFalse(result["network"]["configured"])
+            self.assertFalse((self.directory / "network").exists())
+
+    def test_pair_rotate_revoke_and_stop_over_c4(self):
+        binary = test_binary(self)
+        with bridge(self.directory, binary) as mesh, self.daemon():
+            network = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
+            board_id = network["boardId"]
+            remote_state = self.directory / "remote"
+            init = node_init({"stateDir": str(remote_state), "nodeAlias": "remote", "boardId": board_id,
+                              "network": mesh | {"relayId": "remote", "seeds": [network["seedUrl"]]}})
+            node_id = init["nodeId"]
+            node_publication = remote_state / "network" / "relay.json"
+            board_publication = self.directory / "network" / "relay.json"
+            with (self.directory / "remote.log").open("wb") as log:
+                child = subprocess.Popen([sys.executable, "-m", "hey_my_buddy.cli.main", "node-run",
+                                          json.dumps({"stateDir": str(remote_state)})], stdin=subprocess.DEVNULL,
+                                         stdout=log, stderr=subprocess.STDOUT, env=self.child_environment())
+            def node_endpoint():
+                if child.poll() is not None:
+                    self.fail(f"Standalone node exited with {child.returncode}")
+                return read_private_json(node_publication)
+
+            def input_endpoint():
+                relay = node_endpoint()
+                return {"address": relay["url"], "ipcRoot": relay["ipcRoot"], "name": f"hmb-board-input-{board_id}"}
+
+            def node_client(token):
+                def endpoint():
+                    relay = read_private_json(board_publication)
+                    return NodeEndpoint(node_id, relay["url"], relay["ipcRoot"], init["relayRoute"])
+                client = NodeClient(board_id, {node_id: NodeTarget(token, endpoint)})
+                self.addCleanup(client.close)
+                return client
+
+            store = BoardStore(self.directory)
+            try:
+                until(node_endpoint)
+                paired = until(lambda: self.call("node-pair", **init))
+                self.assertEqual(paired["trustState"], "active")
+                self.assertNotIn("token", paired)
+                renamed = self.call("node-rename", nodeId=node_id, nodeAlias="laptop")
+                self.assertEqual(renamed["nodeAlias"], "laptop")
+                def discovered_peer():
+                    reply = self.call("node-list")
+                    return reply if reply["network"]["peers"] else None
+
+                listing = until(discovered_peer)
+                self.assertIn(renamed, listing["nodes"])
+                self.assertTrue(listing["network"]["running"])
+                credential = node_credential_path(self.directory, node_id)
+                private = [credential, network_config_path(self.directory), remote_state / "node-config.json",
+                           board_publication, node_publication]
+                if os.name != "nt":
+                    for path in private:
+                        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertEqual(read_private_json(credential)["token"], init["token"])
+                for secret in (init["token"], mesh["bridgeToken"], mesh["clusterSecret"]):
+                    self.assertNotIn(secret, json.dumps(listing))
+                    for database in self.directory.glob("board.sqlite3*"):
+                        self.assertNotIn(secret.encode(), database.read_bytes())
+
+                local = next(row for row in listing["nodes"] if row["isLocal"])
+                # Keep the local scheduler from picking up the synthetic attempt.
+                local_stop = self.call("node-stop", nodeId=local["nodeId"], requireIdle=True)
+                self.assertTrue(local_stop["accepted"])
+                fact, content = self.frozen_input(store, board_id, node_id)
+                try:
+                    self.exercise_pairing(store, init, fact, content, input_endpoint, node_client,
+                                          credential, board_publication)
+                finally:
+                    # The test input cannot launch an execution. Release the synthetic Board claim after the assertion.
+                    store.release_execution(fact["attemptId"], reason="fixture-input-cannot-launch")
+                # An explicit request can still drain and stop a node after it is paired again.
+                self.assertTrue(self.call("node-stop", nodeId=node_id, requireIdle=True)["accepted"])
+                self.assertEqual(child.wait(timeout=15), 0)
+                self.assertFalse(node_publication.exists())
+                disabled = self.call("node-network", action="disable")
+                self.assertFalse(disabled["configured"])
+                self.assertFalse(network_config_path(self.directory).exists())
+                self.assertFalse(board_publication.exists())
+            finally:
+                store.db.close()
+                if child.poll() is None:
+                    # Prefer the normal stop path so the owner can reap its relay.
+                    if os.name != "nt":
+                        child.send_signal(signal.SIGTERM)
+                    else:
+                        config = read_private_json(remote_state / "node-config.json")
+                        try:
+                            node_client(config["boards"][board_id]).call("node_stop", {"boardId": board_id, "nodeId": node_id})
+                        except (BoardError, cc.error.CCBaseError, OSError):
+                            child.terminate()
+                    child.wait(timeout=15)
+
+    def frozen_input(self, store, board_id, node_id):
+        task = store.task_submit({"requestId": "input-fixture", "task": "fixture", "adapter": "command",
+                                  "cwd": str(self.workdir()), "argv": [sys.executable, "-c", "pass"],
+                                  "expectedSeconds": 30})["task"]["runId"]
+        claim = store.admit_execution(task_id=task)["claim"]["attempt"]
+        binding = {"boardId": board_id, "nodeId": node_id, "taskId": task, "attemptId": claim["attemptId"],
+                   "generation": claim["generation"]}
+        content = b"private frozen input for one attempt"
+        reference = {"sizeBytes": len(content), "sha256": sha256(content).hexdigest()}
+        path = dispatch_input_path(self.directory / "dispatch-inputs", binding)
+        ensure_private_dir(path.parent)
+        publish_bytes(path, content)
+        with store.db.write() as db:
+            db.execute("UPDATE attempts SET node_id=? WHERE attempt_id=?", (node_id, binding["attemptId"]))
+            db.execute("UPDATE attempt_dispatches SET input_ref_json=?, dispatch_state='inflight-unknown' "
+                       "WHERE attempt_id=?", (json.dumps({"executionInput": reference}), binding["attemptId"]))
+        return binding | reference, content
+
+    def exercise_pairing(self, store, init, fact, content, input_endpoint, node_client,
+                         credential, board_publication):
+        node_id, board_id = init["nodeId"], init["boardId"]
+        token = init["token"]
+        destination = self.directory / "pulled"
+        binding = {"nodeId": node_id, "boardId": board_id}
+
+        def pull(auth=token, binding=fact):
+            return pull_board_input(input_endpoint(), auth, binding, destination)
+
+        def denied(action):
+            with self.assertRaises(AdmissionDenied) as error:
+                action()
+            self.assertEqual(error.exception.code, 724)
+            self.assertEqual(error.exception.transport_phase, "pre_dispatch")
+
+        self.assertEqual(until(pull).read_bytes(), content)
+        denied(lambda: pull("b" * 64))
+        denied(lambda: pull(binding=fact | {"attemptId": str(uuid.uuid4())}))
+
+        publication = read_private_json(board_publication)
+        old_board_relay = publication["pid"]
+        process = psutil.Process(old_board_relay)
+        self.assertIn(str(board_publication.parent / "relay-state"), process.cmdline())
+        process.kill()
+        until(lambda: read_private_json(board_publication)["pid"] != old_board_relay)
+        until(pull, timeout=75)
+
+        old = node_client(token)
+        self.assertEqual(old.call("node_info", binding)["nodeId"], node_id)
+        self.assertTrue(read_private_json(self.directory / "remote" / "sink.json")["address"].startswith("ipc://"))
+        # The deliberately invalid launch input proves fetch_input used the remote route.
+        # The node retains the downloaded bytes and proves it started no process.
+        key = attempt_binding(fact)
+        launch = key | {"executionInput": {field: fact[field] for field in ("sha256", "sizeBytes")}}
+        dispatch = launch | {"requestSha256": dispatch_request_digest(launch), "ledgerId": init["ledgerId"]}
+        self.assertEqual(old.dispatch_attempt(dispatch)["status"], "accepted")
+
+        def stopped():
+            observation = old.query_attempt(key)
+            return observation if observation["stopped"] else None
+
+        self.assertEqual(until(stopped)["stopReason"], "launch-material-invalid")
+        download = attempt_directory(self.directory / "remote", key) / "input.download"
+        self.assertEqual(download.read_bytes(), content)
+        rotated = node_rotate_key({"stateDir": str(self.directory / "remote"), "boardId": board_id})["token"]
+        denied(lambda: old.call("node_info", binding))
+        denied(lambda: pull(rotated))
+        self.call("node-pair", **(init | {"token": rotated, "nodeAlias": "laptop"}))
+        self.assertEqual(node_client(rotated).call("node_info", binding)["nodeId"], node_id)
+        pull(rotated)
+        denied(pull)
+
+        before = store.dispatch_snapshots(node_id)[0]
+        with store.db.read() as db:
+            claims = db.execute("SELECT count(*) FROM resource_claims WHERE attempt_id=?", (fact["attemptId"],)).fetchone()[0]
+        self.assertEqual(self.call("node-revoke", nodeId=node_id)["trustState"], "revoked")
+        self.assertFalse(credential.exists())
+        denied(lambda: pull(rotated))
+        with self.assertRaises(BoardError) as revoked:
+            self.call("submit", title="revoked node", task="fixture", macroTaskId="standalone",
+                      cwd=str(self.workdir()), checkout="none", access="read", buddy="route",
+                      expectedSeconds=30, executionTarget="laptop")
+        self.assertEqual(revoked.exception.code, "NODE_REVOKED")
+        with store.db.read() as db:
+            self.assertEqual(store._admission_blocker(db, {"adapter": "command", "cwd": str(self.workdir())},
+                                                      node_id=node_id), "node-revoked")
+            self.assertEqual(db.execute("SELECT count(*) FROM resource_claims WHERE attempt_id=?",
+                                        (fact["attemptId"],)).fetchone()[0], claims)
+        node = SimpleNamespace(board_id=board_id, client=Mock())
+        scheduler = ExecutionScheduler(SimpleNamespace(store=store), node, live_registry=None)
+        with self.assertRaises(BoardError) as dispatch:
+            scheduler._dispatch(before, binding)
+        self.assertEqual(dispatch.exception.code, "NODE_REVOKED")
+        node.client.dispatch_attempt.assert_not_called()
+        after = store.dispatch_snapshots(node_id)[0]
+        self.assertEqual(after, before)
+        self.assertEqual(after["shutdown_confirmed"], 0)
+        self.call("node-pair", **(init | {"token": rotated, "nodeAlias": "laptop"}))
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

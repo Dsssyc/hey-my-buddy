@@ -762,7 +762,7 @@ def _root_prefixes(root: Path) -> tuple[str, ...]:
 
 
 def _argv_tied(argv: list[str], prefixes: tuple[str, ...]) -> bool:
-    """True when one whole argv token names the root or a path below it."""
+    """Match a private root passed to a child, including c4 IPC and mesh state paths."""
     for token in argv:
         for prefix in prefixes:
             if token == prefix or token.startswith(prefix + os.sep):
