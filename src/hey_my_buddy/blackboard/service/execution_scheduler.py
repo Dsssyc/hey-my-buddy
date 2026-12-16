@@ -400,7 +400,7 @@ class ExecutionScheduler:
             raise BoardError("NODE_LEDGER_MISMATCH", "Attempt observation has a different or missing node ledger identity")
 
     def _release_preparation(self, attempt_id):
-        self.store.release_execution(attempt_id, reason="input-preparation-cancelled",
+        self.store.release_execution(attempt_id, reason="execution-process-not-created",
                                      stop_evidence={"kind": "board-input-not-dispatched"})
         self.wake()
 
