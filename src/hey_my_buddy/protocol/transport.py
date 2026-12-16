@@ -51,10 +51,6 @@ METHOD_MAP: dict[str, str] = {
     "harnesses": "capabilities",
     "harness-set": "harness_set",
     "quota-redetect": "quota_redetect",
-    "quota_group_create": "quota_group_create",
-    "quota_group_update": "quota_group_update",
-    "quota_group_assign": "quota_group_assign",
-    "quota_group_delete": "quota_group_delete",
     "runtime": "runtime_info",
     "storage-plan": "storage_plan",
     "storage-apply": "storage_apply",
@@ -101,6 +97,10 @@ INTERNAL_METHOD_MAP: dict[str, str] = {
     "model_catalog_refresh": "model_catalog_refresh",
     "buddy_list": "buddy_list",
     "user_policy_publish": "user_policy_publish",
+    "quota_group_create": "quota_group_create",
+    "quota_group_update": "quota_group_update",
+    "quota_group_assign": "quota_group_assign",
+    "quota_group_delete": "quota_group_delete",
 }
 
 UNWRAP_TASK = frozenset({"task_get"})

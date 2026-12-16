@@ -10,13 +10,14 @@ def persist(connection, attempt, result, *, status, shutdown_confirmed, now):
     harness = attempt["model_harness"] or attempt["adapter"]
     if harness not in HARNESS_NAMES:
         return
+    model = attempt["model_model"] if "model_model" in attempt.keys() else None
     failure = provider_rejection_view(result)
     if failure is not None and failure["code"] == "quota-exceeded":
         record_rejection(connection, harness, attempt["model_provider"], failure,
-                         model=attempt["model_model"], node_id=attempt["node_id"], now=now)
+                         model=model, node_id=attempt["node_id"], now=now)
     elif status == "ok" and shutdown_confirmed:
         clear_on_success(connection, harness, attempt["model_provider"], started_at=attempt["started_at"],
-                         model=attempt["model_model"], node_id=attempt["node_id"])
+                         model=model, node_id=attempt["node_id"])
 
 
 def provider_rejection_view(result):

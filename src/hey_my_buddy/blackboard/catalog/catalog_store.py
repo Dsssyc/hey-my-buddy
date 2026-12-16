@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 from itertools import islice
-from uuid import uuid4
+import uuid
 
 from ..evaluation import user_policy
 from ..store.db import local_node_id
@@ -162,8 +162,8 @@ def default_quota_group(db, harness, provider, model, now):
         return group[0]
     name = " / ".join(identity)
     while db.execute("SELECT 1 FROM quota_groups WHERE name=?", (name,)).fetchone():
-        name += f" ({uuid4().hex[:8]})"
-    group_id = str(uuid4())
+        name += f" ({uuid.uuid4().hex[:8]})"
+    group_id = str(uuid.uuid4())
     db.execute(
         "INSERT INTO quota_groups(group_id,name,default_key,created_at,updated_at) VALUES(?,?,?,?,?)",
         (group_id, name, key, now, now),

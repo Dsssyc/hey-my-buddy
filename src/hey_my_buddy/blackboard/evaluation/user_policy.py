@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import unicodedata
-from uuid import uuid4
+import uuid
 
 from ...protocol import schemas
 from ...protocol.reasons import reason
@@ -263,7 +263,7 @@ def _quota_group(connection, group_id):
 
 def quota_group_create(connection, params):
 
-    group_id = str(uuid4())
+    group_id = str(uuid.uuid4())
     name = params['name']
     _quota_name_available(connection, name, group_id)
     now = utc_now()
