@@ -1876,6 +1876,12 @@ class BoardStore:
                 "relayRoute": row["relay_route"], "ledgerId": row["ledger_id"],
                 "createdAt": row["created_at"], "updatedAt": row["updated_at"]}
 
+    def _record_node_change(self, connection, kind, node_id):
+        row = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+        node = self._node_view(row)
+        payload = {field: node[field] for field in ("nodeId", "nodeAlias", "trustState", "relayRoute")}
+        return node, self._append_event(connection, kind, payload=payload)
+
     def pair_node(self, params, info):
         from ...protocol.c4_relay import node_credential_path, read_private_json, write_private_json
         from ..evaluation.user_policy import _rename_nodes
@@ -1906,7 +1912,9 @@ class BoardStore:
                 self.db.after_rollback(connection, lambda: write_private_json(path, previous))
             write_private_json(path, {"nodeId": node_id, "token": params["token"],
                                       "relayRoute": params["relayRoute"], "pairedAt": now})
-        return self._node_view(self.node_record(node_id))
+            node, head = self._record_node_change(connection, "node.paired", node_id)
+        self._notify(head)
+        return node
 
     def revoke_node(self, node_id):
         from ...protocol.c4_relay import node_credential_path
@@ -1918,14 +1926,20 @@ class BoardStore:
                 raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be revoked")
             connection.execute("UPDATE execution_nodes SET trust_state='revoked',updated_at=? WHERE node_id=?",
                                (self.now(), node_id))
-        node_credential_path(self.directory, node_id).unlink(missing_ok=True)
-        return self._node_view(self.node_record(node_id))
+            node, head = self._record_node_change(connection, "node.revoked", node_id)
+        try:
+            node_credential_path(self.directory, node_id).unlink(missing_ok=True)
+        finally:
+            self._notify(head)
+        return node
 
     def rename_node(self, node_id, alias):
         from ..evaluation.user_policy import _rename_nodes
         with self.db.write() as connection:
             _rename_nodes(connection, [{"nodeId": node_id, "alias": alias}], self.now())
-        return self._node_view(self.node_record(node_id))
+            node, head = self._record_node_change(connection, "node.renamed", node_id)
+        self._notify(head)
+        return node
 
     def node_ledger_id(self, node_id):
         with self.db.read() as connection:

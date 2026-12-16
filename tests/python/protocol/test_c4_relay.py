@@ -7,7 +7,7 @@ import secrets
 import subprocess
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 import uuid
 
 import c_two as cc
@@ -15,7 +15,7 @@ from c_two import error as rpc_error
 
 from hey_my_buddy.buddy.node.daemon import _BoardControl
 from hey_my_buddy.errors import BoardError
-from hey_my_buddy.protocol.c4_relay import C4RelaySupervisor, resolve_c4_binary
+from hey_my_buddy.protocol.c4_relay import C4RelaySupervisor, free_loopback_port, resolve_c4_binary
 from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget
 from hey_my_buddy.protocol.node_control import BOARD_ID_METADATA, NodeControl
 from support import BoardTestCase
@@ -92,14 +92,43 @@ class RelayTests(BoardTestCase):
         with patch(f"{module}.os") as windows, \
                 patch(f"{module}.ensure_private_dir", side_effect=lambda path: path) as ensure:
             windows.name = "nt"
-            argv = relay._command()
+            argv = relay._command(12345)
             self.assertNotIn("--ipc-root", argv)
             self.assertEqual(argv[argv.index("--state-dir") + 1], str(relay.state_dir))
             ensure.assert_called_once_with(relay.state_dir.parent)
             self.assertFalse(relay.state_dir.exists())
         with patch(f"{module}.os") as posix, patch(f"{module}.ensure_private_dir", side_effect=lambda path: path):
             posix.name = "posix"
-            self.assertIn("--ipc-root", relay._command())
+            self.assertIn("--ipc-root", relay._command(12345))
+
+    def test_shutdown_withdraws_routes_before_stopping_a_live_child(self):
+        with patch("hey_my_buddy.protocol.c4_relay.resolve_c4_binary", return_value="c4"):
+            relay = C4RelaySupervisor(self.directory, {}, Mock())
+        owned = Mock()
+        relay._child = owned.child
+        relay._runtime = owned.runtime
+        owned.child.poll.return_value = None
+        owned.runtime.shutdown.return_value = {"completed": True}
+        relay._retire()
+        self.assertEqual(owned.mock_calls, [
+            call.child.poll(), call.runtime.shutdown(timeout=5), call.child.terminate(), call.child.wait(timeout=3),
+        ])
+
+    def test_crash_cleanup_reaps_child_even_when_runtime_shutdown_is_incomplete(self):
+        with patch("hey_my_buddy.protocol.c4_relay.resolve_c4_binary", return_value="c4"):
+            relay = C4RelaySupervisor(self.directory, {}, Mock())
+        owned = Mock()
+        relay._child = owned.child
+        relay._runtime = owned.runtime
+        owned.child.poll.return_value = -9
+        owned.runtime.shutdown.return_value = {"completed": False}
+        with self.assertLogs(level="WARNING"):
+            relay._retire()
+        self.assertEqual(owned.mock_calls, [
+            call.child.poll(), call.child.wait(), call.runtime.shutdown(timeout=5),
+        ])
+        self.assertIsNone(relay._runtime)
+        self.assertIsNone(relay._child)
 
     def test_peer_call_child_restart_registration_and_force_leave(self):
         binary = test_binary(self)
@@ -160,12 +189,13 @@ class RelayTests(BoardTestCase):
                     self.assertEqual(until(lambda: client.call("node_info", binding))["ledgerId"], ledger_id)
                     self.assertTrue(board.status()["peers"])
 
-                    first_url = board.url
-                    board.stop()
-                    board = C4RelaySupervisor(self.directory / "board", config | {
-                        "relayId": "board", "seeds": [node.endpoint()["seedUrl"]]}, board_ready)
-                    board.start()
-                    self.assertNotEqual(board.url, first_url)
+                    first = board.endpoint()
+                    new_port = free_loopback_port()
+                    with patch("hey_my_buddy.protocol.c4_relay.free_loopback_port", return_value=new_port):
+                        board._child.kill()
+                        restarted = until(lambda: board.endpoint() if board.endpoint()["pid"] != first["pid"] else None)
+                    self.assertEqual(restarted["url"], f"http://127.0.0.1:{new_port}")
+                    self.assertNotEqual(restarted["url"], first["url"])
                     self.assertEqual(until(lambda: client.call("node_info", binding), timeout=75)["ledgerId"], ledger_id)
 
                     node._child.kill()

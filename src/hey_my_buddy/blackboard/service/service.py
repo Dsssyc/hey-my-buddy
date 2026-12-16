@@ -21,10 +21,11 @@ from c_two import error as rpc_error
 
 from ...install import runtime
 from ...protocol import schemas
+from ...protocol.c4_relay import offline_relay_status
 from ...protocol.harness_names import HARNESS_NAMES
 from ..tasks import macro_tasks, micro_task, workflow as workflow_module
 from ...buddy.harnesses.registry import capability_report
-from ..store.db import SCHEMA_VERSION, local_node_id, resolve_execution_target, utc_now
+from ..store.db import SCHEMA_VERSION, board_id, local_node_id, resolve_execution_target, utc_now
 from ...errors import BoardError
 from ..store.store import BoardStore
 from .live_registry import LiveRegistry
@@ -621,10 +622,16 @@ class BoardService(_BaseResource):
                                      quota_group_delete)
 
     def node_network(self, request_json: str) -> str:
-        return self._guard("node.network", request_json, lambda params: self.network.configure_network(params))
+        return self._guard("node.network", request_json,
+                           lambda params: self._require_node_network().configure_network(params))
+
+    def _require_node_network(self):
+        if self.network is None:
+            raise BoardError("C4_UNAVAILABLE", "Board networking requires the Board daemon")
+        return self.network
 
     def _remote_node_call(self, node_id, route, token, method, **fields):
-        client = self.network.remote_node_client(node_id, route, token)
+        client = self._require_node_network().remote_node_client(node_id, route, token)
         try:
             return client.call(method, {"boardId": self.node.board_id, "nodeId": node_id, **fields})
         except rpc_error.CCBaseError as error:
@@ -636,9 +643,12 @@ class BoardService(_BaseResource):
     def node_pair(self, request_json: str) -> str:
         def handler(params):
             node_id = params["nodeId"]
-            if node_id == self.node.node_id:
+            with self.store.db.read() as db:
+                local_id = local_node_id(db)
+                identity = board_id(db)
+            if node_id == local_id:
                 raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be paired")
-            if params.get("boardId", self.node.board_id) != self.node.board_id:
+            if params.get("boardId", identity) != identity:
                 raise BoardError("INVALID_ARGUMENT", "Pairing credentials belong to another Board")
             info = self._remote_node_call(node_id, params["relayRoute"], params["token"], "node_info")
             if params.get("ledgerId") not in (None, info["ledgerId"]):
@@ -663,6 +673,8 @@ class BoardService(_BaseResource):
             if row["trust_state"] != "active":
                 raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=node_id)
             if row["is_local"]:
+                if self.node is None:
+                    raise BoardError("NODE_CONTROL_UNAVAILABLE", "Local execution node is unavailable", nodeId=node_id)
                 with self._local_node_stop_lock:
                     with self._admission_lock:
                         self.control["local_node_stop_requested"] = True
@@ -684,8 +696,14 @@ class BoardService(_BaseResource):
         return self._guard("node.stop", request_json, handler)
 
     def node_list(self, request_json: str) -> str:
-        return self._guard("node.list", request_json,
-                           lambda _: {"nodes": self.store.list_nodes(), "network": self.network.network_status()})
+        def handler(_):
+            if self.network is None:
+                with self.store.db.read() as db:
+                    status = offline_relay_status() | {"configured": False, "boardId": board_id(db)}
+            else:
+                status = self.network.network_status()
+            return {"nodes": self.store.list_nodes(), "network": status}
+        return self._guard("node.list", request_json, handler)
 
     def node_rename(self, request_json: str) -> str:
         return self._guard("node.rename", request_json,

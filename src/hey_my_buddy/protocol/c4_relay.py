@@ -75,6 +75,10 @@ def _json_request(url, path, *, body=None, timeout=1):
         return json.load(response)
 
 
+def offline_relay_status(relay_id=None):
+    return dict(running=False, url=None, relayId=relay_id, seedUrl=None, peers=[], routes=[])
+
+
 class C4RelaySupervisor:
     """Own the child, its publication, and one relay-bound runtime per spawn."""
 
@@ -88,8 +92,7 @@ class C4RelaySupervisor:
         self.state_dir = self.directory / "relay-state"
         self.log_path = self.directory / "c4-relay.log"
         self.publication = self.directory / "relay.json"
-        self.port = config.get("bindPort") or free_loopback_port()
-        self.url = f"http://127.0.0.1:{self.port}"
+        self.url = None
         self.ipc_root = None
         self._child = None
         self._runtime = None
@@ -99,8 +102,8 @@ class C4RelaySupervisor:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._supervise, name="c4-relay-supervisor", daemon=True)
 
-    def _command(self):
-        command = [self.binary, "relay", "--bind", f"127.0.0.1:{self.port}", "--relay-id", self.relay_id]
+    def _command(self, port):
+        command = [self.binary, "relay", "--bind", f"127.0.0.1:{port}", "--relay-id", self.relay_id]
         if os.name != "nt":
             self.ipc_root = str(ensure_private_dir(self.directory / "relay-ipc"))
             command.extend(("--ipc-root", self.ipc_root))
@@ -123,7 +126,11 @@ class C4RelaySupervisor:
         return command
 
     def _spawn(self):
-        command = self._command()
+        port = self.config.get("bindPort")
+        if port is None:
+            port = free_loopback_port()
+        self.url = f"http://127.0.0.1:{port}"
+        command = self._command(port)
         with os.fdopen(open_regular_fd(self.log_path, os.O_CREAT | os.O_WRONLY), "wb") as log:
             log.truncate(0)
             try:
@@ -171,20 +178,25 @@ class C4RelaySupervisor:
     def _retire(self):
         self._endpoint = None
         self.publication.unlink(missing_ok=True)
-        if self._child is not None:
-            if self._child.poll() is None:
-                self._child.terminate()
+        child, self._child = self._child, None
+        runtime, self._runtime = self._runtime, None
+        running = child is not None and child.poll() is None
+        if child is not None and not running:
+            child.wait()
+        try:
+            # With a live relay, shutdown can withdraw the CRM route from its peers.
+            if runtime is not None:
+                outcome = runtime.shutdown(timeout=5)
+                if not outcome["completed"]:
+                    logging.warning("C-Two runtime shutdown for relay %s did not complete", self.relay_id)
+        finally:
+            if running:
+                child.terminate()
                 try:
-                    self._child.wait(timeout=3)
+                    child.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    self._child.kill()
-            self._child.wait()
-            self._child = None
-        if self._runtime is not None:
-            outcome = self._runtime.shutdown(timeout=5)
-            if not outcome["completed"]:
-                raise RuntimeError("Relay runtime shutdown did not complete")
-            self._runtime = None
+                    child.kill()
+                    child.wait()
 
     def _remember_peers(self):
         try:
@@ -269,7 +281,6 @@ class C4RelaySupervisor:
         return response
 
     def status(self):
-        status = dict(running=False, url=None, relayId=self.relay_id, seedUrl=None, peers=[], routes=[])
         try:
             endpoint = self.endpoint()
             peers = _json_request(endpoint["url"], "/_peers")
@@ -277,6 +288,6 @@ class C4RelaySupervisor:
             if self.config.get("bridge"):
                 self._remember_seeds(peers)
         except (BoardError, OSError, ValueError):
-            return status
+            return offline_relay_status(self.relay_id)
         return dict(running=True, url=endpoint["url"], relayId=self.relay_id, seedUrl=endpoint["seedUrl"],
                     peers=peers, routes=routes)

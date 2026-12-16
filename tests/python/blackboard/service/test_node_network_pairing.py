@@ -43,6 +43,47 @@ class NodeNetworkPairingTests(BoardTestCase):
             self.assertFalse(result["network"]["configured"])
             self.assertFalse((self.directory / "network").exists())
 
+    def test_node_operations_without_a_daemon_report_offline_status(self):
+        board = self.board()
+        status = board.call("node_list", {})["network"]
+        self.assertFalse(status["configured"])
+        self.assertFalse(status["running"])
+        self.assertIsNone(status["url"])
+        node_id = str(uuid.uuid4())
+        pairing = {"nodeId": node_id, "nodeAlias": "Remote", "relayRoute": f"hmb-node-{node_id}",
+                   "nodeToken": "a" * 64, "boardId": status["boardId"]}
+        for operation, request in (("node_network", {}), ("node_pair", pairing)):
+            with self.subTest(operation=operation), self.assertRaises(BoardError) as failure:
+                board.call(operation, request)
+            self.assertEqual(failure.exception.code, "C4_UNAVAILABLE")
+
+    def test_node_changes_publish_committed_events_without_credentials(self):
+        store = self.board().store
+        node_id = str(uuid.uuid4())
+        route = f"hmb-node-{node_id}"
+        pairing = {"nodeId": node_id, "nodeAlias": "Remote", "relayRoute": route, "token": "a" * 64}
+        info = {"platform": "test", "arch": "test", "ledgerId": str(uuid.uuid4())}
+        seen = []
+        cursor = store.events_read({})["head"]
+
+        def observe(_):
+            nonlocal cursor
+            batch = store.events_read({"after": cursor})
+            seen.extend((event["kind"], event["payload"]) for event in batch["events"])
+            cursor = batch["cursor"]
+
+        store.on_publish = observe
+        store.pair_node(pairing, info)
+        store.rename_node(node_id, "Laptop")
+        store.revoke_node(node_id)
+
+        node = {"nodeId": node_id, "relayRoute": route}
+        self.assertEqual(seen, [
+            ("node.paired", node | {"nodeAlias": "Remote", "trustState": "active"}),
+            ("node.renamed", node | {"nodeAlias": "Laptop", "trustState": "active"}),
+            ("node.revoked", node | {"nodeAlias": "Laptop", "trustState": "revoked"}),
+        ])
+
     def test_pair_rotate_revoke_and_stop_over_c4(self):
         binary = test_binary(self)
         with bridge(self.directory, binary) as mesh, self.daemon():

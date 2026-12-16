@@ -381,7 +381,7 @@ class NodeDaemon:
         if self.board_state is not None:
             endpoint = decode_strict_json(read_bytes(self.board_state / "board-input.json"))
         elif self.relay is not None:
-            route = config["boardInputs"].get(key.board_id, {}).get("route")
+            route = (config.get("boardInputs") or {}).get(key.board_id, {}).get("route")
             if route != f"hmb-board-input-{key.board_id}":
                 raise BoardError("NODE_INPUT_UNAVAILABLE", "Execution node has no valid input route for this board")
             relay = self.relay.endpoint()

@@ -21,7 +21,8 @@ from ...install import launcher, runtime
 from ..tasks import scheduling
 from ...console.server import Console
 from ...protocol.c4_relay import (
-    C4RelaySupervisor, network_config_path, node_credential_path, read_private_json, write_private_json,
+    C4RelaySupervisor, network_config_path, node_credential_path, offline_relay_status, read_private_json,
+    write_private_json,
 )
 from ...protocol.node_client import NodeClient, NodeEndpoint, NodeTarget
 from ...protocol.contracts import CONTROL_NAME, CONTRACT_VERSION, BuddyControl
@@ -259,8 +260,7 @@ class Daemon:
 
     def network_status(self):
         relay = self.relay
-        status = relay.status() if relay is not None else {
-            "running": False, "url": None, "relayId": None, "seedUrl": None, "peers": [], "routes": []}
+        status = relay.status() if relay is not None else offline_relay_status()
         return status | {"configured": relay is not None, "boardId": self.node.board_id}
 
     def configure_network(self, params):
