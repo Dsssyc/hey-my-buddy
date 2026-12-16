@@ -206,7 +206,7 @@ class UserPolicyTests(BoardTestCase):
         result = self.user('user_policy_publish', self.payload(grant, modelServiceConcurrency=patch))
         self.assertEqual(result['counts']['modelServiceConcurrency'], 1)
         with self.board_.store.db.read() as db:
-            stored = db.execute('SELECT concurrency_limit FROM model_services WHERE concurrency_limit IS NOT NULL').fetchall()
+            stored = db.execute('SELECT concurrency_limit FROM quota_groups WHERE concurrency_limit IS NOT NULL').fetchall()
         self.assertEqual([row['concurrency_limit'] for row in stored], [3])
         self.assert_denied('user_policy_publish', self.payload(self.publication_params(), 'forged-limits', modelServiceConcurrency=patch))
 
@@ -215,7 +215,7 @@ class UserPolicyTests(BoardTestCase):
         patch = [{**LIVE_MODEL_SERVICE, 'limit': 2 ** 63 - 1}]
         self.user('user_policy_publish', self.payload(grant, 'raised-limit', modelServiceConcurrency=patch))
         with self.board_.store.db.read() as db:
-            stored = db.execute('SELECT concurrency_limit FROM model_services WHERE concurrency_limit IS NOT NULL').fetchone()
+            stored = db.execute('SELECT concurrency_limit FROM quota_groups WHERE concurrency_limit IS NOT NULL').fetchone()
         self.assertEqual(stored['concurrency_limit'], 2 ** 63 - 1)
 
     def test_model_service_concurrency_rejects_integer_beyond_sqlite_without_mutation(self):
@@ -228,7 +228,7 @@ class UserPolicyTests(BoardTestCase):
         self.assertEqual(caught.exception.code, 'INVALID_ARGUMENT')
         self.assertIn('positive SQLite integer', str(caught.exception))
         with self.board_.store.db.read() as db:
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM model_services WHERE concurrency_limit IS NOT NULL').fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM quota_groups WHERE concurrency_limit IS NOT NULL').fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT enabled FROM buddies WHERE buddy_id='live'").fetchone()[0], 1)
 
     def test_model_service_concurrency_rejects_derived_fields_and_bad_limits(self):
@@ -246,4 +246,4 @@ class UserPolicyTests(BoardTestCase):
                 self.user('user_policy_publish', self.payload(grant, modelServiceConcurrency=patch))
             self.assertEqual(caught.exception.code, 'INVALID_ARGUMENT')
         with self.board_.store.db.read() as db:
-            self.assertEqual(db.execute('SELECT COUNT(*) AS count FROM model_services WHERE concurrency_limit IS NOT NULL').fetchone()['count'], 0)
+            self.assertEqual(db.execute('SELECT COUNT(*) AS count FROM quota_groups WHERE concurrency_limit IS NOT NULL').fetchone()['count'], 0)

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from hey_my_buddy.blackboard.catalog import catalog
 from hey_my_buddy.blackboard.service.harness_health import HarnessHealth, MAX_PATH_HINTS
+from blackboard.quota_support import seed_model_service
 from support import catalog_buddy_id
 from support import BoardTestCase, FakeClock
 
@@ -73,12 +74,16 @@ class HarnessHealthTests(BoardTestCase):
     def test_health_lists_only_persisted_provider_cooling_rows(self):
         self.health.refresh('codex')
         with self.board.db.write() as db:
-            db.execute('INSERT INTO provider_cooling(node_id,harness,provider,consecutive_rejections,cooling_until,last_rejected_at) '
-                       'VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?)', ('codex', 'openai', 2, None, '2026-10-07T12:00:00.000Z'))
-            db.execute('INSERT INTO provider_cooling(node_id,harness,provider,consecutive_rejections,cooling_until,last_rejected_at) '
-                       'VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?)', ('dsh', 'fixture', 1, '2026-10-07T12:30:00.000Z', '2026-10-07T12:00:00.000Z'))
+            group = seed_model_service(db, 'codex', 'openai', 'fixture')
+            other = seed_model_service(db, 'dsh', 'fixture', 'fixture')
+            db.executemany(
+                'UPDATE quota_groups SET consecutive_rejections=?,cooling_until=?,last_rejected_at=? WHERE group_id=?',
+                [(2, None, '2026-10-07T12:00:00.000Z', group),
+                 (1, '2026-10-07T12:30:00.000Z', '2026-10-07T12:00:00.000Z', other)],
+            )
         result = self.health.get('codex')
-        self.assertEqual(result['providers'], [{'provider': 'openai', 'coolingUntil': None, 'consecutiveRejections': 2}])
+        self.assertEqual(result['providers'], [{'provider': 'openai', 'groupId': group,
+                          'groupName': 'codex / openai / fixture', 'coolingUntil': None, 'consecutiveRejections': 2}])
         self.assertNotIn('quota', result)
         self.assertNotIn('quotaRouting', result)
 

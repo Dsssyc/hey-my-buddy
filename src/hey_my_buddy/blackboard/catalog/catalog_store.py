@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 from itertools import islice
+from uuid import uuid4
 
 from ..evaluation import user_policy
 from ..store.db import local_node_id
 from . import buddy_state
 from .catalog import CatalogView, discovered_buddy_id
+
 from ...json_codec import canonical_json
 from ...errors import BoardError
 from ...protocol import schemas
@@ -145,6 +147,30 @@ def response(evaluation):
         return _response(db, applied=[], stale=[], node_id=local_node_id(db))
 
 
+def default_quota_group(db, harness, provider, model, now):
+    """Assign a newly discovered service to the preferred existing group."""
+    identity = harness, provider, model
+    member = db.execute(
+        "SELECT quota_group_id FROM model_services JOIN execution_nodes USING(node_id)"
+        " WHERE (harness,provider,model)=(?,?,?) ORDER BY is_local DESC,quota_group_id LIMIT 1", identity,
+    ).fetchone()
+    if member is not None:
+        return member[0]
+    key = canonical_json(identity)
+    group = db.execute("SELECT group_id FROM quota_groups WHERE default_key=?", (key,)).fetchone()
+    if group is not None:
+        return group[0]
+    name = " / ".join(identity)
+    while db.execute("SELECT 1 FROM quota_groups WHERE name=?", (name,)).fetchone():
+        name += f" ({uuid4().hex[:8]})"
+    group_id = str(uuid4())
+    db.execute(
+        "INSERT INTO quota_groups(group_id,name,default_key,created_at,updated_at) VALUES(?,?,?,?,?)",
+        (group_id, name, key, now, now),
+    )
+    return group_id
+
+
 def record(evaluation, discovered, sequence=None, *, health_generation=None, node_id=None):
     if sequence is None:
         sequence = begin(evaluation, node_id=node_id)['sequence']
@@ -248,14 +274,16 @@ def record(evaluation, discovered, sequence=None, *, health_generation=None, nod
                 if (old is None or old['source_sequence'] is None
                         or any(old[field] != value for field, value in facts.items())
                         or efforts != metadata['efforts']):
+                    group_id = (old['quota_group_id'] if old is not None
+                                else default_quota_group(db, name, provider, model, now))
                     db.execute('INSERT INTO model_services(node_id,harness,provider,model,description,context_window,input_modalities_json,'
-                               'unavailable_code,unavailable_params_json,unavailable_content,pending_since,confirmed_absent_at,source_sequence) '
-                               'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) '
+                               'unavailable_code,unavailable_params_json,unavailable_content,pending_since,confirmed_absent_at,source_sequence,quota_group_id) '
+                               'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) '
                                'ON CONFLICT(node_id,harness,provider,model) DO UPDATE SET description=excluded.description,context_window=excluded.context_window,'
                                'input_modalities_json=excluded.input_modalities_json,unavailable_code=excluded.unavailable_code,'
                                'unavailable_params_json=excluded.unavailable_params_json,unavailable_content=excluded.unavailable_content,'
                                'pending_since=NULL,confirmed_absent_at=NULL,source_sequence=excluded.source_sequence',
-                               (node_id, name, provider, model, *facts.values(), sequence))
+                               (node_id, name, provider, model, *facts.values(), sequence, group_id))
                 marks = ','.join('?' for _ in metadata['efforts'])
                 db.execute('UPDATE buddies SET retired=1 WHERE node_id=? AND harness=? AND provider=? AND model=? '
                            f'AND retired=0 AND effort NOT IN ({marks})', (node_id, name, provider, model, *metadata['efforts']))

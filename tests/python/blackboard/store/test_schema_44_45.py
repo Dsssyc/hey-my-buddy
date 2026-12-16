@@ -17,7 +17,7 @@ from hey_my_buddy.json_codec import canonical_json
 NOW = '2026-12-01T00:00:00.000Z'
 NODE_TABLES = (
     'harness_health', 'harness_account_reads', 'catalog_current', 'model_services',
-    'buddies', 'model_correspondences', 'provider_cooling', 'buddy_infrastructure_failures',
+    'buddies', 'model_correspondences', 'buddy_infrastructure_failures',
     'attempts', 'workflow_runs', 'router_dispatches',
 )
 SEALED_TABLES = ('workflow_turns', 'decision_requests', 'router_requests')
@@ -52,19 +52,40 @@ class Schema44To45Tests(unittest.TestCase):
 
     def snapshot(self, connection):
         return {table: [dict(row) for row in connection.execute(f'SELECT rowid,* FROM {table} ORDER BY rowid')]
-                for table in (*NODE_TABLES, *SEALED_TABLES)}
+                for table in (*NODE_TABLES, *SEALED_TABLES, "provider_cooling")}
 
     def schema_objects(self, connection):
         return set(map(tuple, connection.execute(
             "SELECT type,name FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('index','trigger')")))
 
     def assert_preserved(self, connection, before, node_id):
+        cooling = {(row['harness'], row['provider']): row for row in before['provider_cooling']}
+        self.assertFalse(connection.execute("PRAGMA table_info(provider_cooling)").fetchall())
+        [(groups, services)] = connection.execute(
+            "SELECT (SELECT COUNT(*) FROM quota_groups), (SELECT COUNT(*) FROM model_services)"
+        )
+        self.assertEqual(groups, services)
         for table, rows in before.items():
+            if table == 'provider_cooling':
+                continue
             with self.subTest(table=table):
                 actual = [dict(row) for row in connection.execute(f'SELECT rowid,* FROM {table} ORDER BY rowid')]
                 if table in NODE_TABLES:
                     node_column = 'target_node_id' if table == 'workflow_runs' else 'node_id'
                     self.assertEqual([row.pop(node_column) for row in actual], [node_id] * len(rows))
+                    if table == 'model_services':
+                        for row in actual:
+                            group = connection.execute('SELECT * FROM quota_groups WHERE group_id=?',
+                                                       (row.pop('quota_group_id'),)).fetchone()
+                            identity = (row['harness'], row['provider'], row['model'])
+                            self.assertEqual(group['default_key'], canonical_json(identity))
+                            row['concurrency_limit'] = group['concurrency_limit']
+                            rejection = cooling.get(identity[:2])
+                            expected = (0, None, None) if rejection is None else tuple(
+                                rejection[key] for key in ('consecutive_rejections', 'cooling_until', 'last_rejected_at'))
+                            self.assertEqual(tuple(group[key] for key in
+                                                   ('consecutive_rejections', 'cooling_until', 'last_rejected_at')),
+                                             expected)
                     if table == 'buddy_infrastructure_failures':
                         for row in actual:
                             del row['buddy_id']
@@ -83,7 +104,7 @@ class Schema44To45Tests(unittest.TestCase):
                          {'schema_version': '45', 'capability_secret': secret})
         [(row_id, board_id, created_at)] = connection.execute('SELECT * FROM board_identity')
         [(stored_node, alias, local, operating_system, machine, enrolled_at, updated_at)] = connection.execute(
-            'SELECT * FROM execution_nodes')
+            'SELECT node_id,alias,is_local,platform,arch,created_at,updated_at FROM execution_nodes')
         self.assertEqual(row_id, 1)
         self.assertEqual(UUID(board_id).version, 4)
         self.assertEqual(UUID(node_id).version, 4)
@@ -92,7 +113,8 @@ class Schema44To45Tests(unittest.TestCase):
                          (node_id, 'local', 1, sys.platform, platform.machine() or 'unknown', created_at, created_at))
         self.assertRegex(created_at, r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$')
         self.assertEqual(self.schema_objects(connection) - objects,
-                         {('index', 'execution_nodes_local_unique'), ('index', 'attempt_dispatches_state_idx')})
+                         {('index', 'execution_nodes_local_unique'), ('index', 'attempt_dispatches_state_idx'),
+                          ('index', 'execution_nodes_relay_route_unique'), ('index', 'model_services_quota_group_idx')})
         self.assertEqual(objects - self.schema_objects(connection), set())
         for table, parent in (('evaluation_preferences', 'buddies'), ('router_settings', 'buddies'),
                               ('router_claims', 'router_dispatches'), ('router_claims', 'attempts'),
@@ -119,7 +141,9 @@ class Schema44To45Tests(unittest.TestCase):
                 VALUES(900,'migration-first','codex','migration','worker','migration-model','{NOW}','same-name'),
                       (920,'migration-latest','codex','migration','worker','migration-remap','{NOW}','user');
             INSERT INTO provider_cooling(rowid,harness,provider,consecutive_rejections,cooling_until,last_rejected_at)
-                VALUES(902,'codex','migration',3,'2026-12-01T00:10:00.000Z','{NOW}');
+                VALUES(902,'codex','migration',3,'2026-12-01T00:10:00.000Z','{NOW}'),
+                      (903,'codex','unreferenced',1,NULL,'{NOW}');
+            INSERT INTO model_services(harness,provider,model) VALUES('codex','migration','another');
             INSERT INTO harness_health(rowid,harness,manual_path,revision,status,record_json,checked_at)
                 VALUES(903,'fixture-harness','fixture-path',5,'ready','{{"fixture":true}}','{NOW}');
             INSERT INTO harness_account_reads(rowid,harness,checked_at) VALUES(904,'fixture-harness','{NOW}');
@@ -236,14 +260,14 @@ class Schema44To45Tests(unittest.TestCase):
             [(900, node_id), (930, 'remote')])
 
         insert_dispatch = (
-            'INSERT INTO attempt_dispatches(attempt_id,node_id,request_sha256,input_ref_json,dispatch_state,'
-            "retry_after,created_at,updated_at) VALUES('migration-command-attempt',?,?,?, ?,?, ?,?)"
+            'INSERT INTO attempt_dispatches(attempt_id,request_sha256,input_ref_json,dispatch_state,'
+            "retry_after,created_at,updated_at) VALUES('migration-command-attempt',?,?,?,?,?,?)"
         )
         for state, retry_after, ref in (('busy-backoff', None, '{}'), ('accepted', NOW, '{}'),
                                         ('accepted', None, '[]'), ('unknown', None, '{}')):
             with self.subTest(state=state, retry_after=retry_after, ref=ref), self.assertRaises(sqlite3.IntegrityError):
-                connection.execute(insert_dispatch, (node_id, 'a' * 64, ref, state, retry_after, NOW, NOW))
-        connection.execute(insert_dispatch, (node_id, 'a' * 64, '{}', 'busy-backoff', NOW, NOW, NOW))
+                connection.execute(insert_dispatch, ('a' * 64, ref, state, retry_after, NOW, NOW))
+        connection.execute(insert_dispatch, ('a' * 64, '{}', 'busy-backoff', NOW, NOW, NOW))
         connection.execute("UPDATE attempt_dispatches SET dispatch_state='accepted',retry_after=NULL")
 
         connection.execute("DELETE FROM evaluation_preferences WHERE buddy_id='retained-buddy'")

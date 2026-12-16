@@ -24,6 +24,9 @@ CREATE TABLE execution_nodes (
     is_local INTEGER NOT NULL DEFAULT 0 CHECK (is_local IN (0, 1)),
     platform TEXT NOT NULL CHECK (length(trim(platform)) > 0),
     arch TEXT NOT NULL CHECK (length(trim(arch)) > 0),
+    trust_state TEXT NOT NULL DEFAULT 'active' CHECK (trust_state IN ('active','revoked')),
+    relay_route TEXT CHECK ((is_local=1 AND relay_route IS NULL) OR is_local=0),
+    ledger_id TEXT CHECK (ledger_id IS NULL OR length(trim(ledger_id)) > 0),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -32,7 +35,6 @@ CREATE TABLE execution_nodes (
 ATTEMPT_DISPATCHES_DDL = """
 CREATE TABLE attempt_dispatches (
     attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id) ON DELETE RESTRICT,
-    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
     request_sha256 TEXT NOT NULL CHECK (length(request_sha256) = 64),
     input_ref_json TEXT NOT NULL CHECK (json_valid(input_ref_json) AND json_type(input_ref_json) = 'object'),
     current_call_id TEXT,
@@ -44,6 +46,22 @@ CREATE TABLE attempt_dispatches (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     CHECK ((dispatch_state = 'busy-backoff') = (retry_after IS NOT NULL))
+);
+"""
+
+QUOTA_GROUPS_DDL = """
+CREATE TABLE quota_groups (
+    group_id TEXT PRIMARY KEY CHECK (length(trim(group_id)) > 0),
+    name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+    default_key TEXT UNIQUE,
+    concurrency_limit INTEGER CHECK (concurrency_limit >= 1),
+    consecutive_rejections INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_rejections >= 0),
+    cooling_until TEXT,
+    last_rejected_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK ((consecutive_rejections = 0 AND cooling_until IS NULL AND last_rejected_at IS NULL)
+        OR (consecutive_rejections > 0 AND last_rejected_at IS NOT NULL))
 );
 """
 
@@ -99,7 +117,7 @@ CREATE TABLE model_services (
     unavailable_content TEXT,
     pending_since TEXT,
     confirmed_absent_at TEXT,
-    concurrency_limit INTEGER CHECK (concurrency_limit >= 1),
+    quota_group_id TEXT NOT NULL REFERENCES quota_groups(group_id) ON DELETE RESTRICT,
     source_sequence INTEGER,
     CHECK ((unavailable_code IS NULL) = (unavailable_params_json IS NULL)),
     PRIMARY KEY (node_id, harness, provider, model)
@@ -136,22 +154,6 @@ CREATE TABLE model_correspondences (
     evidence_date TEXT,
     CHECK ((source='profile' AND evidence_url IS NOT NULL AND evidence_url <> '' AND evidence_date IS NOT NULL AND evidence_date <> '')
         OR (source!='profile' AND evidence_url IS NULL AND evidence_date IS NULL))
-);
-""",
-    "provider_cooling": """
-CREATE TABLE provider_cooling (
-    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
-    harness TEXT NOT NULL,
-    provider TEXT NOT NULL,
-    consecutive_rejections INTEGER NOT NULL
-        CHECK (typeof(consecutive_rejections)='integer' AND consecutive_rejections>0),
-    cooling_until TEXT CHECK (cooling_until IS NULL OR
-        (cooling_until GLOB '????-??-??T??:??:??.???Z' AND
-         strftime('%Y-%m-%dT%H:%M:%fZ', cooling_until) IS cooling_until)),
-    last_rejected_at TEXT NOT NULL CHECK (
-        last_rejected_at GLOB '????-??-??T??:??:??.???Z' AND
-        strftime('%Y-%m-%dT%H:%M:%fZ', last_rejected_at) IS last_rejected_at),
-    PRIMARY KEY (node_id, harness, provider)
 );
 """,
     "buddy_infrastructure_failures": """
@@ -290,6 +292,7 @@ CREATE TABLE router_dispatches (
 }
 
 NODE_INDEXES = (
+    "CREATE INDEX model_services_quota_group_idx ON model_services(quota_group_id)",
     """CREATE UNIQUE INDEX attempts_effective_unique ON attempts(task_id)
     WHERE execution_state IN ('starting','executing','finalizing','uncertain');""",
     """CREATE INDEX attempts_active_idx ON attempts(execution_state);""",
@@ -363,12 +366,19 @@ def upgrade(connection):
         "INSERT INTO execution_nodes(node_id, alias, is_local, platform, arch, created_at, updated_at) "
         "VALUES(?, 'local', 1, ?, ?, ?, ?)", (node_id, sys.platform, platform.machine() or "unknown", now, now),
     )
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_relay_route_unique ON execution_nodes(relay_route) WHERE relay_route IS NOT NULL")
+    connection.execute(QUOTA_GROUPS_DDL)
+    cooling = {(row["harness"], row["provider"]): tuple(row)[2:]
+               for row in connection.execute(
+                   "SELECT harness,provider,consecutive_rejections,cooling_until,last_rejected_at FROM provider_cooling")}
+    connection.execute("DROP TABLE provider_cooling")
     buddy_ids = {(harness, provider, model, effort): buddy_id
                  for harness, provider, model, effort, buddy_id in connection.execute(
                      "SELECT harness, provider, model, effort, buddy_id FROM buddies")}
 
     # Recreate each table under its original name so SQLite leaves foreign keys
     # in the referring tables alone. The caller holds the upgrade transaction.
+    names = set()
     for table, ddl in NODE_TABLES.items():
         rows = [dict(row) for row in connection.execute(f"SELECT rowid, * FROM {table} ORDER BY rowid")]
         connection.execute(f"DROP TABLE {table}")
@@ -376,6 +386,22 @@ def upgrade(connection):
         node_column = "target_node_id" if table == "workflow_runs" else "node_id"
         for row in rows:
             row[node_column] = node_id
+            if table == "model_services":
+                identity = (row["harness"], row["provider"], row["model"])
+                group_id = str(uuid.uuid4())
+                name = " / ".join(identity)
+                while name in names:
+                    name += f" ({uuid.uuid4().hex[:8]})"
+                names.add(name)
+                default_key = json.dumps(identity, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                rejection = cooling.get(identity[:2], (0, None, None))
+                connection.execute(
+                    "INSERT INTO quota_groups(group_id,name,default_key,concurrency_limit,"
+                    "consecutive_rejections,cooling_until,last_rejected_at,created_at,updated_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)",
+                    (group_id, name, default_key, row["concurrency_limit"], *rejection, now, now),
+                )
+                row["quota_group_id"] = group_id
             if table == "buddy_infrastructure_failures":
                 identity = (row["harness"], row["provider"], row["model"], row["effort"])
                 row["buddy_id"] = buddy_ids.get(identity) or legacy_buddy_id(*identity)

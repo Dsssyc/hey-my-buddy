@@ -12,6 +12,7 @@ import time
 import zlib
 from unittest.mock import patch
 
+from blackboard.quota_support import seed_model_service
 from blackboard.tasks.test_workflow import WorkflowTestCase
 from blackboard.store.upgrade_fixture import load_fixture
 from console.test_console import Browser
@@ -32,7 +33,7 @@ TOOL = Path(__file__).resolve().parents[3] / 'tools/export_board_sample.py'
 export_sample = runpy.run_path(str(TOOL))['export_sample']
 
 #: The catalog tables the sample must carry whole, mirroring the tool's own list.
-CATALOG_TABLES = ('execution_nodes', 'model_services', 'buddies', 'catalog_current', 'evaluation_catalog',
+CATALOG_TABLES = ('execution_nodes', 'quota_groups', 'model_services', 'buddies', 'catalog_current', 'evaluation_catalog',
                   'catalog_observations', 'catalog_pending', 'model_service_concurrency',
                   'harness_health')
 
@@ -358,18 +359,24 @@ class ExportBoardSampleTests(WorkflowTestCase):
         board = self.source_board()
         self.accepted(board, 'catalog-sample')
         with board.store.db.write() as connection:
+            seed_model_service(connection, 'dsh', 'fixture', 'sample-model', limit=3)
             connection.execute(
-                "INSERT INTO model_services(node_id,harness,provider,model,description,context_window,"
-                "input_modalities_json,concurrency_limit,source_sequence) "
-                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','sample-model','Fixture model',200000,'[\"text\",\"image\"]',3,17)")
+                "UPDATE model_services SET description='Fixture model',context_window=200000,"
+                "input_modalities_json='[\"text\",\"image\"]',source_sequence=17 "
+                "WHERE (node_id,harness,provider,model)=("
+                "(SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','sample-model')")
+            seed_model_service(connection, 'dsh', 'fixture', 'vanishing-model')
             connection.execute(
-                "INSERT INTO model_services(node_id,harness,provider,model,description,pending_since,source_sequence) "
-                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','vanishing-model','Pending model','2026-11-01T00:00:00.000Z',16)")
+                "UPDATE model_services SET description='Pending model',pending_since='2026-11-01T00:00:00.000Z',"
+                "source_sequence=16 WHERE (node_id,harness,provider,model)=("
+                "(SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','vanishing-model')")
+            seed_model_service(connection, 'dsh', 'fixture', 'absent-model')
             connection.execute(
-                "INSERT INTO model_services(node_id,harness,provider,model,description,unavailable_code,"
-                "unavailable_params_json,unavailable_content,confirmed_absent_at,source_sequence) "
-                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','absent-model','Absent model','catalog.native-unavailable',"
-                "'{}','Native diagnostic','2026-11-01T00:00:00.000Z',15)")
+                "UPDATE model_services SET description='Absent model',unavailable_code='catalog.native-unavailable',"
+                "unavailable_params_json='{}',unavailable_content='Native diagnostic',"
+                "confirmed_absent_at='2026-11-01T00:00:00.000Z',source_sequence=15 "
+                "WHERE (node_id,harness,provider,model)=("
+                "(SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','absent-model')")
             connection.execute(
                 "INSERT INTO catalog_current(node_id,harness,sequence,status,reason,"
                 "updated_at,read_at,account_status) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh',17,'complete',"
@@ -395,7 +402,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
         board.store.db.close()
         before = files(board.directory)
         output = export_sample(board.directory, self.directory / 'catalog-sample')
-        inserted = {'execution_nodes', 'model_services', 'buddies', 'catalog_current', 'harness_health'}
+        inserted = {'execution_nodes', 'quota_groups', 'model_services', 'buddies', 'catalog_current', 'harness_health'}
         with closing(sqlite3.connect((board.directory / DB_FILE).as_uri() + '?mode=ro', uri=True)) as source, \
                 closing(sqlite3.connect(output / DB_FILE)) as sample:
             self.assertEqual({table for table in CATALOG_TABLES if source.execute(
@@ -443,9 +450,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
             # so the append-only history of a service must travel whole.
             for harness, provider, model in (('zcode', 'fixture', 'untouched-model'),
                                              ('claude', 'fixture', 'remapped-model')):
-                connection.execute(
-                    'INSERT INTO model_services(node_id,harness,provider,model,description) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?)',
-                    (harness, provider, model, 'Fixture service no attempt used'))
+                seed_model_service(connection, harness, provider, model)
                 ensure_model_service(connection, harness, provider, model, '2026-11-01T00:00:00.000Z')
             append_correspondence(connection, ('claude', 'fixture', 'remapped-model'),
                                   create_model(connection, 'Remapped by its user'),
@@ -504,8 +509,9 @@ class ExportBoardSampleTests(WorkflowTestCase):
             source.row_factory = sqlite3.Row
             source.execute('BEGIN IMMEDIATE')
             source.execute(
-                "INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at) "
-                "VALUES('sample-remote','Remote','win32','AMD64',?,?)", (now, now))
+                "INSERT INTO execution_nodes(node_id,alias,platform,arch,relay_route,ledger_id,created_at,updated_at) "
+                "VALUES('sample-remote','Remote','win32','AMD64','private-route','private-ledger',?,?)", (now, now))
+            source.execute("UPDATE execution_nodes SET ledger_id='private-local-ledger' WHERE is_local=1")
             service = tuple(source.execute(
                 'SELECT model_harness,model_provider,model_model,model_id FROM attempts WHERE attempt_id=?',
                 (attempt,)).fetchone())
@@ -515,15 +521,17 @@ class ExportBoardSampleTests(WorkflowTestCase):
                 [('orphan-on-remote', *service, now),
                  ('catalog-on-remote', service[0], service[1], 'remote-model', service[3], now)],
             )
+            group_id = seed_model_service(source, *service[:2], 'remote-model', node_id='sample-remote', limit=3)
             source.execute(
-                "INSERT INTO model_services(node_id,harness,provider,model) VALUES('sample-remote',?,?,'remote-model')",
-                service[:2],
+                'UPDATE quota_groups SET consecutive_rejections=1,cooling_until=?,last_rejected_at=? WHERE group_id=?',
+                (now, now, group_id),
             )
             source.execute("CREATE TABLE node_pairings(node_id TEXT PRIMARY KEY, private_key TEXT NOT NULL)")
             source.execute("INSERT INTO node_pairings VALUES('sample-remote','synthetic-private-key')")
             source_id = source.execute('SELECT board_id FROM board_identity').fetchone()[0]
             source_secret = dict(source.execute('SELECT key,value FROM meta'))[SECRET_KEY]
-            nodes = list(map(tuple, source.execute('SELECT * FROM execution_nodes ORDER BY rowid')))
+            nodes = list(map(tuple, source.execute(
+                'SELECT node_id,alias,is_local,platform,arch,created_at,updated_at FROM execution_nodes ORDER BY rowid')))
             local_node = source.execute('SELECT node_id FROM execution_nodes WHERE is_local=1').fetchone()[0]
             buddy_id = source.execute(
                 'SELECT buddy_id FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=?',
@@ -539,7 +547,20 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertNotEqual(meta[SECRET_KEY], source_secret)
             [(sample_id,)] = sample.execute('SELECT board_id FROM board_identity')
             self.assertNotEqual(sample_id, source_id)
-            self.assertEqual(sample.execute('SELECT * FROM execution_nodes ORDER BY rowid').fetchall(), nodes)
+            self.assertEqual(sample.execute(
+                'SELECT node_id,alias,is_local,platform,arch,created_at,updated_at FROM execution_nodes ORDER BY rowid',
+            ).fetchall(), nodes)
+            self.assertEqual(sample.execute(
+                'SELECT node_id,trust_state,relay_route,ledger_id FROM execution_nodes ORDER BY is_local DESC',
+            ).fetchall(), [(local_node, 'active', None, None), ('sample-remote', 'revoked', None, None)])
+            self.assertEqual(sample.execute(
+                'SELECT quota_group_id FROM model_services WHERE node_id=? AND model=?',
+                ('sample-remote', 'remote-model'),
+            ).fetchall(), [(group_id,)])
+            self.assertEqual(sample.execute(
+                'SELECT concurrency_limit,consecutive_rejections,cooling_until,last_rejected_at'
+                ' FROM quota_groups WHERE group_id=?', (group_id,),
+            ).fetchall(), [(3, 0, None, None)])
             self.assertEqual(dict(sample.execute('SELECT run_id,target_node_id FROM workflow_runs')),
                              {run_id: local_node})
             self.assertEqual(dict(sample.execute('SELECT attempt_id,node_id FROM attempts')),
@@ -618,7 +639,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
         with closing(sqlite3.connect((source / DB_FILE).as_uri() + '?mode=ro', uri=True)) as origin, \
                 closing(sqlite3.connect(output / DB_FILE)) as sample:
             for table in CATALOG_TABLES:
-                if table in ('model_services', 'execution_nodes'):
+                if table in ('model_services', 'execution_nodes', 'quota_groups'):
                     self.assertIsNone(sample.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
                     continue

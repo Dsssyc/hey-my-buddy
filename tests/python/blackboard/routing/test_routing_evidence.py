@@ -103,6 +103,7 @@ class RoutingEvidenceTests(WorkflowTestCase):
 
     def facts(self, *buddies):
         rows = [{"node_id": FIXTURE_NODE_ID, **buddy} for buddy in (buddies or (BUDDY,))]
+        from blackboard.quota_support import seed_model_service
         from hey_my_buddy.blackboard.catalog.catalog import discovered_buddy_id
         with self.board_.store.db.read() as db:
             for row in rows:
@@ -110,6 +111,7 @@ class RoutingEvidenceTests(WorkflowTestCase):
                     db, (FIXTURE_NODE_ID, *(row[key] for key in ("harness", "provider", "model", "effort"))))
         with self.board_.store.db.write() as db:
             for buddy in rows:
+                seed_model_service(db, buddy["harness"], buddy["provider"], buddy["model"])
                 ensure_model_service(db, buddy["harness"], buddy["provider"], buddy["model"], self.clock())
         with self.board_.store.db.read() as db:
             changes = db.total_changes
@@ -119,6 +121,7 @@ class RoutingEvidenceTests(WorkflowTestCase):
 
     def domain_facts(self, *buddies):
         rows = [{"node_id": FIXTURE_NODE_ID, **buddy} for buddy in (buddies or (BUDDY,))]
+        from blackboard.quota_support import seed_model_service
         from hey_my_buddy.blackboard.catalog.catalog import discovered_buddy_id
         with self.board_.store.db.read() as db:
             for row in rows:
@@ -126,6 +129,7 @@ class RoutingEvidenceTests(WorkflowTestCase):
                     db, (FIXTURE_NODE_ID, *(row[key] for key in ("harness", "provider", "model", "effort"))))
         with self.board_.store.db.write() as db:
             for buddy in rows:
+                seed_model_service(db, buddy["harness"], buddy["provider"], buddy["model"])
                 ensure_model_service(db, buddy["harness"], buddy["provider"], buddy["model"], self.clock())
         with self.board_.store.db.read() as db:
             changes = db.total_changes
@@ -421,7 +425,7 @@ class RoutingEvidenceTests(WorkflowTestCase):
         self.assertEqual(self.facts()[0]["load"]["wait"], {"seconds": 30, "atLeast": True, "overdue": 1})
         # A reduced ceiling retains both occupancies until enough executions end.
         with self.board_.store.db.write() as db:
-            db.execute("UPDATE model_services SET concurrency_limit=? WHERE harness=? AND provider=? AND model=?",
+            db.execute("UPDATE quota_groups SET concurrency_limit=? WHERE group_id=(SELECT quota_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
                        (1, BUDDY["harness"], BUDDY["provider"], BUDDY["model"]))
         self.assertEqual(self.facts()[0]["load"], {"active": 2, "limit": 1, "queued": 2,
                          "wait": {"seconds": 70, "atLeast": True, "overdue": 1}})

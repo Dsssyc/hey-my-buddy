@@ -22,12 +22,8 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
         board = self.board(max_concurrent=4)
         enable_fixture_buddy(board.store, BUDDY)
         with board.store.db.write() as db:
-            db.execute(
-                "INSERT INTO model_services(node_id,harness,provider,model,concurrency_limit)"
-                " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,8) ON CONFLICT(node_id,harness,provider,model)"
-                " DO UPDATE SET concurrency_limit=8",
-                (BUDDY["harness"], BUDDY["provider"], BUDDY["model"]),
-            )
+            from blackboard.quota_support import seed_model_service
+            seed_model_service(db, BUDDY["harness"], BUDDY["provider"], BUDDY["model"], limit=8)
         return board
 
     def _submit(self, board, title: str, *, macro_task_id: str = "standalone",

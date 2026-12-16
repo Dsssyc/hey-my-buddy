@@ -909,16 +909,19 @@ def seed_buddy(db, *, buddy_id: str, harness: str, provider: str, model: str,
                context_window: int | None = None, unavailable_reason: str | None = None,
                now: str = '2026-01-01T00:00:00.000Z', node_id=None) -> None:
     """Insert one normalized private fixture and its model correspondence."""
+    from hey_my_buddy.blackboard.catalog.catalog_store import default_quota_group
+    from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
     from hey_my_buddy.blackboard.store.db import local_node_id
 
     node_id = local_node_id(db) if node_id is None else node_id
+    group_id = default_quota_group(db, harness, provider, model, now)
     db.execute(
-        "INSERT OR IGNORE INTO model_services(node_id,harness,provider,model,description,context_window,"
-        "input_modalities_json,unavailable_code,unavailable_params_json) VALUES(?,?,?,?,?,?,?,?,?)",
-        (node_id, harness, provider, model, description, context_window, json.dumps(input_modalities),
+        "INSERT INTO model_services(node_id,harness,provider,model,quota_group_id,description,context_window,"
+        "input_modalities_json,unavailable_code,unavailable_params_json) VALUES(?,?,?,?,?,?,?,?,?,?)"
+        " ON CONFLICT(node_id,harness,provider,model) DO NOTHING",
+        (node_id, harness, provider, model, group_id, description, context_window, json.dumps(input_modalities),
          unavailable_reason, '{}' if unavailable_reason else None))
     db.execute(
         "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort,retired,enabled) VALUES(?,?,?,?,?,?,?,?)",
         (node_id, buddy_id, harness, provider, model, effort, int(not available and unavailable_reason is None), enabled))
-    from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
     ensure_model_service(db, harness, provider, model, now, node_id=node_id)

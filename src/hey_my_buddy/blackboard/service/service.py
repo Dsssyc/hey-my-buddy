@@ -39,6 +39,10 @@ CONTROL_OPERATIONS = (
     "harness_set",
     "harness_prepare",
     "quota_redetect",
+    "quota_group_create",
+    "quota_group_update",
+    "quota_group_assign",
+    "quota_group_delete",
     "service_control",
     "console",
     "reminder_settings_set",
@@ -129,7 +133,7 @@ class _BaseResource:
             workflow_module.set_request_scope(scope)
             try:
                 common_cli = {"health", "capabilities", "harness.set", "quota.redetect", "runtime.info", "storage.plan", "storage.apply", "project.relocate", "worker.sessions", "service.control", "console"}
-                if operation in common_cli:
+                if operation in common_cli or operation.startswith("quota.group."):
                     from ...protocol.requests import parse_request, dump_request
                     params = dump_request(parse_request(operation.replace(".", "_"), params, audience="service"))
                 if self.store.upgrading():
@@ -570,29 +574,54 @@ class BoardService(_BaseResource):
 
     def quota_redetect(self, request_json: str) -> str:
         from ..routing.quota_routing import redetect
-        from ...protocol.usage import identifier
 
+        def handler(db, params):
+            return redetect(db, params.get('harness'), params.get('provider'),
+                            group_id=params.get('groupId'), node_id=params.get('nodeId'))
+
+        return self._quota_operation('quota.redetect', 'harness.quota_redetect', request_json, handler)
+
+    def quota_group_create(self, request_json: str) -> str:
+        from ..evaluation.user_policy import quota_group_create
+
+        return self._quota_operation('quota.group.create', 'quota.group.create', request_json,
+                                     quota_group_create)
+
+    def quota_group_update(self, request_json: str) -> str:
+        from ..evaluation.user_policy import quota_group_update
+
+        return self._quota_operation('quota.group.update', 'quota.group.update', request_json,
+                                     quota_group_update)
+
+    def quota_group_assign(self, request_json: str) -> str:
+        from ..evaluation.user_policy import quota_group_assign
+
+        return self._quota_operation('quota.group.assign', 'quota.group.assign', request_json,
+                                     quota_group_assign)
+
+    def quota_group_delete(self, request_json: str) -> str:
+        from ..evaluation.user_policy import quota_group_delete
+
+        return self._quota_operation('quota.group.delete', 'quota.group.delete', request_json,
+                                     quota_group_delete)
+
+    def _quota_operation(self, operation, event, request_json, mutate):
         def handler(params):
-            request_id = params['requestId']
-            name = params['harness']
-            from .harness_health import _name
-            _name(name)
-            provider = identifier(params['provider'])
-            if provider is None:
-                raise BoardError('INVALID_ARGUMENT', 'provider must be one identifier, not free text')
-            request = {'harness': name, 'provider': provider}
-            command_id = 'quota-redetect:' + request_id
+            if operation != 'quota.redetect':
+                from ..evaluation.user_policy import require_console
+                require_console()
+            command_id = operation.replace('.', '-') + ':' + params.pop('requestId')
             with self.store.db.write() as db:
-                previous = self.store._receipt(db, command_id, 'quota.redetect', request, 'quota-control')
+                previous = self.store._receipt(db, command_id, operation, params, 'quota-control')
                 if previous is not None:
                     return {**previous, 'duplicate': True}
-                response = {**redetect(db, name, provider), 'duplicate': False}
-                self.store._append_event(db, 'harness.quota_redetect', payload=response)
-                self.store._store_receipt(db, command_id, 'quota.redetect', request, response, subject='quota-control')
+                response = {**mutate(db, params), 'duplicate': False}
+                self.store._append_event(db, event, payload=response)
+                self.store._store_receipt(db, command_id, operation, params, response, subject='quota-control')
                 head = self.store._head_of(db)
             self.store._notify(head)
             return response
-        return self._guard('quota.redetect', request_json, handler)
+        return self._guard(operation, request_json, handler)
 
     def _touch_harnesses(self, buddy=None):
         if not self.automatic_discovery:

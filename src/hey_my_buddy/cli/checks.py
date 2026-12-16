@@ -907,7 +907,7 @@ def stop_private_node(state_dir: Path, timeout=10.0) -> None:
         with closing(sqlite3.connect(database, uri=True, timeout=2)) as connection:
             attempts = connection.execute(
                 "SELECT a.task_id,a.attempt_id,a.generation FROM attempt_dispatches d"
-                " JOIN attempts a USING(attempt_id) WHERE d.node_id=? AND a.shutdown_confirmed=0",
+                " JOIN attempts a USING(attempt_id) WHERE a.node_id=? AND a.shutdown_confirmed=0",
                 (node.node_id,)).fetchall()
         for task_id, attempt_id, generation in attempts:
             fact = {"taskId": task_id, "attemptId": attempt_id, "generation": generation,

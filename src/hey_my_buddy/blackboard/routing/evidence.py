@@ -130,17 +130,22 @@ def domain_statistics(connection, buddies) -> dict:
 
 
 def _loads(store, connection, services, *, now):
+    groups = {
+        tuple(row[:4]): row["quota_group_id"]
+        for row in connection.execute("SELECT node_id,harness,provider,model,quota_group_id FROM model_services")
+    }
     remaining = defaultdict(list)
     for row in connection.execute(
-        "SELECT a.node_id,a.model_harness,a.model_provider,a.model_model,a.started_at,a.created_at,"
+        "SELECT m.quota_group_id,a.started_at,a.created_at,"
         " COALESCE(w.expected_seconds,json_extract(t.spec_json,'$.expectedSeconds')) AS duration"
         " FROM (SELECT * FROM attempts WHERE " + store.UNRESOLVED_SQL + ") a"
+        " JOIN model_services m ON (m.node_id,m.harness,m.provider,m.model)="
+        "(a.node_id,a.model_harness,a.model_provider,a.model_model)"
         " JOIN tasks t ON t.task_id=a.task_id"
         " LEFT JOIN workflow_turns w ON w.attempt_id=a.attempt_id WHERE a.model_model IS NOT NULL"
     ):
-        service = (row["node_id"], row["model_harness"], row["model_provider"], row["model_model"])
         elapsed = (_time(now) - _time(row["started_at"] or row["created_at"])).total_seconds()
-        remaining[service].append(row["duration"] - elapsed if row["duration"] is not None else None)
+        remaining[row["quota_group_id"]].append(row["duration"] - elapsed if row["duration"] is not None else None)
     queued = defaultdict(list)
     for row in connection.execute(
         "SELECT COALESCE(r.target_node_id,d.node_id,?) AS node_id,t.adapter AS harness," + store._QUEUED_MODEL_SERVICE_PROVIDER + " AS provider,"
@@ -155,25 +160,35 @@ def _loads(store, connection, services, *, now):
     ):
         service = ((row["node_id"], row["router_harness"], row["router_provider"], row["router_model"])
                    if row["router_harness"] else (row["node_id"], row["harness"], row["provider"], row["model"]))
-        queued[service].append(row["duration"])
+        group_id = groups.get(service)
+        if group_id is not None:
+            queued[group_id].append(row["duration"])
     loads = {}
+    group_loads = {}
     for capacity in store.model_capacity_rows(connection, services):
         service = _key(capacity, ("nodeId", "harness", "provider", "model"))
-        running = remaining[service]
+        group_id = capacity["quotaGroupId"]
+        if group_id in group_loads:
+            loads[service] = group_loads[group_id]
+            continue
+        running = remaining[group_id]
+        pending = queued[group_id]
+        limit = capacity["limit"]
         overdue = sum(seconds is not None and seconds <= 0 for seconds in running)
-        unknown = None in running or None in queued[service]
+        unknown = None in running or None in pending
         slots = [max(0, seconds) if seconds is not None else 0 for seconds in running]
-        slots.extend([0] * max(0, capacity["limit"] - len(slots)))
+        slots.extend([0] * min(len(pending) + 1, max(0, limit - len(slots))))
         heapq.heapify(slots)
         # A limit lowered below occupancy requires those excess attempts to
         # finish before any slot can admit another task.
-        for _ in range(max(0, len(slots) - capacity["limit"])):
+        for _ in range(max(0, len(slots) - limit)):
             heapq.heappop(slots)
-        for duration in queued[service]:
+        for duration in pending:
             heapq.heapreplace(slots, slots[0] + (duration if duration is not None else 0))
-        loads[service] = {"active": capacity["active"], "limit": capacity["limit"],
-                          "queued": len(queued[service]),
-                          "wait": {"seconds": slots[0], "atLeast": overdue > 0 or unknown, "overdue": overdue}}
+        group_loads[group_id] = loads[service] = {
+            "active": capacity["active"], "limit": limit, "queued": len(pending),
+            "wait": {"seconds": slots[0], "atLeast": overdue > 0 or unknown, "overdue": overdue},
+        }
     return loads
 
 

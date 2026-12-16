@@ -739,71 +739,73 @@ class BoardStore:
         " json_extract(t.spec_json,'$.model'))"
     )
 
-    def _total_active(self, connection: sqlite3.Connection) -> int:
-        """Unresolved attempts against the machine-wide ceiling."""
-        row = connection.execute(f"SELECT COUNT(*) AS total FROM attempts WHERE {self.UNRESOLVED_SQL}").fetchone()
-        return int(row["total"])
+    def _total_active(self, connection: sqlite3.Connection, node_id: str | None = None) -> int:
+        """Unresolved attempts against one execution node's physical ceiling."""
+        if node_id is None:
+            node_id = local_node_id(connection)
+        return connection.execute(
+            f"SELECT COUNT(*) FROM attempts WHERE node_id=? AND ({self.UNRESOLVED_SQL})", (node_id,),
+        ).fetchone()[0]
 
-    def _model_active_counts(self, connection: sqlite3.Connection) -> dict[tuple[str, str, str, str], int]:
-        """Unresolved attempts per frozen model service.
+    def _model_active_counts(self, connection: sqlite3.Connection) -> dict[str, int]:
+        """Every unresolved attempt consumes a slot in its model service's current quota group."""
+        return dict(connection.execute(
+            "SELECT m.quota_group_id,COUNT(*) FROM attempts a JOIN model_services m"
+            " ON (a.node_id,a.model_harness,a.model_provider,a.model_model)=(m.node_id,m.harness,m.provider,m.model)"
+            f" WHERE {self.UNRESOLVED_SQL} GROUP BY m.quota_group_id"
+        ))
 
-        The count uses the model service frozen onto each attempt at claim time, so an
-        uncertain attempt or an unconfirmed result keeps its model service slot exactly
-        like its machine-wide slot.
-        """
-        rows = connection.execute(
-            f"SELECT node_id, model_harness, model_provider, model_model, COUNT(*) AS active FROM attempts"
-            f" WHERE ({self.UNRESOLVED_SQL}) AND model_model IS NOT NULL"
-            " GROUP BY node_id, model_harness, model_provider, model_model"
-        ).fetchall()
+    @staticmethod
+    def _model_groups(connection):
         return {
-            (row["node_id"], row["model_harness"], row["model_provider"], row["model_model"]): int(row["active"])
-            for row in rows
+            (row["node_id"], row["harness"], row["provider"], row["model"]): row
+            for row in connection.execute(
+                "SELECT m.node_id,m.harness,m.provider,m.model,q.group_id,q.name,q.concurrency_limit"
+                " FROM model_services m JOIN quota_groups q ON q.group_id=m.quota_group_id"
+            )
         }
-
-    def model_limits(self, connection: sqlite3.Connection) -> dict[tuple[str, str, str, str], int]:
-        """Explicit per-model-service limits stored on model services."""
-        rows = connection.execute("SELECT node_id, harness, provider, model, concurrency_limit FROM model_services WHERE concurrency_limit IS NOT NULL").fetchall()
-        return {
-            (row["node_id"], row["harness"], row["provider"], row["model"]): row["concurrency_limit"]
-            for row in rows
-        }
-
-    def _effective_model_limit(
-        self, connection: sqlite3.Connection, model_service: tuple[str, str, str, str], *, limits: dict | None = None
-    ) -> int:
-        if limits is None:
-            limits = self.model_limits(connection)
-        return limits.get(model_service, scheduling.MODEL_LIMIT_DEFAULT)
 
     def model_capacity_rows(
         self, connection: sqlite3.Connection, model_services: Iterable[tuple[str, str, str, str]] | None = None
     ) -> list[dict]:
-        """Observation rows ``{nodeId, harness, provider, model, limit, active}`` for capacity views.
-
-        ``model services`` restricts the rows to the model services represented in one response
-        (a console snapshot page or a model-buddy page). Without it, the rows cover
-        every model service relevant to capacity right now: explicit settings, model services of
-        unresolved attempts and model services of queued work.
-        """
-        limits = self.model_limits(connection)
+        """Capacity for the requested model services, or those relevant to admission."""
+        groups = self._model_groups(connection)
         active = self._model_active_counts(connection)
         if model_services is None:
-            model_services = set(limits) | set(active) | set(self._queued_model_services(connection))
+            model_services = self._queued_model_services(connection) | {
+                key for key, group in groups.items()
+                if group["concurrency_limit"] is not None or group["group_id"] in active
+            }
         rows = []
-        for model_service in sorted(set(model_services)):
-            node_id, harness, provider, model = model_service
-            rows.append(
-                {
-                    "nodeId": node_id,
-                    "harness": harness,
-                    "provider": provider,
-                    "model": model,
-                    "limit": limits.get(model_service, scheduling.MODEL_LIMIT_DEFAULT),
-                    "active": active.get(model_service, 0),
-                }
-            )
+        for node_id, harness, provider, model in sorted(set(model_services) & groups.keys()):
+            group = groups[node_id, harness, provider, model]
+            rows.append({
+                "nodeId": node_id, "harness": harness, "provider": provider, "model": model,
+                "limit": group["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT,
+                "active": active.get(group["group_id"], 0),
+                "quotaGroupId": group["group_id"], "quotaGroupName": group["name"],
+            })
         return rows
+
+    def quota_group_views(self, connection: sqlite3.Connection) -> list[dict]:
+        active = self._model_active_counts(connection)
+        groups = {}
+        for row in connection.execute("SELECT * FROM quota_groups ORDER BY name,group_id"):
+            group_id = row["group_id"]
+            groups[group_id] = {
+                "groupId": group_id, "name": row["name"], "limit": row["concurrency_limit"],
+                "effectiveLimit": row["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT,
+                "active": active.get(group_id, 0), "coolingUntil": row["cooling_until"],
+                "consecutiveRejections": row["consecutive_rejections"], "members": [],
+            }
+        for row in connection.execute(
+            "SELECT m.quota_group_id,m.node_id AS nodeId,n.alias AS nodeAlias,m.harness,m.provider,m.model"
+            " FROM model_services m JOIN execution_nodes n USING(node_id)"
+            " ORDER BY n.alias,m.harness,m.provider,m.model"
+        ):
+            member = dict(row)
+            groups[member.pop("quota_group_id")]["members"].append(member)
+        return list(groups.values())
 
     def _queued_model_services(self, connection: sqlite3.Connection) -> set[tuple[str, str, str, str]]:
         rows = connection.execute(
@@ -830,11 +832,10 @@ class BoardStore:
         active = self._model_active_counts(connection)
         if not active:
             return set()
-        limits = self.model_limits(connection)
         return {
             model_service
-            for model_service, count in active.items()
-            if count >= limits.get(model_service, scheduling.MODEL_LIMIT_DEFAULT)
+            for model_service, group in self._model_groups(connection).items()
+            if active.get(group["group_id"], 0) >= (group["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT)
         }
 
     def capacity_report(self) -> dict:
@@ -897,29 +898,36 @@ class BoardStore:
         """
         if self.upgrading():
             raise BoardError('UPGRADE_IN_PROGRESS', 'Admission is fenced until the coordinated upgrade finishes')
-        if self._total_active(connection) >= self.max_concurrent:
+        if node_id is None:
+            node_id = local_node_id(connection)
+        if self._node_at_capacity(connection, node_id):
             return scheduling.REASON_TOTAL_CAPACITY
         model_service = scheduling.model_service(spec)
-        if model_service is not None:
-            if node_id is None:
-                node_id = local_node_id(connection)
-            model_service = (node_id, *model_service)
-            active = self._model_active_counts(connection)
-            if active.get(model_service, 0) >= self._effective_model_limit(connection, model_service):
-                return scheduling.REASON_MODEL_CAPACITY
+        if model_service is not None and self._quota_group_at_capacity(connection, (node_id, *model_service)):
+            return scheduling.REASON_MODEL_CAPACITY
         return "cwd-overlap" if self._overlapping_claim(connection, spec["cwd"], exclude_task=exclude_task) else None
 
-    def _model_service_admission_blocker(self, connection: sqlite3.Connection, model_service: tuple[str, str, str, str]) -> str | None:
-        """The capacity blocker for one already-resolved model service (no spec needed).
+    def _node_at_capacity(self, connection, node_id):
+        # The remote execution node enforces its physical ceiling when it accepts
+        # a dispatch. This board currently configures only the local ceiling.
+        return node_id == local_node_id(connection) and self._total_active(connection, node_id) >= self.max_concurrent
 
-        Used where the model service is resolved inside the claim transaction itself — the
-        fixed decision buddy of a routing task — so its quota is checked *before*
-        the claim commits and before any selection reader is admitted.
-        """
-        if self._total_active(connection) >= self.max_concurrent:
+    def _quota_group_at_capacity(self, connection, model_service):
+        group = connection.execute(
+            "SELECT q.group_id,q.concurrency_limit FROM model_services m"
+            " JOIN quota_groups q ON q.group_id=m.quota_group_id"
+            " WHERE (m.node_id,m.harness,m.provider,m.model)=(?,?,?,?)", model_service,
+        ).fetchone()
+        if group is None:
+            raise BoardError("NOT_FOUND", "Unknown model service", modelService=list(model_service))
+        limit = group["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT
+        return self._model_active_counts(connection).get(group["group_id"], 0) >= limit
+
+    def _model_service_admission_blocker(self, connection: sqlite3.Connection, model_service: tuple[str, str, str, str]) -> str | None:
+        """Check the resolved decision model service before committing its claim."""
+        if self._node_at_capacity(connection, model_service[0]):
             return scheduling.REASON_TOTAL_CAPACITY
-        active = self._model_active_counts(connection)
-        if active.get(model_service, 0) >= self._effective_model_limit(connection, model_service):
+        if self._quota_group_at_capacity(connection, model_service):
             return scheduling.REASON_MODEL_CAPACITY
         return None
 
@@ -997,31 +1005,33 @@ class BoardStore:
 
     @staticmethod
     def attempt_dispatch(connection, attempt_id: str) -> sqlite3.Row | None:
-        return connection.execute("SELECT * FROM attempt_dispatches WHERE attempt_id=?", (attempt_id,)).fetchone()
+        return connection.execute("SELECT d.*,a.node_id FROM attempt_dispatches d JOIN attempts a USING(attempt_id) WHERE d.attempt_id=?", (attempt_id,)).fetchone()
 
     def insert_attempt_dispatch(self, connection, attempt_id: str, request_sha256: str, input_ref: dict) -> sqlite3.Row:
         """Record dispatch intent under the attempt's frozen node in the caller's transaction."""
         now = self.now()
         return connection.execute(
-            "INSERT INTO attempt_dispatches(attempt_id,node_id,request_sha256,input_ref_json,dispatch_state,created_at,updated_at)"
-            " VALUES(?,?,?,?,'pending-unstarted',?,?) RETURNING *",
-            (attempt_id, self._attempt_row(connection, attempt_id)["node_id"],
-             request_sha256, canonical_json(input_ref), now, now),
+            "INSERT INTO attempt_dispatches(attempt_id,request_sha256,input_ref_json,dispatch_state,created_at,updated_at)"
+            " VALUES(?,?,?,'pending-unstarted',?,?) RETURNING *",
+            (attempt_id, request_sha256, canonical_json(input_ref), now, now),
         ).fetchone()
 
     def update_attempt_dispatch(self, connection, attempt_id: str, *, dispatch_state: str,
                                 current_call_id=None, retry_after=None, receipt_sha256=None,
                                 archive_sha256=None) -> sqlite3.Row:
-        """Update mutable dispatch facts while retaining the frozen request."""
-        row = connection.execute(
+        """Update dispatch state while binding each digest once."""
+        previous = self.attempt_dispatch(connection, attempt_id)
+        if previous is None:
+            raise BoardError("NOT_FOUND", "Unknown attempt dispatch", attemptId=attempt_id)
+        for field, digest in (("receipt_sha256", receipt_sha256), ("archive_sha256", archive_sha256)):
+            if digest is not None and previous[field] is not None and digest != previous[field]:
+                raise BoardError("NODE_ARCHIVE_MISMATCH", "Dispatch digest changed", attemptId=attempt_id, field=field)
+        return connection.execute(
             "UPDATE attempt_dispatches SET dispatch_state=?,current_call_id=?,retry_after=?,"
-            " receipt_sha256=COALESCE(?,receipt_sha256),archive_sha256=COALESCE(?,archive_sha256),updated_at=?"
+            " receipt_sha256=COALESCE(receipt_sha256,?),archive_sha256=COALESCE(archive_sha256,?),updated_at=?"
             " WHERE attempt_id=? RETURNING *",
             (dispatch_state, current_call_id, retry_after, receipt_sha256, archive_sha256, self.now(), attempt_id),
         ).fetchone()
-        if row is None:
-            raise BoardError("NOT_FOUND", "Unknown attempt dispatch", attemptId=attempt_id)
-        return row
 
     def _activity_latest(self, connection: sqlite3.Connection, attempt_id: str) -> dict | None:
         """The newest stored activity of exactly this attempt, or ``None``."""
@@ -1537,7 +1547,7 @@ class BoardStore:
         from ...protocol.capabilities import adapter_capabilities
 
         with self.db.write() as connection:
-            if self._total_active(connection) >= self.max_concurrent:
+            if local_only and self._total_active(connection) >= self.max_concurrent:
                 return {"claim": None, "reason": scheduling.REASON_TOTAL_CAPACITY}
             local = local_node_id(connection)
             full_model_services: set[tuple[str, str, str, str]] = set()
@@ -1667,7 +1677,7 @@ class BoardStore:
                 if not had_candidates:
                     # Nothing was even scannable. Name the limit that is holding work
                     # instead of reporting that the board is idle.
-                    if self._total_active(connection) >= self.max_concurrent:
+                    if local_only and self._total_active(connection) >= self.max_concurrent:
                         blocker = scheduling.REASON_TOTAL_CAPACITY
                     elif full_model_services:
                         blocker = scheduling.REASON_MODEL_CAPACITY
@@ -1830,7 +1840,7 @@ class BoardStore:
                 " d.current_call_id, d.receipt_sha256, d.archive_sha256, t.turn_id"
                 " FROM attempt_dispatches d JOIN attempts a USING(attempt_id)"
                 " LEFT JOIN workflow_turns t USING(attempt_id)"
-                " WHERE d.node_id=? AND (a.execution_state!='finished' OR a.cleanup_pending=1"
+                " WHERE a.node_id=? AND (a.execution_state!='finished' OR a.cleanup_pending=1"
                 " OR a.shutdown_confirmed=0) ORDER BY a.created_at,a.attempt_id", (node_id,))]
 
     def node_callback(self, params):

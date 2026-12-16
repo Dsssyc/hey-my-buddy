@@ -15,6 +15,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from blackboard.quota_support import seed_model_service
 from blackboard.routing.fixtures.selection import assert_frozen_dispatch
 from support import FIXTURE_NODE_ID
 from support import BoardTestCase, FakeClock, seed_buddy
@@ -258,7 +259,7 @@ class PreclaimAdvanceTests(RouterDispatchTestCase):
         result = self.request()
         frozen = self.dispatch_of(result["runId"])
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(node_id,harness,provider,model) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','replaced')")
+            seed_model_service(db, 'dsh', 'fixture', 'replaced')
             db.execute("UPDATE buddies SET model='replaced' WHERE buddy_id=?", (A,))
             ensure_model_service(db, "dsh", "fixture", "replaced", self.board_.store.now())
         claimed = self.claim("identity-edited")
@@ -544,7 +545,7 @@ class HostReviewRegressionTests(RouterDispatchTestCase):
 
     def test_next_actor_keeps_the_original_task_and_input(self):
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(node_id,harness,provider,model) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture',?)", ("b" * 40,))
+            seed_model_service(db, 'dsh', 'fixture', "b" * 40)
             db.execute("UPDATE buddies SET model=? WHERE buddy_id=?", ("b" * 40, B))
             ensure_model_service(db, "dsh", "fixture", "b" * 40, self.board_.store.now())
         first = self.request()

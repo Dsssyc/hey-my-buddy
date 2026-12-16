@@ -1,9 +1,9 @@
-"""Provider cooling from structured execution results."""
+"""Quota-group cooling from structured execution results."""
 from ...protocol.usage import PROVIDER_REJECTION_CODES
 
 
 def persist(connection, attempt, result, *, status, shutdown_confirmed, now):
-    """Update provider cooling inside the committed result transaction."""
+    """Update quota-group cooling inside the committed result transaction."""
     from ...protocol.harness_names import HARNESS_NAMES
     from ..routing.quota_routing import clear_on_success, record_rejection
 
@@ -12,9 +12,11 @@ def persist(connection, attempt, result, *, status, shutdown_confirmed, now):
         return
     failure = provider_rejection_view(result)
     if failure is not None and failure["code"] == "quota-exceeded":
-        record_rejection(connection, harness, attempt["model_provider"], failure, now=now, node_id=attempt["node_id"])
+        record_rejection(connection, harness, attempt["model_provider"], failure,
+                         model=attempt["model_model"], node_id=attempt["node_id"], now=now)
     elif status == "ok" and shutdown_confirmed:
-        clear_on_success(connection, harness, attempt["model_provider"], started_at=attempt["started_at"], node_id=attempt["node_id"])
+        clear_on_success(connection, harness, attempt["model_provider"], started_at=attempt["started_at"],
+                         model=attempt["model_model"], node_id=attempt["node_id"])
 
 
 def provider_rejection_view(result):

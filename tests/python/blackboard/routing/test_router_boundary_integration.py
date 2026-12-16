@@ -15,6 +15,7 @@ from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.owned_process import WorkingDirectoryRejected
 from hey_my_buddy.blackboard.routing.router_boundary_data import _candidate_problem, _continuation_context, router_trials, routing_boundary
+from blackboard.quota_support import seed_model_service
 from support import FakeClock, seed_buddy
 from blackboard.routing.test_router_dispatch import RouterDispatchTestCase, A, B, C, T0, NONCE
 import blackboard.routing.test_router_failover_integration as failover
@@ -251,8 +252,8 @@ class BoundaryReadingTests(RouterDispatchTestCase):
         self.add_buddy(C, model="charlie")
         self.add_buddy("dsh:fixture:delta:max", model="delta")
         with self.board_.store.db.write() as db:
-            db.executemany("INSERT OR IGNORE INTO model_services(node_id,harness,provider,model) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','workers',?)",
-                           [(model,) for model in ('charlie', 'delta')])
+            for model in ("charlie", "delta"):
+                seed_model_service(db, "dsh", "workers", model)
             db.execute("UPDATE buddies SET provider='workers' WHERE model IN ('charlie','delta')")
             for model in ("charlie", "delta"):
                 ensure_model_service(db, "dsh", "workers", model, self.board_.store.now())
@@ -271,7 +272,7 @@ class BoundaryReadingTests(RouterDispatchTestCase):
     def test_queued_dispatch_preflight_failure_keeps_its_own_outcome_and_recovery(self):
         from hey_my_buddy.blackboard.routing.quota_routing import record_rejection
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(node_id,harness,provider,model) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','other-router','bravo')")
+            seed_model_service(db, 'dsh', 'other-router', 'bravo')
             db.execute("UPDATE buddies SET provider='other-router' WHERE buddy_id=?", (B,))
             ensure_model_service(db, "dsh", "other-router", "bravo", self.board_.store.now())
         request = self.request()
@@ -373,7 +374,7 @@ class BoundaryReadingTests(RouterDispatchTestCase):
         request = self.request()
         frozen = self.boundary(request["decisionId"])
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(node_id,harness,provider,model) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','later-model')")
+            seed_model_service(db, 'dsh', 'fixture', 'later-model')
             db.execute("UPDATE buddies SET model='later-model' WHERE model='alpha'")
             ensure_model_service(db, "dsh", "fixture", "later-model", self.board_.store.now())
             db.execute("UPDATE evaluation_preferences SET note='later preference'")
@@ -652,7 +653,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
         view = self.routed()
         original = view["routing"]["routingBoundary"]
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(node_id,harness,provider,model) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','changed-model')")
+            seed_model_service(db, 'dsh', 'fixture', 'changed-model')
             db.execute("UPDATE buddies SET model='changed-model' WHERE buddy_id=?", (B,))
             ensure_model_service(db, "dsh", "fixture", "changed-model", self.board_.store.now())
         latest = self.board_.call("workflow_get", {"runId": view["runId"]})["routing"]["routingBoundary"]
@@ -791,7 +792,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
                 with self.subTest(bound=bound):
                     db.execute("SAVEPOINT candidate_gate")
                     if bound == "identity-changed":
-                        db.execute("INSERT OR IGNORE INTO model_services(node_id,harness,provider,model) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','changed')")
+                        seed_model_service(db, 'dsh', 'fixture', 'changed')
                     if statement:
                         db.execute(statement, values)
                     if bound == "identity-changed":

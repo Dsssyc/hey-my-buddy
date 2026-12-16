@@ -459,11 +459,11 @@ class UpgradeChainTests(unittest.TestCase):
         self.assertIn('alias', columns)
         self.assertNotIn('label', columns)
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM buddies WHERE alias IS NOT NULL').fetchone()[0], 0)
-        self.assertEqual(self.db.execute("SELECT concurrency_limit FROM model_services WHERE model='fixture-alpha'").fetchone()[0], 3)
+        self.assertEqual(self.db.execute("SELECT concurrency_limit FROM model_services JOIN quota_groups ON group_id=quota_group_id WHERE model='fixture-alpha'").fetchone()[0], 3)
         self.assertEqual(self.db.execute("SELECT source_sequence FROM model_services WHERE model='fixture-alpha'").fetchone()[0], 3)
         self.assertIsNone(self.db.execute("SELECT context_window FROM model_services WHERE model='fixture-alpha'").fetchone()[0])
         self.assertEqual(json.loads(self.db.execute("SELECT input_modalities_json FROM model_services WHERE model='fixture-alpha'").fetchone()[0]), ['text'])
-        self.assertEqual(self.db.execute("SELECT concurrency_limit FROM model_services WHERE model='fixture-native'").fetchone()[0], 5)
+        self.assertEqual(self.db.execute("SELECT concurrency_limit FROM model_services JOIN quota_groups ON group_id=quota_group_id WHERE model='fixture-native'").fetchone()[0], 5)
         self.assertEqual(self.db.execute("SELECT unavailable_code FROM model_services WHERE model='fixture-native'").fetchone()[0], 'catalog.native-unavailable')
         self.assertIsNone(self.db.execute("SELECT unavailable_code FROM model_services WHERE model='fixture-absent'").fetchone()[0])
         self.assertEqual(self.db.execute("SELECT confirmed_absent_at FROM model_services WHERE model='fixture-absent'").fetchone()[0],

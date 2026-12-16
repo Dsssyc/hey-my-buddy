@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import unicodedata
+from uuid import uuid4
 
 from ...protocol import schemas
 from ...protocol.reasons import reason
 from ...errors import BoardError
 from . import models
-from ..store.db import local_node_id
+from ..store.db import local_node_id, utc_now
 
 PATCH_FIELDS = frozenset({'buddySettings', 'preferenceChanges', 'modelCorrespondenceChanges',
                           'configuration', 'modelServiceConcurrency', 'nodeSettings'})
@@ -203,25 +204,13 @@ def publish(evaluation, connection, *, now: str, params: dict) -> dict:
         # a model is deleted only once no reference remains for it.
         models.delete_unreferenced(connection, lost_references)
     for entry in model_limits:
-        if connection.execute(
-            'SELECT 1 FROM model_services WHERE node_id=? AND harness=? AND provider=? AND model=? LIMIT 1',
-            (entry['nodeId'], entry['harness'], entry['provider'], entry['model']),
-        ).fetchone() is None:
-            raise BoardError('NOT_FOUND', 'Unknown model service')
-        # A model service setting is independent of buddy availability: it survives
-        # discovery marking a model unavailable and applies again when the model service
-        # returns. Only the named model services are touched; unrelated settings and
-        # fields keep their stored values.
-        connection.execute(
-            'UPDATE model_services SET concurrency_limit=? WHERE node_id=? AND harness=? AND provider=? AND model=?',
-            (
-                entry['limit'],
-                entry['nodeId'],
-                entry['harness'],
-                entry['provider'],
-                entry['model'],
-            ),
+        updated = connection.execute(
+            'UPDATE quota_groups SET concurrency_limit=?,updated_at=? WHERE group_id=('
+            ' SELECT quota_group_id FROM model_services WHERE (node_id,harness,provider,model)=(?,?,?,?))',
+            (entry['limit'], now, entry['nodeId'], entry['harness'], entry['provider'], entry['model']),
         )
+        if updated.rowcount == 0:
+            raise BoardError('NOT_FOUND', 'Unknown model service')
     if 'configuration' in provided:
         from ..routing.router_settings import validate_router_settings_patch
         configuration = validate_router_settings_patch(params['configuration'])
@@ -258,3 +247,68 @@ def publish(evaluation, connection, *, now: str, params: dict) -> dict:
         'provided': sorted(provided),
     }
     return {'counts': counts}
+
+
+def _quota_name_available(connection, name, group_id):
+    if connection.execute('SELECT 1 FROM quota_groups WHERE name=? AND group_id<>?', (name, group_id)).fetchone():
+        raise BoardError('CONFLICT', 'Quota group name is already in use', name=name)
+
+
+def _quota_group(connection, group_id):
+    row = connection.execute('SELECT * FROM quota_groups WHERE group_id=?', (group_id,)).fetchone()
+    if row is None:
+        raise BoardError('NOT_FOUND', 'Unknown quota group', groupId=group_id)
+    return row
+
+
+def quota_group_create(connection, params):
+
+    group_id = str(uuid4())
+    name = params['name']
+    _quota_name_available(connection, name, group_id)
+    now = utc_now()
+    connection.execute(
+        'INSERT INTO quota_groups(group_id,name,concurrency_limit,created_at,updated_at) VALUES(?,?,?,?,?)',
+        (group_id, name, params.get('concurrencyLimit'), now, now),
+    )
+    return {'groupId': group_id}
+
+
+def quota_group_update(connection, params):
+
+    group_id = params['groupId']
+    row = _quota_group(connection, group_id)
+    name = params.get('name', row['name'])
+    _quota_name_available(connection, name, group_id)
+    connection.execute(
+        'UPDATE quota_groups SET name=?,concurrency_limit=?,updated_at=? WHERE group_id=?',
+        (name, params.get('concurrencyLimit', row['concurrency_limit']), utc_now(), group_id),
+    )
+    return {'groupId': group_id}
+
+
+def quota_group_assign(connection, params):
+
+    group_id = params['groupId']
+    _quota_group(connection, group_id)
+    now = utc_now()
+    members = params['members']
+    for member in members:
+        identity = tuple(member[key] for key in ('nodeId', 'harness', 'provider', 'model'))
+        changed = connection.execute(
+            'UPDATE model_services SET quota_group_id=? WHERE (node_id,harness,provider,model)=(?,?,?,?)',
+            (group_id, *identity),
+        )
+        if changed.rowcount == 0:
+            raise BoardError('NOT_FOUND', 'Unknown model service', **member)
+    connection.execute('UPDATE quota_groups SET updated_at=? WHERE group_id=?', (now, group_id))
+    return {'groupId': group_id, 'members': members}
+
+
+def quota_group_delete(connection, params):
+    group_id = params['groupId']
+    if connection.execute('SELECT 1 FROM model_services WHERE quota_group_id=? LIMIT 1', (group_id,)).fetchone():
+        raise BoardError('CONFLICT', 'Quota group still has model services', groupId=group_id)
+    if connection.execute('DELETE FROM quota_groups WHERE group_id=?', (group_id,)).rowcount == 0:
+        raise BoardError('NOT_FOUND', 'Unknown quota group', groupId=group_id)
+    return {'groupId': group_id}

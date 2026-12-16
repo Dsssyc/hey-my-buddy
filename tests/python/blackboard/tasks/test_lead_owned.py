@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from unittest.mock import patch
 
+from blackboard.quota_support import seed_model_service
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
 from hey_my_buddy.blackboard.tasks import workflow
 from hey_my_buddy.errors import BoardError
@@ -213,8 +214,7 @@ class LeadOwnedTests(WorkflowTestCase):
     def test_lead_can_review_continue_accept_conclude_and_cancel_owned_work(self):
         board = self.board(max_concurrent=4)
         with board.store.db.write() as db:
-            db.execute("INSERT INTO model_services(node_id,harness,provider,model,concurrency_limit) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,8) ON CONFLICT(node_id,harness,provider,model) DO UPDATE SET concurrency_limit=8",
-                       (BUDDY["harness"], BUDDY["provider"], BUDDY["model"]))
+            seed_model_service(db, BUDDY["harness"], BUDDY["provider"], BUDDY["model"], limit=8)
         _, claim = self.lead(board)
         credential = {"credential": claim["agentCredential"]}
         child = self.owned(board, claim)
@@ -250,8 +250,7 @@ class LeadOwnedTests(WorkflowTestCase):
     def test_child_execution_does_not_inherit_lead_authority(self):
         board = self.board(max_concurrent=4)
         with board.store.db.write() as db:
-            db.execute("INSERT INTO model_services(node_id,harness,provider,model,concurrency_limit) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,8) ON CONFLICT(node_id,harness,provider,model) DO UPDATE SET concurrency_limit=8",
-                       (BUDDY["harness"], BUDDY["provider"], BUDDY["model"]))
+            seed_model_service(db, BUDDY["harness"], BUDDY["provider"], BUDDY["model"], limit=8)
         _, claim = self.lead(board)
         first = self.owned(board, claim, "first")
         second = self.owned(board, claim, "second")

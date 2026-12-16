@@ -162,7 +162,7 @@ class ExecutionTargetTests(WorkflowTestCase):
         found = catalog_store.buddies(self.board_.evaluation, {"query": NAME})["buddies"]
         self.assertEqual([item["buddyId"] for item in found], [local])
 
-    def test_model_policy_and_occupancy_follow_the_node(self):
+    def test_model_policy_follows_group_and_correspondence_follows_node(self):
         service = {key: BUDDY[key] for key in ("harness", "provider", "model")}
         with self.store.db.read() as db:
             original = current_model(db, *service.values(), node_id=FIXTURE_NODE_ID)
@@ -178,7 +178,7 @@ class ExecutionTargetTests(WorkflowTestCase):
             keys = [(node, *service.values()) for node in (FIXTURE_NODE_ID, REMOTE)]
             capacity = {row["nodeId"]: (row["limit"], row["active"])
                         for row in self.store.model_capacity_rows(db, keys)}
-        self.assertEqual(capacity, {FIXTURE_NODE_ID: (2, 0), REMOTE: (1, 1)})
+        self.assertEqual(capacity, {FIXTURE_NODE_ID: (1, 1), REMOTE: (1, 1)})
 
     def test_pending_dispatches_exclude_both_reminders(self):
         run = self.submit_target(buddy=NAME, expectedSeconds=900)
@@ -188,7 +188,8 @@ class ExecutionTargetTests(WorkflowTestCase):
         past = (datetime.fromisoformat(now) - timedelta(seconds=901)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         with self.store.db.write() as db:
             db.execute("UPDATE attempts SET started_at=? WHERE attempt_id=?", (past, attempt_id))
-            row = self.store.insert_attempt_dispatch(db, attempt_id, "a" * 64, {"location": "fixture"})
+            self.store.insert_attempt_dispatch(db, attempt_id, "a" * 64, {"location": "fixture"})
+            row = self.store.attempt_dispatch(db, attempt_id)
             self.assertEqual(row["node_id"], FIXTURE_NODE_ID)
             self.assertEqual(execution_target(db, row["node_id"]), run["executionTarget"])
         self.assertIsNone(reminders.collect(self.store))
@@ -202,3 +203,102 @@ class ExecutionTargetTests(WorkflowTestCase):
         with self.store.db.read() as db:
             self.assertEqual({row[0] for row in db.execute("SELECT kind FROM attempt_reminders")},
                              {"expected-duration", "native-silence"})
+
+    def test_disconnected_remote_consumes_its_shared_quota_but_not_local_process_capacity(self):
+        self.store.max_concurrent = 1
+        service = {key: BUDDY[key] for key in ("harness", "provider", "model")}
+        self.publish("shared-one", modelServiceConcurrency=[{**service, "nodeId": FIXTURE_NODE_ID, "limit": 1}])
+        local = self.submit_target(title="Local shared", buddy=NAME)
+        remote = self.submit_target(title="Remote shared", executionTarget=REMOTE,
+                                    buddy="remote / " + NAME.removeprefix("local / "),
+                                    cwd=str(self.workdir("remote-shared")))
+        remote_claim = self.store.admit_execution("r" * 32, task_id=remote["runId"])["claim"]
+        attempt_id = remote_claim["attempt"]["attemptId"]
+
+        with self.store.db.write() as db:
+            db.execute("UPDATE attempts SET execution_state='uncertain',ownership='uncertain',connection_reason=?"
+                       " WHERE attempt_id=?", ("execution-connection-unknown", attempt_id))
+        blocked = self.store.admit_execution("l" * 32, task_id=local["runId"])
+        self.assertIsNone(blocked["claim"])
+        self.assertEqual(blocked["reason"], "model-capacity")
+        self.assertEqual(self.store.capacity_report()["totalActive"], 0)
+
+        group = self.board_.console_call("quota_group_create", {
+            "requestId": "create-independent", "name": "Independent remote", "concurrencyLimit": 1,
+        })["groupId"]
+        self.board_.console_call("quota_group_assign", {
+            "requestId": "split-remote", "groupId": group, "members": [{**service, "nodeId": REMOTE}],
+        })
+        self.assertIsNotNone(self.store.admit_execution("l" * 32, task_id=local["runId"])["claim"])
+        with self.store.db.read() as db:
+            per_node = {row["nodeId"]: (row["quotaGroupId"], row["active"])
+                        for row in self.store.model_capacity_rows(db, [(node, *service.values())
+                                                                     for node in (FIXTURE_NODE_ID, REMOTE)])}
+        self.assertEqual(per_node[REMOTE], (group, 1))
+        self.assertNotEqual(per_node[FIXTURE_NODE_ID][0], group)
+        self.assertEqual(per_node[FIXTURE_NODE_ID][1], 1)
+
+    def test_group_join_shares_quota_and_cooling_across_providers(self):
+        from hey_my_buddy.blackboard.routing import quota_routing
+
+        service = {key: BUDDY[key] for key in ("harness", "provider", "model")}
+        other = {**service, "provider": "isolated-provider", "model": "different-model"}
+        reading = {**self.reading, "providers": [
+            {**self.reading["providers"][0], "provider": other["provider"],
+             "models": [{**self.reading["providers"][0]["models"][0], "id": other["model"]}]},
+        ]}
+        self.board_.evaluation.record_catalog(reading, node_id=REMOTE)
+        remote_member = {**other, "nodeId": REMOTE}
+        with self.store.db.write() as db:
+            group = db.execute(
+                "SELECT quota_group_id FROM model_services WHERE (node_id,harness,provider,model)=(?,?,?,?)",
+                (FIXTURE_NODE_ID, *service.values()),
+            ).fetchone()[0]
+            quota_routing.record_rejection(db, service["harness"], service["provider"], {},
+                                           model=service["model"], now=self.store.now())
+            remote_buddy = {**service, "nodeId": REMOTE}
+            self.assertEqual(quota_routing.cooling(db, remote_buddy, now=self.store.now())["groupId"], group)
+            self.assertIsNone(quota_routing.cooling(db, remote_member, now=self.store.now()))
+        self.board_.console_call("quota_group_assign", {
+            "requestId": "combine-providers", "groupId": group, "members": [remote_member],
+        })
+        with self.store.db.read() as db:
+            self.assertEqual(quota_routing.cooling(db, remote_member, now=self.store.now())["groupId"], group)
+        self.assertTrue(self.board_.console_call("quota_redetect", {
+            "requestId": "clear-group", "groupId": group,
+        })["cleared"])
+        with self.store.db.write() as db:
+            self.assertIsNone(quota_routing.cooling(db, remote_member, now=self.store.now()))
+            quota_routing.record_rejection(db, other["harness"], other["provider"], {},
+                                           model=other["model"], node_id=REMOTE, now=self.store.now())
+            self.assertEqual(quota_routing.cooling(db, remote_buddy, now=self.store.now())["consecutiveRejections"], 2)
+            quota_routing.clear_on_success(db, service["harness"], service["provider"],
+                                           model=service["model"], started_at="2099-01-01T00:00:00.000Z")
+            self.assertEqual(quota_routing.providers(db, other["harness"], node_id=REMOTE), [])
+        self.board_.console_call("quota_group_update", {
+            "requestId": "rename-combined", "groupId": group, "name": "Shared account", "concurrencyLimit": 1,
+        })
+        local = self.submit_target(title="Cross-provider holder", buddy=NAME)
+        self.assertIsNotNone(self.store.admit_execution("l" * 32, task_id=local["runId"])["claim"])
+        with self.store.db.read() as db:
+            blocker = self.store._model_service_admission_blocker(db, (REMOTE, *other.values()))
+            self.assertEqual(blocker, "model-capacity")
+        with self.assertRaises(BoardError) as caught:
+            self.board_.console_call("quota_group_delete", {"requestId": "occupied-group", "groupId": group})
+        self.assertEqual(caught.exception.code, "CONFLICT")
+
+    def test_dispatch_binding_allows_equal_digests_and_rejects_replacement(self):
+        run = self.submit_target(buddy=NAME)
+        claim = self.claim(self.board_, run_id=run["runId"])
+        attempt_id = claim["claim"]["attempt"]["attemptId"]
+        with self.store.db.write() as db:
+            self.store.insert_attempt_dispatch(db, attempt_id, "a" * 64, {"location": "fixture"})
+            digests = {"receipt_sha256": "b" * 64, "archive_sha256": "c" * 64}
+            for _ in range(2):
+                self.store.update_attempt_dispatch(db, attempt_id, dispatch_state="accepted", **digests)
+            for field in digests:
+                with self.subTest(field=field), self.assertRaises(BoardError) as caught:
+                    self.store.update_attempt_dispatch(db, attempt_id, dispatch_state="accepted", **{field: "d" * 64})
+                self.assertEqual(caught.exception.code, "NODE_ARCHIVE_MISMATCH")
+            actual = self.store.attempt_dispatch(db, attempt_id)
+            self.assertEqual({field: actual[field] for field in digests}, digests)

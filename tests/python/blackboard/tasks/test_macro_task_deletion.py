@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from blackboard.quota_support import seed_model_service
 from blackboard.tasks.test_workflow import WorkflowTestCase
 from support import macro_summaries
 from hey_my_buddy.blackboard.tasks import interruption, macro_task_deletion, macro_tasks, worker_sessions
@@ -828,7 +829,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         with board.store.db.read() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM macro_task_deletions").fetchone()[0], 0)
 
-    def test_remaining_owned_fk_rows_are_removed_and_provider_cooling_is_retained(self):
+    def test_remaining_owned_fk_rows_are_removed_and_quota_cooling_is_retained(self):
         board = self.board()
         run = self.closed(board, "owned-facts", macro_task="Owned facts")
         other = self.closed(board, "other-facts", macro_task="Other facts", project="other-facts")
@@ -875,9 +876,9 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             db.execute("INSERT INTO workflow_routes(decision_id,run_id,state,exploration,created_at)"
                        " VALUES(?,?,?,?,?)",
                        ("owned-decision", run["runId"], "resolved", "counted", now))
-            db.execute("INSERT INTO provider_cooling(node_id,harness,provider,consecutive_rejections,"
-                       "cooling_until,last_rejected_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?)",
-                       ("codex", "fixture", 2, now, now))
+            group_id = seed_model_service(db, 'codex', 'fixture', 'fixture')
+            db.execute("UPDATE quota_groups SET consecutive_rejections=2,cooling_until=?,last_rejected_at=?"
+                       " WHERE group_id=?", (now, now, group_id))
             db.execute("INSERT INTO maintenance_runs(maintenance_run_id,trigger_type,buddy_id,task_id,"
                        "state,started_at,finished_at) VALUES('maintenance','manual','fixture',?,'completed',?,?)",
                        (other["runId"], now, now))
@@ -940,7 +941,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                 self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 1, table)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
             cooling = db.execute("SELECT consecutive_rejections,cooling_until,last_rejected_at"
-                                 " FROM provider_cooling WHERE harness='codex' AND provider='fixture'").fetchone()
+                                 " FROM quota_groups WHERE group_id=?", (group_id,)).fetchone()
             self.assertEqual(tuple(cooling), (2, now, now))
             self.assertIsNotNone(db.execute("SELECT 1 FROM workflow_runs WHERE run_id=?",
                                             (other["runId"],)).fetchone())

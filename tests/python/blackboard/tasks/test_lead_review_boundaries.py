@@ -1,5 +1,6 @@
 """Host review of a Lead cannot control the Lead's independent owned work."""
 
+from blackboard.quota_support import seed_model_service
 from blackboard.tasks import test_lead_owned as lead_helpers
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
 from hey_my_buddy.blackboard.tasks import workflow
@@ -74,10 +75,7 @@ class LeadReviewBoundaryTests(WorkflowTestCase):
     def test_host_reads_and_rejected_cancel_leave_owned_execution_running(self):
         board = self.board(max_concurrent=4)
         with board.store.db.write() as db:
-            db.execute(
-                "INSERT INTO model_services(node_id,harness,provider,model,concurrency_limit) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,8) ON CONFLICT(node_id,harness,provider,model) DO UPDATE SET concurrency_limit=8",
-                (BUDDY["harness"], BUDDY["provider"], BUDDY["model"]),
-            )
+            seed_model_service(db, BUDDY["harness"], BUDDY["provider"], BUDDY["model"], limit=8)
         lead, claim = self.lead(board)
         child = self.owned(board, claim, "running-owned")
         child_claim = self.claim(board, "w2", claim_request_id="owned-execution", run_id=child["runId"])["claim"]

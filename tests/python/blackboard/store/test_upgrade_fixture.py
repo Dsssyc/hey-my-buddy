@@ -515,7 +515,7 @@ class UpgradeFixtureTests(unittest.TestCase):
             if name == 'sqlite_sequence':
                 continue
             if name in ('model_service_concurrency', 'evaluation_catalog', 'catalog_current',
-                        'catalog_pending', 'catalog_observations'):
+                        'catalog_pending', 'catalog_observations', 'provider_cooling'):
                 if name != 'catalog_current':
                     self.assertNotIn(name, after['tables'])
                 continue
@@ -712,7 +712,7 @@ class UpgradeFixtureTests(unittest.TestCase):
                     expected.append(value)
                 columns = ['rowid', *[column[1] for column in connection.execute('PRAGMA table_info(buddies)')]]
                 self.assertEqual([dict(zip(columns, row)) for row in actual], expected)
-            elif name in ('harness_health', 'harness_account_reads', 'provider_cooling', 'router_dispatches'):
+            elif name in ('harness_health', 'harness_account_reads', 'router_dispatches'):
                 columns = ['rowid', *(row[1] for row in connection.execute(f'PRAGMA table_info("{name}")'))]
                 common = [column for column in old_columns[name] if column in columns]
                 self.assertEqual([tuple(row[columns.index(column)] for column in common) for row in actual],
@@ -743,7 +743,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         pending = {(row['harness'], row['provider'], row['model']): row['since']
                    for row in connection.execute('SELECT * FROM catalog_pending')}
         upgrade_state(fixture['state'])
-        services = {row['model']: dict(row) for row in connection.execute('SELECT * FROM model_services')}
+        services = {row['model']: dict(row) for row in connection.execute('SELECT m.*,q.concurrency_limit FROM model_services m JOIN quota_groups q ON q.group_id=m.quota_group_id')}
         self.assertEqual(set(services), set(old))
         self.assertEqual(services['fixture-alpha']['description'], '')
         self.assertEqual(services['fixture-alpha']['concurrency_limit'], 3)
@@ -1029,9 +1029,13 @@ class UpgradeFixtureTests(unittest.TestCase):
 
     def test_base_contains_current_stored_forms_and_in_progress_deletion(self):
         fixture, connection = self.restored()
-        cooling = connection.execute('SELECT harness,provider,consecutive_rejections,cooling_until '
-                                     'FROM provider_cooling').fetchone()
-        self.assertEqual(tuple(cooling), ('codex', 'openai', 1, None))
+        cooling = connection.execute(
+            'SELECT m.harness,m.provider,m.model,q.consecutive_rejections,q.cooling_until'
+            ' FROM model_services m JOIN quota_groups q ON q.group_id=m.quota_group_id ORDER BY m.model',
+        ).fetchall()
+        self.assertEqual([tuple(row) for row in cooling],
+                         [('codex', 'openai', model, 1, None)
+                          for model in ('fixture-alpha', 'fixture-beta', 'fixture-gamma')])
         self.assertEqual(connection.execute('SELECT COUNT(*) FROM macro_task_deletions').fetchone()[0], 1)
         for table in ('workflow_runs', 'agent_credentials', 'workflow_artifacts',
                       'workflow_suggestions', 'workflow_host_conclusions', 'attempt_activity',

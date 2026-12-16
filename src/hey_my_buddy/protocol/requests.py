@@ -423,6 +423,72 @@ class QuotaRedetectRequest(Request):
     provider: Annotated[str, Field(pattern=r"^[A-Za-z0-9._:/-]{1,64}$")]
 
 
+class QuotaRedetectWireRequest(Request):
+    requestId: RunId
+    harness: Harness | None = None
+    provider: Annotated[str, Field(pattern=r"^[A-Za-z0-9._:/-]{1,64}$")] | None = None
+    groupId: RunId | None = None
+    nodeId: RunId | None = None
+
+    @model_validator(mode="after")
+    def _selector(self):
+        if self.groupId is not None:
+            if self.model_fields_set & {"harness", "provider", "nodeId"}:
+                raise ValueError("groupId cannot be combined with harness, provider or nodeId")
+        elif self.harness is None or self.provider is None:
+            raise ValueError("harness and provider are required when groupId is omitted")
+        return self
+
+
+QuotaName = Annotated[str, AfterValidator(lambda value: _bounded(value, 256).strip())]
+QuotaLimit = Annotated[int, Field(ge=1, le=2**63 - 1)]
+ServiceName = Annotated[str, AfterValidator(lambda value: _bounded(value, 256))]
+
+
+class QuotaGroupCreateRequest(Request):
+    requestId: RunId
+    name: QuotaName
+    concurrencyLimit: QuotaLimit | None = None
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"concurrencyLimit"})
+
+
+class QuotaGroupDeleteRequest(Request):
+    requestId: RunId
+    groupId: RunId
+
+
+class QuotaGroupUpdateRequest(QuotaGroupDeleteRequest):
+    name: QuotaName | None = None
+    concurrencyLimit: QuotaLimit | None = None
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"concurrencyLimit"})
+
+    @model_validator(mode="after")
+    def _patch(self):
+        if not self.model_fields_set & {"name", "concurrencyLimit"}:
+            raise ValueError("name or concurrencyLimit is required")
+        return self
+
+
+class QuotaGroupMember(Request):
+    nodeId: RunId
+    harness: Harness
+    provider: ServiceName
+    model: ServiceName
+
+
+class QuotaGroupAssignRequest(QuotaGroupDeleteRequest):
+    members: Annotated[list[QuotaGroupMember], Field(min_length=1, max_length=256)]
+
+
+QUOTA_WIRE_REQUESTS = {
+    "quota-redetect": QuotaRedetectWireRequest,
+    "quota_group_create": QuotaGroupCreateRequest,
+    "quota_group_update": QuotaGroupUpdateRequest,
+    "quota_group_assign": QuotaGroupAssignRequest,
+    "quota_group_delete": QuotaGroupDeleteRequest,
+}
+
+
 class RuntimeRequest(Request):
     """Inspect installed runtime identity and source leakage."""
     destination: AbsolutePath | None = None
@@ -554,6 +620,8 @@ def request_model(name: str, *, audience: Literal["host", "operations", "role", 
     normalized_name = name.replace(".", "_")
     method = OPERATION_TO_METHOD.get(normalized_name, normalized_name)
     if audience == "service":
+        if method in QUOTA_WIRE_REQUESTS:
+            return QUOTA_WIRE_REQUESTS[method]
         if method == "conclude":
             return ConcludeWireRequest
         if method == "console":

@@ -211,7 +211,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         status, headers, body = browser.get("/api/console")
         self.assertEqual(status, 200)
         snapshot = json.loads(body)
-        self.assertEqual(sorted(snapshot), sorted(["consoleSession", "consoleAccess", "reminderSettings", "harnesses", "csrfToken", "runtimeIdentity", "eventCursor", "executionNodes", "configuration", "buddies", "modelServiceConcurrency", "routingHealth", "unavailableBuddyCount", "models", "modelCorrespondences", "preferences", "decisions", "tasks", "capabilities", "maintenance", "domainNodes", "kindEvaluations"]))
+        self.assertEqual(sorted(snapshot), sorted(["consoleSession", "consoleAccess", "quotaGroups", "reminderSettings", "harnesses", "csrfToken", "runtimeIdentity", "eventCursor", "executionNodes", "configuration", "buddies", "modelServiceConcurrency", "routingHealth", "unavailableBuddyCount", "models", "modelCorrespondences", "preferences", "decisions", "tasks", "capabilities", "maintenance", "domainNodes", "kindEvaluations"]))
         self.assertEqual(snapshot["runtimeIdentity"], board.control["runtime"])
         self.assertEqual(snapshot["reminderSettings"]["silenceSeconds"], 900)
         self.assertEqual(snapshot["routingHealth"], board.call("health", {})["routingHealth"])
@@ -436,7 +436,14 @@ class ConsoleSecurityTests(ConsoleTestCase):
         self.assertEqual(status, 200)
         capacity = next(row for row in json.loads(data)["modelServiceConcurrency"]
                         if all(row[key] == value for key, value in model_service.items()))
-        self.assertEqual(capacity, {"nodeId": FIXTURE_NODE_ID, **model_service, "limit": 4, "active": 0})
+        self.assertEqual(capacity, {
+            "nodeId": FIXTURE_NODE_ID, **model_service, "limit": 4, "active": 0,
+            "quotaGroupId": capacity["quotaGroupId"],
+            "quotaGroupName": " / ".join(model_service.values()),
+        })
+        group = next(row for row in json.loads(data)["quotaGroups"] if row["groupId"] == capacity["quotaGroupId"])
+        self.assertEqual(group["limit"], 4)
+        self.assertEqual(group["members"][0]["nodeId"], FIXTURE_NODE_ID)
         # Invalid input is a safe 4xx envelope, never a traceback.
         status, _h, data = browser.command("macro_task_pause", {"macroTaskId": "run:" + run_id, "commandId": "invalid-stop", "nonsense": True}, csrf=csrf)
         self.assertEqual(status, 400, data)

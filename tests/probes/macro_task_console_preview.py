@@ -2742,7 +2742,7 @@ def concurrency_rows(state: PreviewState | None = None) -> list[dict]:
         return rows
     by_service = {tuple(row[key] for key in SERVICE_FIELDS): row for row in rows}
     for service in state.policy_db.execute(
-            "SELECT node_id,harness,provider,model,concurrency_limit FROM model_services WHERE concurrency_limit IS NOT NULL"):
+            "SELECT node_id,harness,provider,model,concurrency_limit FROM model_services JOIN quota_groups ON group_id=quota_group_id WHERE concurrency_limit IS NOT NULL"):
         identity = tuple(service)[:4]
         row = by_service.get(identity)
         if row is None:
@@ -2906,9 +2906,13 @@ def fixture_evaluation_db(domains: list[dict]) -> sqlite3.Connection:
              for row in facts["modelCorrespondences"]])
         buddies = buddy_views()
         services = {tuple(row[key] for key in SERVICE_FIELDS) for row in buddies}
-        connection.executemany(
-            "INSERT INTO model_services(node_id,harness,provider,model) VALUES(?,?,?,?)",
-            sorted(services))
+        from hey_my_buddy.blackboard.catalog.catalog_store import default_quota_group
+        for node, harness, provider, model in sorted(services):
+            group_id = default_quota_group(connection, harness, provider, model, instant(0, 0))
+            connection.execute(
+                "INSERT INTO model_services(node_id,harness,provider,model,quota_group_id) VALUES(?,?,?,?,?)",
+                (node, harness, provider, model, group_id),
+            )
         connection.executemany(
             "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort,enabled)"
             " VALUES(:nodeId,:buddyId,:harness,:provider,:model,:effort,:enabled)", buddies)

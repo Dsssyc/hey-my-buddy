@@ -220,7 +220,7 @@ class NativeFactConsistencyTests(unittest.TestCase):
                 else:
                     self.assertIsNone(buddy.checked.model)
 
-    def test_only_quota_rejections_write_provider_cooling(self):
+    def test_only_quota_rejections_write_group_cooling(self):
         for harness, case, code, native_code in (
             ("claude", "quota-rejected", "quota-exceeded", "five_hour"),
             ("claude", "result-quota", "quota-exceeded", "error_quota_during_execution"),
@@ -246,17 +246,20 @@ class NativeFactConsistencyTests(unittest.TestCase):
                 self.assertEqual(facts["providerRejection"], rejection)
 
                 provider = result.buddy.requested.provider
+                model = result.buddy.requested.model
                 board = Database(Path(tempfile.mkdtemp(dir=self.root)))
                 self.addCleanup(board.close)
                 board.initialize()
                 now = utc_now()
                 with board.write() as connection:
+                    from blackboard.quota_support import seed_model_service
+                    seed_model_service(connection, harness, provider, model)
                     persist(connection, {"node_id": local_node_id(connection), "model_harness": harness, "adapter": harness,
-                                         "model_provider": provider, "started_at": started_at},
+                                         "model_provider": provider, "model_model": model, "started_at": started_at},
                             facts, status=facts["status"], now=now,
                             shutdown_confirmed=facts["processState"]["shutdownConfirmed"])
                 with board.connect() as connection:
-                    rows = connection.execute("SELECT harness, provider, cooling_until FROM provider_cooling").fetchall()
+                    rows = connection.execute("SELECT harness,provider,cooling_until FROM model_services JOIN quota_groups ON group_id=quota_group_id WHERE consecutive_rejections>0").fetchall()
                 if code == "quota-exceeded":
                     self.assertEqual(len(rows), 1)
                     row = rows[0]

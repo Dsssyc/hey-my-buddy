@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from hey_my_buddy.blackboard.routing import quota_routing
+from blackboard.quota_support import provider_state, seed_model_service
 from hey_my_buddy.errors import BoardError
 from support import FIXTURE_NODE_ID, catalog_buddy_id
 from support import BoardTestCase, FakeClock, FIXTURE_CATALOG
@@ -29,16 +30,19 @@ class ProviderCoolingTests(BoardTestCase):
         super().setUp()
         self.clock = FakeClock(T0)
         self.board_ = self.board(clock=self.clock)
+        with self.board_.store.db.write() as db:
+            self.group_id = seed_model_service(db, "dsh", "fixture", "model")
+        self.group = {"groupId": self.group_id, "groupName": "dsh / fixture / model"}
 
     def reject(self, *, provider="fixture", reset=None):
         with self.board_.store.db.write() as db:
             quota_routing.record_rejection(db, "dsh", provider, failure(reset=reset), now=self.clock())
-            return quota_routing.provider_state(db, "dsh", provider)
+            return provider_state(db, "dsh", provider)
 
     def test_backoff_counts_every_committed_rejection_and_caps_at_one_day(self):
         for count, seconds in enumerate((1800, 3600, 7200, 14400, 28800, 57600, 86400, 86400), 1):
             row = self.reject()
-            self.assertEqual(row, {"provider": "fixture", "consecutiveRejections": count,
+            self.assertEqual(row, {**self.group, "provider": "fixture", "consecutiveRejections": count,
                                    "coolingUntil": moment(seconds)})
 
     def test_future_reset_caps_cooling_and_past_reset_is_ignored(self):
@@ -52,13 +56,13 @@ class ProviderCoolingTests(BoardTestCase):
             self.assertEqual(quota_routing.redetect(db, "dsh", "fixture"),
                              {"harness": "dsh", "provider": "fixture", "cleared": True})
             self.assertFalse(quota_routing.redetect(db, "dsh", "fixture")["cleared"])
-            self.assertEqual(quota_routing.provider_state(db, "dsh", "fixture"),
-                             {"provider": "fixture", "consecutiveRejections": 1, "coolingUntil": None})
+            self.assertEqual(provider_state(db, "dsh", "fixture"),
+                             {**self.group, "provider": "fixture", "consecutiveRejections": 1, "coolingUntil": None})
         self.assertEqual(self.reject()["consecutiveRejections"], 2)
         self.clock.advance(3600)
         with self.board_.store.db.read() as db:
             for _ in range(2):
-                self.assertIsNone(quota_routing.cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture"}, now=self.clock()))
+                self.assertIsNone(quota_routing.cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture", "model": "model"}, now=self.clock()))
             self.assertEqual(quota_routing.providers(db, "dsh")[0]["consecutiveRejections"], 2)
 
     def test_only_success_started_after_latest_rejection_clears_history(self):
@@ -66,9 +70,9 @@ class ProviderCoolingTests(BoardTestCase):
         with self.board_.store.db.write() as db:
             for started in (None, moment(-1), T0):
                 quota_routing.clear_on_success(db, "dsh", "fixture", started_at=started)
-                self.assertIsNotNone(quota_routing.provider_state(db, "dsh", "fixture"))
+                self.assertIsNotNone(provider_state(db, "dsh", "fixture"))
             quota_routing.clear_on_success(db, "dsh", "fixture", started_at=moment(0.001))
-            self.assertIsNone(quota_routing.provider_state(db, "dsh", "fixture"))
+            self.assertIsNone(provider_state(db, "dsh", "fixture"))
         self.assertEqual(self.reject()["consecutiveRejections"], 1)
 
     def test_redetect_receipt_replay_cannot_clear_a_new_rejection(self):
@@ -80,7 +84,7 @@ class ProviderCoolingTests(BoardTestCase):
         replay = self.board_.call("quota_redetect", params)
         self.assertEqual(replay, {**first, "duplicate": True})
         with self.board_.store.db.read() as db:
-            self.assertIsNotNone(quota_routing.cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture"}, now=T0))
+            self.assertIsNotNone(quota_routing.cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture", "model": "model"}, now=T0))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='harness.quota_redetect'").fetchone()[0], 1)
         with self.assertRaises(BoardError) as conflict:
             self.board_.call("quota_redetect", {**params, "provider": "other"})
@@ -147,7 +151,7 @@ class CoolingWorkflowTests(WorkflowTestCase):
             self.reject_turn(first)
         self.assertEqual(caught.exception.code, "ATTEMPT_FINISHED")
         with self.board_.store.db.read() as db:
-            self.assertEqual(quota_routing.provider_state(db, "dsh", self.identities[0]["provider"])["consecutiveRejections"], 1)
+            self.assertEqual(provider_state(db, "dsh", self.identities[0]["provider"])["consecutiveRejections"], 1)
             self.assertEqual(db.execute("SELECT state FROM agent_credentials WHERE attempt_id=?",
                                         (first["claim"]["attempt"]["attemptId"],)).fetchone()[0], "revoked")
         after = self.board_.call("workflow_get", {"runId": run["runId"]})
@@ -207,7 +211,7 @@ class CoolingWorkflowTests(WorkflowTestCase):
         self.assertFalse(settled["workflow"].get("autoContinued", False))
         self.assertEqual(self.board_.call("workflow_get", {"runId": run["runId"]})["state"], "failed")
         with self.board_.store.db.read() as db:
-            state = quota_routing.provider_state(db, "dsh", self.identities[0]["provider"])
+            state = provider_state(db, "dsh", self.identities[0]["provider"])
             self.assertEqual(state is not None, code == "quota-exceeded")
         return run
 
@@ -253,7 +257,7 @@ class CoolingWorkflowTests(WorkflowTestCase):
             "turnId": first["claim"]["turn"]["turnId"]}])
         self.assertEqual(current["routing"]["routingBasis"]["excludedBuddies"], [])
         with self.board_.store.db.read() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_cooling").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM quota_groups WHERE consecutive_rejections>0").fetchone()[0], 0)
             event = json.loads(db.execute("SELECT payload_json FROM events WHERE kind='workflow.auto_continued'").fetchone()[0])
             self.assertEqual(event["reason"], "overloaded")
         second = self.claim(self.board_, run_id=run["runId"])
@@ -334,7 +338,7 @@ class CoolingWorkflowTests(WorkflowTestCase):
         self.assertEqual(received["attempt"]["executionState"], "finalizing")
         self.assertEqual(self.board_.call("workflow_get", {"runId": run["runId"]})["state"], "executing")
         with self.board_.store.db.read() as db:
-            self.assertIsNone(quota_routing.provider_state(db, "dsh", self.identities[0]["provider"]))
+            self.assertIsNone(provider_state(db, "dsh", self.identities[0]["provider"]))
 
     def test_cancelled_attempt_does_not_reroute(self):
         self.assert_host_failure(cancel=True)

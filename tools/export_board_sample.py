@@ -8,7 +8,7 @@ Only console history, its fixed session records, and inquiry journals belonging
 to selected attempts are exported, together with the catalog's current state:
 every row of each catalog table (buddies, model_services, catalog_current,
 evaluation_catalog, catalog_observations, catalog_pending,
-model_service_concurrency, harness_health, execution_nodes) that the source schema has, so buddy
+model_service_concurrency, harness_health, execution_nodes, quota_groups) that the source schema has, so buddy
 availability can be compared on real data across versions. No buddy travels
 enabled: a private service started on the sample launches no harness until
 someone enables a buddy there. Every model service the catalog names travels
@@ -61,7 +61,7 @@ MAX_TASKS = 100
 #: foreign key between these tables be satisfied as written: catalog_pending
 #: references catalog_current, and the buddies of a later schema reference
 #: model_services. A table the source schema does not have is not exported.
-CATALOG_TABLES = ('execution_nodes', 'model_services', 'buddies', 'catalog_observations',
+CATALOG_TABLES = ('execution_nodes', 'quota_groups', 'model_services', 'buddies', 'catalog_observations',
                   'catalog_current', 'catalog_pending', 'evaluation_catalog',
                   'model_service_concurrency', 'harness_health')
 
@@ -203,10 +203,13 @@ def _select(connection, source_schema: int,
         "SELECT name FROM sqlite_master WHERE type='table'")}
     for table in CATALOG_TABLES:
         if table in tables:
-            # Copy logical node identities. Pairing tables and credential
-            # columns are outside the sample's catalog records.
-            columns = ('node_id, alias, is_local, platform, arch, created_at, updated_at'
-                       if table == 'execution_nodes' else '*')
+            columns = '*'
+            if table == 'execution_nodes':
+                columns = ("node_id, alias, is_local, platform, arch, created_at, updated_at,"
+                           " CASE is_local WHEN 1 THEN 'active' ELSE 'revoked' END AS trust_state,"
+                           " NULL AS relay_route, NULL AS ledger_id")
+            elif table == 'quota_groups':
+                columns = ('group_id,name,default_key,concurrency_limit,created_at,updated_at')
             records[table] = [dict(row) for row in connection.execute(
                 f'SELECT {columns} FROM "{table}" ORDER BY rowid')]
     # The recorded health of a real harness is evidence, but no sample may act

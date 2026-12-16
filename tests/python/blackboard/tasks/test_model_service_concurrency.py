@@ -83,14 +83,14 @@ class PublicationInterfaceTests(ModelServiceConcurrencyTestCase):
         # the frozen fields, effort variants collapse, and defaults apply.
         self.assertEqual(set(rows), {MODEL_SERVICE_A, MODEL_SERVICE_B})
         for row in rows.values():
-            self.assertEqual(set(row), {"nodeId", "harness", "provider", "model", "limit", "active"})
+            self.assertEqual(set(row), {"nodeId", "harness", "provider", "model", "limit", "active", "quotaGroupId", "quotaGroupName"})
             self.assertEqual(row["limit"], 2)
             self.assertEqual(row["active"], 0)
 
     def test_model_buddies_pages_carry_the_same_model_service_rows(self):
         first = self.board_.call("buddy_list", {"limit": 1})
         self.assertEqual(len(first["modelServiceConcurrency"]), 1)
-        self.assertEqual(set(first["modelServiceConcurrency"][0]), {"nodeId", "harness", "provider", "model", "limit", "active"})
+        self.assertEqual(set(first["modelServiceConcurrency"][0]), {"nodeId", "harness", "provider", "model", "limit", "active", "quotaGroupId", "quotaGroupName"})
         full = self.board_.call("buddy_list", {"limit": 200})
         self.assertEqual(
             {(row["harness"], row["provider"], row["model"]) for row in full["modelServiceConcurrency"]},
@@ -179,7 +179,7 @@ class PolicyPatchTests(ModelServiceConcurrencyTestCase):
             self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
         # Nothing was published by a rejected draft.
         with board.store.db.read() as connection:
-            count = connection.execute("SELECT COUNT(*) AS count FROM model_services WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
+            count = connection.execute("SELECT COUNT(*) AS count FROM quota_groups WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
         self.assertEqual(count, 0)
 
     def test_limits_are_positive_integers(self):
@@ -246,7 +246,7 @@ class PolicyPatchTests(ModelServiceConcurrencyTestCase):
         again = board.console_call("user_policy_publish", payload)
         self.assertTrue(again["duplicate"])
         with board.store.db.read() as connection:
-            count = connection.execute("SELECT COUNT(*) AS count FROM model_services WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
+            count = connection.execute("SELECT COUNT(*) AS count FROM quota_groups WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
         self.assertEqual(count, 1)
 
     def test_a_setting_survives_discovery_marking_the_model_unavailable(self):
@@ -262,7 +262,7 @@ class PolicyPatchTests(ModelServiceConcurrencyTestCase):
         self.assertNotIn(MODEL_SERVICE_B, {(row["harness"], row["provider"], row["model"]) for row in snapshot["modelServiceConcurrency"]})
         with board.store.db.read() as connection:
             row = connection.execute(
-                "SELECT concurrency_limit FROM model_services WHERE model=?", (MODEL_SERVICE_B[2],)
+                "SELECT concurrency_limit FROM quota_groups WHERE group_id=(SELECT quota_group_id FROM model_services WHERE model=?)", (MODEL_SERVICE_B[2],)
             ).fetchone()
         self.assertEqual(row["concurrency_limit"], 7)
 

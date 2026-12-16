@@ -105,6 +105,7 @@ class RouterDomainTests(WorkflowTestCase):
         self.assertEqual(self.packet(request), packet)
 
     def test_kind_statistics_and_summary_cross_providers_but_not_efforts(self):
+        from blackboard.quota_support import seed_model_service
         from hey_my_buddy.blackboard.routing.evidence import candidate_facts
         self.seed_domains()
         kind = {"node_id": FIXTURE_NODE_ID, "harness": "dsh", "model": "deepseek-flash", "effort": "off"}
@@ -112,6 +113,7 @@ class RouterDomainTests(WorkflowTestCase):
                 {"buddy_id": "other-provider", **kind, "provider": "other"},
                 {"buddy_id": "other-effort", **kind, "provider": "other", "effort": "high"}]
         with self.board_.store.db.write() as db:
+            seed_model_service(db, "dsh", "other", "deepseek-flash")
             ensure_model_service(db, "dsh", "other", "deepseek-flash", self.board_.store.now())
         with self.board_.store.db.read() as db:
             facts = candidate_facts(self.board_.store, db, rows, now=self.board_.store.now())

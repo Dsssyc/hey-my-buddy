@@ -523,6 +523,22 @@ CREATE TABLE IF NOT EXISTS decision_requests (
 );
 """
 
+QUOTA_GROUPS_DDL = """
+CREATE TABLE quota_groups (
+    group_id TEXT PRIMARY KEY CHECK (length(trim(group_id)) > 0),
+    name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+    default_key TEXT UNIQUE,
+    concurrency_limit INTEGER CHECK (concurrency_limit >= 1),
+    consecutive_rejections INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_rejections >= 0),
+    cooling_until TEXT,
+    last_rejected_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK ((consecutive_rejections = 0 AND cooling_until IS NULL AND last_rejected_at IS NULL)
+        OR (consecutive_rejections > 0 AND last_rejected_at IS NOT NULL))
+);
+"""
+
 MODEL_SERVICES_DDL = """
 CREATE TABLE model_services (
     node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
@@ -537,7 +553,7 @@ CREATE TABLE model_services (
     unavailable_content TEXT,
     pending_since TEXT,
     confirmed_absent_at TEXT,
-    concurrency_limit INTEGER CHECK (concurrency_limit >= 1),
+    quota_group_id TEXT NOT NULL REFERENCES quota_groups(group_id) ON DELETE RESTRICT,
     source_sequence INTEGER,
     CHECK ((unavailable_code IS NULL) = (unavailable_params_json IS NULL)),
     PRIMARY KEY (node_id, harness, provider, model)
@@ -579,7 +595,9 @@ CREATE TABLE buddies (
     """
 CREATE INDEX buddies_harness_idx ON buddies(node_id, harness, buddy_id);
 """,
+    QUOTA_GROUPS_DDL,
     MODEL_SERVICES_DDL,
+    "CREATE INDEX model_services_quota_group_idx ON model_services(quota_group_id);",
     """
 CREATE TABLE IF NOT EXISTS evaluation_preferences (
     buddy_id        TEXT PRIMARY KEY REFERENCES buddies(buddy_id) ON DELETE RESTRICT,
@@ -1102,24 +1120,7 @@ CREATE INDEX IF NOT EXISTS workflow_suggestions_run_idx ON workflow_suggestions(
 
 WORKFLOW_SCHEMA = "\n".join(WORKFLOW_TABLES)
 
-PROVIDER_COOLING_DDL = """
-CREATE TABLE provider_cooling (
-    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
-    harness TEXT NOT NULL,
-    provider TEXT NOT NULL,
-    consecutive_rejections INTEGER NOT NULL
-        CHECK (typeof(consecutive_rejections)='integer' AND consecutive_rejections>0),
-    cooling_until TEXT CHECK (cooling_until IS NULL OR
-        (cooling_until GLOB '????-??-??T??:??:??.???Z' AND
-         strftime('%Y-%m-%dT%H:%M:%fZ', cooling_until) IS cooling_until)),
-    last_rejected_at TEXT NOT NULL CHECK (
-        last_rejected_at GLOB '????-??-??T??:??:??.???Z' AND
-        strftime('%Y-%m-%dT%H:%M:%fZ', last_rejected_at) IS last_rejected_at),
-    PRIMARY KEY (node_id, harness, provider)
-);
-"""
-
-HARNESS_SCHEMA = PROVIDER_COOLING_DDL + """
+HARNESS_SCHEMA = """
 CREATE TABLE harness_account_reads (
     node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
     harness TEXT NOT NULL,
@@ -1430,16 +1431,19 @@ CREATE TABLE execution_nodes (
     is_local INTEGER NOT NULL DEFAULT 0 CHECK (is_local IN (0, 1)),
     platform TEXT NOT NULL CHECK (length(trim(platform)) > 0),
     arch TEXT NOT NULL CHECK (length(trim(arch)) > 0),
+    trust_state TEXT NOT NULL DEFAULT 'active' CHECK (trust_state IN ('active','revoked')),
+    relay_route TEXT CHECK ((is_local=1 AND relay_route IS NULL) OR is_local=0),
+    ledger_id TEXT CHECK (ledger_id IS NULL OR length(trim(ledger_id)) > 0),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_local_unique ON execution_nodes(is_local) WHERE is_local = 1;
+CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_relay_route_unique ON execution_nodes(relay_route) WHERE relay_route IS NOT NULL;
 """
 
 ATTEMPT_DISPATCH_SCHEMA = """
 CREATE TABLE attempt_dispatches (
     attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id) ON DELETE RESTRICT,
-    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
     request_sha256 TEXT NOT NULL CHECK (length(request_sha256) = 64),
     input_ref_json TEXT NOT NULL CHECK (json_valid(input_ref_json) AND json_type(input_ref_json) = 'object'),
     current_call_id TEXT,

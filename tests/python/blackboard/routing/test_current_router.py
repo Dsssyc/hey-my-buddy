@@ -11,6 +11,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from blackboard.quota_support import seed_model_service
 from support import FIXTURE_NODE_ID
 from support import BoardTestCase, FakeClock, seed_buddy
 from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
@@ -355,7 +356,7 @@ class FrozenContinuationTests(CurrentRouterTestCase):
     def test_frozen_identity_drift_keeps_the_original_actor(self):
         facts = self.prepare()
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(node_id,harness,provider,model) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','replaced')")
+            seed_model_service(db, 'dsh', 'fixture', 'replaced')
             db.execute("UPDATE buddies SET model='replaced' WHERE buddy_id=?", (B,))
             ensure_model_service(db, "dsh", "fixture", "replaced", self.board_.store.now())
         with self.board_.store.db.read() as db:

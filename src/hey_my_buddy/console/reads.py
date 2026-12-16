@@ -152,6 +152,7 @@ def console_snapshot_projection(service, *, clock=_time.time) -> tuple[dict, flo
     projection["reminderSettings"] = service.reminder_settings_view()
     projection["tasks"] = {"pendingCount": macro_tasks.pending_root_count(service.store)}
     with service.store.db.read() as connection:
+        projection["quotaGroups"] = service.store.quota_group_views(connection)
         projection["maintenance"] = _maintenance_view(connection)
         direct_counts = {row["domain_node_id"]: row["direct_count"] for row in connection.execute(
             "SELECT domain_node_id,COUNT(*) AS direct_count"

@@ -407,14 +407,12 @@ class LifecycleTests(WorkflowTestCase):
 
     def test_unselected_buddy_reads_have_no_provider_cooling_fact(self):
         board = self.board()
-        with patch('hey_my_buddy.blackboard.routing.quota_routing.provider_state',
-                   side_effect=AssertionError('an unselected buddy has no provider cooling reader')):
-            submitted = self.submit(board, request_id='no-buddy', buddy='route')
-            self.assertIsNone(submitted['buddy'])
-            self.assertIsNone(submitted['providerCooling'])
-            self.assertNotIn('quotaWarnings', submitted)
-            view = board.call('workflow_get', {'runId': submitted['runId']})
-            self.assertIsNone(view['providerCooling'])
+        submitted = self.submit(board, request_id='no-buddy', buddy='route')
+        self.assertIsNone(submitted['buddy'])
+        self.assertIsNone(submitted['providerCooling'])
+        self.assertNotIn('quotaWarnings', submitted)
+        view = board.call('workflow_get', {'runId': submitted['runId']})
+        self.assertIsNone(view['providerCooling'])
 
 
     def test_one_slot_progress_serializes_turns(self):
