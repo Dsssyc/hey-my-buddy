@@ -51,7 +51,7 @@ class LocalNodeTests(unittest.TestCase):
 
     def start_node(self, capacity=None, *, fixture=False, remote=False):
         if capacity is not None:
-            fsync_json(self.root / "node-config.json", {"nodeId": NODE_ID, "nodeAlias": "local test node",
+            fsync_json(self.root / "node-config.json", {"nodeId": NODE_ID, "nodeName": "local test node",
                        "capacity": capacity, "boards": TOKENS})
         module = "buddy.node.fixture_daemon" if fixture else "hey_my_buddy.buddy.node.daemon"
         args = [str(self.root)] if fixture else ["--state-dir", str(self.root)]
@@ -622,7 +622,7 @@ class LedgerIdentityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=os.environ["HMB_CHECKS_TMPDIR"]) as temp:
             root = Path(temp)
             config = root / "node-config.json"
-            fsync_json(config, {"nodeId": NODE_ID, "nodeAlias": "node", "capacity": 1, "boards": TOKENS})
+            fsync_json(config, {"nodeId": NODE_ID, "nodeName": "node", "capacity": 1, "boards": TOKENS})
             node = NodeDaemon(root)
             node._load()
             node.ledger.close()

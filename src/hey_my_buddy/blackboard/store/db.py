@@ -31,7 +31,7 @@ ROUTER_SETTINGS_DDL = """CREATE TABLE router_settings (
 , exploration_every INTEGER DEFAULT 5 CHECK (exploration_every IS NULL OR exploration_every >= 2)
 , profile_buddy_id TEXT REFERENCES buddies(buddy_id) ON DELETE RESTRICT);"""
 
-SCHEMA_VERSION = 45
+SCHEMA_VERSION = 46
 DB_FILE = "board.sqlite3"
 SECRET_KEY = "capability_secret"
 AGENT_TOKEN_VERSION = 1
@@ -1427,7 +1427,8 @@ CREATE TABLE board_identity (
 
 CREATE TABLE execution_nodes (
     node_id TEXT PRIMARY KEY CHECK (length(trim(node_id)) > 0),
-    alias TEXT NOT NULL UNIQUE CHECK (length(trim(alias)) > 0),
+    node_name TEXT NOT NULL CHECK (length(trim(node_name)) > 0),
+    alias TEXT CHECK (alias IS NULL OR length(trim(alias)) > 0),
     is_local INTEGER NOT NULL DEFAULT 0 CHECK (is_local IN (0, 1)),
     platform TEXT NOT NULL CHECK (length(trim(platform)) > 0),
     arch TEXT NOT NULL CHECK (length(trim(arch)) > 0),
@@ -1437,6 +1438,7 @@ CREATE TABLE execution_nodes (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_display_name_unique ON execution_nodes(COALESCE(alias, node_name));
 CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_local_unique ON execution_nodes(is_local) WHERE is_local = 1;
 CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_relay_route_unique ON execution_nodes(relay_route) WHERE relay_route IS NOT NULL;
 """
@@ -1487,7 +1489,7 @@ def local_node_id(connection: sqlite3.Connection) -> str:
 
 
 def execution_target_view(node) -> dict:
-    return {"nodeId": node["node_id"], "alias": node["alias"], "isLocal": bool(node["is_local"])}
+    return {"nodeId": node["node_id"], "alias": node["alias"] or node["node_name"], "isLocal": bool(node["is_local"])}
 
 
 def execution_target(connection, node_id: str) -> dict:
@@ -1496,8 +1498,20 @@ def execution_target(connection, node_id: str) -> dict:
 
 
 def node_by_alias(connection, alias: str):
-    return next((row for row in connection.execute("SELECT * FROM execution_nodes")
-                 if row["alias"].casefold() == alias.casefold()), None)
+    return next((row for row in connection.execute(
+        "SELECT *, COALESCE(alias, node_name) AS node_alias FROM execution_nodes")
+        if row["node_alias"].casefold() == alias.casefold()), None)
+
+
+def execution_node_view(node) -> dict:
+    return {**execution_target_view(node), "nodeName": node["node_name"], "userAlias": node["alias"],
+            "platform": node["platform"], "arch": node["arch"], "trustState": node["trust_state"],
+            "relayRoute": node["relay_route"], "createdAt": node["created_at"], "updatedAt": node["updated_at"]}
+
+
+def ordered_execution_nodes(connection):
+    return connection.execute(
+        "SELECT * FROM execution_nodes ORDER BY is_local DESC, COALESCE(alias, node_name) COLLATE NOCASE, node_id")
 
 
 def resolve_execution_target(connection: sqlite3.Connection, raw_target: str) -> sqlite3.Row:
@@ -1526,7 +1540,7 @@ def initialize_execution_identity(connection: sqlite3.Connection) -> None:
     connection.execute("INSERT INTO board_identity(id, board_id, created_at) VALUES(1, ?, ?)",
                        (str(uuid.uuid4()), now))
     connection.execute(
-        "INSERT INTO execution_nodes(node_id, alias, is_local, platform, arch, created_at, updated_at) "
+        "INSERT INTO execution_nodes(node_id, node_name, is_local, platform, arch, created_at, updated_at) "
         "VALUES(?, 'local', 1, ?, ?, ?, ?)",
         (str(uuid.uuid4()), sys.platform, platform.machine() or "unknown", now, now),
     )

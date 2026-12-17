@@ -205,7 +205,8 @@ def _select(connection, source_schema: int,
         if table in tables:
             columns = '*'
             if table == 'execution_nodes':
-                columns = ("node_id, alias, is_local, platform, arch, created_at, updated_at,"
+                name_column = "node_name, " if source_schema >= 46 else ""
+                columns = (f"node_id, {name_column}alias, is_local, platform, arch, created_at, updated_at,"
                            " CASE is_local WHEN 1 THEN 'active' ELSE 'revoked' END AS trust_state,"
                            " NULL AS relay_route, NULL AS ledger_id")
             elif table == 'quota_groups':

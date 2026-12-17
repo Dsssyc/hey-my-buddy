@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from collections import ChainMap
 import json
 import os
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 import threading
 
 from c_two.error import CCBaseError
@@ -15,6 +15,7 @@ from ...json_codec import canonical_json
 from ..store.db import local_node_id, utc_now
 from ...errors import BoardError, CodexProtocolError
 from ...protocol.billing import UNKNOWN, fact
+from ...protocol.node_control import remote_discovery_view
 from ...protocol.reasons import reason as make_reason
 from ...protocol.harness_names import HARNESS_NAMES as HARNESSES
 
@@ -48,15 +49,17 @@ def _name(name):
 
 
 def read_health(connection, harness, *, node_id=None):
-    node_id = local_node_id(connection) if node_id is None else node_id
+    local = local_node_id(connection)
+    node_id = local if node_id is None else node_id
     from ...protocol.capabilities import PERMISSION_LEVELS, PERMISSIONS_VERIFIED_VERSIONS
     from ..catalog.accounts import view as account_view
     permissions = dict(PERMISSION_LEVELS[harness])
     account = account_view(connection, harness, node_id=node_id)
     row = connection.execute('SELECT * FROM harness_health WHERE node_id=? AND harness=?', (node_id, harness)).fetchone()
+    manual = {'manualPath': row['manual_path'] if row is not None else None} if node_id == local else {}
     if row is None:
-        record = {'harness': harness, 'status': 'unknown', 'revision': 0,
-                'manualPath': None, 'reason': _not_checked()}
+        record = {'harness': harness, 'nodeId': node_id, 'status': 'unknown', 'revision': 0,
+                  'reason': _not_checked(), **manual}
         return {**record, 'providers': [], 'account': account, 'permissions': permissions,
                 'permissionsVerifiedVersion': PERMISSIONS_VERIFIED_VERSIONS[harness]}
     from ..routing.quota_routing import providers
@@ -71,7 +74,7 @@ def read_health(connection, harness, *, node_id=None):
                                                        "AND pending_since IS NULL AND confirmed_absent_at IS NULL", (node_id,))}
     status = row['status']
     record = {**record, "billingByProvider": billing, "providers": providers(connection, harness, node_id=node_id), 'harness': harness,
-            'status': status, 'account': account, 'revision': row['revision'], 'manualPath': row['manual_path'],
+            'status': status, 'account': account, 'revision': row['revision'], 'nodeId': node_id, **manual,
             'checkedAt': row['checked_at'], 'expiresAt': row['expires_at'], 'scanAfter': row['scan_after']}
     return {**record, 'permissions': permissions,
             'permissionsVerifiedVersion': PERMISSIONS_VERIFIED_VERSIONS[harness]}
@@ -180,22 +183,21 @@ class HarnessHealth:
     def set_path(self, name, path, *, node_id=None):
         name = _name(name)
         local, node_id = self._node_ids(node_id)
+        if node_id != local:
+            raise BoardError("REMOTE_HARNESS_PATH_FORBIDDEN", "Executable paths can only be configured on the local execution node",
+                             nodeId=node_id, harness=name)
         if path is not None:
             if not isinstance(path, str) or len(path) > 4096 or "\0" in path:
                 raise BoardError('INVALID_ARGUMENT', 'path must be an absolute executable path, or null for automatic detection')
-            if node_id == local:
-                path = str(Path(path).expanduser())
-                absolute = is_absolute_path(path)
-            else:
-                absolute = PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()
-            if not absolute:
+            path = str(Path(path).expanduser())
+            if not is_absolute_path(path):
                 raise BoardError('INVALID_ARGUMENT', 'path must be an absolute executable path, or null for automatic detection')
         with self.board.db.write() as db:
             db.execute(
                 "INSERT INTO harness_health(node_id,harness,manual_path,revision,record_json) VALUES(?,?,?,1,?)"
                 " ON CONFLICT(node_id,harness) DO UPDATE SET manual_path=excluded.manual_path,"
-                " revision=revision+1,scan_after=NULL,expires_at=NULL"
-                + (",status='unknown',record_json=excluded.record_json,checked_at=NULL" if node_id == local else ""),
+                " revision=revision+1,scan_after=NULL,expires_at=NULL,"
+                " status='unknown',record_json=excluded.record_json,checked_at=NULL",
                 (node_id, name, path, canonical_json({'lastProbe': None, 'reason': _not_checked()})),
             )
             self.board._append_event(db, 'harness.path_changed', payload={'nodeId': node_id, 'harness': name, 'manualPath': path})
@@ -258,8 +260,8 @@ class HarnessHealth:
                     if self.nodes is None:
                         raise BoardError('C4_UNAVAILABLE', 'Board networking is unavailable', nodeId=node_id)
                     details = self.nodes.get(node_id).discover(
-                        name, manual_path=old['manualPath'], refresh=True, include_catalog=self.catalog_refresh is not None)
-                    record = details['discovery']
+                        name, refresh=True, include_catalog=self.catalog_refresh is not None)
+                    record = remote_discovery_view(details['discovery'])
                     native = details.get('catalog')
                 elif self.node is None:
                     record = _discover(name, old['manualPath'], environment, state_dir=self.board.directory)
@@ -295,9 +297,11 @@ class HarnessHealth:
             retained = {key: old[key] for key in ("billingByProvider", "accountReadFailure") if key in old}
             if record.get("status") != "ready" or old.get("fingerprint") != record.get("fingerprint"):
                 retained.pop("billingByProvider", None)
-            record = {**retained, **record, 'locationFingerprint': signature,
+            record = {**retained, **record,
                       'lastProbe': {'status': 'complete', 'observedAt': now,
                                     'reason': record.get('reason')}}
+            if not remote:
+                record['locationFingerprint'] = signature
             status = record.get('status')
             native_ready = status == 'ready'
             if not remote and native_ready and (record.get('accountReadFailure', {}).get('reason') or {}).get('code') == 'harness.shutdown-unverified':

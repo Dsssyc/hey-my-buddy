@@ -13,8 +13,8 @@ class CatalogConnectionTests(BoardTestCase):
         board = self.board()
         store = board.store
         remote = "00000000-0000-4000-8000-000000000042"
-        store.pair_node({"nodeId": remote, "nodeAlias": "remote", "relayRoute": f"hmb-node-{remote}", "token": "fixture"},
-                        {"ledgerId": remote, "platform": "win32", "arch": "AMD64"})
+        store.pair_node({"nodeId": remote, "nodeName": "remote", "relayRoute": f"hmb-node-{remote}", "token": "fixture"},
+                        {"nodeName": "remote", "ledgerId": remote, "platform": "win32", "arch": "AMD64"})
         with store.db.write() as db:
             db.execute("INSERT INTO harness_health(node_id,harness,status,record_json) VALUES(?,?,'ready','{}')",
                        (remote, "dsh"))

@@ -34,7 +34,7 @@ export type PermissionLevels = z.infer<typeof permissionLevelsSchema>;
 
 /** One harness's core facts; providers and permissions are parsed independently. */
 export const harnessHealthSchema = z.looseObject({
-  harness: nonblankString, status: harnessStatus, revision: integer.nonnegative(), manualPath: z.string().nullish(),
+  nodeId: nonblankString.optional(), harness: nonblankString, status: harnessStatus, revision: integer.nonnegative(), manualPath: z.string().nullish(),
   command: z.array(z.string()).nullish(), executable: z.string().nullish(), version: z.string().nullish(),
   permissionsVerifiedVersion: z.string().nullable(),
   source: z.string().nullish(), candidates: z.array(harnessCandidate).nullish(), reason: reason.nullish(),
@@ -98,6 +98,7 @@ const buddyRemovalSchema = z.discriminatedUnion("allowed", [
 export const executionTargetSchema = z.strictObject({ nodeId: nonblankString, alias: nonblankString, isLocal: z.boolean() });
 export type ExecutionTarget = z.infer<typeof executionTargetSchema>;
 const executionNodeSchema = executionTargetSchema.extend({
+  nodeName: nonblankString, userAlias: nonblankString.nullable(),
   platform: nonblankString, arch: nonblankString, createdAt: dateString, updatedAt: dateString,
   trustState: z.enum(["active", "revoked"]), relayRoute: nonblankString.nullable(),
 });

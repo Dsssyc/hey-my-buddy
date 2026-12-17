@@ -1,11 +1,11 @@
 import type { ExecutionNode, NodeNetwork, QuotaGroup, Snapshot } from "./types";
 
 export const localNode: ExecutionNode = {
-  nodeId: "node-local", alias: "local", isLocal: true, platform: "Darwin", arch: "arm64",
+  nodeId: "node-local", nodeName: "local", userAlias: null, alias: "local", isLocal: true, platform: "Darwin", arch: "arm64",
   trustState: "active", relayRoute: null, createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z",
 };
 export const remoteNode: ExecutionNode = {
-  ...localNode, nodeId: "node-remote", alias: "Windows lab", isLocal: false,
+  ...localNode, nodeId: "node-remote", nodeName: "Windows lab", alias: "Windows lab", isLocal: false,
   platform: "Windows", arch: "AMD64", relayRoute: "hmb-node-node-remote",
 };
 export const offlineNetwork: NodeNetwork = {

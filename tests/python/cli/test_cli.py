@@ -41,7 +41,7 @@ class SurfaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(cli, "_call_service") as call:
             board_id = str(uuid4())
             params = {"stateDir": str(Path(root).resolve() / "node"), "boardId": board_id}
-            status, first = invoke("node-init", params | {"nodeAlias": "laptop"})
+            status, first = invoke("node-init", params | {"nodeName": "laptop"})
             self.assertEqual(status, 0, first)
             status, rotated = invoke("node-rotate-key", params)
             self.assertEqual(status, 0, rotated)

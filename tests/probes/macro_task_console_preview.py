@@ -346,12 +346,12 @@ EXECUTION_NODE_ID = "00000000-0000-4000-8000-000000000045"
 REMOTE_NODE_ID = "00000000-0000-4000-8000-000000000046"
 REVOKED_NODE_ID = "00000000-0000-4000-8000-000000000047"
 PREVIEW_BOARD_ID = "00000000-0000-4000-8000-000000000048"
-LOCAL_NODE = {"nodeId": EXECUTION_NODE_ID, "alias": "local", "isLocal": True,
+LOCAL_NODE = {"nodeId": EXECUTION_NODE_ID, "nodeName": "local", "userAlias": None, "alias": "local", "isLocal": True,
               "platform": "synthetic", "arch": "synthetic", "trustState": "active", "relayRoute": None,
               "createdAt": instant(0, 0), "updatedAt": instant(0, 0)}
-REMOTE_NODE = {**LOCAL_NODE, "nodeId": REMOTE_NODE_ID, "alias": "Windows lab", "isLocal": False,
+REMOTE_NODE = {**LOCAL_NODE, "nodeId": REMOTE_NODE_ID, "nodeName": "Windows lab", "alias": "Windows lab", "isLocal": False,
                "platform": "Windows", "arch": "AMD64", "relayRoute": f"hmb-node-{REMOTE_NODE_ID}"}
-REVOKED_NODE = {**REMOTE_NODE, "nodeId": REVOKED_NODE_ID, "alias": "Retired runner", "trustState": "revoked",
+REVOKED_NODE = {**REMOTE_NODE, "nodeId": REVOKED_NODE_ID, "nodeName": "Retired runner", "alias": "Retired runner", "trustState": "revoked",
                 "relayRoute": f"hmb-node-{REVOKED_NODE_ID}"}
 SERVICE_FIELDS = ("nodeId", "harness", "provider", "model")
 
@@ -369,10 +369,8 @@ def execution_node(state: PreviewState | None = None, run_id: str | None = None)
 def execution_nodes(state: PreviewState | None = None) -> list[dict]:
     if state is None or state.policy_db is None:
         return [LOCAL_NODE.copy()] if state is None or not state.multinode else [node.copy() for node in (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE)]
-    return [dict(row) | {"isLocal": bool(row["isLocal"])} for row in state.policy_db.execute(
-        "SELECT node_id AS nodeId,alias,is_local AS isLocal,platform,arch,trust_state AS trustState,"
-        " relay_route AS relayRoute,created_at AS createdAt,updated_at AS updatedAt"
-        " FROM execution_nodes ORDER BY is_local DESC,alias")]
+    from hey_my_buddy.blackboard.store.db import execution_node_view, ordered_execution_nodes
+    return [execution_node_view(row) for row in ordered_execution_nodes(state.policy_db)]
 
 
 def node_network(state: PreviewState | None = None) -> dict:
@@ -2846,9 +2844,10 @@ def harness_rows(state: PreviewState | None = None, node_id: str = EXECUTION_NOD
          "reason": reason("harness.login-required", operation="execution"), "providers": []},
     ]
     if node_id != EXECUTION_NODE_ID:
-        rows = [{"harness": "codex", "status": "ready", "revision": 1, "manualPath": None,
-                 "permissionsVerifiedVersion": None, "executable": "C:/synthetic-preview/codex.exe",
+        rows = [{"harness": "codex", "status": "ready", "revision": 1, "permissionsVerifiedVersion": None,
                  "version": "0.159.0", "source": "synthetic-preview", "providers": []}]
+    for row in rows:
+        row["nodeId"] = node_id
     if state is not None:
         if state.policy_db is not None:
             from hey_my_buddy.blackboard.routing.quota_routing import providers
@@ -2940,8 +2939,8 @@ def fixture_evaluation_db(domains: list[dict], *, multinode=False) -> sqlite3.Co
         node_id = EXECUTION_NODE_ID
         nodes = (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE) if multinode else (LOCAL_NODE,)
         connection.executemany(
-            "INSERT INTO execution_nodes(node_id,alias,is_local,platform,arch,trust_state,relay_route,created_at,updated_at)"
-            " VALUES(:nodeId,:alias,:isLocal,:platform,:arch,:trustState,:relayRoute,:createdAt,:updatedAt)", nodes)
+            "INSERT INTO execution_nodes(node_id,node_name,alias,is_local,platform,arch,trust_state,relay_route,created_at,updated_at)"
+            " VALUES(:nodeId,:nodeName,:userAlias,:isLocal,:platform,:arch,:trustState,:relayRoute,:createdAt,:updatedAt)", nodes)
         facts = model_views()
         connection.executemany("INSERT INTO models(model_id,display_name) VALUES(?,?)",
                                [(row["modelId"], row["displayName"]) for row in facts["models"]])
@@ -3424,14 +3423,16 @@ def preview_node_command(operation, params, state):
         if operation == "node_pair":
             if not state.multinode:
                 raise BoardError("C4_UNAVAILABLE", "Board networking is unconfigured")
+            name = schemas.normalize_node_alias(params["nodeName"], is_local=False)
             connection.execute(
-                "INSERT INTO execution_nodes(node_id,alias,platform,arch,relay_route,created_at,updated_at)"
+                "INSERT INTO execution_nodes(node_id,node_name,platform,arch,relay_route,created_at,updated_at)"
                 " VALUES(?,?,'Windows','AMD64',?,?,?) ON CONFLICT(node_id) DO UPDATE"
-                " SET trust_state='active',relay_route=excluded.relay_route,updated_at=excluded.updated_at",
-                (node_id, node_id, params["relayRoute"], now, now))
-        if operation in ("node_pair", "node_rename"):
+                " SET node_name=excluded.node_name,trust_state='active',relay_route=excluded.relay_route,"
+                " updated_at=excluded.updated_at",
+                (node_id, name, params["relayRoute"], now, now))
+        if operation in ("node_pair", "node_rename") and "nodeAlias" in params:
             _rename_nodes(connection, [{"nodeId": node_id, "alias": params["nodeAlias"]}], now)
-        else:
+        elif operation == "node_revoke":
             connection.execute("UPDATE execution_nodes SET trust_state='revoked',updated_at=? WHERE node_id=?", (now, node_id))
     state.node_changes += 1
     return next(node for node in execution_nodes(state) if node["nodeId"] == node_id)
@@ -3503,6 +3504,10 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
             from hey_my_buddy.protocol.requests import dump_request, parse_request
             fields = dump_request(parse_request(operation, params, audience="service"))
             node_id = fields.get("nodeId", EXECUTION_NODE_ID)
+            if node_id != EXECUTION_NODE_ID:
+                raise BoardError("REMOTE_HARNESS_PATH_FORBIDDEN",
+                                 "Executable paths can only be configured on the local execution node",
+                                 nodeId=node_id, harness=fields["harness"])
             path_key = node_id, fields["harness"]
             row = next((row for row in harness_rows(state, node_id) if row["harness"] == fields["harness"]), None)
             if row is None or not any(node["nodeId"] == node_id and node["trustState"] == "active" for node in execution_nodes(state)):

@@ -495,7 +495,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(dict(sample.execute("SELECT key,value FROM meta"))["schema_version"], "44")
             self.assertEqual(sample.execute("PRAGMA foreign_key_check").fetchall(), [])
 
-    def test_schema45_exports_keep_node_bindings_and_recount_failures(self):
+    def test_schema46_exports_keep_node_bindings_and_recount_failures(self):
         from hey_my_buddy.protocol.local_node import configure_local_node
 
         board = self.source_board()
@@ -509,8 +509,8 @@ class ExportBoardSampleTests(WorkflowTestCase):
             source.row_factory = sqlite3.Row
             source.execute('BEGIN IMMEDIATE')
             source.execute(
-                "INSERT INTO execution_nodes(node_id,alias,platform,arch,relay_route,ledger_id,created_at,updated_at) "
-                "VALUES('sample-remote','Remote','win32','AMD64','private-route','private-ledger',?,?)", (now, now))
+                "INSERT INTO execution_nodes(node_id,node_name,alias,platform,arch,relay_route,ledger_id,created_at,updated_at) "
+                "VALUES('sample-remote','Remote','Lab','win32','AMD64','private-route','private-ledger',?,?)", (now, now))
             source.execute("UPDATE execution_nodes SET ledger_id='private-local-ledger' WHERE is_local=1")
             service = tuple(source.execute(
                 'SELECT model_harness,model_provider,model_model,model_id FROM attempts WHERE attempt_id=?',
@@ -531,7 +531,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
             source_id = source.execute('SELECT board_id FROM board_identity').fetchone()[0]
             source_secret = dict(source.execute('SELECT key,value FROM meta'))[SECRET_KEY]
             nodes = list(map(tuple, source.execute(
-                'SELECT node_id,alias,is_local,platform,arch,created_at,updated_at FROM execution_nodes ORDER BY rowid')))
+                'SELECT node_id,node_name,alias,is_local,platform,arch,created_at,updated_at FROM execution_nodes ORDER BY rowid')))
             local_node = source.execute('SELECT node_id FROM execution_nodes WHERE is_local=1').fetchone()[0]
             buddy_id = source.execute(
                 'SELECT buddy_id FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=?',
@@ -539,16 +539,16 @@ class ExportBoardSampleTests(WorkflowTestCase):
         node = configure_local_node(board.directory, source_id, local_node, 'local', 1)
         node.client.close()
         before = files(board.directory)
-        output45 = export_sample(board.directory, self.directory / 'sample45')
-        self.assertFalse((output45 / 'local-node').exists())
-        with closing(sqlite3.connect(output45 / DB_FILE)) as sample:
+        output46 = export_sample(board.directory, self.directory / 'sample46')
+        self.assertFalse((output46 / 'local-node').exists())
+        with closing(sqlite3.connect(output46 / DB_FILE)) as sample:
             meta = dict(sample.execute('SELECT key,value FROM meta'))
-            self.assertEqual(meta['schema_version'], '45')
+            self.assertEqual(meta['schema_version'], '46')
             self.assertNotEqual(meta[SECRET_KEY], source_secret)
             [(sample_id,)] = sample.execute('SELECT board_id FROM board_identity')
             self.assertNotEqual(sample_id, source_id)
             self.assertEqual(sample.execute(
-                'SELECT node_id,alias,is_local,platform,arch,created_at,updated_at FROM execution_nodes ORDER BY rowid',
+                'SELECT node_id,node_name,alias,is_local,platform,arch,created_at,updated_at FROM execution_nodes ORDER BY rowid',
             ).fetchall(), nodes)
             self.assertEqual(sample.execute(
                 'SELECT node_id,trust_state,relay_route,ledger_id FROM execution_nodes ORDER BY is_local DESC',
@@ -576,7 +576,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
         self.assert_source_unchanged(before, files(board.directory))
 
-    def test_schema45_recounts_failed_turns_for_removed_buddies_on_both_nodes(self):
+    def test_schema46_recounts_failed_turns_for_removed_buddies_on_both_nodes(self):
         board = self.source_board()
         model = 'm' * 96
         _, local_attempt = self.accepted(board, 'local-delivery', kind='none', model=model)
@@ -594,7 +594,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
             source.execute('PRAGMA foreign_keys=ON')
             with source:
                 source.execute(
-                    "INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at) "
+                    "INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at) "
                     "VALUES(?,'Remote','win32','AMD64',?,?)", (remote_node, now, now))
                 source.execute('UPDATE workflow_runs SET target_node_id=? WHERE run_id=?',
                                (remote_node, remote_run['runId']))
@@ -781,13 +781,13 @@ class ExportBoardSampleTests(WorkflowTestCase):
     def test_unsupported_schema_preserves_source_and_publishes_no_sample(self):
         board = self.source_board()
         board.store.db.close()
-        for schema in (UPGRADE_FLOOR_SCHEMA - 1, 46):
+        for schema in (UPGRADE_FLOOR_SCHEMA - 1, SCHEMA_VERSION + 1):
             with self.subTest(schema=schema):
                 with closing(sqlite3.connect(board.directory / DB_FILE)) as connection, connection:
                     connection.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(schema),))
                 before = files(board.directory)
                 output = self.directory / f'unsupported-{schema}'
-                with self.assertRaisesRegex(ValueError, f'Source must use schema {UPGRADE_FLOOR_SCHEMA} through 45'):
+                with self.assertRaisesRegex(ValueError, f'Source must use schema {UPGRADE_FLOOR_SCHEMA} through {SCHEMA_VERSION}'):
                     export_sample(board.directory, output)
                 self.assertFalse(output.exists())
                 self.assert_source_unchanged(before, files(board.directory))

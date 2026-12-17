@@ -394,7 +394,7 @@ def discover(*, directory: Path, harnesses: list[dict], node_id=None, nodes=None
                 if nodes is None:
                     raise BoardError("C4_UNAVAILABLE", "Board networking is unavailable", nodeId=node_id)
                 details = nodes.get(node_id).discover(
-                    name, manual_path=selected_health.get("manualPath"), refresh=True, include_catalog=True)
+                    name, refresh=True, include_catalog=True)
                 if details["discovery"]["status"] != "ready" or "catalog" not in details:
                     raise BoardError("CATALOG_UNAVAILABLE", "Execution node supplied no ready catalog", nodeId=node_id)
                 payload = details["catalog"]

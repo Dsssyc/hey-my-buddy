@@ -147,7 +147,7 @@ SELECT
     r.state AS run_state,
     r.buddy_json AS run_buddy_json,
     n.node_id AS target_node_id,
-    n.alias AS target_node_alias,
+    COALESCE(n.alias, n.node_name) AS target_node_alias,
     n.is_local AS target_is_local,
     dr.node_id AS router_node_id,
     r.delegation_authority AS run_delegation_authority,
@@ -258,7 +258,7 @@ def buddy_view(connection, identity: dict | None, *, node_id=None) -> dict | Non
         node_id = local_node_id(connection)
     frozen = buddy_identity(identity, node_id)
     node_alias, alias = connection.execute(
-        "SELECT n.alias,b.alias FROM execution_nodes n LEFT JOIN buddies b ON b.node_id=n.node_id"
+        "SELECT COALESCE(n.alias, n.node_name),b.alias FROM execution_nodes n LEFT JOIN buddies b ON b.node_id=n.node_id"
         " AND b.harness=? AND b.provider=? AND b.model=? AND b.effort=? WHERE n.node_id=?",
         (*(frozen[key] for key in BUDDY_MODEL_FIELDS), frozen["nodeId"]),
     ).fetchone()

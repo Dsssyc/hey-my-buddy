@@ -78,7 +78,7 @@ class CurrentCoreTests(BoardTestCase):
         for name in ("schema_30_31.py", "schema_31_32.py", "schema_32_33.py", "schema_33_34.py",
                      "schema_34_35.py", "schema_35_36.py", "schema_36_37.py", "schema_37_38.py",
                      "schema_38_39.py", "schema_39_40.py", "schema_40_41.py", "schema_41_42.py",
-                     "schema_42_43.py", "schema_43_44.py", "schema_44_45.py"):
+                     "schema_42_43.py", "schema_43_44.py", "schema_44_45.py", "schema_45_46.py"):
             tree = ast.parse((source / name).read_text(encoding="utf-8"))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
@@ -145,7 +145,7 @@ class CurrentCoreTests(BoardTestCase):
     def test_fresh_schema_has_only_current_fields_and_survives_reopen(self):
         signature = json.loads((Path(__file__).resolve().parents[2] / "protocol" / "contract_signatures.json").read_text(encoding="utf-8"))
         self.assertEqual(CONTRACT_VERSION, signature["contractVersion"])
-        self.assertEqual(SCHEMA_VERSION, 45)
+        self.assertEqual(SCHEMA_VERSION, 46)
         board = self.board()
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], str(SCHEMA_VERSION))
@@ -205,6 +205,7 @@ class CurrentCoreTests(BoardTestCase):
             ("blackboard/store/schema_42_43.py", "UPDATE meta SET value='43' WHERE key='schema_version'"),
             ("blackboard/store/schema_43_44.py", "UPDATE meta SET value='44' WHERE key='schema_version'"),
             ("blackboard/store/schema_44_45.py", "UPDATE meta SET value='45' WHERE key='schema_version'"),
+            ("blackboard/store/schema_45_46.py", "UPDATE meta SET value='46' WHERE key='schema_version'"),
         ]))
         board = self.board()
         with board.store.db.read() as connection:

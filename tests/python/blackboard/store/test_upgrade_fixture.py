@@ -33,6 +33,20 @@ SCHEMA_39_GENERATOR_SHA256 = '51f1b6efb15c0008cacd2f4920b203f150515fe637f33f9825
 
 
 class UpgradeFixtureTests(unittest.TestCase):
+    def test_schema45_local_node_config_round_trips_when_installation_rolls_back(self):
+        from hey_my_buddy.protocol.c4_relay import read_private_json, write_private_json
+        from hey_my_buddy.protocol.local_node import node_root
+
+        state = self.root / 'local-config'
+        path = node_root(state) / 'node-config.json'
+        original = {'nodeId': 'node', 'nodeAlias': 'Workshop', 'capacity': 4, 'boards': {'board': 'test-token'}}
+        write_private_json(path, original)
+        upgrade._rename_local_node_config_field(state, 'nodeAlias', 'nodeName')
+        expected = {key: value for key, value in original.items() if key != 'nodeAlias'} | {'nodeName': 'Workshop'}
+        self.assertEqual(read_private_json(path), expected)
+        upgrade._restore_node_state(state, 45)
+        self.assertEqual(read_private_json(path), original)
+
     def test_issue_stock_pins_openings_and_delivers_the_latest_observation_after_upgrade(self):
         fixture = load_fixture(self.root / 'issue-stock')
         load_issue_stock(fixture)

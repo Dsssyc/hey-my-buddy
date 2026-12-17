@@ -179,7 +179,7 @@ class Daemon:
             with self.store.db.read() as connection:
                 identity = board_id(connection)
                 local = local_node(connection)
-            self.node = configure_local_node(self.directory, identity, local['node_id'], local['alias'],
+            self.node = configure_local_node(self.directory, identity, local['node_id'], local['node_name'],
                                              self.store.max_concurrent)
             rollback_local_node = not node_running(self.directory)
             self.node.ensure()

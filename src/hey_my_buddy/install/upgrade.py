@@ -230,7 +230,20 @@ def stopped_owners(state):
         yield
 
 
-def _discard_new_node_state(state, schema):
+def _rename_local_node_config_field(state, old_field, new_field):
+    from ..protocol.c4_relay import read_private_json, write_private_json
+
+    path = node_root(state) / 'node-config.json'
+    try:
+        config = read_private_json(path)
+    except FileNotFoundError:
+        return
+    if old_field in config:
+        config[new_field] = config.pop(old_field)
+        write_private_json(path, config)
+
+
+def _restore_node_state(state, schema):
     root = node_root(state)
     if schema < FIRST_NODE_SCHEMA and root.exists():
         # The restored board predates the identity used to create this node.
@@ -238,6 +251,8 @@ def _discard_new_node_state(state, schema):
         keep = frozenset({node_owner_lock(state), root / 'node-start.lock'})
         private_dirs.remove_tree(root, keep=keep)
         private_files.sync_directory(root)
+    elif schema == 45:
+        _rename_local_node_config_field(state, 'nodeName', 'nodeAlias')
 
 
 def _rebuild_ipc_root(state: Path) -> None:
@@ -658,6 +673,8 @@ def upgrade(state: Path, *, skill_source: Path | None = None, skill_target: Path
                     expected = {**before, 'runtimeSettings': target_settings}
                     if contract_changed and before['schema'] < SCHEMA_VERSION:
                         migration = upgrade_state(state)
+                        if migration['sourceSchema'] == 45:
+                            _rename_local_node_config_field(state, 'nodeAlias', 'nodeName')
                         expected = {**idle_snapshot(state), 'runtimeSettings': target_settings}
                         journal['schemaUpgrade'] = migration
                     journal.update(phase='prepared', expected=expected)
@@ -695,7 +712,7 @@ def upgrade(state: Path, *, skill_source: Path | None = None, skill_target: Path
                         with stopped_owners(state):
                             ensure_idle(state)
                             restore(state, Path(backed_up['path']))
-                            _discard_new_node_state(state, before['schema'])
+                            _restore_node_state(state, before['schema'])
                             _rebuild_ipc_root(state)
                     # A race admitted work before the old daemon detached: preserve it
                     # and restart the previous runtime without restoring an older DB.
@@ -805,7 +822,7 @@ def recover(state: Path, root: Path) -> dict:
                     raise BoardError('UPGRADE_RECOVERY_REQUIRED', 'Journal backup path does not match this installation')
                 restore(state, current)
             before = idle_snapshot(state)
-            _discard_new_node_state(state, before['schema'])
+            _restore_node_state(state, before['schema'])
             _rebuild_ipc_root(state)
         else:
             before = journal['before']

@@ -828,3 +828,30 @@ def load_helper_reject_case(fixture: dict, case: str) -> None:
     else:
         replace = _helper_rebinder(fixture, _helper_stock_bindings(fixture, provenance))
         _apply_helper_sql(fixture['state'], sql, replace)
+
+
+def add_schema45_node_stock(connection):
+    """Derive remote schema-45 stock from its migrated local node and health row."""
+    local, = connection.execute("SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()
+    remote = "00000000-0000-4000-8000-000000000046"
+    connection.execute(
+        "INSERT INTO execution_nodes(node_id,alias,platform,arch,trust_state,relay_route,ledger_id,created_at,updated_at)"
+        " SELECT ?,'Workshop',platform,arch,'revoked',?,?,created_at,updated_at FROM execution_nodes WHERE node_id=?",
+        (remote, f"hmb-node-{remote}", remote, local),
+    )
+    candidate = {"path": "/fixture/tool", "source": "path", "status": "ready", "reason": None}
+    record = {"executable": candidate["path"], "command": [candidate["path"]], "manualPath": candidate["path"],
+              "fingerprint": {"realPath": candidate["path"]}, "scanFingerprint": "scan",
+              "locationFingerprint": "location", "nodeCandidates": [candidate], "candidates": [candidate],
+              "lastProbe": {"status": "unknown", "candidates": [candidate]}, "version": "1.2.3"}
+    connection.execute(
+        "UPDATE harness_health SET manual_path=?,record_json=? WHERE node_id=? AND harness='codex'",
+        (candidate["path"], _json(record), local),
+    )
+    connection.execute(
+        "INSERT INTO harness_health(node_id,harness,status,revision,manual_path,record_json,checked_at,expires_at,scan_after)"
+        " SELECT ?,harness,status,revision,manual_path,record_json,checked_at,expires_at,scan_after"
+        " FROM harness_health WHERE node_id=? AND harness='codex'",
+        (remote, local),
+    )
+    return local, remote

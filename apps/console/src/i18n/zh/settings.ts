@@ -23,7 +23,7 @@ export default {
   "nodes.revokeWarning": "撤销信任会阻止新工作派往此节点。正在执行的工作可能继续。",
   "nodes.cancel": "取消",
   "nodes.field.nodeId": "节点 ID",
-  "nodes.field.nodeAlias": "节点别名",
+  "nodes.field.nodeName": "节点名称",
   "nodes.field.relayRoute": "中继路由",
   "nodes.field.token": "配对令牌",
   "nodes.rotate": "如需轮换密钥，请在该节点运行 <command>hey-my-buddy node-rotate-key</command> 后重新配对。",

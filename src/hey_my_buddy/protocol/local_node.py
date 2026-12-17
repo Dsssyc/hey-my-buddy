@@ -109,19 +109,19 @@ class LocalNode:
             raise BoardError("NODE_START_FAILED", "Execution Node did not publish its endpoint")
 
 
-def configure_local_node(state: Path, board_id: str, node_id: str, alias: str, capacity: int) -> LocalNode:
+def configure_local_node(state: Path, board_id: str, node_id: str, name: str, capacity: int) -> LocalNode:
     root = ensure_private_dir(node_root(state))
     path = root / "node-config.json"
     try:
         config = decode_strict_json(read_bytes(path))
     except FileNotFoundError:
-        config = {"nodeId": node_id, "nodeAlias": alias, "capacity": capacity,
+        config = {"nodeId": node_id, "nodeName": name, "capacity": capacity,
                   "boards": {board_id: secrets.token_hex(32)}}
         fsync_json(path, config, immutable=True)
     if config["nodeId"] != node_id or set(config["boards"]) != {board_id}:
         raise BoardError("NODE_IDENTITY_MISMATCH", "Local Execution Node belongs to a different board")
-    if config["nodeAlias"] != alias or config["capacity"] != capacity:
-        config = {**config, "nodeAlias": alias, "capacity": capacity}
+    if config["nodeName"] != name or config["capacity"] != capacity:
+        config = {**config, "nodeName": name, "capacity": capacity}
         fsync_json(path, config)
     return LocalNode(state, config)
 

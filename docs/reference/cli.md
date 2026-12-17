@@ -16,7 +16,7 @@ Call the installed launcher's absolute path. The [operations guide](operations.m
 
 ## Parameter input
 
-Pass one JSON object as a positional argument, `--params-file PATH`, or `-` for stdin. These forms are mutually exclusive. File/stdin input is UTF-8, optionally with a BOM, and bounded at 8 MiB; its content is parsed directly and never executed by a shell. Omit inapplicable fields: an explicit null is rejected everywhere except the one field whose request model allows it, `harness-set`'s `path`, where null restores automatic harness detection. Help prints the schema's `anyOf`, so a field that shows `null` there is not permission to send one.
+Pass one JSON object as a positional argument, `--params-file PATH`, or `-` for stdin. These forms are mutually exclusive. File/stdin input is UTF-8, optionally with a BOM, and bounded at 8 MiB; its content is parsed directly and never executed by a shell. Omit inapplicable fields. Pass null for `harness-set`'s `path` to restore automatic harness detection, or for `nodeAlias` in `node-pair` and `node-rename` to clear the saved alias. For other fields, omit the field even when the help schema lists `null` inside `anyOf`.
 
 ```sh
 "$HMB" submit --params-file /abs/packet.json
@@ -128,13 +128,13 @@ These top-level commands have separate `help operations` documentation. [Host op
 | --- | --- | --- |
 | `health` | Full service, persistence, routing and wait-capacity diagnostics; no parameters. | `"$HMB" health '{}'` |
 | `harnesses` | Read cached availability or refresh harnesses on the selected `nodeId` (local by default). | `"$HMB" harnesses '{"refresh":true,"harness":"codex"}'` |
-| `harness-set` | Select an absolute executable path on the selected `nodeId` or pass null to restore automatic detection. | `"$HMB" harness-set '{"harness":"codex","path":null}'` |
+| `harness-set` | Select an absolute executable path on the local execution node or pass null to restore automatic detection. | `"$HMB" harness-set '{"harness":"codex","path":null}'` |
 | `quota-redetect` | Clear quota group cooldowns matching a local harness and provider using a replayable request ID. | `"$HMB" quota-redetect '{"harness":"dsh","provider":"deepseek-official","requestId":"clear-1"}'` |
 | `node-list` | Inspect the Board relay and its execution node directory. | `"$HMB" node-list '{}'` |
 | `node-network` | Inspect or configure the Board relay. | `"$HMB" node-network '{"action":"status"}'` |
 | `node-init`, `node-run` | Initialize a standalone execution node and run its daemon on that machine. | `"$HMB" node-run '{"stateDir":"/abs/node-state"}'` |
 | `node-pair` | Pair an execution node using the credentials from `node-init`. | `"$HMB" node-pair --params-file <pairing-file>` |
-| `node-rename`, `node-revoke` | Rename a node or revoke remote trust by `nodeId`. | `"$HMB" node-rename '{"nodeId":"<nodeId>","nodeAlias":"Lab"}'` |
+| `node-rename`, `node-revoke` | Set or clear a node alias, or revoke remote trust by `nodeId`. | `"$HMB" node-rename '{"nodeId":"<nodeId>","nodeAlias":"Lab"}'` |
 | `node-stop` | Request a node daemon stop with optional `requireIdle` and `drainSeconds`. | `"$HMB" node-stop '{"nodeId":"<nodeId>","requireIdle":true}'` |
 | `node-rotate-key` | Generate a new token for one Board on the execution node. | `"$HMB" node-rotate-key '{"boardId":"<boardId>","stateDir":"/abs/node-state"}'` |
 | `runtime` | Inspect pinned runtime identity and source leakage, optionally at a destination. | `"$HMB" runtime '{}'` |

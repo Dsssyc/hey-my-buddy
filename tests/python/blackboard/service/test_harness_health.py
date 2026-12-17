@@ -4,8 +4,9 @@ from pathlib import Path
 import json
 import os
 import threading
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from hey_my_buddy.errors import BoardError
 from hey_my_buddy.blackboard.catalog import catalog
 from hey_my_buddy.blackboard.service.harness_health import HarnessHealth, MAX_PATH_HINTS
 from blackboard.quota_support import seed_model_service
@@ -60,6 +61,43 @@ class HarnessHealthTests(BoardTestCase):
         self.health.refresh('codex')
         self.native.assert_called_once()
         self.assertEqual(len(self.refreshed), 1)
+
+    def test_remote_health_refuses_path_configuration_and_redacts_ingested_records(self):
+        remote_id = "00000000-0000-4000-8000-000000000046"
+        with self.board.db.write() as db:
+            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
+                       " VALUES(?,'remote','test','test','now','now')", (remote_id,))
+        candidate = {"path": "/native/codex", "source": "path", "status": "ready", "reason": None}
+        discovery = {**self.discovered, "candidates": [candidate], "lastProbe": {"candidates": [candidate]},
+                     "fingerprint": {"path": candidate["path"]}, "locationFingerprint": "opaque",
+                     "nodeCandidates": [candidate], "manualPath": candidate["path"]}
+        remote = Mock()
+        remote.discover.side_effect = [{"discovery": discovery},
+                                       {"discovery": discovery | {"status": "unknown"}}]
+        remote_health = HarnessHealth(self.board, nodes=Mock(get=Mock(return_value=remote)))
+        for path in (candidate["path"], None):
+            with self.assertRaises(BoardError) as refused:
+                remote_health.set_path("codex", path, node_id=remote_id)
+            self.assertEqual(refused.exception.code, "REMOTE_HARNESS_PATH_FORBIDDEN")
+        remote.discover.assert_not_called()
+
+        ready = remote_health.refresh("codex", node_id=remote_id, force=True)
+        remote.discover.assert_called_once_with("codex", refresh=True, include_catalog=False)
+        retained = remote_health.refresh("codex", node_id=remote_id, force=True)
+        redacted = {"source": "path", "status": "ready", "reason": None}
+        for record in (ready, retained):
+            self.assertEqual((record["nodeId"], record["status"], record["candidates"]),
+                             (remote_id, "ready", [redacted]))
+            self.assertTrue({"executable", "command", "manualPath", "fingerprint",
+                             "locationFingerprint", "nodeCandidates"}.isdisjoint(record))
+        self.assertEqual(retained["lastProbe"]["candidates"], [redacted])
+        with self.board.db.read() as db:
+            manual, content = db.execute(
+                "SELECT manual_path,record_json FROM harness_health WHERE node_id=?", (remote_id,)
+            ).fetchone()
+        self.assertIsNone(manual)
+        self.assertNotIn(candidate["path"], content)
+        self.assertEqual(self.health.refresh("codex")["command"], self.discovered["command"])
 
     def test_permission_verification_version_is_declared_not_probed(self):
         self.assertIsNone(self.health.get('codex')['permissionsVerifiedVersion'])

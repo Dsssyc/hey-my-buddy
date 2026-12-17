@@ -112,7 +112,7 @@ class PreviousGroupsTests(BoardTestCase):
         now = '2026-11-01T08:00:00Z'
         with self.board_.store.db.write() as db:
             db.execute(
-                "INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at)"
+                "INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
                 " VALUES(?,'remote','win32','AMD64',?,?)", (remote, now, now),
             )
             append_correspondence(db, self.first, self.first_old, now, 'user', node_id=remote)

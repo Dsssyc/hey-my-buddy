@@ -50,12 +50,12 @@ it("clears the pairing token on submission, including when pairing is refused", 
   const token = "a".repeat(64);
   expect(tokenInput.type).toBe("password");
   await user.type(dialog.getByLabelText("Node ID"), remoteNode.nodeId);
-  await user.type(dialog.getByLabelText("Node alias"), remoteNode.alias);
+  await user.type(dialog.getByLabelText("Node name"), remoteNode.nodeName);
   await user.type(dialog.getByLabelText("Relay route"), remoteNode.relayRoute!);
   await user.type(tokenInput, token);
   await user.click(dialog.getByRole("button", { name: "Pair node" }));
   expect(command).toHaveBeenCalledExactlyOnceWith("node_pair", {
-    nodeId: remoteNode.nodeId, nodeAlias: remoteNode.alias, relayRoute: remoteNode.relayRoute, token,
+    nodeId: remoteNode.nodeId, nodeName: remoteNode.nodeName, relayRoute: remoteNode.relayRoute, token,
   }, "fixture-csrf");
   await dialog.findByRole("alert");
   expect(tokenInput.value).toBe("");

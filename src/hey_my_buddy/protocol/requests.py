@@ -597,7 +597,7 @@ class NodeRotateRequest(NodeRunRequest):
 
 class NodeInitRequest(NodeRotateRequest):
     """Initialize a standalone node and generate pairing credentials."""
-    nodeAlias: NetworkText
+    nodeName: NetworkText
     capacity: Annotated[int, Field(ge=1, le=256)] | None = None
     network: RelayNetwork | None = None
 
@@ -624,7 +624,9 @@ class NodeSelectionRequest(Request):
 
 class NodePairRequest(NodeSelectionRequest):
     """Pair with an execution node or update its credential."""
-    nodeAlias: NetworkText
+    nullable_fields = frozenset({"nodeAlias"})
+    nodeName: NetworkText
+    nodeAlias: str | None = None
     relayRoute: RelayId
     token: NodeToken
     ledgerId: NodeId | None = None
@@ -648,8 +650,9 @@ class NodeStopRequest(NodeSelectionRequest):
 
 
 class NodeRenameRequest(NodeSelectionRequest):
-    """Rename the execution node in the Board's directory."""
-    nodeAlias: NetworkText
+    """Set or clear an execution node's alias in the Board's directory."""
+    nullable_fields = frozenset({"nodeAlias"})
+    nodeAlias: str | None
 
 
 HOST_REQUESTS: dict[str, type[Request]] = {

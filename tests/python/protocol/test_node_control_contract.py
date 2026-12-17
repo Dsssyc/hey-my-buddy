@@ -41,6 +41,19 @@ def _raw_payload(spec, write):
 
 
 class NodeWireTests(unittest.TestCase):
+    def test_remote_discovery_projects_both_candidate_lists(self):
+        candidate = {"path": "/private/codex", "source": "path", "status": "ready", "reason": None}
+        record = {"harness": "codex", "status": "ready", "version": "1.2.3", "executable": candidate["path"],
+                  "command": [candidate["path"]], "manualPath": candidate["path"], "fingerprint": {},
+                  "locationFingerprint": "opaque", "scanFingerprint": "opaque", "nodeCandidates": [candidate],
+                  "candidates": [candidate], "lastProbe": {"status": "unknown", "candidates": [candidate]}}
+        visible = {"source": "path", "status": "ready", "reason": None}
+        self.assertEqual(nc.remote_discovery_view(record), {
+            "harness": "codex", "status": "ready", "version": "1.2.3",
+            "candidates": [visible], "lastProbe": {"status": "unknown", "candidates": [visible]},
+        })
+        self.assertEqual(record["candidates"], [candidate])
+
     def test_contracts_export_portable_descriptors_for_every_method(self):
         methods = set()
         for contract in (nc.NodeControl, nc.NodeExecutionSink, nc.BoardInput):
@@ -221,7 +234,7 @@ class _Node:
         self.dispatches = 0
 
     def node_info(self, request):
-        return nc.encode_envelope({**_incoming("node_info", request), "nodeAlias": "测试节点", "capacity": 1, "ledgerId": LEDGER})
+        return nc.encode_envelope({**_incoming("node_info", request), "nodeName": "测试节点", "capacity": 1, "ledgerId": LEDGER})
 
     def dispatch_attempt(self, request):
         fact = _incoming("dispatch_attempt", request)
@@ -302,7 +315,7 @@ class NodeLocalIPCTests(unittest.TestCase):
         with nc.encode_envelope(NODE) as request:
             with client.node_info(request) as response:
                 self.assertEqual(nc.decode_response("node_info", response),
-                                 {**NODE, "nodeAlias": "测试节点", "capacity": 1, "ledgerId": LEDGER})
+                                 {**NODE, "nodeName": "测试节点", "capacity": 1, "ledgerId": LEDGER})
 
         key = f"{BOARD_ID}_dispatch"
         dispatch = cc.with_call_id(client.dispatch_attempt, key)

@@ -45,7 +45,7 @@ def node_network_view(status: dict) -> dict:
 def _maintenance_view(connection) -> dict:
     runs = list(connection.execute(
         "SELECT m.maintenance_run_id,m.trigger_type,m.buddy_id,m.task_id,m.state,m.reason_code,"
-        " m.reason_params_json,m.started_at,m.finished_at,b.node_id,n.alias AS node_alias,"
+        " m.reason_params_json,m.started_at,m.finished_at,b.node_id,COALESCE(n.alias, n.node_name) AS node_alias,"
         " b.harness,b.provider,b.model,b.effort"
         " FROM maintenance_runs m JOIN buddies b ON b.buddy_id=m.buddy_id"
         " JOIN execution_nodes n ON n.node_id=b.node_id"

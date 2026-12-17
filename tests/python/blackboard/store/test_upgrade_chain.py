@@ -11,7 +11,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from blackboard.store.upgrade_fixture import FIXTURE, FIXTURE_ROOT_TOKEN, load_fixture, load_schema36_model_stock, complete_fixture_cleanup
+from blackboard.store.upgrade_fixture import (
+    FIXTURE, FIXTURE_ROOT_TOKEN, add_schema45_node_stock, load_fixture, load_schema36_model_stock, complete_fixture_cleanup,
+)
 from hey_my_buddy.blackboard.store import schema_30_31, schema_32_33, schema_34_35, schema_35_36, upgrade
 from hey_my_buddy.blackboard.store.db import Database, SCHEMA_VERSION
 from hey_my_buddy.install.upgrade import preflight
@@ -410,8 +412,16 @@ class UpgradeChainTests(unittest.TestCase):
         def step_with_new_form(db):
             schema_30_31.upgrade(db)
             add_schema31_stock(db)
-        with mock.patch.dict(upgrade.STEPS, {30: step_with_new_form}):
+        step_44 = upgrade.STEPS[44]
+
+        def step_with_remote_stock(db):
+            step_44(db)
+            add_schema45_node_stock(db)
+
+        with mock.patch.dict(upgrade.STEPS, {30: step_with_new_form, 44: step_with_remote_stock}):
             self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 30, 'targetSchema': SCHEMA_VERSION})
+        self.assertEqual(tuple(self.db.execute(
+            "SELECT node_name,alias FROM execution_nodes WHERE is_local=0").fetchone()), ("Workshop", None))
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM maintenance_runs').fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM workspace_reservations w JOIN workflow_runs r"
                                         " ON r.run_id=w.holder_task_id WHERE w.state='held'"
@@ -852,8 +862,8 @@ class UpgradeChainTests(unittest.TestCase):
         query = f'SELECT rowid,{columns} FROM harness_health ORDER BY rowid'
         previous = [tuple(row) for row in self.db.execute(query)]
         self.assertEqual(len(previous), 4)
-        self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 43, 'targetSchema': 45})
-        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '45')
+        self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 43, 'targetSchema': 46})
+        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '46')
         self.assertEqual([tuple(row) for row in self.db.execute(query)], previous)
         self.assert_current_structure()
 

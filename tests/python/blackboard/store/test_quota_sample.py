@@ -14,7 +14,7 @@ class QuotaSampleTests(BoardTestCase):
         with board.store.db.write() as db:
             now = board.store.now()
             db.execute(
-                "INSERT INTO execution_nodes(node_id,alias,platform,arch,relay_route,ledger_id,created_at,updated_at)"
+                "INSERT INTO execution_nodes(node_id,node_name,platform,arch,relay_route,ledger_id,created_at,updated_at)"
                 " VALUES('remote','Remote','win32','AMD64','private-route','private-ledger',?,?)", (now, now),
             )
             group_id = seed_model_service(db, "codex", "fixture", "shared", limit=3)

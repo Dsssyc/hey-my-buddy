@@ -324,6 +324,12 @@ def normalize_buddy(value: Any) -> dict:
 
 
 
+def normalize_optional_node_alias(value: Any, *, is_local: bool) -> str | None:
+    if value is None or isinstance(value, str) and not value.strip():
+        return None
+    return normalize_node_alias(value, is_local=is_local)
+
+
 def normalize_node_alias(value: Any, *, is_local: bool) -> str:
     alias = value.strip() if isinstance(value, str) else ""
     if (not alias or len(alias) > 64 or any(mark in alias for mark in (" / ", "[", "]"))

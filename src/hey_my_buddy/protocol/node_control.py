@@ -208,7 +208,7 @@ _INQUIRY_FACT = _record({"questionSha256": "sha256",
 NODE_FACT_SCHEMAS = {
     "node_info": {
         "request": _record(_NODE),
-        "response": _record({**_NODE, "nodeAlias": "text", "capacity": "nonnegative", "ledgerId": "uuid"},
+        "response": _record({**_NODE, "nodeName": "text", "capacity": "nonnegative", "ledgerId": "uuid"},
                             {"runtimeIdentity": "text", "runtime": "text", "pid": "positive", "activeCount": "nonnegative",
                              "platform": "text", "arch": "text"}),
     },
@@ -381,6 +381,26 @@ def validate_input_binding(fact: dict, *, board_id: str, node_id: str) -> None:
     _validate_record(fact, NODE_FACT_SCHEMAS["pull_input"]["request"], "pull_input.request")
     if (fact["boardId"], fact["nodeId"]) != (board_id, node_id):
         raise ValueError("input binding does not belong to the authenticated board and node")
+
+
+def remote_discovery_view(record: dict) -> dict:
+    """Project discovery onto the operational facts a remote Board can receive."""
+    fields = ("harness", "status", "available", "version", "source", "permissions",
+              "permissionsVerifiedVersion", "account", "billingByProvider", "reason", "accountReadFailure")
+    view = {field: record[field] for field in fields if field in record}
+
+    def candidates(items):
+        return [{field: item[field] for field in ("source", "status", "reason") if field in item}
+                for item in items]
+
+    if record.get("candidates") is not None:
+        view["candidates"] = candidates(record["candidates"])
+    if (probe := record.get("lastProbe")) is not None:
+        view["lastProbe"] = {field: probe[field] for field in ("status", "reason", "observedAt", "diagnosticCode")
+                             if field in probe}
+        if probe.get("candidates") is not None:
+            view["lastProbe"]["candidates"] = candidates(probe["candidates"])
+    return view
 
 
 def decode_discovery(raw: bytes) -> dict:

@@ -6,6 +6,7 @@ import sqlite3
 
 from ...protocol import schemas
 from ...protocol.reasons import reason_from_json
+from ..store.db import execution_node_view, ordered_execution_nodes
 from . import user_policy
 
 MAX_DECISION_PAGE = 50
@@ -60,13 +61,7 @@ class EvaluationStore:
                 )
             ]
             unavailable_count = sum(not row["available"] for row in all_buddies)
-            execution_nodes = [
-                {"nodeId": row["node_id"], "alias": row["alias"], "isLocal": bool(row["is_local"]),
-                 "platform": row["platform"], "arch": row["arch"],
-                 "trustState": row["trust_state"], "relayRoute": row["relay_route"],
-                 "createdAt": row["created_at"], "updatedAt": row["updated_at"]}
-                for row in connection.execute("SELECT * FROM execution_nodes ORDER BY is_local DESC, alias")
-            ]
+            execution_nodes = [execution_node_view(row) for row in ordered_execution_nodes(connection)]
             quota_groups = user_policy.quota_group_views(connection, self.board._model_active_counts(connection))
             event_cursor = self.board._head_of(connection)
         return {

@@ -18,8 +18,8 @@ class NodePoolTests(BoardTestCase):
         super().setUp()
         self.store = self.board().store
         self.token = "first"
-        self.params = {"nodeId": REMOTE, "nodeAlias": "remote", "relayRoute": f"hmb-node-{REMOTE}"}
-        self.info = {"ledgerId": REMOTE, "platform": "win32", "arch": "AMD64"}
+        self.params = {"nodeId": REMOTE, "nodeName": "remote", "relayRoute": f"hmb-node-{REMOTE}"}
+        self.info = {"nodeName": "remote", "ledgerId": REMOTE, "platform": "win32", "arch": "AMD64"}
         self.store.pair_node(self.params | {"token": self.token}, self.info)
 
     def test_pool_reuses_clients_and_detaches_remote_handles(self):
@@ -57,6 +57,78 @@ class NodePoolTests(BoardTestCase):
                 pool.get(REMOTE)
             self.assertEqual(revoked.exception.code, "NODE_REVOKED")
 
+    def remote_scheduler(self):
+        node = SimpleNamespace(node_id=REMOTE, is_local=False, client=Mock(), binding={"nodeId": REMOTE})
+        return ExecutionScheduler(SimpleNamespace(store=self.store, control={}), node, live_registry=None)
+
+    def test_scheduler_leaves_an_idle_remote_with_a_bound_ledger_alone(self):
+        scheduler = self.remote_scheduler()
+        scheduler.client.call.side_effect = BoardError("NODE_CONTROL_UNAVAILABLE", "Remote node is offline")
+
+        self.assertEqual(self.store.node_ledger_id(REMOTE), self.info["ledgerId"])
+        self.assertEqual(self.store.dispatch_snapshots(REMOTE), [])
+        scheduler._reconcile()
+
+        scheduler.client.call.assert_not_called()
+        self.assertEqual(self.store.service_issues(), [])
+
+    def test_scheduler_reconciles_original_name_when_first_binding_the_remote_ledger(self):
+        scheduler = self.remote_scheduler()
+        scheduler.client.call.return_value = self.info | {"nodeName": "New name"}
+        with self.store.db.write() as db:
+            db.execute("UPDATE execution_nodes SET ledger_id=NULL WHERE node_id=?", (REMOTE,))
+
+        scheduler._reconcile()
+
+        scheduler.client.call.assert_called_once_with("node_info", scheduler.node.binding)
+        self.assertEqual(self.store.node_ledger_id(REMOTE), self.info["ledgerId"])
+        self.assertEqual(self.store.node_record(REMOTE)["node_name"], "New name")
+
+    def test_scheduler_observes_active_dispatch_when_the_name_refresh_loses_contact(self):
+        scheduler = self.remote_scheduler()
+        scheduler.client.call.side_effect = BoardError("NODE_CONTROL_UNAVAILABLE", "Remote node is offline")
+        dispatch = {"attempt_id": "attempt"}
+        with patch.object(self.store, "dispatch_snapshots", return_value=[dispatch]), \
+             patch.object(scheduler, "_observe") as observe:
+            scheduler._reconcile()
+
+        scheduler.client.call.assert_called_once_with("node_info", scheduler.node.binding)
+        observe.assert_called_once_with(dispatch)
+        self.assertEqual(self.store.service_issues(), [])
+
+    def test_scheduler_refreshes_original_name_without_displacing_another_display_name(self):
+        self.store.rename_node(FIXTURE_NODE_ID, "Workshop")
+        scheduler = self.remote_scheduler()
+        self.enterContext(patch.object(self.store, "dispatch_snapshots", return_value=[{"attempt_id": "attempt"}]))
+        self.enterContext(patch.object(scheduler, "_observe"))
+
+        def reconcile(name):
+            scheduler.client.call.return_value = self.info | {"nodeName": name}
+            scheduler._next_node_info = 0
+            scheduler._reconcile()
+            node, = (row for row in self.store.list_nodes() if row["nodeId"] == REMOTE)
+            return node["nodeName"], node["userAlias"], node["alias"]
+
+        self.assertEqual(reconcile("workshop"), ("remote", None, "remote"))
+        self.assertEqual(reconcile("New name"), ("New name", None, "New name"))
+        self.store.rename_node(REMOTE, "Remote alias")
+        self.assertEqual(reconcile("Workshop"), ("Workshop", "Remote alias", "Remote alias"))
+        with self.assertRaises(BoardError) as conflict:
+            self.store.rename_node(REMOTE, "  ")
+        self.assertEqual(conflict.exception.code, "ALIAS_CONFLICT")
+        with self.assertRaises(BoardError) as conflict:
+            self.store.pair_node(self.params | {"nodeName": "Workshop", "token": self.token, "nodeAlias": None},
+                                 self.info | {"nodeName": "Workshop"})
+        self.assertEqual(conflict.exception.code, "ALIAS_CONFLICT")
+        self.assertEqual(self.store.node_record(REMOTE)["alias"], "Remote alias")
+        # A re-pair changes the original name while retaining the Board alias.
+        info = self.info | {"nodeName": "Repaired"}
+        rep = self.store.pair_node(self.params | {"nodeName": "Repaired", "token": self.token}, info)
+        self.assertEqual((rep["nodeName"], rep["userAlias"], rep["alias"]),
+                         ("Repaired", "Remote alias", "Remote alias"))
+        rep = self.store.pair_node(self.params | {"nodeName": "Repaired", "token": self.token, "nodeAlias": None}, info)
+        self.assertEqual((rep["nodeName"], rep["userAlias"], rep["alias"]), ("Repaired", None, "Repaired"))
+
     def test_remote_probe_does_not_lock_local_harness_or_read_board_paths(self):
         entered, release, local_finished = Event(), Event(), Event()
         remote = Mock()
@@ -66,9 +138,8 @@ class NodePoolTests(BoardTestCase):
         local = Mock()
         local.discover.return_value = {"discovery": {"status": "missing"}}
         health = HarnessHealth(self.store, node=local, nodes=Mock(get=Mock(return_value=remote)))
-        original = health.set_path
-        worker = Thread(target=original, args=("codex", r"C:\Program Files\Codex\codex.exe"),
-                        kwargs={"node_id": REMOTE}, daemon=True)
+        worker = Thread(target=health.refresh, args=("codex",),
+                        kwargs={"node_id": REMOTE, "force": True}, daemon=True)
 
         def check_local():
             health.refresh("codex", force=True)
@@ -85,8 +156,7 @@ class NodePoolTests(BoardTestCase):
             finally:
                 release.set()
                 worker.join(5)
-        remote.discover.assert_called_once_with("codex", manual_path=r"C:\Program Files\Codex\codex.exe",
-                                               refresh=True, include_catalog=False)
+        remote.discover.assert_called_once_with("codex", refresh=True, include_catalog=False)
         self.assertEqual(health.get("codex", node_id=REMOTE)["status"], "missing")
 
     @staticmethod

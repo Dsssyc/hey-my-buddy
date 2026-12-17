@@ -124,8 +124,11 @@ def _rename_nodes(connection, entries, now):
             raise BoardError('NOT_FOUND', 'Unknown execution node', nodeId=node_id)
         if node_id in aliases:
             raise BoardError('INVALID_ARGUMENT', 'nodeSettings repeats a nodeId', nodeId=node_id)
-        aliases[node_id] = schemas.normalize_node_alias(entry.get('alias'), is_local=bool(nodes[node_id]['is_local']))
-    final_aliases = [aliases.get(node_id, node['alias']).casefold() for node_id, node in nodes.items()]
+        if 'alias' not in entry:
+            raise BoardError('INVALID_ARGUMENT', 'alias is required in nodeSettings')
+        aliases[node_id] = schemas.normalize_optional_node_alias(entry['alias'], is_local=bool(nodes[node_id]['is_local']))
+    final_aliases = [(aliases.get(node_id, node['alias']) or node['node_name']).casefold()
+                     for node_id, node in nodes.items()]
     if len(final_aliases) != len(set(final_aliases)):
         raise BoardError('ALIAS_CONFLICT', 'Execution node aliases must be unique')
     # UUID-shaped temporary names permit alias swaps within the same transaction.
@@ -181,7 +184,7 @@ def publish(evaluation, connection, *, now: str, params: dict) -> dict:
             if other is not None:
                 buddy_id, conflicting = (row['buddy_id'], other) if row['buddy_id'] in changed else (other, row['buddy_id'])
                 identity = connection.execute(
-                    'SELECT b.node_id AS nodeId,n.alias AS nodeAlias,b.harness,b.provider,b.model,b.effort'
+                    'SELECT b.node_id AS nodeId,COALESCE(n.alias, n.node_name) AS nodeAlias,b.harness,b.provider,b.model,b.effort'
                     ' FROM buddies b JOIN execution_nodes n USING(node_id) WHERE buddy_id=?', (conflicting,)).fetchone()
                 raise BoardError('ALIAS_CONFLICT', 'Alias is already used by another buddy',
                                  buddyId=buddy_id, conflictingBuddyId=conflicting,
@@ -262,12 +265,12 @@ def quota_group_views(connection, active):
             "consecutiveRejections": row["consecutive_rejections"], "members": [],
         }
     for row in connection.execute(
-        "SELECT m.quota_group_id,m.node_id AS nodeId,n.alias AS nodeAlias,m.harness,m.provider,m.model,"
+        "SELECT m.quota_group_id,m.node_id AS nodeId,COALESCE(n.alias, n.node_name) AS nodeAlias,m.harness,m.provider,m.model,"
         " COALESCE(SUM(b.enabled),0) AS enabledEffortCount"
         " FROM model_services m JOIN execution_nodes n USING(node_id)"
         " LEFT JOIN buddies b USING(node_id,harness,provider,model)"
         " GROUP BY m.node_id,m.harness,m.provider,m.model"
-        " ORDER BY n.alias,m.harness,m.provider,m.model"
+        " ORDER BY COALESCE(n.alias, n.node_name),m.harness,m.provider,m.model"
     ):
         member = dict(row)
         groups[member.pop("quota_group_id")]["members"].append(member)

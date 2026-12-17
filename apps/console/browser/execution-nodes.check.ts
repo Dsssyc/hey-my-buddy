@@ -40,7 +40,7 @@ test.describe("configured network", () => {
     await nodes.getByRole("button", { name: "Pair node" }).click();
     const pair = page.getByRole("dialog", { name: "Pair node" });
     await pair.getByLabel("Node ID", { exact: true }).fill(nodeId);
-    await pair.getByLabel("Node alias").fill("Test runner");
+    await pair.getByLabel("Node name").fill("Test runner");
     await pair.getByLabel("Relay route").fill(`hmb-node-${nodeId}`);
     await expect(pair.getByLabel("Pairing token")).toHaveAttribute("type", "password");
     await pair.getByLabel("Pairing token").fill(token);
@@ -74,7 +74,7 @@ test.describe("configured network", () => {
     await page.goto("#buddies/harness");
     const harnesses = page.getByRole("region", { name: "Harnesses", exact: true });
     await harnesses.getByRole("button", { name: "Windows lab", exact: true }).click();
-    await expect(harnesses.locator("[data-slot=harness-path]")).toHaveText("C:/synthetic-preview/codex.exe");
+    await expect(harnesses.locator("[data-slot=harness-path]")).not.toContainText("C:/synthetic-preview");
     const checked = page.waitForResponse(response => response.url().endsWith("/api/command")
       && response.request().postDataJSON().operation === "capabilities");
     await harnesses.getByRole("button", { name: "Check all" }).click();

@@ -101,17 +101,18 @@ class PortableWorkspaceTests(BoardTestCase):
             node = None
             network = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
             remote = self.directory / "portable-node"
-            init = node_init({"stateDir": str(remote), "nodeAlias": "portable", "boardId": network["boardId"],
+            init = node_init({"stateDir": str(remote), "nodeName": "portable", "boardId": network["boardId"],
                               "network": mesh | {"relayId": "portable", "seeds": [network["seedUrl"]]}})
             with (self.directory / "portable-node.log").open("wb") as log:
                 child = subprocess.Popen([sys.executable, "-m", "hey_my_buddy.cli.main", "node-run",
                                           json.dumps({"stateDir": str(remote)})], stdin=subprocess.DEVNULL,
-                                         stdout=log, stderr=subprocess.STDOUT, env=self.child_environment(options))
+                                         stdout=log, stderr=subprocess.STDOUT, env=self.child_environment(options | {"PATH": str(Path(executable).parent) + os.pathsep + os.environ["PATH"]}))
             try:
                 until(lambda: read_private_json(remote / "network" / "relay.json"))
                 self.assertEqual(until(lambda: self.call("node-pair", **init))["trustState"], "active")
                 node = init["nodeId"]
-                health = self.call("harness-set", harness="codex", nodeId=node, path=executable)["harness"]
+                health = next(row for row in self.call("capabilities", nodeId=node, harness="codex", refresh=True)["harnesses"]
+                              if row["harness"] == "codex")
                 self.assertEqual(health["status"], "ready", health)
                 with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
                     db.execute("UPDATE buddies SET enabled=1 WHERE node_id=?", (node,))

@@ -553,7 +553,6 @@ class BoardService(_BaseResource):
     def harness_set(self, request_json: str) -> str:
         def handler(params):
             name = params['harness']
-            self._catalog_node(params.get('nodeId'))
             return {'harness': self.harnesses.set_path(name, params['path'], node_id=params.get('nodeId'))}
         return self._guard('harness.set', request_json, handler)
 

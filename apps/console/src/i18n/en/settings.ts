@@ -25,7 +25,7 @@ export default {
   "nodes.revokeWarning": "Revoking trust blocks new work on this node. Running work may continue.",
   "nodes.cancel": "Cancel",
   "nodes.field.nodeId": "Node ID",
-  "nodes.field.nodeAlias": "Node alias",
+  "nodes.field.nodeName": "Node name",
   "nodes.field.relayRoute": "Relay route",
   "nodes.field.token": "Pairing token",
   "nodes.rotate": "To rotate a key, run <command>hey-my-buddy node-rotate-key</command> on the node and pair it again.",

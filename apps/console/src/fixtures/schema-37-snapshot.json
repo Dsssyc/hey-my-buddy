@@ -28,6 +28,8 @@
   "harnessesByNode": {},
   "executionNodes": [{
     "nodeId": "node-local",
+    "nodeName": "local",
+    "userAlias": null,
     "alias": "local",
     "isLocal": true,
     "platform": "synthetic",

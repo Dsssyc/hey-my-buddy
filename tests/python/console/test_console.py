@@ -386,17 +386,17 @@ class ConsoleSecurityTests(ConsoleTestCase):
         snapshot = browser.bootstrap()
         node, = snapshot["executionNodes"]
         self.assertTrue(node["isLocal"])
-        self.assertEqual(node["alias"], "local")
+        self.assertEqual((node["nodeName"], node["userAlias"], node["alias"]), ("local", None, "local"))
         status, _headers, data = browser.command(
             "node_rename",
             {"nodeId": node["nodeId"], "nodeAlias": "Workshop"},
             csrf=snapshot["csrfToken"],
         )
         self.assertEqual(status, 200, data)
-        self.assertEqual(json.loads(data)["result"]["nodeAlias"], "Workshop")
+        self.assertEqual(json.loads(data)["result"]["alias"], "Workshop")
         renamed, = browser.bootstrap()["executionNodes"]
-        self.assertEqual((renamed["nodeId"], renamed["alias"], renamed["isLocal"]),
-                         (node["nodeId"], "Workshop", True))
+        self.assertEqual((renamed["nodeId"], renamed["nodeName"], renamed["userAlias"], renamed["alias"], renamed["isLocal"]),
+                         (node["nodeId"], "local", "Workshop", "Workshop", True))
 
     def test_node_management_keeps_pairing_credentials_private(self):
         board = self.board()
@@ -417,8 +417,8 @@ class ConsoleSecurityTests(ConsoleTestCase):
         board.service.nodes = mock.Mock()
         candidate = board.service.nodes.candidate.return_value
         candidate.call.return_value = {"ledgerId": "00000000-0000-4000-8000-000000000098",
-                                       "platform": "Windows", "arch": "AMD64"}
-        params = {"nodeId": node_id, "nodeAlias": "Windows lab", "relayRoute": route, "token": token}
+                                       "nodeName": "Remote host", "platform": "Windows", "arch": "AMD64"}
+        params = {"nodeId": node_id, "nodeName": "Remote host", "nodeAlias": "Windows lab", "relayRoute": route, "token": token}
         rejected, _, _ = browser.command("node_pair", params, csrf="invalid")
         self.assertEqual(rejected, 403)
         board.service.nodes.candidate.assert_not_called()

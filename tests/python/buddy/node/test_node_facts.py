@@ -32,7 +32,7 @@ class NodeFactsTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory(dir=os.environ["HMB_CHECKS_TMPDIR"]))).resolve()
         fsync_json(self.root / 'node-config.json', {
-            'nodeId': NODE, 'nodeAlias': 'fixture', 'capacity': 4,
+            'nodeId': NODE, 'nodeName': 'fixture', 'capacity': 4,
             'boards': {BOARD_A: 'a' * 64, BOARD_B: 'b' * 64},
         })
         self.node = NodeDaemon(self.root)

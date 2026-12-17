@@ -30,7 +30,8 @@ from ...protocol.node_client import private_node_path
 from ...protocol.node_control import (
     BOARD_ID_METADATA,
     MAX_CHUNK_BYTES, MAX_DISCOVERY_BYTES, MAX_FACT_ITEMS, NodeControl, NodeExecutionSink, decode_request,
-    encode_chunk, encode_envelope, encode_hint, validate_call_id, validate_node_identity,
+    encode_chunk, encode_envelope, encode_hint, remote_discovery_view as _remote_discovery_view,
+    validate_call_id, validate_node_identity,
 )
 from ...state_root import check_state_root
 from .archive import Archives, attempt_material, committed_inquiry
@@ -56,8 +57,10 @@ class _BoardControl:
         if self.node.board_state is None or not ipc:
             if method == "dispatch_attempt" and "executionInput" not in fact:
                 raise ValueError("remote dispatch requires structured executionInput")
-            if method == "discover_harnesses" and "searchPath" in fact:
-                raise ValueError("remote harness discovery cannot supply searchPath")
+            if method == "discover_harnesses":
+                for field in ("searchPath", "manualPath"):
+                    if field in fact:
+                        raise ValueError(f"remote harness discovery cannot supply {field}")
         if "ledgerId" in fact and fact["ledgerId"] != self.node.ledger.ledger_id:
             raise cc.error.ResourceExecutionError("Dispatch ledger identity does not match the request",
                                                   details={"error_code": "NODE_LEDGER_MISMATCH"})
@@ -65,7 +68,7 @@ class _BoardControl:
 
     def node_info(self, request):
         fact = self._decode("node_info", request)
-        return encode_envelope({**fact, "nodeAlias": self.node.alias, "pid": os.getpid(),
+        return encode_envelope({**fact, "nodeName": self.node.name, "pid": os.getpid(),
                                 "ledgerId": self.node.ledger.ledger_id,
                                 "runtimeIdentity": self.node.runtime_id, "capacity": self.node.ledger.capacity,
                                 **({"runtime": self.node.runtime} if self.node.runtime else {}),
@@ -182,7 +185,8 @@ class _BoardControl:
                     environment = os.environ | {"PATH": fact["searchPath"]}
                 current = discovery.discover(name, state_dir=state, manual_path=fact.get("manualPath"),
                                              environment=environment)
-                details[name] = {"discovery": current}
+                details[name] = {"discovery": current if self.node.board_state is not None
+                                 else _remote_discovery_view(current)}
             available = current["available"] if current is not None else adapter.available()[0]
             if fact.get("includeCatalog") and available and adapter.model_discovery:
                 from ...harness_selection import bound
@@ -372,16 +376,16 @@ class NodeDaemon:
         path = self.root / "node-config.json"
         config = decode_strict_json(read_bytes(path))
         self.node_id = config["nodeId"]
-        self.alias = config["nodeAlias"]
+        self.name = config["nodeName"]
         boards = config["boards"]
         self.network = config.get("network")
         self.relay_route = config.get("relayRoute")
         capacity = config["capacity"]
-        if config.keys() - {"nodeId", "nodeAlias", "capacity", "boards", "ledgerId",
+        if config.keys() - {"nodeId", "nodeName", "capacity", "boards", "ledgerId",
                             "relayRoute", "network", "boardInputs"} or not boards:
             raise ValueError("invalid node configuration")
-        if not isinstance(self.alias, str) or not self.alias or type(capacity) is not int or not 1 <= capacity <= 256:
-            raise ValueError("invalid node alias or node capacity")
+        if not isinstance(self.name, str) or not self.name or type(capacity) is not int or not 1 <= capacity <= 256:
+            raise ValueError("invalid node name or node capacity")
         if self.network is not None:
             if self.board_state is not None or self.relay_route != f"hmb-node-{self.node_id}":
                 raise ValueError("networked mode requires a standalone execution node route")

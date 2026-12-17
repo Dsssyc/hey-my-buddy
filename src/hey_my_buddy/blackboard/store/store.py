@@ -32,7 +32,7 @@ from .db import (
     TASK_STATES,
     TERMINAL_TASK_STATES,
     Database,
-    board_id, local_node_id,
+    board_id, execution_node_view, local_node_id, node_by_alias, ordered_execution_nodes,
     require_same_execution_target,
     utc_now,
 )
@@ -1858,27 +1858,25 @@ class BoardStore:
 
     def list_nodes(self):
         with self.db.read() as connection:
-            return [self._node_view(row) for row in connection.execute(
-                "SELECT * FROM execution_nodes ORDER BY is_local DESC, alias COLLATE NOCASE, node_id")]
+            return [self._node_view(row) for row in ordered_execution_nodes(connection)]
 
     @staticmethod
     def _node_view(row):
-        return {"nodeId": row["node_id"], "nodeAlias": row["alias"], "isLocal": bool(row["is_local"]),
-                "platform": row["platform"], "arch": row["arch"], "trustState": row["trust_state"],
-                "relayRoute": row["relay_route"], "ledgerId": row["ledger_id"],
-                "createdAt": row["created_at"], "updatedAt": row["updated_at"]}
+        return execution_node_view(row) | {"ledgerId": row["ledger_id"]}
 
     def _record_node_change(self, connection, kind, node_id):
         row = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
         node = self._node_view(row)
-        payload = {field: node[field] for field in ("nodeId", "nodeAlias", "trustState", "relayRoute")}
+        payload = {"nodeId": node_id, "nodeAlias": node["alias"], "trustState": node["trustState"],
+                   "relayRoute": node["relayRoute"]}
         return node, self._append_event(connection, kind, payload=payload)
 
     def pair_node(self, params, info):
         from ...protocol.c4_relay import node_credential_path, read_private_json, write_private_json
-        from ..evaluation.user_policy import _rename_nodes
-
         node_id = params["nodeId"]
+        name = schemas.normalize_node_alias(info["nodeName"], is_local=False)
+        if params["nodeName"].strip() != name:
+            raise BoardError("INVALID_ARGUMENT", "Pairing credentials name a different execution node", nodeId=node_id)
         path = node_credential_path(self.directory, node_id)
         with self.db.write() as connection:
             now = self.now()
@@ -1887,15 +1885,20 @@ class BoardStore:
             existing = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
             if existing is not None and existing["ledger_id"] not in (None, info["ledgerId"]):
                 raise BoardError("NODE_LEDGER_MISMATCH", "Execution node has a different dispatch ledger", nodeId=node_id)
+            if "nodeAlias" in params:
+                alias = schemas.normalize_optional_node_alias(params["nodeAlias"], is_local=False)
+            else:
+                alias = existing["alias"] if existing is not None else None
+            conflict = node_by_alias(connection, alias or name)
+            if conflict is not None and conflict["node_id"] != node_id:
+                raise BoardError("ALIAS_CONFLICT", "Execution node display names must be unique")
             connection.execute(
-                "INSERT INTO execution_nodes (node_id,alias,platform,arch,relay_route,ledger_id,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET trust_state='active',"
-                " platform=excluded.platform,arch=excluded.arch,relay_route=excluded.relay_route,"
-                " ledger_id=excluded.ledger_id,updated_at=excluded.updated_at",
-                (node_id, existing["alias"] if existing else node_id, info["platform"], info["arch"],
-                 params["relayRoute"], info["ledgerId"], now, now),
+                "INSERT INTO execution_nodes (node_id,node_name,alias,platform,arch,relay_route,ledger_id,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET trust_state='active',"
+                " node_name=excluded.node_name,alias=excluded.alias,platform=excluded.platform,arch=excluded.arch,"
+                " relay_route=excluded.relay_route,ledger_id=excluded.ledger_id,updated_at=excluded.updated_at",
+                (node_id, name, alias, info["platform"], info["arch"], params["relayRoute"], info["ledgerId"], now, now),
             )
-            _rename_nodes(connection, [{"nodeId": node_id, "alias": params["nodeAlias"]}], now)
             try:
                 previous = read_private_json(path)
             except FileNotFoundError:
@@ -1932,6 +1935,24 @@ class BoardStore:
             node, head = self._record_node_change(connection, "node.renamed", node_id)
         self._notify(head)
         return node
+
+    def reconcile_node_name(self, node_id, reported_name, ledger_id):
+        name = schemas.normalize_node_alias(reported_name, is_local=False)
+        with self.db.write() as connection:
+            row = connection.execute(
+                "SELECT node_name,alias FROM execution_nodes WHERE node_id=? AND trust_state='active' AND ledger_id=?",
+                (node_id, ledger_id),
+            ).fetchone()
+            if row is None or row["node_name"] == name:
+                return
+            if row["alias"] is None:
+                conflict = node_by_alias(connection, name)
+                if conflict is not None and conflict["node_id"] != node_id:
+                    return
+            connection.execute("UPDATE execution_nodes SET node_name=?,updated_at=? WHERE node_id=?",
+                               (name, self.now(), node_id))
+            _, head = self._record_node_change(connection, "node.name_changed", node_id)
+        self._notify(head)
 
     def node_ledger_id(self, node_id):
         with self.db.read() as connection:

@@ -299,13 +299,13 @@ class NodeFaultMatrixTests(BoardTestCase):
         with bridge(self.directory, test_binary(self)) as mesh, self.daemon(env=options):
             board = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
             root = self.directory / "remote"
-            init = node_init({"stateDir": str(root), "nodeAlias": "matrix", "boardId": board["boardId"],
+            init = node_init({"stateDir": str(root), "nodeName": "matrix", "boardId": board["boardId"],
                               "network": mesh | {"relayId": "matrix", "seeds": [board["seedUrl"]]}})
             second = None
             if other_board:
                 other = self.board(directory=ensure_private_dir(self.directory / "other-board"))
                 with other.store.db.read() as db:
-                    second = node_init({"stateDir": str(root), "nodeAlias": "matrix", "boardId": board_id(db)})
+                    second = node_init({"stateDir": str(root), "nodeName": "matrix", "boardId": board_id(db)})
             node_id = init["nodeId"]
 
             def endpoint():
@@ -313,12 +313,13 @@ class NodeFaultMatrixTests(BoardTestCase):
                 return NodeEndpoint(node_id, relay["url"], relay["ipcRoot"], init["relayRoute"])
 
             client = NodeClient(board["boardId"], {node_id: NodeTarget(init["token"], endpoint)}, timeout=5)
-            env = self.child_environment({"HMB_CODEX_CLI": remote_codex})
+            env = self.child_environment({"HMB_CODEX_CLI": remote_codex,
+                                          "PATH": str(Path(remote_codex).parent) + os.pathsep + os.environ["PATH"]})
             node = NodeProcess(root, env, "--remote", client, {"boardId": board["boardId"], "nodeId": node_id})
             try:
                 node.start()
                 self.assertEqual(until(lambda: self.call("node-pair", **init))["trustState"], "active")
-                self.set_harness(node_id, remote_codex)
+                self.set_harness(node_id)
                 if second:
                     self.assertNotEqual(init["token"], second["token"])
                     second = NodeClient(second["boardId"], {node_id: NodeTarget(second["token"], endpoint)})
@@ -331,8 +332,12 @@ class NodeFaultMatrixTests(BoardTestCase):
                     second.close()
                 node.close()
 
-    def set_harness(self, node_id, executable):
-        health = self.call("harness-set", harness="codex", nodeId=node_id, path=executable)["harness"]
+    def set_harness(self, node_id, executable=None):
+        if executable is None:
+            reply = self.call("capabilities", nodeId=node_id, harness="codex", refresh=True)
+            health = next(row for row in reply["harnesses"] if row["harness"] == "codex")
+        else:
+            health = self.call("harness-set", harness="codex", nodeId=node_id, path=executable)["harness"]
         self.assertEqual(health["status"], "ready", health)
         with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
             db.execute("UPDATE buddies SET enabled=1 WHERE node_id=? AND harness='codex'", (node_id,))
@@ -460,7 +465,8 @@ class NodeFaultMatrixTests(BoardTestCase):
         with self.remote_node() as (node, fixture, (_local_state, executable), _other):
             remote = node.binding["nodeId"]
             with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
-                local, alias = db.execute("SELECT node_id,alias FROM execution_nodes WHERE is_local=1").fetchone()
+                local, alias = db.execute(
+                    "SELECT node_id,COALESCE(alias, node_name) FROM execution_nodes WHERE is_local=1").fetchone()
             self.set_harness(local, executable)
             with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
                 groups = {(node_id, model): group for node_id, model, group in db.execute(

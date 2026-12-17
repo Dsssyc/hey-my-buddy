@@ -58,7 +58,7 @@ class NodeNetworkPairingTests(BoardTestCase):
         self.assertFalse(status["running"])
         self.assertIsNone(status["url"])
         node_id = str(uuid.uuid4())
-        pairing = {"nodeId": node_id, "nodeAlias": "Remote", "relayRoute": f"hmb-node-{node_id}",
+        pairing = {"nodeId": node_id, "nodeName": "Remote", "relayRoute": f"hmb-node-{node_id}",
                    "nodeToken": "a" * 64, "boardId": status["boardId"]}
         for operation, request in (("node_network", {}), ("node_pair", pairing)):
             with self.subTest(operation=operation), self.assertRaises(BoardError) as failure:
@@ -69,8 +69,8 @@ class NodeNetworkPairingTests(BoardTestCase):
         store = self.board().store
         node_id = str(uuid.uuid4())
         route = f"hmb-node-{node_id}"
-        pairing = {"nodeId": node_id, "nodeAlias": "Remote", "relayRoute": route, "token": "a" * 64}
-        info = {"platform": "test", "arch": "test", "ledgerId": str(uuid.uuid4())}
+        pairing = {"nodeId": node_id, "nodeName": "Remote", "relayRoute": route, "token": "a" * 64}
+        info = {"nodeName": "Remote", "platform": "test", "arch": "test", "ledgerId": str(uuid.uuid4())}
         seen = []
         cursor = store.events_read({})["head"]
 
@@ -100,7 +100,7 @@ class NodeNetworkPairingTests(BoardTestCase):
             network = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
             board_id = network["boardId"]
             remote_state = self.directory / "remote"
-            init = node_init({"stateDir": str(remote_state), "nodeAlias": "remote", "boardId": board_id,
+            init = node_init({"stateDir": str(remote_state), "nodeName": "remote", "boardId": board_id,
                               "network": mesh | {"relayId": "remote", "seeds": [network["seedUrl"]]}})
             node_id = init["nodeId"]
             node_publication = remote_state / "network" / "relay.json"
@@ -111,7 +111,9 @@ class NodeNetworkPairingTests(BoardTestCase):
                     return subprocess.Popen([sys.executable, str(fixture), "node-run",
                                              json.dumps({"stateDir": str(remote_state)})], stdin=subprocess.DEVNULL,
                                             stdout=log, stderr=subprocess.STDOUT,
-                                            env=self.child_environment({"HMB_CODEX_CLI": executable}))
+                                            env=self.child_environment({"HMB_CODEX_CLI": executable,
+                                                                        "PATH": str(Path(executable).parent) + os.pathsep
+                                                                                + os.environ["PATH"]}))
 
             child = start_remote()
             def node_endpoint():
@@ -136,9 +138,26 @@ class NodeNetworkPairingTests(BoardTestCase):
                 until(node_endpoint)
                 paired = until(lambda: self.call("node-pair", **init))
                 self.assertEqual(paired["trustState"], "active")
+                self.assertEqual((paired["nodeName"], paired["userAlias"], paired["alias"]),
+                                 ("remote", None, "remote"))
+                with self.assertRaises(BoardError) as mismatched:
+                    self.call("node-pair", **(init | {"nodeName": "wrong node"}))
+                self.assertEqual(mismatched.exception.code, "INVALID_ARGUMENT")
                 self.assertNotIn("token", paired)
                 renamed = self.call("node-rename", nodeId=node_id, nodeAlias="laptop")
-                self.assertEqual(renamed["nodeAlias"], "laptop")
+                self.assertEqual((renamed["nodeName"], renamed["userAlias"], renamed["alias"]),
+                                 ("remote", "laptop", "laptop"))
+                repaired = self.call("node-pair", **init)
+                self.assertEqual((repaired["userAlias"], repaired["alias"]), ("laptop", "laptop"))
+                cleared = self.call("node-rename", nodeId=node_id, nodeAlias=None)
+                self.assertEqual((cleared["nodeName"], cleared["userAlias"], cleared["alias"]),
+                                 ("remote", None, "remote"))
+                local_id = next(row["nodeId"] for row in self.call("node-list")["nodes"] if row["isLocal"])
+                with self.assertRaises(BoardError) as conflict:
+                    self.call("node-rename", nodeId=local_id, nodeAlias="REMOTE")
+                self.assertEqual(conflict.exception.code, "ALIAS_CONFLICT")
+                renamed = self.call("node-rename", nodeId=node_id, nodeAlias="laptop")
+
                 def discovered_peer():
                     reply = self.call("node-list")
                     return reply if reply["network"]["peers"] else None
@@ -159,10 +178,29 @@ class NodeNetworkPairingTests(BoardTestCase):
                         self.assertNotIn(secret.encode(), database.read_bytes())
 
                 local = next(row for row in listing["nodes"] if row["isLocal"])
-                for target in (local["nodeId"], node_id):
-                    health = self.call("harness-set", harness="codex", nodeId=target, path=executable)["harness"]
-                    log_path = self.directory / ("remote.log" if target == node_id else "local-node/node.log")
-                    self.assertEqual(health["status"], "ready", (health, log_path.read_text(errors="replace")[-4000:]))
+                self.assertEqual(self.call("harness-set", harness="codex", nodeId=local["nodeId"],
+                                           path=executable)["harness"]["executable"], executable)
+                with self.assertRaises(BoardError) as denied:
+                    self.call("harness-set", harness="codex", nodeId=node_id, path=executable)
+                self.assertEqual(denied.exception.code, "REMOTE_HARNESS_PATH_FORBIDDEN")
+
+                node = node_client(init["token"])
+                discovery_request = {"boardId": board_id, "nodeId": node_id, "harness": "codex", "refresh": True}
+                with self.assertRaises(BoardError) as invalid_discovery:
+                    node.discover_harnesses(discovery_request | {"manualPath": executable})
+                self.assertIn("remote harness discovery cannot supply manualPath",
+                              str(invalid_discovery.exception.__cause__))
+                discovery = node.discover_harnesses(discovery_request)["details"]["codex"]["discovery"]
+                self.assertEqual(discovery["status"], "ready")
+                self.assertTrue(discovery["candidates"])
+                self.assertNotIn(executable, json.dumps(discovery))
+                self.assertNotIn("command", discovery)
+                self.assertTrue(all("path" not in row for row in discovery["candidates"]))
+
+                reply = self.call("capabilities", nodeId=node_id, harness="codex", refresh=True)
+                health = next(row for row in reply["harnesses"] if row["harness"] == "codex")
+                self.assertEqual((health["nodeId"], health["status"]), (node_id, "ready"), health)
+                self.assertNotIn(executable, json.dumps(health))
                 with store.db.read() as db:
                     catalog_before = [tuple(row) for row in db.execute(
                         "SELECT node_id,quota_group_id,pending_since,confirmed_absent_at FROM model_services"

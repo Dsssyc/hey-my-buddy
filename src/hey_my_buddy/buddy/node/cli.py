@@ -26,7 +26,7 @@ def node_config_lock(root):
 def node_init(params):
     root = check_state_root(Path(params["stateDir"]), create=True)
     path = root / "node-config.json"
-    alias = normalize_node_alias(params["nodeAlias"], is_local=False)
+    name = normalize_node_alias(params["nodeName"], is_local=False)
     board_id = params["boardId"]
     token = secrets.token_hex(32)
     with node_config_lock(root):
@@ -34,11 +34,12 @@ def node_init(params):
             config = read_private_json(path)
         except FileNotFoundError:
             node_id = str(uuid.uuid4())
-            config = {"nodeId": node_id, "nodeAlias": alias, "capacity": 4, "boards": {},
+            config = {"nodeId": node_id, "nodeName": name, "capacity": 4, "boards": {},
                       "relayRoute": f"hmb-node-{node_id}", "boardInputs": {}}
         if "relayRoute" not in config:
             raise BoardError("INVALID_ARGUMENT", "Standalone commands require a standalone node state directory")
-        config["nodeAlias"] = alias
+        config.pop("nodeAlias", None)
+        config["nodeName"] = name
         config["capacity"] = params.get("capacity") or config["capacity"]
         config["boards"][board_id] = token
         config["boardInputs"][board_id] = {"route": f"hmb-board-input-{board_id}"}
@@ -56,7 +57,7 @@ def node_init(params):
         finally:
             ledger.close()
         write_private_json(path, config)
-    return {key: config[key] for key in ("nodeId", "nodeAlias", "relayRoute", "ledgerId")} | {
+    return {key: config[key] for key in ("nodeId", "nodeName", "relayRoute", "ledgerId")} | {
         "boardId": board_id, "token": token}
 
 

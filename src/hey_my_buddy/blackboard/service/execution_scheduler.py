@@ -108,6 +108,7 @@ class NodeScheduler:
 class ExecutionScheduler:
     TICK_SECONDS = 0.5
     STOP_GRACE_SECONDS = 8.0
+    NODE_INFO_SECONDS = 60.0
 
     def __init__(self, service, node, *, live_registry):
         self.service = service
@@ -119,6 +120,7 @@ class ExecutionScheduler:
         self._stopping = threading.Event()
         self._stop_wake = threading.Event()
         self.stops_forwarded = threading.Event()
+        self._next_node_info = 0.0
         self._channels = {}
         self._stops_sent = {}
         self._thread = threading.Thread(target=self._run, name=f"execution-reconcile:{node.node_id}", daemon=True)
@@ -266,10 +268,30 @@ class ExecutionScheduler:
             # The Node keeps accepting progress and results while the installer
             # fences the Blackboard. Import them after the fence is released.
             return
-        if self.store.node_ledger_id(self.node.node_id) is None:
+        node_id = self.node.node_id
+        ledger_id = self.store.node_ledger_id(node_id)
+        if ledger_id is None:
             info = self.client.call("node_info", self.node.binding)
-            self.store.bind_node_ledger(self.node.node_id, info["ledgerId"])
-        for row in self.store.dispatch_snapshots(self.node.node_id):
+            self.store.bind_node_ledger(node_id, info["ledgerId"])
+            if not self.node.is_local:
+                self.store.reconcile_node_name(node_id, info["nodeName"], info["ledgerId"])
+                self._next_node_info = time.monotonic() + self.NODE_INFO_SECONDS
+        dispatches = self.store.dispatch_snapshots(node_id)
+        if (ledger_id is not None and dispatches and not self.node.is_local
+                and (now := time.monotonic()) >= self._next_node_info):
+            self._next_node_info = now + self.NODE_INFO_SECONDS
+            try:
+                info = self.client.call("node_info", self.node.binding)
+            except (BoardError, rpc_error.CCBaseError, OSError) as error:
+                # Each dispatch's observation below owns its connection state.
+                if not (self._lost_contact(error)
+                        or isinstance(error, OSError)
+                        or isinstance(error, rpc_error.CoreError) and error.category == "transport"
+                        or isinstance(error, BoardError) and error.code in {"NODE_CONNECT_PENDING", "NODE_CALL_CAPACITY"}):
+                    raise
+            else:
+                self.store.reconcile_node_name(node_id, info["nodeName"], info["ledgerId"])
+        for row in dispatches:
             if self._stopping.is_set() or self.service.control.get("restart_requested"):
                 return
             try:

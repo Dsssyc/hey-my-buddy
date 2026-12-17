@@ -7,7 +7,7 @@ import { Input } from "../components/ui/input";
 import type { ExecutionNode } from "../types";
 
 export type NodeAction = { kind: "pair" } | { kind: "stop" | "revoke"; node: ExecutionNode };
-type PairFields = { nodeId: string; nodeAlias: string; relayRoute: string; token: string };
+type PairFields = { nodeId: string; nodeName: string; relayRoute: string; token: string };
 export type NodeCommand =
   | { operation: "node_pair"; params: PairFields }
   | { operation: "node_stop"; params: { nodeId: string; requireIdle: boolean } }
@@ -31,7 +31,7 @@ export function NodeActionDialog({ action, busy, unavailable, feedback, onClose,
       const token = String(values.get("token")).trim();
       (form.elements.namedItem("token") as HTMLInputElement).value = "";
       onSubmit({ operation: "node_pair", params: {
-        nodeId: String(values.get("nodeId")).trim(), nodeAlias: String(values.get("nodeAlias")).trim(),
+        nodeId: String(values.get("nodeId")).trim(), nodeName: String(values.get("declaredNodeName")).trim(),
         relayRoute: String(values.get("relayRoute")).trim(), token,
       } });
     } else if (action.kind === "stop") {
@@ -47,9 +47,9 @@ export function NodeActionDialog({ action, busy, unavailable, feedback, onClose,
       <DialogTitle>{pairing ? t("nodes.pair") : t(action.kind === "stop" ? "nodes.stopTitle" : "nodes.revokeTitle", { alias: action.node.alias })}</DialogTitle>
       {!pairing && <DialogDescription>{t(action.kind === "stop" ? "nodes.stopWarning" : "nodes.revokeWarning")}</DialogDescription>}
       <form onSubmit={submit} aria-busy={busy} autoComplete="off" className="space-y-4">
-        {pairing && (["nodeId", "nodeAlias", "relayRoute", "token"] as const).map(name => <div className="grid gap-1.5" key={name}>
+        {pairing && (["nodeId", "nodeName", "relayRoute", "token"] as const).map(name => <div className="grid gap-1.5" key={name}>
           <label htmlFor={`${id}-${name}`} className="text-sm">{t(`nodes.field.${name}`)}</label>
-          <Input id={`${id}-${name}`} name={name} type={name === "token" ? "password" : "text"} required
+          <Input id={`${id}-${name}`} name={name === "nodeName" ? "declaredNodeName" : name} type={name === "token" ? "password" : "text"} required
             disabled={busy || unavailable} maxLength={name === "relayRoute" ? 128 : 64}
             autoComplete={name === "token" ? "new-password" : "off"} spellCheck={false} />
         </div>)}
