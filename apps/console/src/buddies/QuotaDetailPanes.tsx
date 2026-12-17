@@ -65,8 +65,8 @@ export function ArchiveDetailPane({
               <StateMark kind="hand" />
               {t("quota.archive.splitStatus", { n: formatNumber(archive.groups.length) })}
             </span> : <span className="inline-flex items-center gap-1.5">
-              <StateMark kind={archive.cooling ? "hand" : "live"} />
-              <span>{t("quota.archive.unifiedStatus")}</span>
+              <StateMark kind={archive.cooling ? "hand" : archive.enabledTotal > 0 ? "live" : "idle"} />
+              <span>{t(archive.isMultiNode || archive.isShared ? "quota.archive.unifiedStatus" : "quota.archive.singleStatus")}</span>
               <button type="button" onClick={() => onOpenGroup(archive.groups[0].groupId)}
                 className="font-medium text-foreground underline decoration-line2 underline-offset-4 transition-colors duration-150 hover:text-live focus-visible:outline-2 focus-visible:outline-ring motion-reduce:transition-none">
                 {archive.groups[0].name}

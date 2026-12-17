@@ -27,7 +27,7 @@ export default {
   "nodes.field.nodeId": "Node ID",
   "nodes.field.nodeName": "Node name",
   "nodes.field.nodeAlias": "Custom alias (optional)",
-  "nodes.field.nodeAliasPlaceholder": "Leave blank to use node name",
+  "nodes.field.nodeAliasPlaceholder": "Leave blank to keep declared or existing name",
   "nodes.field.relayRoute": "Relay route",
   "nodes.field.token": "Pairing token",
   "nodes.rotate": "To rotate a key, run <command>hey-my-buddy node-rotate-key</command> on the node and pair it again.",

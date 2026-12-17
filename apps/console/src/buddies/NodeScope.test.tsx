@@ -36,6 +36,8 @@ it("shows original node name subtitle when aliased and filters when more than si
   const search = screen.getByRole("searchbox", { name: "搜索节点" });
   await user.type(search, "win-box");
   expect(screen.getAllByRole("option")).toHaveLength(1);
-  await user.click(screen.getByRole("option", { name: /GPU Lab/ }));
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(screen.getByRole("option", { name: /GPU Lab/ }));
+  await user.keyboard("{Enter}");
   expect(onChange).toHaveBeenCalledExactlyOnceWith(aliased.nodeId);
 });

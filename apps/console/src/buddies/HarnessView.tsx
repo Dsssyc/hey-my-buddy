@@ -60,7 +60,7 @@ export function HarnessView({ actions, active, hidden, location, nodes, nodeId, 
       <div><div className="border-b bg-card px-3 py-2 text-xs sm:px-6">
         <div className="mx-auto flex max-w-[1040px] flex-wrap items-center gap-x-5 gap-y-1">
           {actions.guard && <p role="status">{actions.guard}</p>}
-          {actions.error && <p className="flex flex-wrap items-center gap-2 text-fail" role="alert">{actions.error}{actions.retry && <Button variant="outline" size="sm" onClick={() => void actions.run(actions.retry!)}>{t("harness.retry")}</Button>}</p>}
+          {actions.error && <p className="flex flex-wrap items-center gap-2 text-fail" role="alert">{actions.error}{actions.retry && !revoked && <Button variant="outline" size="sm" onClick={() => void actions.run(actions.retry!)}>{t("harness.retry")}</Button>}</p>}
           {actions.note && <p role="status">{actions.note}</p>}
         </div>
       </div></div>

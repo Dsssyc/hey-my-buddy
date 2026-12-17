@@ -82,7 +82,11 @@ function NodeRow({ node, api, csrfToken, refresh, unavailable, onAction }: Contr
       <form className="flex min-w-0 flex-wrap items-center gap-2" aria-busy={busy} onSubmit={event => { event.preventDefault(); void submitRename(nextAlias); }}>
         <label htmlFor={inputId} className="text-xs text-ink2">{t("nodes.alias")}</label>
         <Input id={inputId} className="h-8 w-52 max-w-full text-sm shadow-none" value={inputValue} placeholder={node.nodeName}
-          readOnly={unavailable || busy} maxLength={64} onChange={event => { setDraft(event.target.value); setError(""); }} />
+          readOnly={unavailable || busy} maxLength={64} onChange={event => {
+            const next = event.target.value;
+            setDraft(next === currentAlias ? undefined : next);
+            setError("");
+          }} />
         <Hint text={refusal}><Button type="submit" variant="outline" size="sm" aria-disabled={disabled || undefined}>
           {t(busy ? "nodes.saving" : "nodes.save")}
         </Button></Hint>

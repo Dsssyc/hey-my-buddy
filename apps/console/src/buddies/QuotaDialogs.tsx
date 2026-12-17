@@ -72,7 +72,7 @@ export function QuotaMoveDialog({ member, targets, disabled, feedback, onMove, o
 }) {
   const { t } = useTranslation("buddies");
   const [query, setQuery] = useState("");
-  const showSearch = targets.length > 6;
+  const showSearch = targets.length > 6 || query.length > 0;
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return targets;
@@ -102,8 +102,10 @@ export function QuotaMoveDialog({ member, targets, disabled, feedback, onMove, o
   </>;
 }
 
-export function QuotaAddMembersDialog({ group, groups, localNodeId, disabled, feedback, onAdd, onClose }: {
-  group: QuotaGroup; groups: QuotaGroup[]; localNodeId: string | undefined; disabled: boolean; feedback: ReactNode;
+export function QuotaAddMembersDialog({ group, groups, localNodeId, showProvider, disabled, feedback, onAdd, onClose }: {
+  group: QuotaGroup; groups: QuotaGroup[]; localNodeId: string | undefined;
+  showProvider: (member: QuotaMember) => boolean;
+  disabled: boolean; feedback: ReactNode;
   onAdd: (members: QuotaMember[]) => void; onClose: () => void;
 }) {
   const { t } = useTranslation("buddies");
@@ -132,16 +134,20 @@ export function QuotaAddMembersDialog({ group, groups, localNodeId, disabled, fe
   const [enabledOnly, setEnabledOnly] = useState(hasEnabled);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const filterEnabled = hasEnabled && enabledOnly;
+
+  const eligible = useMemo(() => (
+    filterEnabled ? candidates.filter(({ member }) => member.enabledEffortCount > 0) : candidates
+  ), [candidates, filterEnabled]);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return candidates.filter(({ member, sourceGroup }) => {
-      if (enabledOnly && !needle && member.enabledEffortCount === 0) return false;
-      if (!needle) return true;
-      return [member.harness, member.provider, member.model, member.nodeAlias, sourceGroup.name]
-        .some(field => field.toLowerCase().includes(needle));
-    });
-  }, [candidates, enabledOnly, query]);
+    if (!needle) return eligible;
+    return eligible.filter(({ member, sourceGroup }) => (
+      [member.harness, member.provider, member.model, member.nodeAlias, sourceGroup.name]
+        .some(field => field.toLowerCase().includes(needle))
+    ));
+  }, [eligible, query]);
 
   function toggle(key: string) {
     setSelected(previous => {
@@ -152,7 +158,7 @@ export function QuotaAddMembersDialog({ group, groups, localNodeId, disabled, fe
     });
   }
 
-  const chosenMembers = candidates.filter(item => selected.has(item.key)).map(item => item.member);
+  const chosenMembers = eligible.filter(item => selected.has(item.key)).map(item => item.member);
 
   return <>
     <DialogTitle>{t("quota.group.addMembersTitle", { name: group.name })}</DialogTitle>
@@ -163,7 +169,7 @@ export function QuotaAddMembersDialog({ group, groups, localNodeId, disabled, fe
           aria-label={t("quota.group.addSearch")} placeholder={t("quota.group.addSearch")}
           className="h-8 min-w-44 flex-1 text-xs shadow-none" />
         {hasEnabled && <label className="flex items-center gap-2 text-xs whitespace-nowrap text-ink2">
-          <Checkbox checked={enabledOnly} onCheckedChange={checked => setEnabledOnly(checked === true)} />
+          <Checkbox checked={filterEnabled} onCheckedChange={checked => setEnabledOnly(checked === true)} />
           {t("quota.group.addEnabledOnly")}
         </label>}
       </div>
@@ -182,6 +188,7 @@ export function QuotaAddMembersDialog({ group, groups, localNodeId, disabled, fe
                   <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink2">
                     <span className={cn("border-l pl-1.5", isLocal ? "border-line2" : "border-live text-live")}>{member.nodeAlias}</span>
                     <span>{harnessName(member.harness)}</span>
+                    {showProvider(member) && <span className="wrap-anywhere">{member.provider}</span>}
                     <span className="inline-flex items-center gap-1">
                       <StateMark kind={member.enabledEffortCount ? "live" : "idle"} />
                       {t("quota.enabled", { n: formatNumber(member.enabledEffortCount) })}

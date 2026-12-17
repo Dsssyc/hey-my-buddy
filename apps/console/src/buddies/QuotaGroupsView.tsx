@@ -58,8 +58,9 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
   const localNodeId = executionNodes.find(node => node.isLocal)?.nodeId;
   const nodesById = useMemo(() => new Map(executionNodes.map(node => [node.nodeId, node])), [executionNodes]);
   const providersMap = useMemo(() => providersByHarnessModel(groups), [groups]);
-  const coolingList = useCooling(groups);
-  const cooling = useMemo(() => new Set(coolingList.map(group => group.groupId)), [coolingList]);
+  const showProvider = (member: QuotaMember) => (providersMap.get(JSON.stringify([member.harness, member.model]))?.size ?? 0) > 1;
+  const coolingKey = useCooling(groups).map(group => group.groupId).sort().join("\0");
+  const cooling = useMemo(() => new Set(coolingKey ? coolingKey.split("\0") : []), [coolingKey]);
   const archives = useMemo(() => buildArchives(groups, cooling, localNodeId), [groups, cooling, localNodeId]);
 
   const target = location.target ?? null;
@@ -79,6 +80,12 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
   const newButton = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const handledTarget = useRef<string | null>(null);
+  const activeRef = useRef(active);
+  const perspectiveRef = useRef(perspective);
+  const targetRef = useRef(target);
+  activeRef.current = active;
+  perspectiveRef.current = perspective;
+  targetRef.current = target;
   const disabled = !canWrite || busy;
 
   const needle = query.trim().toLowerCase();
@@ -113,36 +120,78 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
   const singleGroups = useMemo(() => filteredGroups.filter(group => !isGroupFeatured(group, cooling)), [cooling, filteredGroups]);
 
   const selectedArchive = filteredArchives.find(item => item.key === selectedArchiveKey)
-    ?? archives.find(item => item.key === selectedArchiveKey && (!needle || matchesArchive(item, needle, nodesById)))
     ?? archiveSections[0]?.items[0]
     ?? null;
 
-  const selectedGroup = (target ? groups.find(group => group.groupId === target) : undefined)
-    ?? filteredGroups.find(group => group.groupId === selectedGroupId)
-    ?? groups.find(group => group.groupId === selectedGroupId && (!needle || matchesGroup(group, needle, nodesById)))
+  const selectedGroup = filteredGroups.find(group => group.groupId === selectedGroupId)
     ?? filteredGroups[0]
     ?? null;
 
   useEffect(() => {
     if (!active || !target) { handledTarget.current = null; return; }
     if (handledTarget.current === target) return;
+    handledTarget.current = target;
     setPerspective("groups");
     setSelectedGroupId(target);
     const targetedGroup = groups.find(group => group.groupId === target);
     if (targetedGroup && !isGroupRelevant(targetedGroup, cooling)) setShowAll(true);
     setQuery("");
+    if (!targetedGroup) return;
     const frame = requestAnimationFrame(() => {
       const element = document.getElementById(quotaGroupElementId(target));
       if (element) {
         element.focus({ preventScroll: true });
         element.scrollIntoView?.({ block: "nearest" });
-        handledTarget.current = target;
       }
     });
     return () => cancelAnimationFrame(frame);
   }, [active, cooling, groups, target]);
 
+  // Keep drag state clean even if the dragged row unmounts during a snapshot refresh.
+  useEffect(() => {
+    if (!drag) return;
+    const stillPresent = groups.some(group =>
+      group.groupId === drag.group.groupId
+      && group.members.some(member => modelServiceKey(member) === modelServiceKey(drag.member)));
+    if (!stillPresent) {
+      setDrag(null);
+      setOver(null);
+      return;
+    }
+    const clear = () => { setDrag(null); setOver(null); };
+    window.addEventListener("dragend", clear);
+    return () => window.removeEventListener("dragend", clear);
+  }, [drag, groups]);
+
+  // Re-resolve dialog subjects against the live snapshot so renames/deletes stay consistent.
+  const liveDialog = useMemo<DialogState | null>(() => {
+    if (!dialog) return null;
+    if (dialog.kind === "edit" || dialog.kind === "add") {
+      const group = groups.find(item => item.groupId === dialog.group.groupId);
+      return group ? { kind: dialog.kind, group } : null;
+    }
+    if (dialog.kind === "move") {
+      const group = groups.find(item => item.groupId === dialog.source.group.groupId);
+      const member = group?.members.find(item => modelServiceKey(item) === modelServiceKey(dialog.source.member));
+      return group && member ? { kind: "move", source: { group, member } } : null;
+    }
+    if (dialog.member) {
+      const memberKey = modelServiceKey(dialog.member);
+      const liveMember = groups.flatMap(group => group.members).find(item => modelServiceKey(item) === memberKey);
+      return liveMember ? { kind: "create", member: liveMember } : null;
+    }
+    return dialog;
+  }, [dialog, groups]);
+
+  useEffect(() => {
+    if (dialog && !liveDialog && !busy) {
+      setDialog(null);
+      setFailure(null);
+    }
+  }, [busy, dialog, liveDialog]);
+
   function openGroup(groupId: string) {
+    setQuery("");
     setPerspective("groups");
     setSelectedGroupId(groupId);
     const chosen = groups.find(group => group.groupId === groupId);
@@ -182,7 +231,11 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
     return command("quota_group_assign", { groupId, members: members.map(memberPayload) });
   }
 
-  function createGroupWithMembers(fields: QuotaFields, member?: QuotaMember, focusCreated = true): Mutation {
+  function createGroupWithMembers(
+    fields: QuotaFields,
+    member?: QuotaMember,
+    focusMode: "always" | "ifGroups" | "never" = "ifGroups",
+  ): Mutation {
     const createGroup = command("quota_group_create", fields);
     let createdId: string | undefined;
     let assign: Mutation | undefined;
@@ -194,9 +247,12 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
         if (member) assign = assignMembers(createdId, [member]);
       }
       await assign?.();
-      if (focusCreated && createdId) {
+      if (!createdId || !activeRef.current || focusMode === "never") return;
+      if (focusMode === "always" || perspectiveRef.current === "groups") {
+        setQuery("");
         setPerspective("groups");
         setSelectedGroupId(createdId);
+        if (targetRef.current) onNavigate({ view: "quota" });
       }
     };
   }
@@ -216,7 +272,7 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
 
   function dropEvents(destination: QuotaGroup | "split"): HTMLAttributes<HTMLElement> {
     const key = destination === "split" ? destination : destination.groupId;
-    const canDrop = !disabled && drag && key !== drag.group.groupId;
+    const canDrop = !disabled && drag !== null && key !== drag.group.groupId;
     return {
       onDragOver: event => {
         if (!canDrop) return;
@@ -230,12 +286,12 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
         }
       },
       onDrop: event => {
-        if (!canDrop) return;
+        if (!canDrop || !drag) return;
         event.preventDefault();
         const { member } = drag;
         endDrag();
         void run(destination === "split"
-          ? createGroupWithMembers({ name: splitName(member, groups), concurrencyLimit: DEFAULT_QUOTA_LIMIT }, member, true)
+          ? createGroupWithMembers({ name: splitName(member, groups), concurrencyLimit: DEFAULT_QUOTA_LIMIT }, member, "ifGroups")
           : assignMembers(destination.groupId, [member]));
       },
     };
@@ -252,7 +308,7 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
 
   const feedback = failure && <div className="flex flex-wrap items-center gap-2 text-sm text-fail" role="alert">
     <span className="wrap-anywhere">{t("quota.failed")} {errorText(failure.error)}</span>
-    <Button variant="outline" size="sm" disabled={disabled} onClick={() => void run(failure.retry)}>{t("quota.retry")}</Button>
+    <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => void run(failure.retry)}>{t("quota.retry")}</Button>
   </div>;
 
   function renderGroupNavItem(group: QuotaGroup) {
@@ -298,8 +354,8 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
     </button>;
   }
 
-  const formGroup = dialog?.kind === "edit" ? dialog.group : undefined;
-  const splitMember = dialog?.kind === "create" ? dialog.member : undefined;
+  const formGroup = liveDialog?.kind === "edit" ? liveDialog.group : undefined;
+  const splitMember = liveDialog?.kind === "create" ? liveDialog.member : undefined;
 
   return <section aria-label={t("sections.quota")} className="view-presence flex min-h-0 min-w-0 flex-1 flex-col bg-card">
     <div data-slot="quota-toolbar" className="shrink-0 border-b bg-card px-4 py-2 sm:px-6">
@@ -316,7 +372,7 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
           {t("quota.newGroup")}
         </Button>
       </div>
-      {!dialog && feedback && <div className="mt-2">{feedback}</div>}
+      {!liveDialog && feedback && <div className="mt-2">{feedback}</div>}
     </div>
 
     <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
@@ -383,7 +439,7 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
               })}
             </div>)}
             {!archiveSections.length && <p className="px-4 py-6 text-center text-xs text-ink3">
-              {t(archives.length ? "quota.noMatches" : "quota.empty")}
+              {t(archives.length ? "quota.noMatches" : groups.length ? "quota.emptyModels" : "quota.empty")}
             </p>}
           </nav> : <nav aria-label={t("quota.listLabel.groups")} className="py-2">
             {featuredGroups.length > 0 && <div className="mb-2">
@@ -428,14 +484,16 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
                   onEditGroup={(group, button) => open({ kind: "edit", group }, button)}
                   onClearCooling={groupId => void run(command("quota_redetect", { groupId }))}
                   onSplitMember={member => void run(createGroupWithMembers(
-                    { name: splitName(member, groups), concurrencyLimit: DEFAULT_QUOTA_LIMIT }, member, false))}
+                    { name: splitName(member, groups), concurrencyLimit: DEFAULT_QUOTA_LIMIT }, member, "never"))}
                   onMoveMember={(group, member, button) => open({ kind: "move", source: { group, member } }, button)} />
-              : <p className="py-10 text-center text-sm text-ink3">{t(archives.length ? "quota.noMatches" : "quota.empty")}</p>)
+              : <p className="py-10 text-center text-sm text-ink3">
+                  {t(archives.length ? "quota.noMatches" : groups.length ? "quota.emptyModels" : "quota.empty")}
+                </p>)
             : (selectedGroup
               ? <GroupDetailPane group={selectedGroup} cooling={cooling.has(selectedGroup.groupId)}
                   localNodeId={localNodeId} hasAddableMembers={totalMembers > selectedGroup.members.length}
                   disabled={disabled}
-                  showProvider={member => (providersMap.get(JSON.stringify([member.harness, member.model]))?.size ?? 0) > 1}
+                  showProvider={showProvider}
                   onEdit={button => open({ kind: "edit", group: selectedGroup }, button)}
                   onClear={() => void run(command("quota_redetect", { groupId: selectedGroup.groupId }))}
                   onDelete={() => {
@@ -443,12 +501,12 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
                     const send = command("quota_group_delete", { groupId: deletingId });
                     void run(async () => {
                       await send();
-                      if (target === deletingId) onNavigate({ view: "quota" });
+                      if (activeRef.current && targetRef.current === deletingId) onNavigate({ view: "quota" });
                     });
                   }}
                   onAddMembers={button => open({ kind: "add", group: selectedGroup }, button)}
                   onSplit={member => void run(createGroupWithMembers(
-                    { name: splitName(member, groups), concurrencyLimit: DEFAULT_QUOTA_LIMIT }, member, true))}
+                    { name: splitName(member, groups), concurrencyLimit: DEFAULT_QUOTA_LIMIT }, member, "ifGroups"))}
                   onMove={(member, button) => open({ kind: "move", source: { group: selectedGroup, member } }, button)}
                   onDragStart={(event: DragEvent, member) => {
                     if (disabled) { event.preventDefault(); return; }
@@ -462,24 +520,24 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
       </ScrollArea>
     </div>
 
-    <Dialog open={active && dialog !== null} onOpenChange={value => { if (!value) close(); }}>
-      {dialog && <DialogContent
-        {...(dialog.kind !== "move" && dialog.kind !== "add" && !splitMember ? { "aria-describedby": undefined } : {})}
-        className={cn("max-h-[calc(100dvh-2rem)] overflow-y-auto", dialog.kind === "add" && "sm:max-w-xl")}
+    <Dialog open={active && liveDialog !== null} onOpenChange={value => { if (!value) close(); }}>
+      {liveDialog && <DialogContent
+        {...(liveDialog.kind !== "move" && liveDialog.kind !== "add" && !splitMember ? { "aria-describedby": undefined } : {})}
+        className={cn("max-h-[calc(100dvh-2rem)] overflow-y-auto", liveDialog.kind === "add" && "sm:max-w-xl")}
         onCloseAutoFocus={event => {
           event.preventDefault();
           (trigger.current?.isConnected ? trigger.current : newButton.current)?.focus();
         }}>
-        {dialog.kind === "move"
-          ? <QuotaMoveDialog key={`move:${modelServiceKey(dialog.source.member)}`} member={dialog.source.member}
+        {liveDialog.kind === "move"
+          ? <QuotaMoveDialog key={`move:${modelServiceKey(liveDialog.source.member)}`} member={liveDialog.source.member}
               feedback={feedback} disabled={disabled}
-              targets={groups.filter(group => group.groupId !== dialog.source.group.groupId)}
-              onMove={groupId => void run(assignMembers(groupId, [dialog.source.member]))}
-              onNew={() => open({ kind: "create", member: dialog.source.member })} />
-          : dialog.kind === "add"
-            ? <QuotaAddMembersDialog key={`add:${dialog.group.groupId}`} group={dialog.group} groups={groups}
-                localNodeId={localNodeId} feedback={feedback} disabled={disabled} onClose={close}
-                onAdd={members => void run(assignMembers(dialog.group.groupId, members))} />
+              targets={groups.filter(group => group.groupId !== liveDialog.source.group.groupId)}
+              onMove={groupId => void run(assignMembers(groupId, [liveDialog.source.member]))}
+              onNew={() => open({ kind: "create", member: liveDialog.source.member })} />
+          : liveDialog.kind === "add"
+            ? <QuotaAddMembersDialog key={`add:${liveDialog.group.groupId}`} group={liveDialog.group} groups={groups}
+                localNodeId={localNodeId} showProvider={showProvider} feedback={feedback} disabled={disabled} onClose={close}
+                onAdd={members => void run(assignMembers(liveDialog.group.groupId, members))} />
             : <QuotaGroupForm key={formGroup ? `edit:${formGroup.groupId}` : `create:${splitMember ? modelServiceKey(splitMember) : "new"}`}
                 group={formGroup} member={splitMember} feedback={feedback}
                 defaultName={splitMember ? splitName(splitMember, groups) : ""} disabled={disabled} onClose={close}
@@ -487,7 +545,7 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
                   groupId: formGroup.groupId,
                   ...(fields.name !== formGroup.name ? { name: fields.name } : {}),
                   ...(fields.concurrencyLimit !== formGroup.effectiveLimit ? { concurrencyLimit: fields.concurrencyLimit } : {}),
-                }) : createGroupWithMembers(fields, splitMember, true))} />}
+                }) : createGroupWithMembers(fields, splitMember, splitMember ? "ifGroups" : "always"))} />}
       </DialogContent>}
     </Dialog>
   </section>;

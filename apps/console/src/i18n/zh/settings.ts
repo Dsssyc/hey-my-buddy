@@ -25,7 +25,7 @@ export default {
   "nodes.field.nodeId": "节点 ID",
   "nodes.field.nodeName": "节点原名",
   "nodes.field.nodeAlias": "自定义别名（可选）",
-  "nodes.field.nodeAliasPlaceholder": "留空则使用节点原名",
+  "nodes.field.nodeAliasPlaceholder": "留空则沿用原名或已有别名",
   "nodes.field.relayRoute": "中继路由",
   "nodes.field.token": "配对令牌",
   "nodes.rotate": "如需轮换密钥，请在该节点运行 <command>hey-my-buddy node-rotate-key</command> 后重新配对。",

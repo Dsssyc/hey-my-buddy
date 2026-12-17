@@ -31,7 +31,7 @@ export function NodeScope({ nodes, value, includeAll = false, onChange }: {
 
   if (nodes.length < 2) return null;
 
-  const showSearch = nodes.length > SEARCH_THRESHOLD;
+  const showSearch = nodes.length > SEARCH_THRESHOLD || query.length > 0;
   const triggerLabel = selected ? selected.alias : t("nodeScope.all");
   const isRemoteSelected = selected !== undefined && !selected.isLocal;
   const isRevokedSelected = selected?.trustState === "revoked";
@@ -71,9 +71,15 @@ export function NodeScope({ nodes, value, includeAll = false, onChange }: {
         <ChevronDown size={13} aria-hidden="true" className={cn("shrink-0 text-ink3 transition-transform duration-150 motion-reduce:transition-none", open && "rotate-180")} />
       </Button>
     </PopoverTrigger>
-    <PopoverContent align="start" sideOffset={4} className="w-72 p-0" data-slot="node-scope-popover">
+    <PopoverContent align="start" sideOffset={4} aria-label={t("nodeScope.label")} className="w-72 p-0" data-slot="node-scope-popover">
       {showSearch && <div className="border-b p-2">
         <Input type="search" value={query} autoFocus onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === "ArrowDown") {
+              const first = listRef.current?.querySelector<HTMLButtonElement>('[role="option"]');
+              if (first) { event.preventDefault(); first.focus(); }
+            }
+          }}
           aria-label={t("nodeScope.search")} placeholder={t("nodeScope.search")}
           className="h-7 text-xs shadow-none" />
       </div>}

@@ -147,3 +147,47 @@ it("hides unenabled single-service defaults until Show all or search is used", a
   await user.click(screen.getByRole("checkbox", { name: /显示全部/ }));
   expect(within(nav()).getByRole("button", { name: /unused-model/ })).toBeTruthy();
 });
+
+it("keeps search usable for a deleted deep-link target and respects UTF-8 byte bounds on split names", async () => {
+  const longAlias = "开发机".repeat(20);
+  const longModel = "m".repeat(120);
+  const longGroup = quotaGroup("long-g", {
+    name: "Long shared",
+    members: [
+      { harness: "codex", provider: "openai", model: longModel, nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 1 },
+      { harness: "codex", provider: "openai", model: longModel, nodeId: remoteNode.nodeId, nodeAlias: longAlias, enabledEffortCount: 1 },
+    ],
+  });
+  const command = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ groupId: "split-id" }));
+  open(command, [longGroup, other], "deleted-group-id");
+  const user = userEvent.setup();
+
+  const search = screen.getByRole<HTMLInputElement>("searchbox", { name: "搜索模型、节点或额度组" });
+  await user.type(search, "Long");
+  expect(search.value).toBe("Long");
+  const detail = screen.getByRole("region", { name: "Long shared" });
+  const splitButtons = within(detail).getAllByRole("button", { name: "拆出" });
+  await user.click(splitButtons[1]);
+  const createdName = (command.mock.calls[0][1] as { name: string }).name;
+  expect(new TextEncoder().encode(createdName).length).toBeLessThanOrEqual(256);
+});
+
+it("submits edited form values on Enter after a failure instead of re-triggering Retry", async () => {
+  const command = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ groupId: "new-id" }))
+    .mockRejectedValueOnce(new Error("First failed"))
+    .mockResolvedValueOnce({ groupId: "second-id" });
+  open(command, [shared, other], "shared");
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "新建额度组" }));
+  const dialog = screen.getByRole("dialog", { name: "新建额度组" });
+  const nameInput = within(dialog).getByLabelText("额度组名称");
+  await user.type(nameInput, "First");
+  await user.click(within(dialog).getByRole("button", { name: "创建额度组" }));
+  await within(dialog).findByRole("alert");
+  await user.clear(nameInput);
+  await user.type(nameInput, "Second{Enter}");
+  expect(command).toHaveBeenCalledTimes(2);
+  expect((command.mock.calls[1][1] as { name: string }).name).toBe("Second");
+});
+

@@ -56,13 +56,27 @@ export function isGroupRelevant(group: QuotaGroup, cooling: Set<string>): boolea
   return isGroupFeatured(group, cooling) || group.members.some(member => member.enabledEffortCount > 0);
 }
 
+const utf8 = new TextEncoder();
+
+function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  let bytes = 0;
+  let result = "";
+  for (const ch of text) {
+    const size = utf8.encode(ch).length;
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    result += ch;
+  }
+  return result;
+}
+
 export function splitName(member: QuotaMember, groups: QuotaGroup[]): string {
   const names = new Set(groups.map(group => group.name));
-  const base = Array.from(`${member.model} · ${member.nodeAlias}`);
-  let name = base.slice(0, 256).join("");
+  const raw = `${member.model} · ${member.nodeAlias}`;
+  let name = truncateUtf8Bytes(raw, 256);
   for (let index = 2; names.has(name); index++) {
     const suffix = ` (${index})`;
-    name = base.slice(0, 256 - suffix.length).join("") + suffix;
+    name = truncateUtf8Bytes(raw, 256 - utf8.encode(suffix).length) + suffix;
   }
   return name;
 }
