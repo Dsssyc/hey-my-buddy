@@ -23,7 +23,7 @@ class ExecutionTargetTests(WorkflowTestCase):
         self.store = self.board_.store
         now = self.store.now()
         with self.store.db.write() as db:
-            db.execute("INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at)"
+            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
                        " VALUES(?,'remote','win32','AMD64',?,?)", (REMOTE, now, now))
             db.execute("INSERT INTO harness_health(node_id,harness,status) VALUES(?,'dsh','ready')", (REMOTE,))
         self.reading = {

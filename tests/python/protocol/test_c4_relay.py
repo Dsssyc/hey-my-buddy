@@ -194,7 +194,7 @@ class RelayTests(BoardTestCase):
             runtime.set_server(admission_hook=lambda context: cc.AdmissionDecision.allow(
                 extension=(context.metadata[BOARD_ID_METADATA], False)))
             ledger = SimpleNamespace(ledger_id=ledger_id, capacity=4, active_count=lambda _: 0)
-            node = SimpleNamespace(node_id=node_id, alias="remote", ledger=ledger, runtime=None,
+            node = SimpleNamespace(node_id=node_id, name="remote", ledger=ledger, runtime=None,
                                    runtime_id=ledger_id, board_state=None)
             runtime.register(NodeControl, _BoardControl(node), name=route)
             registrations.append(runtime)

@@ -818,7 +818,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         session = {"harness": "codex", "sessionId": "remote-session"}
         now = board.store.now()
         with board.store.db.write() as db:
-            db.execute("INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at)"
+            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
                        " VALUES(?,'remote','win32','AMD64',?,?)", (remote, now, now))
             db.execute("INSERT INTO harness_health(node_id,harness,status) VALUES(?,'codex','ready')", (remote,))
             result = {"result": {"nativeSession": session | {"captured": True, "storageOwner": "harness-user-store",
@@ -873,7 +873,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         now = board.store.now()
         with board.store.db.write() as db:
             owner = board_id(db)
-            db.execute("INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at)"
+            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
                        " VALUES(?,'remote',?,'AMD64',?,?)", (remote, sys.platform, now, now))
             db.execute("INSERT INTO harness_health(node_id,harness,status) VALUES(?,'codex','ready')", (remote,))
             seed_buddy(db, buddy_id="remote-codex", harness="codex", provider="openai",
@@ -972,7 +972,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         remote_root = "C:/Node/workspace/checkout"
         now = board.store.now()
         with board.store.db.write() as db:
-            db.execute("INSERT INTO execution_nodes(node_id,alias,platform,arch,created_at,updated_at)"
+            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
                        " VALUES(?,'remote','win32','AMD64',?,?)", (remote, now, now))
             db.execute("UPDATE workflow_runs SET target_node_id=? WHERE run_id=?", (remote, run_id))
             db.execute("UPDATE attempts SET node_id=? WHERE attempt_id=?", (remote, attempt_id))
