@@ -1,9 +1,17 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
+import { cn } from "cn";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { StateMark } from "@/components/ui/state-mark";
+import { harnessName } from "../buddy-display";
+import { modelServiceKey } from "../console-data";
+import { formatNumber } from "../i18n/format";
 import type { QuotaGroup, QuotaMember } from "../types";
+import { HarnessLogo } from "./HarnessLogo";
 
 export const DEFAULT_QUOTA_LIMIT = 2;
 export type QuotaFields = { name: string; concurrencyLimit: number };
@@ -63,16 +71,139 @@ export function QuotaMoveDialog({ member, targets, disabled, feedback, onMove, o
   onMove: (groupId: string) => void; onNew: () => void;
 }) {
   const { t } = useTranslation("buddies");
+  const [query, setQuery] = useState("");
+  const showSearch = targets.length > 6;
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return targets;
+    return targets.filter(group => group.name.toLowerCase().includes(needle)
+      || group.members.some(item => item.model.toLowerCase().includes(needle) || item.nodeAlias.toLowerCase().includes(needle)));
+  }, [targets, query]);
+
   return <>
     <DialogTitle>{t("quota.moveService")}</DialogTitle>
     <DialogDescription>{t("quota.moveFrom", { model: member.model, node: member.nodeAlias })}</DialogDescription>
+    {showSearch && <Input type="search" value={query} autoFocus onChange={event => setQuery(event.target.value)}
+      aria-label={t("quota.searchGroups")} placeholder={t("quota.searchGroups")} className="h-8 text-xs shadow-none" />}
     <ul className="max-h-64 divide-y overflow-y-auto border-y">
-      {targets.map(group => <li key={group.groupId}>
-        <Button variant="ghost" size="sm" className="w-full justify-start rounded-none"
-          disabled={disabled} onClick={() => onMove(group.groupId)}>{group.name}</Button>
+      {filtered.map(group => <li key={group.groupId}>
+        <Button variant="ghost" size="sm" className="h-auto w-full justify-between gap-3 rounded-none py-2 text-left"
+          disabled={disabled} onClick={() => onMove(group.groupId)}>
+          <span className="min-w-0 truncate">{group.name}</span>
+          <span className="shrink-0 text-xs font-normal text-ink3 tabular-nums">
+            {formatNumber(group.active)} / {formatNumber(group.effectiveLimit)}
+          </span>
+        </Button>
       </li>)}
-      <li><Button variant="ghost" size="sm" className="w-full justify-start rounded-none" disabled={disabled} onClick={onNew}>{t("quota.newTarget")}</Button></li>
+      {showSearch && !filtered.length && <li className="px-3 py-4 text-center text-xs text-ink3">{t("quota.noMatches")}</li>}
+      <li><Button variant="ghost" size="sm" className="w-full justify-start rounded-none text-live transition-colors duration-150 hover:text-live motion-reduce:transition-none" disabled={disabled} onClick={onNew}>{t("quota.newTarget")}</Button></li>
     </ul>
     {feedback}
+  </>;
+}
+
+export function QuotaAddMembersDialog({ group, groups, localNodeId, disabled, feedback, onAdd, onClose }: {
+  group: QuotaGroup; groups: QuotaGroup[]; localNodeId: string | undefined; disabled: boolean; feedback: ReactNode;
+  onAdd: (members: QuotaMember[]) => void; onClose: () => void;
+}) {
+  const { t } = useTranslation("buddies");
+  const candidates = useMemo(() => {
+    const items: { key: string; member: QuotaMember; sourceGroup: QuotaGroup }[] = [];
+    for (const sourceGroup of groups) {
+      if (sourceGroup.groupId === group.groupId) continue;
+      for (const member of sourceGroup.members) {
+        items.push({ key: modelServiceKey(member), member, sourceGroup });
+      }
+    }
+    items.sort((a, b) => {
+      const aEnabled = Number(a.member.enabledEffortCount > 0);
+      const bEnabled = Number(b.member.enabledEffortCount > 0);
+      if (bEnabled !== aEnabled) return bEnabled - aEnabled;
+      const byHarness = a.member.harness.localeCompare(b.member.harness);
+      if (byHarness !== 0) return byHarness;
+      const byModel = a.member.model.localeCompare(b.member.model);
+      if (byModel !== 0) return byModel;
+      return a.member.nodeAlias.localeCompare(b.member.nodeAlias);
+    });
+    return items;
+  }, [group.groupId, groups]);
+
+  const hasEnabled = candidates.some(item => item.member.enabledEffortCount > 0);
+  const [enabledOnly, setEnabledOnly] = useState(hasEnabled);
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+
+  const visible = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return candidates.filter(({ member, sourceGroup }) => {
+      if (enabledOnly && !needle && member.enabledEffortCount === 0) return false;
+      if (!needle) return true;
+      return [member.harness, member.provider, member.model, member.nodeAlias, sourceGroup.name]
+        .some(field => field.toLowerCase().includes(needle));
+    });
+  }, [candidates, enabledOnly, query]);
+
+  function toggle(key: string) {
+    setSelected(previous => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  const chosenMembers = candidates.filter(item => selected.has(item.key)).map(item => item.member);
+
+  return <>
+    <DialogTitle>{t("quota.group.addMembersTitle", { name: group.name })}</DialogTitle>
+    <DialogDescription>{t("quota.group.addMembersHint")}</DialogDescription>
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center gap-3">
+        <Input type="search" value={query} autoFocus onChange={event => setQuery(event.target.value)}
+          aria-label={t("quota.group.addSearch")} placeholder={t("quota.group.addSearch")}
+          className="h-8 min-w-44 flex-1 text-xs shadow-none" />
+        {hasEnabled && <label className="flex items-center gap-2 text-xs whitespace-nowrap text-ink2">
+          <Checkbox checked={enabledOnly} onCheckedChange={checked => setEnabledOnly(checked === true)} />
+          {t("quota.group.addEnabledOnly")}
+        </label>}
+      </div>
+      <ScrollArea className="h-72 border-y" viewportProps={{ className: "h-72 [&>div]:block!" }}>
+        {visible.length > 0 ? <ul className="divide-y">
+          {visible.map(({ key, member, sourceGroup }) => {
+            const isLocal = member.nodeId === localNodeId;
+            const checked = selected.has(key);
+            return <li key={key}>
+              <label className={cn("flex cursor-pointer items-center gap-2.5 px-2.5 py-2 text-xs transition-colors duration-150 hover:bg-sunk motion-reduce:transition-none",
+                checked && "bg-selected-row")}>
+                <Checkbox checked={checked} disabled={disabled} onCheckedChange={() => toggle(key)} />
+                <HarnessLogo harness={member.harness} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium text-foreground">{member.model}</span>
+                  <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink2">
+                    <span className={cn("border-l pl-1.5", isLocal ? "border-line2" : "border-live text-live")}>{member.nodeAlias}</span>
+                    <span>{harnessName(member.harness)}</span>
+                    <span className="inline-flex items-center gap-1">
+                      <StateMark kind={member.enabledEffortCount ? "live" : "idle"} />
+                      {t("quota.enabled", { n: formatNumber(member.enabledEffortCount) })}
+                    </span>
+                  </span>
+                </span>
+                <span className="max-w-36 shrink-0 truncate text-xs text-ink3">
+                  {t("quota.group.currentGroup", { name: sourceGroup.name })}
+                </span>
+              </label>
+            </li>;
+          })}
+        </ul> : <p className="px-3 py-8 text-center text-xs text-ink3">{t(candidates.length ? "quota.noMatches" : "quota.group.addEmpty")}</p>}
+      </ScrollArea>
+    </div>
+    {feedback}
+    <DialogFooter>
+      <Button type="button" variant="outline" onClick={onClose}>{t("quota.cancel")}</Button>
+      <Button type="button" disabled={disabled || chosenMembers.length === 0}
+        onClick={() => onAdd(chosenMembers)}>
+        {t("quota.group.addSubmit", { n: formatNumber(chosenMembers.length) })}
+      </Button>
+    </DialogFooter>
   </>;
 }

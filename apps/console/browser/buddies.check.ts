@@ -35,6 +35,12 @@ for (const { locale, sections, enabled } of languages) {
         await expectTextUncut(header.locator('nav > a, :scope > [role="status"]'));
         const selected = links.nth(index);
         await expect(selected).toHaveAttribute("aria-current", "page");
+        const navOverflow = await navigation.evaluate(nav => ({
+          scrollWidth: nav.scrollWidth, clientWidth: nav.clientWidth,
+          scrollHeight: nav.scrollHeight, clientHeight: nav.clientHeight,
+        }));
+        expect(navOverflow.scrollHeight).toBeLessThanOrEqual(navOverflow.clientHeight);
+        expect(navOverflow.scrollWidth).toBeLessThanOrEqual(navOverflow.clientWidth);
         const geometry = await selected.evaluate(link => {
           const bounds = link.getBoundingClientRect();
           const text = document.createRange(); text.selectNode(link.firstChild!);
@@ -44,7 +50,7 @@ for (const { locale, sections, enabled } of languages) {
             underlineBottom: bounds.bottom - parseFloat(underline.bottom), height: parseFloat(underline.height) };
         });
         expect(Math.abs(geometry.textMiddle - geometry.linkMiddle)).toBeLessThanOrEqual(1);
-        expect(geometry.underlineBottom).toBeCloseTo(baseline.y + baseline.height, 0);
+        expect(geometry.underlineBottom).toBeCloseTo(baseline.y + baseline.height - 1, 0);
         expect(geometry.height).toBe(2);
         if (view === "models") {
           const toolbar = main.locator('[data-slot="catalogue-toolbar"]');

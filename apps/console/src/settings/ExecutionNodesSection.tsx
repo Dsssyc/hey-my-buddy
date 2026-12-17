@@ -31,17 +31,21 @@ function NodeRow({ node, api, csrfToken, refresh, unavailable, onAction }: Contr
   const [draft, setDraft] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useCopyState();
-  const alias = (draft ?? node.alias).trim();
-  const disabled = unavailable || busy || !alias || alias === node.alias;
+  const currentAlias = node.userAlias ?? "";
+  const inputValue = draft ?? currentAlias;
+  const trimmed = inputValue.trim();
+  const nextAlias = trimmed || null;
+  const unchanged = nextAlias === node.userAlias;
+  const disabled = unavailable || busy || unchanged;
   const refusal = unavailable ? t("nodes.disconnected") : busy ? undefined
-    : !alias ? t("nodes.emptyAlias") : alias === node.alias ? t("nodes.unchanged") : undefined;
+    : unchanged ? t(node.userAlias === null ? "nodes.usingDeclaredName" : "nodes.unchanged") : undefined;
 
-  async function save() {
-    if (disabled) return;
+  async function submitRename(target: string | null) {
+    if (unavailable || busy || target === node.userAlias) return;
     setBusy(true);
     setError("");
     try {
-      await api.command("node_rename", { nodeId: node.nodeId, nodeAlias: alias }, csrfToken);
+      await api.command("node_rename", { nodeId: node.nodeId, nodeAlias: target }, csrfToken);
       await refresh();
       setDraft(undefined);
     } catch (failure) {
@@ -60,8 +64,14 @@ function NodeRow({ node, api, csrfToken, refresh, unavailable, onAction }: Contr
   }
 
   const trusted = node.trustState === "active";
-  return <li aria-label={node.alias} data-slot="execution-node" className="min-w-0 border-b py-3 last:border-b-0 last:pb-0">
-    <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink2">
+  return <li aria-label={node.alias} data-slot="execution-node" className="min-w-0 border-b py-3.5 last:border-b-0 last:pb-0">
+    <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <span className="text-sm font-semibold text-foreground wrap-anywhere">{node.alias}</span>
+      <span data-slot="node-declared-name" className="text-xs text-ink3 wrap-anywhere">
+        {t("nodes.declaredName")} <span className="font-mono text-ink2">{node.nodeName}</span>
+      </span>
+    </div>
+    <div className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink2">
       <span className={node.isLocal ? undefined : "text-live"}>{t(node.isLocal ? "nodes.local" : "nodes.remote")}</span>
       <span className="inline-flex items-center gap-1.5"><StateMark kind={trusted ? "live" : "idle"} />{t(`nodes.trust.${node.trustState}`)}</span>
       <span>{node.platform} / {node.arch}</span>
@@ -69,13 +79,15 @@ function NodeRow({ node, api, csrfToken, refresh, unavailable, onAction }: Contr
       {!node.isLocal && node.relayRoute && <span data-slot="node-route" className="min-w-0 wrap-anywhere font-mono">{node.relayRoute}</span>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <form className="flex min-w-0 flex-wrap items-center gap-2" aria-busy={busy} onSubmit={event => { event.preventDefault(); void save(); }}>
-        <label htmlFor={inputId}>{t("nodes.alias")}</label>
-        <Input id={inputId} className="h-8 w-52 max-w-full" value={draft ?? node.alias} readOnly={unavailable || busy}
-          maxLength={64} onChange={event => { setDraft(event.target.value); setError(""); }} />
+      <form className="flex min-w-0 flex-wrap items-center gap-2" aria-busy={busy} onSubmit={event => { event.preventDefault(); void submitRename(nextAlias); }}>
+        <label htmlFor={inputId} className="text-xs text-ink2">{t("nodes.alias")}</label>
+        <Input id={inputId} className="h-8 w-52 max-w-full text-sm shadow-none" value={inputValue} placeholder={node.nodeName}
+          readOnly={unavailable || busy} maxLength={64} onChange={event => { setDraft(event.target.value); setError(""); }} />
         <Hint text={refusal}><Button type="submit" variant="outline" size="sm" aria-disabled={disabled || undefined}>
           {t(busy ? "nodes.saving" : "nodes.save")}
         </Button></Hint>
+        {node.userAlias !== null && <Button type="button" variant="ghost" size="sm" disabled={unavailable || busy}
+          onClick={() => void submitRename(null)}>{t("nodes.clearAlias")}</Button>}
       </form>
       {!node.isLocal && trusted && <div className="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" disabled={unavailable} onClick={event => onAction({ kind: "stop", node }, event.currentTarget)}>{t("nodes.stop")}</Button>

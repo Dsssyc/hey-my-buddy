@@ -6,7 +6,7 @@ import type { BuddyAttention } from "./attention";
 import { buddyHash } from "./navigation";
 import type { BuddyLocation, BuddyView } from "./navigation";
 
-const sectionClass = "relative flex h-full items-center gap-1.5 whitespace-nowrap text-ink2 outline-none transition-colors duration-150 hover:text-foreground motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-0 aria-[current=page]:after:-bottom-px aria-[current=page]:after:h-0.5 aria-[current=page]:after:bg-foreground";
+const sectionClass = "relative flex h-full items-center gap-1.5 whitespace-nowrap text-ink2 outline-none transition-colors duration-150 hover:text-foreground motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-0 aria-[current=page]:after:bottom-0 aria-[current=page]:after:h-0.5 aria-[current=page]:after:bg-foreground";
 
 /** What each mark on the Buddy page says, in words: on the Router and directory sections. */
 export function attentionHints(attention: BuddyAttention, t: TFunction<"buddies">): { roles?: string } {
@@ -34,7 +34,7 @@ export function BuddyHeader({ location, attention, onNavigate, harnessCount, ena
 }) {
   const { t } = useTranslation("buddies");
   const hints = attentionHints(attention, t);
-  return <div data-slot="buddy-header" className="flex h-9 shrink-0 items-center justify-between gap-3 border-b bg-card px-3 sm:gap-6 sm:px-6"><UnderlineNav aria-label={t("sections.label")} className="flex h-full min-w-0 items-center gap-2.5 overflow-x-auto bg-card sm:gap-[22px]">
+  return <div data-slot="buddy-header" className="flex h-9 shrink-0 items-center justify-between gap-3 border-b bg-card px-3 sm:gap-6 sm:px-6"><UnderlineNav aria-label={t("sections.label")} className="flex h-full min-w-0 items-center gap-2.5 overflow-x-auto overflow-y-hidden bg-card [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-[22px]">
     <ViewLink view="harness" label={t("sections.harness")} current={location.view === "harness"} className={sectionClass} onNavigate={onNavigate} />
     <ViewLink view="models" label={t("sections.models")} current={location.view === "models"} className={sectionClass}
       onNavigate={onNavigate} />

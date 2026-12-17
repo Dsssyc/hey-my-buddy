@@ -6,18 +6,22 @@ const target = `#tasks/${macroTask}/preview-run-a1/2`;
 
 test.use({ locale: "en-US", colorScheme: "dark", reducedMotion: "reduce" });
 
-test("renames the local node and leaves the local task header clear", async ({ page, context }, testInfo) => {
+test("renames the local node, shows its original name, and leaves the local task header clear", async ({ page, context }, testInfo) => {
   await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": testInfo.testId });
   await open(page, "#settings");
   const nodes = page.getByRole("region", { name: "Execution nodes", exact: true });
   await expect(nodes).toContainText("Board relay unconfigured");
   await expect(nodes).toContainText("synthetic / synthetic");
+  await expect(nodes.locator("[data-slot=node-declared-name]")).toContainText("local");
   const alias = nodes.getByRole("textbox", { name: "Alias" });
+  await expect(alias).toHaveValue("");
+  await expect(alias).toHaveAttribute("placeholder", "local");
   await alias.fill("Workshop");
   await nodes.getByRole("button", { name: "Save alias" }).click();
-  await expect(nodes.getByRole("button", { name: "Save alias" })).toBeDisabled();
+  await expect(nodes.getByRole("button", { name: "Save alias" })).toHaveAttribute("aria-disabled", "true");
   await page.reload();
   await expect(alias).toHaveValue("Workshop");
+  await expect(nodes.getByRole("button", { name: "Reset to original" })).toBeVisible();
   await page.goto("#buddies/router/routing");
   await expect(page.getByRole("link", { name: "Workshop / codex / openai / gpt-5-mini / high", exact: true })).toBeVisible();
   await page.goto(target);
@@ -60,25 +64,32 @@ test.describe("configured network", () => {
     await expect(remote.getByRole("button", { name: "Stop node" })).toHaveCount(0);
   });
 
-  test("scopes catalog and harnesses and displays a remote task's node alias", async ({ page }) => {
+  test("scopes catalog and harnesses via popover, hides remote paths, and displays a remote task's node alias", async ({ page }) => {
     await open(page, "#buddies/models");
     const models = page.getByRole("region", { name: "Models", exact: true });
     const model = (node: string) => models.getByRole("button", { name: `${node} / codex / openai / gpt-5-codex`, exact: true });
     await expect(model("local")).toBeVisible();
     await expect(model("Windows lab")).toBeVisible();
-    await models.getByRole("button", { name: "Windows lab", exact: true }).click();
+    await models.getByRole("button", { name: "Execution node scope: All nodes" }).click();
+    await page.getByRole("option", { name: /Windows lab/ }).click();
     await expect(model("local")).toHaveCount(0);
     await model("Windows lab").click();
     await expect(models.getByRole("region", { name: "Windows lab / codex / openai / gpt-5-codex", exact: true })
       .getByRole("link", { name: "Codex subscription" })).toHaveAttribute("href", /#buddies\/quota\//);
+
     await page.goto("#buddies/harness");
     const harnesses = page.getByRole("region", { name: "Harnesses", exact: true });
-    await harnesses.getByRole("button", { name: "Windows lab", exact: true }).click();
-    await expect(harnesses.locator("[data-slot=harness-path]")).not.toContainText("C:/synthetic-preview");
+    await expect(harnesses.getByRole("button", { name: "Set path" }).first()).toBeVisible();
+    await harnesses.getByRole("button", { name: "Execution node scope: local" }).click();
+    await page.getByRole("option", { name: /Windows lab/ }).click();
+    await expect(harnesses.locator("[data-slot=harness-path]")).toHaveCount(0);
+    await expect(harnesses.getByRole("button", { name: "Set path" })).toHaveCount(0);
+    await expect(harnesses.locator("[data-slot=harness-source]").first()).toBeVisible();
     const checked = page.waitForResponse(response => response.url().endsWith("/api/command")
       && response.request().postDataJSON().operation === "capabilities");
     await harnesses.getByRole("button", { name: "Check all" }).click();
     expect((await checked).request().postDataJSON().params).toEqual({ refresh: true, nodeId: "00000000-0000-4000-8000-000000000046" });
+
     await page.goto(target);
     await expect(page.locator('[data-slot="execution-target"] dd')).toHaveText("Windows lab");
   });

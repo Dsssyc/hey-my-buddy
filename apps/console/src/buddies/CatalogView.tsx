@@ -237,7 +237,8 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
   return <section hidden={hidden} aria-label={t("sections.models")}
     className="view-presence flex min-h-0 flex-1 flex-col bg-background">
       <div data-slot="catalogue-toolbar" className="min-h-12 shrink-0 border-b bg-card px-6 py-2 text-ink2">
-        <div data-slot="catalogue-controls" className="mx-auto flex max-w-[1040px] min-w-0 flex-wrap items-center gap-x-6 gap-y-2">
+        <div data-slot="catalogue-controls" className="mx-auto flex max-w-[1040px] min-w-0 flex-wrap items-center gap-x-4 gap-y-2 sm:gap-x-5">
+          <NodeScope nodes={snapshot.executionNodes} includeAll value={nodeId} onChange={setNodeScope} />
           <Input ref={searchInput} type="search" className="h-8 w-full max-w-full bg-card text-sm text-foreground shadow-none sm:w-[200px]" aria-label={t("models.search")} placeholder={t("models.search")}
             value={query} onChange={event => setQuery(event.target.value)} />
           <div data-slot="catalogue-group" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-6 gap-y-2 sm:min-w-fit">
@@ -258,9 +259,6 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
             </div>
           </div>
         </div>
-        {snapshot.executionNodes.length > 1 && <div className="mx-auto mt-2 max-w-[1040px] border-t pt-1">
-          <NodeScope nodes={snapshot.executionNodes} includeAll value={nodeId} onChange={setNodeScope} />
-        </div>}
       </div>
       {(reading || readFailure || (showUnavailable && history.limitReached) || guard || error || note.text) && <div className="notice-collapse shrink-0"
         data-fading={(!reading && !readFailure && !(showUnavailable && history.limitReached) && !guard && !error && note.fading) || undefined}

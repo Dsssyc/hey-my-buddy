@@ -36,11 +36,13 @@ export function HarnessView({ actions, active, hidden, location, nodes, nodeId, 
     target.scrollIntoView?.({ block: "nearest" });
     handledTarget.current = address;
   }, [active, location, nodeId, rows]);
-  const revoked = nodes.find(node => node.nodeId === nodeId)?.trustState === "revoked";
+  const selectedNode = nodes.find(node => node.nodeId === nodeId);
+  const isLocal = selectedNode ? selectedNode.isLocal : true;
+  const revoked = selectedNode?.trustState === "revoked";
   const refusal = actions.refusal || (revoked ? t("nodeScope.revoked") : actions.busy ? t("harness.checkAllBusy") : undefined);
   return <section hidden={hidden} aria-label={t("sections.harness")} className="view-presence flex min-h-0 flex-1 flex-col bg-background">
-    <div data-slot="harness-toolbar" className="min-h-12 shrink-0 border-b bg-card px-6 py-2 text-ink2">
-      <div data-slot="harness-controls" className="mx-auto flex max-w-[1040px] min-w-0 flex-wrap items-center justify-between gap-x-6 gap-y-2">
+    <div data-slot="harness-toolbar" className="min-h-12 shrink-0 border-b bg-card px-3 py-2 text-ink2 sm:px-6">
+      <div data-slot="harness-controls" className="mx-auto flex max-w-[1040px] min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 sm:gap-x-6">
         <NodeScope nodes={nodes} value={nodeId} onChange={onNodeChange} />
         {rows.length > 0 ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <span className="inline-flex items-center gap-2"><StateMark kind={rows.filter(row => row.status === "ready").length === rows.length ? "live" : "idle"} />{t("harness.found", { found: rows.filter(row => row.status === "ready").length, total: rows.length })}</span>
@@ -66,8 +68,8 @@ export function HarnessView({ actions, active, hidden, location, nodes, nodeId, 
     <ScrollArea data-slot="harness-list" className="min-h-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
       <div className="mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6">
         {rows.map(row => <div key={`${nodeId ?? ""}/${row.harness}`} data-slot="harness-card" className="rounded-(--radius-card) border bg-card">
-          <HarnessDetails row={row} name={harnessName(row.harness)} canWrite={!actions.refusal} refusal={actions.refusal}
-            busy={actions.busy} onCheck={() => void actions.run({ kind: "check", harness: row.harness, nodeId })}
+          <HarnessDetails row={row} name={harnessName(row.harness)} isLocal={isLocal} canWrite={!actions.refusal && !revoked} refusal={revoked ? t("nodeScope.revoked") : actions.refusal}
+            busy={actions.busy} onCheck={() => { if (!revoked) void actions.run({ kind: "check", harness: row.harness, nodeId }); }}
             onSavePath={path => void actions.run({ kind: "set", harness: row.harness, path, nodeId })} />
         </div>)}
       </div>

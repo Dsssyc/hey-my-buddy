@@ -11,15 +11,33 @@ import { useHarnessActions } from "./use-harness-actions";
 
 afterEach(cleanup);
 
-it("reads and changes harness health on the selected node", async () => {
-  const local = harness({ harness: "codex", status: "ready", executable: "/synthetic/bin/codex" });
-  const remote = harness({ harness: "codex", status: "ready", executable: "C:/synthetic/codex.exe" });
-  const state = { ...snapshot([local]), executionNodes: [localNode, remoteNode],
-    harnessesByNode: { [localNode.nodeId]: [local], [remoteNode.nodeId]: [remote] } };
+it("confines executable path editing to the local node and hides remote paths", async () => {
+  const local = harness({ harness: "codex", status: "ready", executable: "/synthetic/bin/codex", source: "path" });
+  const remoteCodex = harness({
+    harness: "codex", status: "ready", executable: null, command: null, manualPath: null, source: "registry",
+  });
+  const remoteZcode = harness({
+    harness: "zcode", status: "missing", executable: null, command: null, manualPath: null, source: null,
+    reason: { code: "harness.not-found", params: { operation: "probe" } },
+    candidates: [
+      { source: "common", status: "missing", reason: { code: "harness.not-found", params: { operation: "probe" } } },
+      { source: "common", status: "missing", reason: { code: "harness.not-found", params: { operation: "probe" } } },
+      { source: "path", status: "missing", reason: { code: "harness.not-found", params: { operation: "probe" } } },
+    ],
+  });
+  const state = {
+    ...snapshot([local]),
+    executionNodes: [localNode, remoteNode],
+    harnessesByNode: { [localNode.nodeId]: [local], [remoteNode.nodeId]: [remoteCodex, remoteZcode] },
+  };
   const fetcher = vi.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
     const { operation, params } = JSON.parse(String(options?.body));
-    return new Response(JSON.stringify({ ok: true, result: operation === "capabilities"
-      ? { harnesses: [remote] } : { harness: { ...remote, executable: params.path, manualPath: params.path } } }));
+    return new Response(JSON.stringify({
+      ok: true,
+      result: operation === "capabilities"
+        ? { harnesses: [remoteCodex, remoteZcode] }
+        : { harness: { ...local, executable: params.path, manualPath: params.path } },
+    }));
   });
   const api = createApi("/preview", fetcher);
   const refresh = vi.fn(async () => null);
@@ -31,25 +49,36 @@ it("reads and changes harness health on the selected node", async () => {
   }
   const { container } = render(<Page />);
   const user = userEvent.setup();
-  const path = () => container.querySelector("[data-slot=harness-path]")?.textContent;
-  expect(path()).toBe(local.executable);
-  await user.click(screen.getByRole("button", { name: remoteNode.alias }));
-  expect(path()).toBe(remote.executable);
-  await user.click(screen.getByRole("button", { name: "全部检测" }));
-  await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
-  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({
-    operation: "capabilities", params: { refresh: true, nodeId: remoteNode.nodeId },
-  });
-  const harnessPane = screen.getByRole("group", { name: "Codex 设置" });
-  await user.click(within(harnessPane).getByRole("button", { name: /路径/ }));
+
+  // Local node shows path and supports setting an explicit local executable path.
+  expect(container.querySelector("[data-slot=harness-path]")?.textContent).toBe(local.executable);
+  const localPane = screen.getByRole("group", { name: "Codex 设置" });
+  await user.click(within(localPane).getByRole("button", { name: "指定路径" }));
   const dialog = screen.getByRole("dialog");
-  const updatedPath = "C:/tools/codex.exe";
+  const updatedPath = "/opt/tools/codex";
   await user.type(within(dialog).getByRole("textbox", { name: "可执行文件路径" }), updatedPath);
   await user.click(within(dialog).getByRole("button", { name: "保存并检测" }));
-  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({
-    operation: "harness_set", params: { harness: "codex", path: updatedPath, nodeId: remoteNode.nodeId },
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({
+    operation: "harness_set", params: { harness: "codex", path: updatedPath, nodeId: localNode.nodeId },
   });
-  await waitFor(() => expect(path()).toBe(updatedPath));
-  await user.click(screen.getByRole("button", { name: localNode.alias }));
-  expect(path()).toBe(local.executable);
+  await waitFor(() => expect(container.querySelector("[data-slot=harness-path]")?.textContent).toBe(updatedPath));
+
+  // Switch to remote node via scalable Popover selector.
+  await user.click(screen.getByRole("button", { name: `执行节点范围: ${localNode.alias}` }));
+  await user.click(screen.getByRole("option", { name: new RegExp(remoteNode.alias) }));
+
+  // Remote node never renders path slots or the Set path button, and summarizes missing checks cleanly.
+  expect(container.querySelector("[data-slot=harness-path]")).toBeNull();
+  expect(screen.queryByRole("button", { name: "指定路径" })).toBeNull();
+  expect(within(screen.getByRole("group", { name: "Codex 设置" })).getByText("registry")).toBeTruthy();
+  const zcodePane = screen.getByRole("group", { name: "ZCode 设置" });
+  expect(within(zcodePane).getByText("×2")).toBeTruthy();
+  expect(within(zcodePane).queryByText("未记录路径")).toBeNull();
+
+  // Remote check-all still works cleanly.
+  await user.click(screen.getByRole("button", { name: "全部检测" }));
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({
+    operation: "capabilities", params: { refresh: true, nodeId: remoteNode.nodeId },
+  });
 });

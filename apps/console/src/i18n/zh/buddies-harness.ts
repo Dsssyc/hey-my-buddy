@@ -27,6 +27,9 @@ export default {
   },
   pane: {
     location: "位置",
+    remoteEnvironment: "远端环境",
+    discoverySource: "发现来源",
+    remoteChecks: "已检查项",
     permissions: "权限",
     path: "路径",
     manual: "手动",

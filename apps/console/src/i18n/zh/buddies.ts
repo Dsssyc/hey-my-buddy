@@ -13,7 +13,14 @@ import maintenance from "./maintenance";
 export default {
   routerWork, domainTree, routerProfiles, routerErrors,
   maintenance, quota,
-  nodeScope: { label: "执行节点范围", all: "所有节点", revoked: "此执行节点的信任已撤销。" },
+  nodeScope: {
+    label: "执行节点范围",
+    all: "所有节点",
+    revoked: "此执行节点的信任已撤销。",
+    search: "搜索节点",
+    noMatches: "没有匹配的节点",
+    originalName: "原名 {{name}}",
+  },
   modelProfile,
   profile: {
     choose: "选择 buddy",

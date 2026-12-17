@@ -13,7 +13,14 @@ import maintenance from "./maintenance";
 export default {
   routerWork, domainTree, routerProfiles, routerErrors,
   maintenance, quota,
-  nodeScope: { label: "Execution node scope", all: "All nodes", revoked: "Trust for this execution node was revoked." },
+  nodeScope: {
+    label: "Execution node scope",
+    all: "All nodes",
+    revoked: "Trust for this execution node was revoked.",
+    search: "Search nodes",
+    noMatches: "No matching nodes",
+    originalName: "Original: {{name}}",
+  },
   modelProfile,
   profile: {
     choose: "Choose buddy",

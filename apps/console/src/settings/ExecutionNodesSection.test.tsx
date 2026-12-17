@@ -10,34 +10,43 @@ import { ExecutionNodesSection } from "./ExecutionNodesSection";
 afterEach(async () => { cleanup(); await i18n.changeLanguage("zh"); });
 
 it.each([
-  { language: "en", field: "Alias", save: "Save alias", error: "Another execution node already uses that alias." },
-  { language: "zh", field: "别名", save: "保存别名", error: "该别名已被另一执行节点使用。" },
-])("publishes a node rename and keeps a refused edit in $language", async ({ language, field, save, error }) => {
+  { language: "en", field: "Alias", save: "Save alias", reset: "Reset to original", error: "Another execution node already uses that alias." },
+  { language: "zh", field: "别名", save: "保存别名", reset: "恢复原名", error: "该别名已被另一执行节点使用。" },
+])("publishes, keeps refused, and clears a node alias in $language", async ({ language, field, save, reset, error }) => {
   await i18n.changeLanguage(language);
   const command = vi.fn()
     .mockRejectedValueOnce(new ApiError("ALIAS_CONFLICT", "Execution node aliases must be unique"))
+    .mockResolvedValueOnce({ published: true, nodeSettings: 1 })
     .mockResolvedValueOnce({ published: true, nodeSettings: 1 });
   const refresh = vi.fn(async () => {});
   const api = { command } as unknown as ConsoleApi;
-  const section = (alias: string) => <TooltipProvider><ExecutionNodesSection api={api}
-    csrfToken="fixture-csrf" nodes={[{ ...node, alias }]} network={offlineNetwork} refresh={refresh} unavailable={false} /></TooltipProvider>;
-  const { rerender } = render(section(node.alias));
+  const section = (userAlias: string | null) => <TooltipProvider><ExecutionNodesSection api={api}
+    csrfToken="fixture-csrf" nodes={[{ ...node, userAlias, alias: userAlias ?? node.nodeName }]}
+    network={offlineNetwork} refresh={refresh} unavailable={false} /></TooltipProvider>;
+  const { rerender } = render(section(null));
   const user = userEvent.setup();
-  const input = screen.getByRole("textbox", { name: field });
-  await user.clear(input);
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: field });
+  expect(input.value).toBe("");
+  expect(input.placeholder).toBe(node.nodeName);
+  expect(screen.queryByRole("button", { name: reset })).toBeNull();
   await user.type(input, "Workstation");
   await user.click(screen.getByRole("button", { name: save }));
   expect((await screen.findByRole("alert")).textContent).toBe(error);
   expect(refresh).not.toHaveBeenCalled();
-  expect((input as HTMLInputElement).value).toBe("Workstation");
+  expect(input.value).toBe("Workstation");
   await user.click(screen.getByRole("button", { name: save }));
   expect(command).toHaveBeenLastCalledWith("node_rename", { nodeId: node.nodeId, nodeAlias: "Workstation" }, "fixture-csrf");
   expect(refresh).toHaveBeenCalledOnce();
   rerender(section("Workstation"));
-  expect((input as HTMLInputElement).value).toBe("Workstation");
+  expect(input.value).toBe("Workstation");
+  await user.click(screen.getByRole("button", { name: reset }));
+  expect(command).toHaveBeenLastCalledWith("node_rename", { nodeId: node.nodeId, nodeAlias: null }, "fixture-csrf");
+  expect(refresh).toHaveBeenCalledTimes(2);
+  rerender(section(null));
+  expect(input.value).toBe("");
 });
 
-it("clears the pairing token on submission, including when pairing is refused", async () => {
+it("clears the pairing token on submission, including when pairing is refused, and supports optional alias", async () => {
   await i18n.changeLanguage("en");
   const command = vi.fn().mockRejectedValue(new ApiError("NODE_UNPAIRED", "Pairing failed"));
   const refresh = vi.fn(async () => {});
@@ -59,6 +68,12 @@ it("clears the pairing token on submission, including when pairing is refused", 
   }, "fixture-csrf");
   await dialog.findByRole("alert");
   expect(tokenInput.value).toBe("");
+  await user.type(dialog.getByLabelText("Custom alias (optional)"), "Lab PC");
+  await user.type(tokenInput, token);
+  await user.click(dialog.getByRole("button", { name: "Pair node" }));
+  expect(command).toHaveBeenLastCalledWith("node_pair", {
+    nodeId: remoteNode.nodeId, nodeName: remoteNode.nodeName, nodeAlias: "Lab PC", relayRoute: remoteNode.relayRoute, token,
+  }, "fixture-csrf");
   await user.click(dialog.getByRole("button", { name: "Cancel" }));
   await user.click(screen.getByRole("button", { name: "Pair node" }));
   expect(screen.getByLabelText<HTMLInputElement>("Pairing token").value).toBe("");
