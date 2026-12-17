@@ -143,4 +143,19 @@ describe("bounded retained model history", () => {
     act(() => result.current.loadMore());
     expect(command).toHaveBeenCalledTimes(6);
   });
+
+  it("reuses cached node pages within the same source generation without re-fetching", async () => {
+    const { api, command } = fakeApi(params => page([`node-${String(params.nodeId)}`]));
+    const { result, rerender } = renderHook(({ nodeId }) => useBuddyHistory(api, "csrf", "stable",
+      { query: "", harness: "", nodeId, enabled: true, autoOpen: true }), { initialProps: { nodeId: "node-a" } });
+    await waitFor(() => expect(result.current.page?.buddies[0].buddyId).toBe("node-node-a"));
+    rerender({ nodeId: "node-b" });
+    await waitFor(() => expect(result.current.page?.buddies[0].buddyId).toBe("node-node-b"));
+    expect(command).toHaveBeenCalledTimes(2);
+    // Switching back to node-a serves from cache immediately with no additional read.
+    rerender({ nodeId: "node-a" });
+    expect(result.current.page?.buddies[0].buddyId).toBe("node-node-a");
+    await sleep(FILTER_DEBOUNCE_MS + 50);
+    expect(command).toHaveBeenCalledTimes(2);
+  });
 });

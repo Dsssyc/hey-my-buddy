@@ -74,11 +74,23 @@ export function HarnessView({ actions, active, hidden, location, nodes, nodeId, 
     </div>}
     <ScrollArea key={scopeKey} data-slot="harness-list" className="min-h-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
       <div data-slot="harness-stage" className={cn("mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6", panel.animated && "panel-enter")}>
-        {rows.map(row => <div key={`${nodeId ?? ""}/${row.harness}`} data-slot="harness-card" className="rounded-(--radius-card) border bg-card">
-          <HarnessDetails row={row} name={harnessName(row.harness)} isLocal={isLocal} canWrite={!actions.refusal && !revoked} refusal={revoked ? t("nodeScope.revoked") : actions.refusal}
-            busy={actions.busy} onCheck={() => { if (!revoked) void actions.run({ kind: "check", harness: row.harness, nodeId }); }}
-            onSavePath={path => void actions.run({ kind: "set", harness: row.harness, path, nodeId })} />
-        </div>)}
+        {(() => {
+          const firstUnready = rows.findIndex(row => row.status !== "ready");
+          const showDivider = firstUnready > 0;
+          return rows.flatMap((row, index) => {
+            const muted = row.status !== "ready";
+            const card = <div key={`${nodeId ?? ""}/${row.harness}`} data-slot="harness-card" data-muted={muted || undefined}
+              className={cn("rounded-(--radius-card) border transition-colors duration-150 motion-reduce:transition-none",
+                muted ? "border-line bg-sunk" : "bg-card")}>
+              <HarnessDetails row={row} name={harnessName(row.harness)} isLocal={isLocal} muted={muted} canWrite={!actions.refusal && !revoked} refusal={revoked ? t("nodeScope.revoked") : actions.refusal}
+                busy={actions.busy} onCheck={() => { if (!revoked) void actions.run({ kind: "check", harness: row.harness, nodeId }); }}
+                onSavePath={path => void actions.run({ kind: "set", harness: row.harness, path, nodeId })} />
+            </div>;
+            return showDivider && index === firstUnready
+              ? [<div key="__harness-divider__" role="separator" data-slot="harness-divider" className="my-4 border-t border-line2" />, card]
+              : [card];
+          });
+        })()}
       </div>
     </ScrollArea>
   </section>;

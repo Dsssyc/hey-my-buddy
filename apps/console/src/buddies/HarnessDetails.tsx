@@ -55,8 +55,8 @@ function Exception({ exception, isLocal }: { exception: NonNullable<HarnessDetai
 }
 
 /** One wide harness card with location and account facts in adjacent columns. */
-export function HarnessDetails({ row, name, isLocal = true, canWrite, refusal, busy, onCheck, onSavePath }: {
-  row: HarnessHealth; name: string; isLocal?: boolean; canWrite: boolean; refusal: string; busy: boolean;
+export function HarnessDetails({ row, name, isLocal = true, muted = false, canWrite, refusal, busy, onCheck, onSavePath }: {
+  row: HarnessHealth; name: string; isLocal?: boolean; muted?: boolean; canWrite: boolean; refusal: string; busy: boolean;
   onCheck: () => void; onSavePath: (path: string | null) => void;
 }) {
   const { t } = useTranslation("buddies");
@@ -68,8 +68,8 @@ export function HarnessDetails({ row, name, isLocal = true, canWrite, refusal, b
   return <div role="group" aria-label={t("harness.detailsLabel", { name })} data-slot="harness-details" className="grid grid-cols-1 gap-x-8 gap-y-3 px-4 pb-4 text-sm sm:px-5 md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
     <div className="col-span-full flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5">
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <h3 id={`harness-title-${row.harness}`} tabIndex={-1} className="flex items-center gap-2 text-base font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
-          <HarnessLogo harness={row.harness} />{name}
+        <h3 id={`harness-title-${row.harness}`} tabIndex={-1} className={cn("flex items-center gap-2 text-base outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50", muted ? "font-medium text-ink3" : "font-semibold")}>
+          <HarnessLogo harness={row.harness} className={muted ? "grayscale opacity-50" : undefined} />{name}
         </h3>
         {row.version && <span data-slot="harness-version" className="text-xs text-ink3 tabular-nums">{row.version}</span>}
         <span className="text-xs text-ink3" aria-hidden="true">·</span>

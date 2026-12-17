@@ -158,11 +158,31 @@ export function CatalogView({
   const healthBlocks = harnesses.filter(health => !data.buddies.some(buddy => buddy.harness === health.harness))
     .map(health => ({ harness: health.harness, name: harnessName(health.harness), state: health.status === "ready" ? null : health.status,
       reasons: [], folded: folded[health.harness] ?? true, models: [], modelCount: 0, providers: Object.keys(health.billingByProvider ?? {}), enabled: 0, total: 0 }));
+  const recordedEnabledByHarness = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const buddy of snapshot.buddies) {
+      if (nodeId && buddy.nodeId !== nodeId) continue;
+      if (buddy.enabled) counts.set(buddy.harness, (counts.get(buddy.harness) ?? 0) + 1);
+    }
+    return counts;
+  }, [nodeId, snapshot.buddies]);
   const sections = [...blocks, ...healthBlocks].map(block => {
     const health = harnesses.find(row => row.harness === block.harness);
     const state = health && health.status !== "ready" ? health.status : block.state;
-    return { ...block, state };
-  }).sort((a, b) => Number(!!a.state) - Number(!!b.state));
+    const publishedEnabled = recordedEnabledByHarness.get(block.harness) ?? 0;
+    return { ...block, state, publishedEnabled };
+  }).sort((a, b) => {
+    const rank = (item: { state: string | null; publishedEnabled: number }) =>
+      item.state !== null ? 2 : item.publishedEnabled > 0 ? 0 : 1;
+    return rank(a) - rank(b);
+  });
+  const hasPublishedReady = sections.some(block => !block.state && block.publishedEnabled > 0);
+  const isLowerGroup = (block: typeof sections[number]) =>
+    block.state !== null || (hasPublishedReady && block.publishedEnabled === 0);
+  const firstLowerIndex = hasPublishedReady || sections.some(block => !block.state)
+    ? sections.findIndex(isLowerGroup)
+    : -1;
+  const showHarnessDivider = firstLowerIndex > 0;
 
   // The count on the filter is the table-wide number the board records, never
   // below what this view already holds; without the field it is the local count.
@@ -308,7 +328,16 @@ export function CatalogView({
     finally { setBusy(false); editor.setAuxiliaryBusy(false); }
   }
 
-  const reading = showUnavailable && history.loading;
+  const readingActive = showUnavailable && (
+    history.loading
+    || (history.hasMore && !history.error && autoPages.current < Math.ceil(MAX_HISTORY_BUDDIES / BUDDY_PAGE_SIZE))
+  );
+  const [reading, setReading] = useState(false);
+  useEffect(() => {
+    if (!readingActive) { setReading(false); return; }
+    const timer = setTimeout(() => setReading(true), 180);
+    return () => clearTimeout(timer);
+  }, [readingActive]);
   const readFailure = showUnavailable ? history.error : "";
   const guard = refused ? refusal : "";
   const showAutoReveal = autoRevealScope === scopeKey && nodeUnconfigured && !enabledOnly;
@@ -384,12 +413,15 @@ export function CatalogView({
             {showUnconfiguredEmpty && <Button type="button" variant="outline" size="sm" className="mt-3"
               onClick={() => toggleEnabledOnly(false)}>{t("models.showDisabledAction")}</Button>}
           </div>}
-          {sections.map(block => {
+          {sections.flatMap((block, index) => {
             const health = harnesses.find(row => row.harness === block.harness);
-            return <Collapsible asChild key={block.harness} open={!block.folded}
+            const muted = block.state !== null || (hasPublishedReady && block.enabled === 0);
+            const card = <Collapsible asChild key={block.harness} open={!block.folded}
               onOpenChange={open => setFolded(previous => ({ ...previous, [block.harness]: !open }))}>
-              <section aria-label={block.name} data-slot="harness-section" className="overflow-clip rounded-(--radius-card) border bg-card">
-                <HarnessHeader block={block} health={health} state={block.state}
+              <section aria-label={block.name} data-slot="harness-section" data-muted={muted || undefined}
+                className={cn("overflow-clip rounded-(--radius-card) border transition-colors duration-150 motion-reduce:transition-none",
+                  muted ? "border-line bg-sunk" : "bg-card")}>
+                <HarnessHeader block={block} health={health} state={block.state} muted={muted}
                   gate={{ canWrite: !actions.refusal, refusal: actions.refusal, busy: actions.busy }}
                   onRetry={provider => void actions.run({ kind: "retry", harness: block.harness, provider, nodeId })}
                   onNavigate={onNavigate} />
@@ -414,6 +446,9 @@ export function CatalogView({
                 </CollapsibleContent>
               </section>
             </Collapsible>;
+            return showHarnessDivider && index === firstLowerIndex
+              ? [<div key="__harness-divider__" role="separator" data-slot="harness-divider" className="my-4 border-t border-line2" />, card]
+              : [card];
           })}
         </div>
       </ScrollArea>

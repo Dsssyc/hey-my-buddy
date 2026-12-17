@@ -116,17 +116,16 @@ export function historySourceKey(snapshot: Snapshot): string {
   });
 }
 
-type StoredPage = { sourceKey: string; key: string; page: BuddyPage | null };
+type StoredGeneration = { sourceKey: string; pages: Map<string, BuddyPage> };
 
 /**
  * Pages the retained buddy history through `buddy_list` with
  * `includeUnavailable: true`. Reading it never writes and never calls a model.
  *
- * The stored page is only exposed while its source content and filter match the
- * live ones, so a render that happens before the reload effect, or a queued
- * reply from an older generation, can never seed a new editor baseline. A filter
- * change drops the cursor and asks the server for a fresh first page; the view
- * never fetches more than the explicitly requested bounded pages.
+ * Pages are cached per filter within the current source content generation so
+ * switching back to a previously read node does not re-fetch or flicker, while
+ * any snapshot content change invalidates the whole cache so an older generation
+ * can never seed a new editor baseline.
  */
 export function useBuddyHistory(
   api: ConsoleApi,
@@ -138,20 +137,23 @@ export function useBuddyHistory(
   const harness = filters.harness.trim();
   const { nodeId } = filters;
   const filterKey = `${query}\u0000${harness}\u0000${nodeId ?? ""}`;
-  const [stored, setStored] = useState<StoredPage>({
+  const [stored, setStored] = useState<StoredGeneration>(() => ({
     sourceKey,
-    key: filterKey,
-    page: null,
-  });
+    pages: new Map(),
+  }));
   const [wanted, setWanted] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loadingKey, setLoadingKey] = useState<string | null>(null);
   const [error, setError] = useCopyState();
+  const [errorKey, setErrorKey] = useState<string | null>(null);
   const csrf = useRef(csrfToken);
   csrf.current = csrfToken;
   const alive = useRef(true);
   const sequence = useRef(0);
-  /** Filter generation whose first page was already requested; no retry loop. */
-  const requestedKey = useRef<string | null>(null);
+  /** Filter keys whose first page was already requested in this source generation; no retry loop. */
+  const requested = useRef<{ sourceKey: string; keys: Set<string> }>({ sourceKey, keys: new Set() });
+  if (requested.current.sourceKey !== sourceKey) {
+    requested.current = { sourceKey, keys: new Set() };
+  }
   const params = useRef({ query, harness, nodeId, sourceKey, key: filterKey });
   params.current = { query, harness, nodeId, sourceKey, key: filterKey };
   useEffect(() => {
@@ -162,8 +164,9 @@ export function useBuddyHistory(
   const fetchPage = useCallback(async (after: string | undefined, replace: boolean) => {
     const request = ++sequence.current;
     const { query: search, harness, nodeId, sourceKey: source, key } = params.current;
-    setLoading(true);
+    setLoadingKey(key);
     setError("");
+    setErrorKey(null);
     try {
       const value = await api.command<BuddyPage>("buddy_list", {
         includeUnavailable: true,
@@ -178,15 +181,19 @@ export function useBuddyHistory(
       // A reply from an older snapshot or filter cannot seed the current view.
       if (key !== params.current.key || source !== params.current.sourceKey) return;
       setStored((previous) => {
-        const same = previous.sourceKey === source && previous.key === key;
-        return same && previous.page && !replace
-          ? { ...previous, page: mergePage(previous.page, next) }
-          : { sourceKey: source, key, page: next };
+        const sameGeneration = previous.sourceKey === source;
+        const pages = sameGeneration ? new Map(previous.pages) : new Map<string, BuddyPage>();
+        const existing = sameGeneration && !replace ? pages.get(key) ?? null : null;
+        pages.set(key, existing ? mergePage(existing, next) : next);
+        return { sourceKey: source, pages };
       });
     } catch (failure) {
-      if (alive.current && request === sequence.current) setError(() => errorText(failure));
+      if (alive.current && request === sequence.current) {
+        setError(() => errorText(failure));
+        setErrorKey(key);
+      }
     } finally {
-      if (alive.current && request === sequence.current) setLoading(false);
+      if (alive.current && request === sequence.current) setLoadingKey(null);
     }
   }, [api]);
 
@@ -194,30 +201,36 @@ export function useBuddyHistory(
   // retained view is wanted (and visible). A settled generation is not retried.
   useEffect(() => {
     if (!(wanted || filters.autoOpen) || !filters.enabled) return;
-    const key = `${sourceKey}\u0000${filterKey}`;
-    if (requestedKey.current === key) return;
+    if (requested.current.keys.has(filterKey)) return;
     const timer = setTimeout(() => {
-      requestedKey.current = key;
+      requested.current.keys.add(filterKey);
       void fetchPage(undefined, true);
     }, FILTER_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [wanted, filters.autoOpen, filters.enabled, sourceKey, filterKey, fetchPage]);
 
-  const page = stored.sourceKey === sourceKey && stored.key === filterKey ? stored.page : null;
+  const page = stored.sourceKey === sourceKey ? stored.pages.get(filterKey) ?? null : null;
   const loaded = page?.buddies.length ?? 0;
+  const loading = loadingKey === filterKey;
+  const currentError = errorKey === filterKey ? error : "";
   const open = useCallback(() => {
-    const key = `${sourceKey}\u0000${filterKey}`;
-    if (!stored.page || stored.sourceKey !== sourceKey || stored.key !== filterKey) {
-      requestedKey.current = null;
+    if (stored.sourceKey !== sourceKey || !stored.pages.has(filterKey)) {
+      requested.current.keys.delete(filterKey);
     } else {
-      requestedKey.current = key;
+      requested.current.keys.add(filterKey);
     }
     setWanted(true);
   }, [sourceKey, filterKey, stored]);
   const reload = useCallback(() => {
-    requestedKey.current = null;
+    requested.current.keys.delete(filterKey);
+    setStored(previous => {
+      if (previous.sourceKey !== sourceKey || !previous.pages.has(filterKey)) return previous;
+      const pages = new Map(previous.pages);
+      pages.delete(filterKey);
+      return { sourceKey, pages };
+    });
     void fetchPage(undefined, true);
-  }, [fetchPage]);
+  }, [fetchPage, filterKey, sourceKey]);
   const loadMore = useCallback(() => {
     const cursor = page?.nextCursor;
     if (!cursor || loading || loaded >= MAX_HISTORY_BUDDIES) return;
@@ -226,7 +239,7 @@ export function useBuddyHistory(
   return {
     page,
     loading,
-    error,
+    error: currentError,
     /** True while the current filter still has retained identities to page. */
     hasMore: !!page?.nextCursor && loaded < MAX_HISTORY_BUDDIES,
     limitReached: loaded >= MAX_HISTORY_BUDDIES,
