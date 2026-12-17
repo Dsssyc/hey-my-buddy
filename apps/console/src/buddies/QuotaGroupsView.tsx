@@ -26,6 +26,8 @@ import {
   providersByHarnessModel,
   quotaGroupElementId,
   splitName,
+  visibleDefaultProviders,
+  visibleSubtitle,
   type QuotaBadge,
   type QuotaGroupSummary,
 } from "./quota-model";
@@ -58,8 +60,8 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
   const cooling = useMemo(() => new Set(coolingKey ? coolingKey.split("\0") : []), [coolingKey]);
 
   const summaries = useMemo(
-    () => groups.map(group => describeGroup(group, cooling, providersMap)).sort(compareGroupSummaries),
-    [cooling, groups, providersMap],
+    () => groups.map(group => describeGroup(group, cooling)).sort(compareGroupSummaries),
+    [cooling, groups],
   );
 
   const target = location.target ?? null;
@@ -102,6 +104,7 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
     return summaries.filter(summary => !summary.isVisibleWhenEnabledOnly && matchesGroup(summary.group, needle, nodesById)).length;
   }, [effectiveShowDisabled, needle, nodesById, summaries]);
 
+  const visibleProviders = useMemo(() => visibleDefaultProviders(filteredSummaries), [filteredSummaries]);
   const featuredSummaries = useMemo(() => filteredSummaries.filter(summary => summary.isFeatured), [filteredSummaries]);
   const singleSummaries = useMemo(() => filteredSummaries.filter(summary => !summary.isFeatured), [filteredSummaries]);
 
@@ -291,7 +294,8 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
   }
 
   function renderGroupNavItem(summary: QuotaGroupSummary) {
-    const { group, title, subtitle, harnesses, isCooling, isActive, isFeatured, hasEnabled, badge } = summary;
+    const { group, title, harnesses, isCooling, isActive, isFeatured, hasEnabled, badge } = summary;
+    const subtitle = visibleSubtitle(summary, visibleProviders);
     const isSelected = selectedSummary?.group.groupId === group.groupId;
     const isDropTarget = over === group.groupId;
     const isValidDrop = drag !== null && drag.group.groupId !== group.groupId;

@@ -13,7 +13,7 @@ import { modelServiceKey } from "../console-data";
 import { formatNumber } from "../i18n/format";
 import type { QuotaGroup, QuotaMember } from "../types";
 import { HarnessLogo } from "./HarnessLogo";
-import type { QuotaGroupSummary } from "./quota-model";
+import { visibleDefaultProviders, visibleSubtitle, type QuotaGroupSummary } from "./quota-model";
 
 export const DEFAULT_QUOTA_LIMIT = 2;
 export type QuotaFields = { name: string; concurrencyLimit: number };
@@ -78,12 +78,13 @@ export function QuotaMoveDialog({ member, targets, disabled, feedback, onMove, o
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return targets;
-    return targets.filter(({ group, title, subtitle }) =>
-      [group.name, title, subtitle ?? ""].some(field => field.toLowerCase().includes(needle))
+    return targets.filter(({ group, title, eyebrow }) =>
+      [group.name, title, eyebrow?.provider ?? ""].some(field => field.toLowerCase().includes(needle))
       || group.members.some(item =>
         [item.model, item.harness, harnessName(item.harness), item.provider, item.nodeAlias]
           .some(field => field.toLowerCase().includes(needle))));
   }, [targets, query]);
+  const visibleProviders = useMemo(() => visibleDefaultProviders(filtered), [filtered]);
 
   return <>
     <DialogTitle>{t("quota.moveService")}</DialogTitle>
@@ -91,7 +92,10 @@ export function QuotaMoveDialog({ member, targets, disabled, feedback, onMove, o
     {showSearch && <Input type="search" value={query} autoFocus onChange={event => setQuery(event.target.value)}
       aria-label={t("quota.searchGroups")} placeholder={t("quota.searchGroups")} className="h-8 text-xs shadow-none" />}
     <ul className="max-h-64 divide-y overflow-y-auto border-y">
-      {filtered.map(({ group, title, subtitle, harnesses }) => <li key={group.groupId}>
+      {filtered.map(summary => {
+        const { group, title, harnesses } = summary;
+        const subtitle = visibleSubtitle(summary, visibleProviders);
+        return <li key={group.groupId}>
         <Button type="button" variant="ghost" size="sm" className="h-auto w-full justify-between gap-3 rounded-none py-2 text-left"
           disabled={disabled} onClick={() => onMove(group.groupId)}>
           <span className="flex min-w-0 items-center gap-2">
@@ -105,7 +109,8 @@ export function QuotaMoveDialog({ member, targets, disabled, feedback, onMove, o
             {formatNumber(group.active)} / {formatNumber(group.effectiveLimit)}
           </span>
         </Button>
-      </li>)}
+      </li>;
+      })}
       {showSearch && !filtered.length && <li className="px-3 py-4 text-center text-xs text-ink3">{t("quota.noMatches")}</li>}
       <li><Button type="button" variant="ghost" size="sm" className="w-full justify-start rounded-none text-live transition-colors duration-150 hover:text-live motion-reduce:transition-none" disabled={disabled} onClick={onNew}>{t("quota.newTarget")}</Button></li>
     </ul>

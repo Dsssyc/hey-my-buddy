@@ -207,3 +207,26 @@ it("submits edited form values on Enter after a failure instead of re-triggering
   expect(command).toHaveBeenCalledTimes(2);
   expect((command.mock.calls[1][1] as { name: string }).name).toBe("Second");
 });
+
+it("shows a provider subtitle in the sidebar only when two visible default groups share the same harness and model", async () => {
+  const glmActive = quotaGroup("glm-active", {
+    name: "zcode / bigmodel-api-2 / GLM-5.4",
+    members: [{ harness: "zcode", provider: "bigmodel-api-2", model: "GLM-5.4", nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 1 }],
+  });
+  const glmDisabled = quotaGroup("glm-disabled", {
+    name: "zcode / bigmodel-standard-api / GLM-5.4",
+    members: [{ harness: "zcode", provider: "bigmodel-standard-api", model: "GLM-5.4", nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 0 }],
+  });
+  open(undefined, [glmActive, glmDisabled]);
+  const user = userEvent.setup();
+
+  const nav = screen.getByRole("navigation", { name: "额度组列表" });
+  const activeBtn = within(nav).getByRole("button", { name: /GLM-5\.4/ });
+  expect(activeBtn.textContent).not.toContain("bigmodel-api-2");
+
+  await user.click(screen.getByRole("checkbox", { name: "显示未启用" }));
+  const both = within(nav).getAllByRole("button", { name: /GLM-5\.4/ });
+  expect(both).toHaveLength(2);
+  expect(both.map(button => button.textContent).join(" ")).toContain("bigmodel-api-2");
+  expect(both.map(button => button.textContent).join(" ")).toContain("bigmodel-standard-api");
+});

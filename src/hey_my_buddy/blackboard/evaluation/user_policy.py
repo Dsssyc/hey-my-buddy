@@ -266,7 +266,7 @@ def quota_group_views(connection, active):
         }
     for row in connection.execute(
         "SELECT m.quota_group_id,m.node_id AS nodeId,COALESCE(n.alias, n.node_name) AS nodeAlias,m.harness,m.provider,m.model,"
-        " COALESCE(SUM(b.enabled),0) AS enabledEffortCount"
+        " COALESCE(SUM(CASE WHEN b.enabled = 1 AND b.retired = 0 AND m.confirmed_absent_at IS NULL AND m.unavailable_code IS NULL THEN 1 ELSE 0 END),0) AS enabledEffortCount"
         " FROM model_services m JOIN execution_nodes n USING(node_id)"
         " LEFT JOIN buddies b USING(node_id,harness,provider,model)"
         " GROUP BY m.node_id,m.harness,m.provider,m.model"

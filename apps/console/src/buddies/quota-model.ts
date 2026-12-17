@@ -11,7 +11,6 @@ export type QuotaBadge =
 export type QuotaGroupSummary = {
   group: QuotaGroup;
   title: string;
-  subtitle: string | null;
   eyebrow: { harness: string; provider: string } | null;
   harnesses: string[];
   isDefaultAutoName: boolean;
@@ -64,10 +63,27 @@ function uniqueHarnesses(members: QuotaMember[]): string[] {
   });
 }
 
+export function visibleDefaultProviders(summaries: QuotaGroupSummary[]): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>();
+  for (const summary of summaries) {
+    if (!summary.eyebrow) continue;
+    const key = harnessModelKey({ harness: summary.eyebrow.harness, model: summary.title });
+    const set = map.get(key) ?? new Set<string>();
+    set.add(summary.eyebrow.provider);
+    map.set(key, set);
+  }
+  return map;
+}
+
+export function visibleSubtitle(summary: QuotaGroupSummary, visibleProviders: Map<string, Set<string>>): string | null {
+  if (!summary.eyebrow) return null;
+  const key = harnessModelKey({ harness: summary.eyebrow.harness, model: summary.title });
+  return (visibleProviders.get(key)?.size ?? 0) > 1 ? summary.eyebrow.provider : null;
+}
+
 export function describeGroup(
   group: QuotaGroup,
   cooling: Set<string>,
-  providersMap: Map<string, Set<string>>,
 ): QuotaGroupSummary {
   const { members } = group;
   const first = members[0];
@@ -86,11 +102,8 @@ export function describeGroup(
   const isShared = members.length > 1;
   const isCrossHarness = harnesses.length > 1;
   const isMultiNode = distinctNodes > 1;
-  const needsProviderDisambiguation = first !== undefined
-    && (providersMap.get(harnessModelKey(first))?.size ?? 0) > 1;
 
   const title = isDefaultAutoName ? first.model : group.name;
-  const subtitle = isDefaultAutoName && needsProviderDisambiguation ? first.provider : null;
   const eyebrow = isDefaultAutoName ? { harness: first.harness, provider: first.provider } : null;
 
   let badge: QuotaBadge | null = null;
@@ -105,7 +118,6 @@ export function describeGroup(
   return {
     group,
     title,
-    subtitle,
     eyebrow,
     harnesses,
     isDefaultAutoName,
