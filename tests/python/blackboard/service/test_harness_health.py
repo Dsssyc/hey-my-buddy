@@ -99,6 +99,28 @@ class HarnessHealthTests(BoardTestCase):
         self.assertNotIn(candidate["path"], content)
         self.assertEqual(self.health.refresh("codex")["command"], self.discovered["command"])
 
+    def test_historical_remote_discovery_is_projected_without_rewriting_health(self):
+        import json
+
+        node_id = "00000000-0000-4000-8000-000000000046"
+        binary = "/private-legacy-node/native/codex"
+        failure = {"code": "harness.working-directory-rejected", "params": {
+            "cwd": "/private-legacy-node", "systemReason": f"could not open {binary}"}}
+        discovery = {"executable": binary, "reason": failure,
+                     "accountReadFailure": {"reason": failure, "message": binary, "diagnosticCode": "failed"}}
+        raw = json.dumps(discovery)
+        with self.board.db.write() as db:
+            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
+                       " VALUES(?,'remote','test','test','now','now')", (node_id,))
+            db.execute("INSERT INTO harness_health(node_id,harness,status,record_json) VALUES(?,'codex','unhealthy',?)",
+                       (node_id, raw))
+        view = self.health.get("codex", node_id=node_id)
+        self.assertNotIn("private-legacy-node", json.dumps(view))
+        self.assertEqual(view["reason"]["code"], "harness.remote-working-directory-rejected")
+        self.assertNotIn("message", view["accountReadFailure"])
+        with self.board.db.read() as db:
+            self.assertEqual(db.execute("SELECT record_json FROM harness_health WHERE node_id=?", (node_id,)).fetchone()[0], raw)
+
     def test_permission_verification_version_is_declared_not_probed(self):
         self.assertIsNone(self.health.get('codex')['permissionsVerifiedVersion'])
         self.assertEqual(self.health.get('dsh')['permissionsVerifiedVersion'], '0.2.2-rc.1')

@@ -22,6 +22,7 @@ from ...protocol import activity as activity_module
 from ..tasks import macro_tasks, micro_task
 from ..tasks import scheduling
 from ...protocol import schemas
+from ...protocol.remote_redaction import redact_remote_report
 from ...protocol.node_control import validate_execution_report
 from ...protocol.input_failure import INPUT_REJECTED, input_failure_view, is_input_too_large, normalize_input_failure
 from ...protocol.reasons import reason as make_reason, reason_from_json, validate_waiting_reason
@@ -113,8 +114,11 @@ def _overlaps(left: str, right: str, path_type=None) -> bool:
     return left_path.is_relative_to(right_path) or right_path.is_relative_to(left_path)
 
 
-def _public_result_payload(payload: dict, directory: Path, result_form: str) -> dict:
+def _public_result_payload(payload: dict, directory: Path, result_form: str, *, remote=False,
+                           preserve_cwd=None) -> dict:
     """Bound service-owned workspace facts in a reply, leaving the receipt intact."""
+    if remote:
+        payload = redact_remote_report(payload, preserve_cwd=preserve_cwd)
     result = payload.get("result")
     if not isinstance(result, dict):
         return payload
@@ -532,9 +536,16 @@ class BoardStore:
         }
         return view
 
-    def _attempt_view(self, row: sqlite3.Row, *, include_result: bool = True) -> dict:
+    def _attempt_view(self, connection, row: sqlite3.Row, *, include_result: bool = True) -> dict:
         """Public attempt record. The claim capability and nonce verifier never appear."""
         recorded = json.loads(row["result_json"]) if row["result_json"] else {}
+        remote = row["node_id"] != local_node_id(connection)
+        preserve_cwd = self._remote_folder_cwd(connection, row["task_id"]) if remote else None
+        if include_result and row["result_json"] is not None:
+            recorded = _public_result_payload(recorded, self.directory, row["result_form"], remote=remote,
+                                              preserve_cwd=preserve_cwd)
+        elif remote and recorded:
+            recorded = redact_remote_report(recorded, preserve_cwd=preserve_cwd)
         view = {
             "attemptId": row["attempt_id"],
             "taskId": row["task_id"],
@@ -565,7 +576,7 @@ class BoardStore:
             "revision": row["revision"],
         }
         if include_result and row["result_json"] is not None:
-            view["result"] = _public_result_payload(recorded, self.directory, row["result_form"])
+            view["result"] = recorded
         return view
 
     @staticmethod
@@ -654,7 +665,7 @@ class BoardStore:
                 "SELECT payload_json FROM events WHERE task_id=? AND attempt_id=? AND kind='attempt.released'",
                 (task["task_id"], attempt["attempt_id"]),
             ).fetchone() if attempt["execution_state"] == "finished" and attempt["result_json"] is None else None
-            view["selectedAttempt"] = self._attempt_view(attempt)
+            view["selectedAttempt"] = self._attempt_view(connection, attempt)
             view["selectedAttempt"]["releaseReason"] = json.loads(release["payload_json"])["reason"] if release else None
             view["resultAvailable"] = attempt["result_json"] is not None
             view["shutdownConfirmed"] = bool(attempt["shutdown_confirmed"])
@@ -675,7 +686,7 @@ class BoardStore:
                                               (attempt["attempt_id"],))]
             view["attemptGeneration"] = attempt["generation"]
             view["attemptState"] = attempt["execution_state"]
-            view["logPaths"] = recorded.get("logPaths") or {}
+            view["logPaths"] = view["selectedAttempt"]["logPaths"]
             view["cancelRequested"] = attempt["cancel_requested_at"] is not None
             view["stopInitiator"] = attempt["stop_initiator"]
             view["graceDeadline"] = attempt["grace_deadline"]
@@ -1271,6 +1282,14 @@ class BoardStore:
             head = self._head_of(connection)
         return {"runs": tasks, "total": int(total), "cursor": head, "nextCursor": next_cursor}
 
+    @staticmethod
+    def _remote_folder_cwd(connection, task_id):
+        row = connection.execute(
+            "SELECT t.cwd FROM tasks t JOIN workflow_runs r ON r.run_id=t.task_id"
+            " WHERE t.task_id=? AND r.checkout='none'", (task_id,)
+        ).fetchone()
+        return row["cwd"] if row is not None else None
+
     def task_result(self, params: dict) -> dict:
         schemas.reject_unknown(params, {"runId", "requestId"}, "task.result")
         with self.db.read() as connection:
@@ -1284,7 +1303,10 @@ class BoardStore:
             payload = json.loads(attempt["result_json"])
             # Only the current execution receipt is unpacked. Its adapter result is
             # opaque data, even when it contains fields named result or turn.
-            view["result"] = _public_result_payload(payload, self.directory, attempt["result_form"])["result"]
+            remote = attempt["node_id"] != local_node_id(connection)
+            payload = _public_result_payload(payload, self.directory, attempt["result_form"], remote=remote,
+                                             preserve_cwd=self._remote_folder_cwd(connection, task["task_id"]) if remote else None)
+            view["result"] = payload["result"]
             view["resultMeta"] = {key: value for key, value in payload.items() if key != "result"}
             view["attemptId"] = attempt["attempt_id"]
             view["resultDelivered"] = view["result"] is not None
@@ -1756,7 +1778,7 @@ class BoardStore:
                 claim_task["taskId"] = claim_task.pop("runId")
                 response = {
                     "claim": {
-                        "attempt": self._attempt_view(attempt_row, include_result=False),
+                        "attempt": self._attempt_view(connection, attempt_row, include_result=False),
                         "task": claim_task,
                         "sessionRecordPath": (str(session_record_path(self.directory, session_group_id, attempt_id))
                                               if session_group_id is not None else None),
@@ -2569,7 +2591,7 @@ class BoardStore:
                     if payload["status"] == "ok":
                         persist(connection, attempt, None, status="ok", shutdown_confirmed=True, now=now)
                     attempt = self._attempt_row(connection, attempt_id)
-                response = {"attempt": self._attempt_view(attempt), "task": self._decorate(connection, task),
+                response = {"attempt": self._attempt_view(connection, attempt), "task": self._decorate(connection, task),
                             "duplicate": duplicate, "committed": True}
                 head = self._head_of(connection)
             else:
@@ -2646,7 +2668,7 @@ class BoardStore:
                 if self._same_result(previous, request):
                     task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
                     return {
-                        "attempt": self._attempt_view(attempt),
+                        "attempt": self._attempt_view(connection, attempt),
                         "task": self._decorate(connection, task),
                         "duplicate": True,
                         "committed": True,
@@ -2660,7 +2682,7 @@ class BoardStore:
             if shutdown_evidence is not None:
                 if attempt["shutdown_confirmed"]:
                     task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
-                    return {"attempt": self._attempt_view(attempt), "task": self._decorate(connection, task),
+                    return {"attempt": self._attempt_view(connection, attempt), "task": self._decorate(connection, task),
                             "duplicate": True, "committed": True}
                 # Neither a new command nor a new result is submitted here. This
                 # transaction supplements the original committed receipt only.
@@ -2791,7 +2813,7 @@ class BoardStore:
             attempt_row = connection.execute("SELECT * FROM attempts WHERE attempt_id=?", (attempt["attempt_id"],)).fetchone()
             task_row = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
             response = {
-                "attempt": self._attempt_view(attempt_row),
+                "attempt": self._attempt_view(connection, attempt_row),
                 "task": self._decorate(connection, task_row),
                 "duplicate": False,
                 "committed": True,
@@ -3366,18 +3388,18 @@ class BoardStore:
                 " ORDER BY a.created_at"
             ).fetchall()
             queued = connection.execute("SELECT * FROM tasks WHERE state='queued' ORDER BY created_at").fetchall()
-        return {
-            "attempts": [
-                {
-                    **self._attempt_view(row, include_result=False),
-                    "taskState": row["task_state"],
-                    "cwd": row["cwd"],
-                    "requestId": row["request_id"],
-                }
-                for row in attempts
-            ],
-            "queuedTasks": [self._task_view(row) for row in queued],
-        }
+            return {
+                "attempts": [
+                    {
+                        **self._attempt_view(connection, row, include_result=False),
+                        "taskState": row["task_state"],
+                        "cwd": row["cwd"],
+                        "requestId": row["request_id"],
+                    }
+                    for row in attempts
+                ],
+                "queuedTasks": [self._task_view(row) for row in queued],
+            }
 
     def count_tasks(self) -> int:
         with self.db.read() as connection:

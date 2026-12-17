@@ -21,6 +21,7 @@ from ...private_files import open_read, read_bytes
 from ...protocol.execution import RECEIPT, fsync_json, read_execution_receipt
 from ...protocol.local_node import node_running
 from ...protocol.node_control import node_transport_failed
+from ...protocol.remote_redaction import redact_remote_report
 from ...protocol.node_client import (
     private_node_path, publish_node_artifact, unpack_execution_archive,
 )
@@ -521,7 +522,7 @@ class ExecutionScheduler:
             try:
                 members = unpack_execution_archive(download, retained, binding=binding,
                                                    request_sha256=row["request_sha256"], receipt_sha256=receipt_sha,
-                                                   archive_kind=archive["archiveKind"])
+                                                   archive_kind=archive["archiveKind"], remote=not self.node.is_local)
                 self._restore_evidence(row, retained, members)
                 with open_read(retained / RECEIPT) as stream:
                     publish_node_artifact(stream, receipt_directory / RECEIPT, sha256=receipt_sha)
@@ -538,8 +539,16 @@ class ExecutionScheduler:
             proof = archive | self._stop_evidence(binding, observation)
             members = {member["source"]: member | {"location": str(retained / member["path"])}
                        for member in local_manifest["members"] if member["source"] is not None}
-            projected = None if self.node.is_local or row["workspace_id"] is None else self._portable_result(
-                row, binding, retained, receipt["report"])
+            projected = None
+            if not self.node.is_local:
+                report = receipt["report"]
+                if row["workspace_id"] is not None:
+                    report = self._portable_result(row, binding, retained, report)
+                cwd = None
+                if row["workspace_id"] is None:
+                    with self.store.db.read() as connection:
+                        cwd = self.store._remote_folder_cwd(connection, row["task_id"])
+                projected = redact_remote_report(report, preserve_cwd=cwd)
             self.store.finalize_execution_receipt(attempt_id, receipt, proof, archive_members=members,
                                                   projected_report=projected)
             self._cleanup(row | {"archive_sha256": archive_sha}, binding)

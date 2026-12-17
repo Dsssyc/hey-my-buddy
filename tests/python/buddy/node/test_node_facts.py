@@ -5,12 +5,15 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 import uuid
+
+from c_two.error import ResourceExecutionError
 
 from hey_my_buddy.buddy.node.archive import Archives, publish_fact
 from hey_my_buddy.buddy.node.daemon import NodeDaemon, _BoardControl
@@ -226,9 +229,9 @@ class NodeFactsTests(unittest.TestCase):
                 'privateRoots': [{'harness': 'codex', 'taskId': task}],
                 'sessionRecords': [{'group': group, 'attemptId': attempt_id}],
                 'attemptTasks': [task]}
-        with self.assertRaises(BoardError) as busy:
+        with self.assertRaises(ResourceExecutionError) as busy:
             self.call('delete_sessions', fact)
-        self.assertEqual(busy.exception.code, 'NODE_ATTEMPT_ACTIVE')
+        self.assertEqual(busy.exception.details["error_code"], "NODE_ATTEMPT_ACTIVE")
         self.node.ledger.cancel(active, {})
         self.node.archives.observe_stop(active, 'spawn-not-started', None)
         self.call('delete_sessions', fact)
@@ -238,6 +241,35 @@ class NodeFactsTests(unittest.TestCase):
         self.assertTrue(foreign_root.exists())
         self.assertTrue(foreign_record.exists())
         self.assertTrue(foreign_evidence.exists())
+
+    def test_remote_rpc_failures_keep_codes_and_omit_node_paths(self):
+        from hey_my_buddy.buddy.node.workspace import repository_path
+
+        key, _, state = self.attempt(BOARD_A)
+        fact = key.fact()
+        repository = ensure_private_dir(repository_path(state, "a" * 64))
+        with patch("hey_my_buddy.buddy.node.daemon.subprocess.run",
+                   side_effect=subprocess.CalledProcessError(1, ["git", str(repository)])):
+            with self.assertRaises(ResourceExecutionError) as failed:
+                self.call("repo_refs", fact | {"projectId": "a" * 64})
+        self.assertEqual(failed.exception.details, {"error_code": "NODE_GIT_FAILED"})
+        self.assertIn("repository cache query failed", str(failed.exception))
+        self.assertNotIn(str(self.root), str(failed.exception))
+
+        with patch.object(self.node.archives, "cleanup", side_effect=PermissionError(13, "Permission denied", str(state))):
+            with self.assertRaises(ResourceExecutionError) as failed:
+                self.call("cleanup_archive", fact | {"archiveSha256": "0" * 64})
+        self.assertEqual(failed.exception.details, {"error_code": "NODE_IO_ERROR"})
+        self.assertIn("Permission denied", str(failed.exception))
+        self.assertNotIn(str(self.root), str(failed.exception))
+
+        with patch.object(self.control, "_deletion_paths",
+                          side_effect=BoardError("NODE_FILE_OUTSIDE_ROOT", f"Cannot delete {state}", path=str(state))):
+            with self.assertRaises(ResourceExecutionError) as failed:
+                self.call("delete_sessions", fact | {"sessions": []})
+        self.assertEqual(failed.exception.details, {"error_code": "NODE_FILE_OUTSIDE_ROOT"})
+        self.assertIn("Cannot delete <remote-node>", str(failed.exception))
+        self.assertNotIn(str(self.root), str(failed.exception))
 
     def test_observe_replies_with_inline_live_snapshot_and_committed_question(self):
         key, _files, state = self.attempt(BOARD_A)

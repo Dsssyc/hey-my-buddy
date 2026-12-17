@@ -34,6 +34,7 @@ from typing import Any
 
 from ...paths import is_absolute_path, native_path
 from ...protocol import schemas
+from ...protocol.remote_redaction import historical_result_redactor, redact_remote_message, redact_remote_report
 from ...protocol.capabilities import PERMISSION_LEVELS, require_permission
 from ...protocol.harness_declarations import harness_declaration
 from ...protocol.input_failure import INPUT_REJECTED, input_failure_view
@@ -350,6 +351,11 @@ class WorkflowCoordinator:
 
     def _turn_view(self, connection, row, *, include_audit: bool = False, compact: bool = False) -> dict:
         payload = json.loads(row["result_json"]) if row["result_json"] is not None else None
+        run = self._run_row(connection, row['run_id'])
+        remote = run["target_node_id"] != local_node_id(connection)
+        if remote and payload is not None:
+            cwd = self.board._remote_folder_cwd(connection, row["run_id"]) if run["checkout"] == "none" else None
+            payload = redact_remote_report(payload, preserve_cwd=cwd)
         result = self.result_payload(payload)
         turn = result["turn"] if row["state"] == "returned" else {}
         outcome = turn["outcome"] if row["state"] == "returned" else None
@@ -357,7 +363,6 @@ class WorkflowCoordinator:
         adapter = row["execution_adapter"]
         frozen_buddy = context.get("buddy")
         buddy = frozen_buddy if adapter in schemas.CODING_HARNESSES else None
-        run = self._run_row(connection, row['run_id'])
         view = {
             "turnId": row["turn_id"],
             "checkout": run['checkout'],
@@ -415,6 +420,9 @@ class WorkflowCoordinator:
             view["outcome"] = outcome
             view["provenance"] = turn.get("provenance")
             view["turnResultPath"] = result.get("turnResultPath") if row["state"] == "returned" else None
+            if remote and row["state"] == "returned":
+                restored = self.board.directory / "attempts" / row["run_id"] / row["attempt_id"] / "turn-output.json"
+                view["turnResultPath"] = str(restored) if restored.is_file() else None
             view["sealedArtifacts"] = [
                 # The former canonical JSON column fixed these keys' byte order.
                 self._bounded_path_fields(dict(sorted(item.items())), ("changedPaths", "outsideScope"))
@@ -4964,6 +4972,11 @@ class WorkflowCoordinator:
         same_node = prior is not None and prior["node_id"] == run_row["target_node_id"]
         native = self._previous_codex_checkpoint(connection, previous) if same_node else None
         prior_result = json.loads(prior['result_json'] or '{}') if prior else {}
+        prior_paths = None
+        if prior is not None and prior["node_id"] != local_node_id(connection):
+            cwd = self.board._remote_folder_cwd(connection, run_row["run_id"])
+            prior_paths = historical_result_redactor(self.result_payload(prior_result), cwd)
+            prior_result = redact_remote_report(prior_result, redactor=prior_paths, preserve_cwd=cwd)
         prior_turn = (self.turn_outcome(prior_result)
                       if previous is not None and previous["state"] == "returned" else {})
         previous_session = prior_turn.get("sessionId") if same_node else None
@@ -5013,13 +5026,13 @@ class WorkflowCoordinator:
                         and not permission_reconstruction):
                     resume_mode = "native-session"
         turn_id = str(uuid.uuid4())
-        context = self._turn_context(connection, run_row, continuation, previous, turn_index)
+        context = self._turn_context(connection, run_row, continuation, previous, turn_index, prior_result)
         if previous is not None:
             # A refused native resume can fail before producing any new message.
             # Keep the last already-recorded assistant evidence through that hop.
             carried = json.loads(previous["input_json"]).get("context", {}).get("lastAssistantMessage")
             if isinstance(carried, dict) and "lastAssistantMessage" not in context:
-                context["lastAssistantMessage"] = carried
+                context["lastAssistantMessage"] = redact_remote_message(carried, prior_paths)
         if native is not None:
             checkpoint = native[1]
             if resume_mode == "native-session":
@@ -5029,7 +5042,7 @@ class WorkflowCoordinator:
                     "source": "codex-native-agent-message",
                     "validatedOutcome": previous["state"] == "returned" and prior_turn["provenance"].get("outputSchemaValidated") is True,
                     "sessionId": checkpoint["sessionId"], "nativeTurnId": checkpoint["nativeTurnId"],
-                    **checkpoint["lastAssistantMessage"],
+                    **redact_remote_message(checkpoint["lastAssistantMessage"], prior_paths),
                 }
         if refused_resume:
             context['resumeReason'] = 'native-resume-refused'
@@ -5597,7 +5610,7 @@ class WorkflowCoordinator:
         return {"ownedMicroTasks": facts, "ownedMicroTasksTotal": total, "ownedFactsCursor": cursor,
                 'ownedAwaitStates': states}
 
-    def _turn_context(self, connection, run_row, continuation, previous, turn_index) -> dict:
+    def _turn_context(self, connection, run_row, continuation, previous, turn_index, prior_result) -> dict:
         context: dict[str, Any] = {
             "taskId": run_row["run_id"],
             "turnIndex": turn_index,
@@ -5617,9 +5630,7 @@ class WorkflowCoordinator:
         if original is not None:
             context["microTaskInputCommit"] = self._artifact_document(original).get("inputCommit")
         if previous is not None:
-            prior = connection.execute("SELECT result_json FROM attempts WHERE attempt_id=?", (previous["attempt_id"],)).fetchone()
-            receipt = json.loads(prior["result_json"] or "{}") if prior else {}
-            payload = self.result_payload(receipt)
+            payload = self.result_payload(prior_result)
             if isinstance(payload.get("lastAssistantMessage"), dict):
                 context["lastAssistantMessage"] = payload["lastAssistantMessage"]
             if payload.get("partialWorkspaceSeal") or context.get("lastAssistantMessage"):
@@ -5628,7 +5639,7 @@ class WorkflowCoordinator:
                 context["interruptedTurn"] = {
                     "turnId": previous["turn_id"],
                     "attemptId": previous["attempt_id"],
-                    "terminationReason": receipt.get("terminationReason"),
+                    "terminationReason": prior_result.get("terminationReason"),
                     "evidence": payload.get("interruptionEvidence"),
                     "partialOutput": "See context.latestHandoff and the task's get view; partial output is unverified.",
                 }

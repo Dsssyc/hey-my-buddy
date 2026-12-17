@@ -250,7 +250,9 @@ def _profile_execute(control, handle, module, started):
 def _inline_live(request, services, handle, *, event_seq_offset: int = 0):
     capabilities = (EXISTING_CAPABILITIES[request.harness] if services is not None and services.inquiry is not None
                     else LiveCapabilities(inquiry_delivery="unsupported"))
-    endpoint = CTwoLiveEndpoint(request.identity, capabilities, event_seq_offset=event_seq_offset)
+    request._redactor = handle.redactor
+    endpoint = CTwoLiveEndpoint(request.identity, capabilities, event_seq_offset=event_seq_offset,
+                                redactor=handle.redactor)
     server = run_execution.execution_live_server()
     try:
         if server is not None:
@@ -452,7 +454,7 @@ def execute(control: dict, handle) -> tuple[RunResult, object, dict, int]:
             try:
                 turn_input = decode_strict_json(read_bytes(Path(control["inputFile"])))
                 handle.turn_record = run_execution._worker_result(
-                    result, control, turn_input, request.input_text)
+                    result, control, turn_input, request.input_text, redactor=handle.redactor)
                 delivered = wrap_up_candidate
             except (BoardError, OSError, ValueError, RecursionError) as error:
                 verdict["workerError"] = ({"code": error.code, "message": error.message}

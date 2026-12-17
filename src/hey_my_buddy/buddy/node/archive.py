@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import tarfile
 from threading import Lock
+from tempfile import TemporaryFile
 
 from ...errors import BoardError
 from ...json_codec import canonical_json, decode_strict_json
@@ -19,7 +20,7 @@ from ...protocol.execution import RECEIPT, fsync_json, private_adapter, read_exe
 from ...protocol.inquiry_journal import merged_inquiry_records, normalize_inquiry_record, read_inquiry_journal
 from ...protocol.node_control import MAX_CONTROL_BYTES, validate_execution_report
 from ...protocol.node_client import private_node_path, publish_node_artifact
-from .interruption import interrupted_report
+from .interruption import execution_redactor, interrupted_report
 from .ledger import Attempt, require_archive
 
 
@@ -89,11 +90,15 @@ def attempt_session(root, key, result):
     raise BoardError("NODE_SESSION_UNBOUND", "Native session does not belong to a harness attempt")
 
 
-def stage_execution_artifacts(material, directory, binding, report):
+def stage_execution_artifacts(material, directory, binding, report, *, redactor=None):
     """Bind the attempt's ordinary evidence and sealed output to its receipt."""
     from ...protocol.workspace_manifest import read_record_reference
 
     state = Path(material["stateDir"])
+    remote = material.get("remote")
+    if remote and redactor is None:
+        files = Attempt.from_fact(binding).directory(state.parent.parent) / "files"
+        redactor = execution_redactor(material, files)
     task_id, attempt_id = binding['taskId'], binding['attemptId']
     evidence = state / 'attempts' / task_id / attempt_id
     private = attempt_root(state, private_adapter(material["claim"]), task_id, attempt_id)
@@ -109,7 +114,13 @@ def stage_execution_artifacts(material, directory, binding, report):
     for location in ordinary:
         if not isinstance(location, str):
             continue
-        path = Path(location)
+        if remote:
+            wire = PurePosixPath(location)
+            if not wire.parts or wire.parts[0] != "board" or len(wire.parts) < 2:
+                continue
+            path = private_node_path(state, PurePosixPath(*wire.parts[1:]).as_posix())
+        else:
+            path = Path(location)
         if ((path.is_relative_to(evidence) or path.is_relative_to(private))
                 and path.name not in _CREDENTIAL_FILES and path.name != RECEIPT):
             paths.add(path)
@@ -142,9 +153,16 @@ def stage_execution_artifacts(material, directory, binding, report):
         try:
             with open_read(fact_path(state, {'path': str(relative)})) as stream:
                 wire_path = PurePosixPath('board', *relative.parts).as_posix()
-                saved = publish_node_artifact(stream, directory / wire_path)
+                if redactor is not None and source.name in ("execution.stdout.log", "execution.stderr.log"):
+                    with TemporaryFile(dir=native_path(directory)) as clean:
+                        for line in stream:
+                            clean.write(redactor.redact_text(line.decode("utf-8", errors="replace")).encode())
+                        clean.seek(0)
+                        saved = publish_node_artifact(clean, directory / wire_path)
+                else:
+                    saved = publish_node_artifact(stream, directory / wire_path)
                 staged.append((Path(saved['path']), {"path": wire_path, "sha256": saved['sha256'],
-                                                     "source": str(source)}))
+                                                     "source": wire_path if remote else str(source)}))
         except FileNotFoundError:
             continue  # Optional native evidence was never produced.
     return staged
@@ -240,12 +258,15 @@ class Archives:
             inputs = [(fact_path(source, receipt), {"path": RECEIPT, "sha256": receipt_digest})]
             for reference in artifacts:
                 path = fact_path(source, reference)
-                if path.name in _CREDENTIAL_FILES or path.name == _SUBMISSION:
+                if path.name in _CREDENTIAL_FILES or path.name in {_SUBMISSION, "remote-harness-paths.json"}:
                     raise BoardError("NODE_ARCHIVE_PATH", "Execution credential cannot be archived")
                 inputs.append((path, {"path": path.relative_to(source).as_posix(),
-                                      "sha256": reference["sha256"], "source": str(path)}))
+                                      "sha256": reference["sha256"],
+                                      "source": (path.relative_to(source).as_posix() if self.board_state is None
+                                                 else str(path))}))
             if material is not None:
-                inputs.extend(stage_execution_artifacts(material, staging, key.fact(), report))
+                redactor = execution_redactor(material, source) if material.get("remote") else None
+                inputs.extend(stage_execution_artifacts(material, staging, key.fact(), report, redactor=redactor))
             paths = {fact["path"] for _, fact in inputs}
             if len(paths) != len(inputs) or len(inputs) > 1025:
                 raise BoardError("NODE_ARCHIVE_FORMAT", "Execution archive has duplicate or too many members")
@@ -360,7 +381,7 @@ class Archives:
             interrupted = decode_strict_json(raw)
             reference = {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest()}
         except FileNotFoundError:
-            report = interrupted_report(key, row, attempt_material(self.root, key))
+            report = interrupted_report(key, row, attempt_material(self.root, key), files=source)
             interrupted = {"version": 2, "taskId": key.task_id, "attemptId": key.attempt_id,
                            "generation": key.generation, "report": report,
                            "createdAt": datetime.now(timezone.utc).isoformat()}

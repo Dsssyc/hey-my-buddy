@@ -373,10 +373,10 @@ def _inquiry_event_metadata(message: dict) -> dict:
 
 def make_inquiry_bridge(*, identity: dict, journal_path: str,
                         attention_path: str | None = None,
-                        live: CTwoLiveEndpoint | None = None) -> InquiryBridge:
+                        live: CTwoLiveEndpoint | None = None, redactor=None) -> InquiryBridge:
     """The shared cooperative bridge over this harness's own native error shape."""
     return InquiryBridge(identity=identity, journal_path=journal_path,
-                         attention_path=attention_path, live=live, error_factory=NativeError,
+                         attention_path=attention_path, live=live, error_factory=NativeError, redactor=redactor,
                          event_metadata=_inquiry_event_metadata)
 
 
@@ -913,6 +913,7 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
                          if request.snapshot_query is not None else ())
     activity = DshActivity()
     session_record = (SessionRecord(request.session_record_path, request.identity.attempt_id,
+                                    redactor=request._redactor,
                                     failure=request.session_record_failure.to_payload()
                                     if request.session_record_failure is not None else None)
                       if request.session_record_path is not None else None)
@@ -929,7 +930,7 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
                                             "attemptId": request.identity.attempt_id,
                                             "generation": request.identity.generation,
                                             "turnId": request.identity.turn_id},
-                journal_path=services.inquiry["resultsPath"],
+                journal_path=services.inquiry["resultsPath"], redactor=request._redactor,
                 attention_path=services.mount.bridge.get("attentionPath"), live=services.live)
             inquiry_bridge.start()
         client: AcpClient | None = None
@@ -998,6 +999,7 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
             policy = (_AttentionPolicy(AttentionRecorder(
                                            Path(services.mount.bridge["attentionPath"]),
                                            identity=services.mount.bridge["identity"],
+                                           redactor=request._redactor,
                                            requests=inquiry_bridge.attention if inquiry_bridge is not None else None,
                                            on_record=inquiry_bridge.publish_attention if inquiry_bridge is not None else None))
                       if micro_task else PermissionPolicy())
@@ -1703,8 +1705,10 @@ def _build_result(request: RunRequest, *, state: _RunState,
                                         "source": "dsh/session-turn-end", "observedAt": utc_now(),
                                         "resetsAt": None, "rejectionPhase": rejection_phase})
                         if classification != "unknown" else None),
-        last_assistant_message=(_message_package({"text": record["lastAssistant"],
-                                                  "sourceId": record.get("lastAssistantSourceId")})
+        last_assistant_message=(_message_package({
+            "text": (request._redactor.redact_text(record["lastAssistant"])
+                     if request._redactor is not None else record["lastAssistant"]),
+            "sourceId": record.get("lastAssistantSourceId")})
                                 if record and record.get("lastAssistant") else None),
         activity=(_activity_package(activity.payload())
                   if state.event_count or activity.counts["modelTurns"] else None),

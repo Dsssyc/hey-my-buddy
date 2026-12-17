@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from ....errors import BoardError
+from ....protocol.remote_redaction import redact_remote_message
 from ....protocol.reasons import reason as make_reason
 from ....json_codec import canonical_json, decode_strict_json
 from ....private_dirs import ensure_private_dir
@@ -385,9 +386,9 @@ def _inquiry_event_metadata(message: dict) -> dict:
 
 def make_inquiry_bridge(*, identity: dict, journal_path: str,
                         attention_path: str | None = None,
-                        live: CTwoLiveEndpoint | None = None) -> InquiryBridge:
+                        live: CTwoLiveEndpoint | None = None, redactor=None) -> InquiryBridge:
     return InquiryBridge(identity=identity, journal_path=journal_path,
-                         attention_path=attention_path, live=live, error_factory=NativeError,
+                         attention_path=attention_path, live=live, error_factory=NativeError, redactor=redactor,
                          event_metadata=_inquiry_event_metadata, delivery_mode="realtime", checkpoint_tool=None)
 
 
@@ -1084,6 +1085,7 @@ def _run(request: RunRequest, *, services: Any, no_tool: bool, completion_carrie
                            session_tools=stdio_tool_names(request.snapshot_query)
                            if request.snapshot_query is not None else ())
     session_record = (SessionRecord(request.session_record_path, request.identity.attempt_id,
+                                    redactor=request._redactor,
                                     failure=request.session_record_failure.to_payload()
                                     if request.session_record_failure is not None else None)
                       if request.session_record_path is not None else None)
@@ -1093,7 +1095,7 @@ def _run(request: RunRequest, *, services: Any, no_tool: bool, completion_carrie
         outcome = _CarrierOutcome()
         outcome.attention_recorder = AttentionRecorder(
             Path(services.mount.bridge["attentionPath"]) if services is not None else None,
-            identity=_bridge_identity(request))
+            identity=_bridge_identity(request), redactor=request._redactor)
         spawn: _Spawn | None = None
         owned_spawn: list = []
         drained: bool | None = None
@@ -1433,7 +1435,7 @@ def _micro_task_turn(*, connection: NativeConnection, request: RunRequest, servi
     if services.inquiry is not None:
         outcome.inquiry_bridge = make_inquiry_bridge(
                                                      identity=_bridge_identity(request),
-                                                     journal_path=services.inquiry["resultsPath"],
+                                                     journal_path=services.inquiry["resultsPath"], redactor=request._redactor,
                                                      attention_path=mount.bridge.get("attentionPath"),
                                                      live=services.live)
         outcome.inquiry_bridge.attention = outcome.attention_recorder.requests
@@ -1840,7 +1842,7 @@ def _build_result(request: RunRequest, *, spawn, state, owned_spawn, resolved, s
         usage=_usage_package(state.token_usage),
         native_error=_native_error_package(state.native_error),
         provider_rejection=_provider_rejection_package(state.provider_rejection),
-        last_assistant_message=_message_package(state.last_assistant_message),
+        last_assistant_message=_message_package(redact_remote_message(state.last_assistant_message, request._redactor)),
         continuation=continuation,
         stop_evidence=StopEvidence(native=stop_native, interrupt=interrupt),
         evidence_refs=tuple(evidence_refs))

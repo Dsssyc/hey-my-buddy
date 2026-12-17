@@ -64,6 +64,8 @@ def read_health(connection, harness, *, node_id=None):
                 'permissionsVerifiedVersion': PERMISSIONS_VERIFIED_VERSIONS[harness]}
     from ..routing.quota_routing import providers
     record = json.loads(row['record_json'])
+    if node_id != local:
+        record = remote_discovery_view(record)
     billing = record.get('billingByProvider') or {}
     if harness == "dsh":
         from ...protocol.billing import dsh_provider
@@ -283,6 +285,8 @@ class HarnessHealth:
                     if current['revision'] != generation:
                         return read_health(db, name, node_id=node_id)
                     retained = json.loads(current['record_json'])
+                    if remote:
+                        retained = remote_discovery_view(retained)
                     retained['lastProbe'] = {'status': 'unknown', 'reason': record.get('reason'),
                                              'observedAt': now, 'candidates': record.get('candidates', [])}
                     if remote and diagnostic_code is not None:

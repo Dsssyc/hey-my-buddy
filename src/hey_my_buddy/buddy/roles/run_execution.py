@@ -23,6 +23,7 @@ from ...json_codec import decode_strict_json
 from ...private_dirs import context_root, native_root, ensure_private_dir, make_temporary_dir
 from ...private_files import open_read, publish_bytes, read_bytes, read_snapshot, read_text
 from ...protocol import usage
+from ...protocol.remote_redaction import redact_remote_message
 from ...protocol.owned_process import ProcessCreationEvidence, WorkingDirectoryRejected
 from ...protocol.workspace_manifest import turn_manifest
 from ...protocol.capabilities import PERMISSION_LEVELS
@@ -107,6 +108,7 @@ class InlineRunHandle:
         self.model_responded = False
         self.model_response_wait = None
         self.accepted_stop = None
+        self.redactor = None
 
     def observe(self, observer, facts):
         """Retain native model output before the role judges the same facts."""
@@ -396,7 +398,7 @@ def _turn_checkpoint(result, payload: dict, turn_input: dict) -> dict | None:
     return (validator or validated_checkpoint)(payload, turn_input)
 
 
-def _worker_result(result, control: dict, turn_input: dict, prompt: str) -> dict:
+def _worker_result(result, control: dict, turn_input: dict, prompt: str, *, redactor=None) -> dict:
     outcome, provenance = worker_delivery(
         result, delegation_authority=turn_input.get("context", {}).get("delegationAuthority") is True)
     identity = {key: turn_input[key] for key in ("taskId", "attemptId", "generation", "turnId")}
@@ -406,6 +408,9 @@ def _worker_result(result, control: dict, turn_input: dict, prompt: str) -> dict
               "previousSessionId": turn_input.get("previousSessionId"),
               "resumeMode": turn_input["resumeMode"],
               "outcome": outcome, "provenance": provenance}
+    if redactor is not None:
+        record["outcome"] = redactor.redact_value(outcome)
+        record["provenance"] = redactor.redact_value(provenance)
     raw = canonical_json(record).encode()
     if len(raw) > turn_io.MAX_RECORD_BYTES:
         raise BoardError("invalid-result", "the turn record exceeds its byte bound")
@@ -664,6 +669,7 @@ def _launch(control: dict, context: ExecutionContext, *, environment: dict,
     handle = InlineRunHandle(control, identity)
     handle.model_response_wait = context.model_response_wait
     handle.accepted_stop = context.accepted_stop
+    handle.redactor = context.redactor
     def run() -> None:
         from .inline_run import execute
         try:
@@ -898,8 +904,9 @@ class WorkerRunExecutor:
                 payload["lastAssistantMessage"] = None
         payload["tokenUsage"] = usage.normalize_token_usage(payload.get("tokenUsage"))
         from ..harnesses.registry import worker_message_source
+        message = redact_remote_message(payload.get("lastAssistantMessage"), context.redactor)
         payload["lastAssistantMessage"] = usage.normalize_last_assistant_message(
-            payload.get("lastAssistantMessage"), source=worker_message_source(self.name))
+            message, source=worker_message_source(self.name))
         from ..harnesses.registry import worker_format
         format = worker_format(self.name)
         status = "cancelled" if (handle.cancel_requested or payload.get("status") == "cancelled") and shutdown else "failed"
@@ -930,7 +937,8 @@ class WorkerRunExecutor:
         if original_completed:
             status = "ok"
         seal_error = None
-        payload["turnResultPath"] = str(context.turn_output_file())
+        if not context.remote:
+            payload["turnResultPath"] = str(context.turn_output_file())
         paused_interruption = (handle.stop_initiator == "pause" and shutdown
                                and result.end.status == "cancelled"
                                and result.stop_evidence.interrupt is not None
@@ -998,7 +1006,7 @@ def _artifacts(context: ExecutionContext) -> list[dict]:
     for kind, path in paths:
         if native_path(path).is_file():
             raw = read_bytes(path)
-            artifacts.append({"kind": kind, "location": str(resolved_path(path)), "sizeBytes": native_path(path).stat().st_size,
+            artifacts.append({"kind": kind, "location": context.wire_path(path), "sizeBytes": native_path(path).stat().st_size,
                               "contentHash": hashlib.sha256(raw).hexdigest()})
     return artifacts
 

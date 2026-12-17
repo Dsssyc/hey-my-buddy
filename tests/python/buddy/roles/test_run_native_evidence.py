@@ -91,6 +91,7 @@ class NativeEvidenceRoleTests(unittest.TestCase):
             self.assertEqual(handle.exit_code, 0)
             handle.done.set()
             context = SimpleNamespace(turn_input={"resumeMode": "initial"}, effective_workspace={},
+                                      remote=False, redactor=None,
                                       turn_output_file=lambda: root / "turn-output.json")
             module = SimpleNamespace(session_facts=lambda _root, _session: {})
             executor = run_execution.WorkerRunExecutor(SimpleNamespace(name="zcode"), module)

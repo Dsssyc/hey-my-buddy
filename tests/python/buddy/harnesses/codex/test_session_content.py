@@ -1,4 +1,5 @@
 """Offline ACP projection, streaming visibility and append-only session storage."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 from hey_my_buddy.buddy.harnesses.codex.session_content import CodexSessionProjector
 from hey_my_buddy.buddy.harnesses.session_record import SessionRecord
+from hey_my_buddy.protocol.remote_redaction import RemotePathRedactor
 from hey_my_buddy.protocol.session_content import MessageChunk, SessionNotification, TextContent
 from buddy.harnesses.session_record_support import notifications
 from buddy.harnesses.codex.fixtures.protocol_items import item_frames
@@ -454,6 +456,19 @@ class SessionRecordRecoveryTests(unittest.TestCase):
     @staticmethod
     def _update(text):
         return MessageChunk(session_update="user_message_chunk", content=TextContent(text=text))
+
+    def test_remote_write_failure_omits_os_filename_and_preserves_message_only_error(self):
+        redactor = RemotePathRedactor(node_root="/private-node")
+        for error, expected in (
+            (OSError(errno.ENOSPC, "disk full", "/private-node/session.jsonl"),
+             f"OSError [Errno {errno.ENOSPC}]: disk full"),
+            (OSError("controlled write failure"), "controlled write failure"),
+        ):
+            with self.subTest(expected=expected):
+                record = SessionRecord(self.root / "attempt.jsonl", "attempt", redactor=redactor)
+                with patch.object(record, "_open", side_effect=error):
+                    record.append(self._update("input"))
+                self.assertEqual(record.failure["params"]["message"], expected)
 
     def test_reopen_discards_crash_tail_and_appends_readable_line(self):
         path = self.root / "attempt.jsonl"

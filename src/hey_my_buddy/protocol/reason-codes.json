@@ -138,6 +138,9 @@
   "harness.version-unknown": [
     "operation"
   ],
+  "harness.remote-working-directory-rejected": [
+    "systemReason"
+  ],
   "harness.working-directory-rejected": [
     "cwd",
     "systemReason"

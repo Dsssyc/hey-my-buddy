@@ -1,18 +1,37 @@
 """Collect a proven-stopped attempt's evidence on the owning node."""
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import hashlib
 import json
 
 from ... import workspace
 from ...errors import BoardError
 from ...private_dirs import attempt_root, native_root
-from ...private_files import open_read
+from ...private_files import open_read, read_bytes
+from ...protocol.remote_redaction import RemotePathRedactor, redact_remote_report
+from ...protocol.turn_input import NONE_TURN_INPUT_VERSION
 from ...protocol.harness_declarations import HARNESS_DECLARATIONS
 from ...protocol.turn_checkpoint import validated_acp_checkpoint, validated_checkpoint
 from ...protocol.workspace_manifest import record_reference, turn_manifest
 
 
-def interrupted_report(key, row, material):
+def execution_redactor(material, files):
+    state, claim = Path(material["stateDir"]), material["claim"]
+    turn = claim["turn"]["input"]
+    manifest = turn_manifest(state, turn, node_workspace=material.get("executionWorkspace"))
+    try:
+        harness_paths = json.loads(read_bytes(files / "remote-harness-paths.json"))
+    except FileNotFoundError:
+        harness_paths = []
+    return RemotePathRedactor(
+        state_dir=state, node_root=state.parent.parent if state.parent.name == "boards" else files.parent,
+        checkout_root=manifest["checkoutRoot"] if material.get("executionWorkspace") else None,
+        repository_path=manifest["snapshot"]["repositoryPath"] if material.get("executionWorkspace") else None,
+        harness_paths=harness_paths,
+        preserve_cwd=manifest["path"] if turn["version"] == NONE_TURN_INPUT_VERSION else None,
+    )
+
+
+def interrupted_report(key, row, material, *, files=None):
     cancelled = bool(row["cancel_requested"])
     reason = "interrupted"
     if cancelled:
@@ -28,14 +47,18 @@ def interrupted_report(key, row, material):
                "partialOutput": {"reason": reason, "verified": False, "final": False}}
     error = "Execution stopped before result delivery" if cancelled else "Execution was interrupted"
     log_paths = {}
+    redactor = None
     if material is not None:
         state, claim = material["stateDir"], material["claim"]
         state = Path(state)
+        if material.get("remote"):
+            redactor = execution_redactor(material, files or key.directory(state.parent.parent) / "files")
         evidence = state / "attempts" / key.task_id / key.attempt_id
         for name in ("stdout", "stderr"):
             path = evidence / f"execution.{name}.log"
             if path.is_file():
-                log_paths[name] = str(path)
+                log_paths[name] = (PurePosixPath("board", *path.relative_to(state).parts).as_posix()
+                                   if material.get("remote") else str(path))
         if "turn" in claim:
             turn = claim["turn"]["input"]
             manifest = turn_manifest(state, turn, node_workspace=material.get("executionWorkspace"))
@@ -58,9 +81,10 @@ def interrupted_report(key, row, material):
                         error = partial["workspaceSealError"]
             partial.update(interrupted_native_facts(
                 state, claim["task"]["spec"]["adapter"], key.task_id, key.attempt_id, turn, manifest))
-    return {"status": "cancelled" if cancelled else "failed", "result": partial,
+    report = {"status": "cancelled" if cancelled else "failed", "result": partial,
             "shutdownConfirmed": True, "artifacts": [], "error": error, "exitCode": row["exit_code"],
-            "terminationReason": reason, "logPaths": log_paths}
+              "terminationReason": reason, "logPaths": log_paths}
+    return redact_remote_report(report, redactor=redactor) if redactor is not None else report
 
 
 def interrupted_native_facts(state, harness, task_id, attempt_id, turn_input, manifest):

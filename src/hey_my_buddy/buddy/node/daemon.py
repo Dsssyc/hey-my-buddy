@@ -1,5 +1,5 @@
 """Standalone local execution node. Start with --state-dir and a node-config.json."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -18,6 +18,7 @@ from c_two import error as rpc_error
 
 from ..harnesses import discovery, registry
 from ...errors import BoardError
+from ...protocol.remote_redaction import RemotePathRedactor
 from ...json_codec import canonical_json, decode_strict_json
 from ...private_dirs import ensure_private_dir, linked, micro_task_root, open_lock_fd, remove_tree, session_record_path
 from ...private_files import read_bytes
@@ -47,6 +48,39 @@ def _request(method, request, board_id, node_id):
     return fact
 
 
+def _board_rpc(method):
+    from inspect import isgeneratorfunction
+
+    @contextmanager
+    def errors(control):
+        if control.node.board_state is not None:
+            yield
+            return
+        try:
+            yield
+        except OSError as error:
+            redactor = RemotePathRedactor(node_root=control.node.root)
+            diagnostic = redactor.redact_text(error.strerror or type(error).__name__)
+            raise cc.error.ResourceExecutionError(f"Node I/O error: {diagnostic}",
+                                                  details={"error_code": "NODE_IO_ERROR"}) from None
+        except BoardError as error:
+            redactor = RemotePathRedactor(node_root=control.node.root)
+            raise cc.error.ResourceExecutionError(redactor.redact_text(error.message),
+                                                  details={"error_code": error.code}) from None
+
+    # C-Two inspects the bound handler signature after unwrapping decorators.
+    if isgeneratorfunction(method):
+        def stream(control, request):
+            with errors(control):
+                yield from method(control, request)
+        return stream
+
+    def call(control, request):
+        with errors(control):
+            return method(control, request)
+    return call
+
+
 class _BoardControl:
     def __init__(self, node):
         self.node = node
@@ -66,6 +100,7 @@ class _BoardControl:
                                                   details={"error_code": "NODE_LEDGER_MISMATCH"})
         return fact
 
+    @_board_rpc
     def node_info(self, request):
         fact = self._decode("node_info", request)
         return encode_envelope({**fact, "nodeName": self.node.name, "pid": os.getpid(),
@@ -75,6 +110,7 @@ class _BoardControl:
                                 "activeCount": self.node.ledger.active_count(fact["boardId"]),
                                 "platform": sys.platform, "arch": platform.machine()})
 
+    @_board_rpc
     def node_stop(self, request):
         fact = self._decode("node_stop", request)
         with self.node._stop_lock:
@@ -85,6 +121,7 @@ class _BoardControl:
         return encode_envelope({"accepted": True, "stopped": False,
                                 "activeCount": self.node.ledger.active_count(fact["boardId"])})
 
+    @_board_rpc
     def dispatch_attempt(self, request):
         fact = self._decode("dispatch_attempt", request)
         with self.node._stop_lock:
@@ -94,6 +131,7 @@ class _BoardControl:
             self.node.wake.set()
         return encode_envelope(result)
 
+    @_board_rpc
     def query_attempt(self, request):
         fact = self._decode("query_attempt", request)
         fact["ledgerId"] = self.node.ledger.ledger_id
@@ -114,6 +152,7 @@ class _BoardControl:
             result["force"] = bool(row["force"])
         return encode_envelope(result)
 
+    @_board_rpc
     def cancel_attempt(self, request):
         fact = self._decode("cancel_attempt", request)
         key = Attempt.from_fact(fact)
@@ -123,21 +162,26 @@ class _BoardControl:
         self.node.wake.set()
         return encode_envelope(result | {"ledgerId": self.node.ledger.ledger_id})
 
+    @_board_rpc
     def pull_archive(self, request):
         fact = self._decode("pull_archive", request)
         with self.node.archives.open(Attempt.from_fact(fact), fact["archiveSha256"]) as stream:
             for seq, data in enumerate(iter(lambda: stream.read(MAX_CHUNK_BYTES), b"")):
                 yield encode_chunk(seq, data)
 
+    @_board_rpc
     def cleanup_archive(self, request):
         fact = self._decode("cleanup_archive", request)
         try:
             result = self.node.archives.cleanup(Attempt.from_fact(fact), fact["archiveSha256"])
         except BoardError as error:
+            if self.node.board_state is None:
+                raise
             raise cc.error.ResourceExecutionError(str(error), details={"error_code": error.code}) from error
         self.node.wake.set()
         return encode_envelope(result)
 
+    @_board_rpc
     def send_inquiry(self, request):
         fact = self._decode("send_inquiry", request)
         key = Attempt.from_fact(fact)
@@ -166,9 +210,12 @@ class _BoardControl:
                 response["inquiry"] = committed
         return encode_envelope(response)
 
+    @_board_rpc
     def discover_harnesses(self, request):
         fact = self._decode("discover_harnesses", request)
         state = self.node.board_state or ensure_private_dir(self.node.root / "boards" / fact["boardId"])
+        redactor = (RemotePathRedactor(node_root=self.node.root, state_dir=state)
+                    if self.node.board_state is None else None)
         harnesses = []
         details = {}
         adapters = registry.adapters()
@@ -185,8 +232,10 @@ class _BoardControl:
                     environment = os.environ | {"PATH": fact["searchPath"]}
                 current = discovery.discover(name, state_dir=state, manual_path=fact.get("manualPath"),
                                              environment=environment)
-                details[name] = {"discovery": current if self.node.board_state is not None
-                                 else _remote_discovery_view(current)}
+                if redactor is not None:
+                    redactor.add_discovery(current)
+                details[name] = {"discovery": current if redactor is None
+                                 else _remote_discovery_view(current, redactor=redactor)}
             available = current["available"] if current is not None else adapter.available()[0]
             if fact.get("includeCatalog") and available and adapter.model_discovery:
                 from ...harness_selection import bound
@@ -195,7 +244,7 @@ class _BoardControl:
                         catalog = adapter.discover_models(state_dir=state)
                 else:
                     catalog = adapter.discover_models(state_dir=state)
-                details.setdefault(name, {})["catalog"] = catalog
+                details.setdefault(name, {})["catalog"] = (redactor.redact_value(catalog) if redactor else catalog)
             harnesses.append({"harness": name, "available": available})
         raw = canonical_json({"harnesses": harnesses, "details": details}).encode("utf-8")
         if len(raw) > MAX_DISCOVERY_BYTES:
@@ -204,6 +253,7 @@ class _BoardControl:
         for seq, offset in enumerate(range(0, len(raw), MAX_CHUNK_BYTES)):
             yield encode_chunk(seq, raw[offset:offset + MAX_CHUNK_BYTES])
 
+    @_board_rpc
     def repo_refs(self, request):
         fact = self._decode("repo_refs", request)
         from ... import workspace
@@ -219,8 +269,11 @@ class _BoardControl:
         command, git_env = workspace._git_command(
             repository, "for-each-ref", f"--count={MAX_FACT_ITEMS}",
             "--format=%(objecttype) %(objectname) %(*objecttype) %(*objectname)", repository_only=True)
-        output = subprocess.run(command, check=True, capture_output=True, text=True, env=git_env,
-                                timeout=10).stdout
+        try:
+            output = subprocess.run(command, check=True, capture_output=True, text=True, env=git_env,
+                                    timeout=10).stdout
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            raise BoardError("NODE_GIT_FAILED", "Execution node repository cache query failed") from None
         commits = set()
         for line in output.splitlines():
             kind, sha, peeled_kind, peeled_sha = line.split(" ")
@@ -230,10 +283,12 @@ class _BoardControl:
                 commits.add(peeled_sha)
         return encode_envelope({"commits": sorted(commits)})
 
+    @_board_rpc
     def cleanup_workspace(self, request):
         fact = self._decode("cleanup_workspace", request)
         return encode_envelope(self.node.cleanup_workspace(fact["boardId"], fact["workspaceId"]))
 
+    @_board_rpc
     def delete_sessions(self, request):
         fact = self._decode("delete_sessions", request)
         local = self.node.board_state is not None
@@ -270,7 +325,7 @@ class _BoardControl:
         for path in [state, *files, *trees]:
             private_node_path(self.node.root, str(path))
             if linked(path):
-                raise BoardError("NODE_FILE_OUTSIDE_ROOT", "Deletion target is linked", path=str(path))
+                raise BoardError("NODE_FILE_OUTSIDE_ROOT", "Deletion target is linked")
         for path in files:
             try:
                 mode = native_path(path).lstat().st_mode

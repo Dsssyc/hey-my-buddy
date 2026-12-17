@@ -383,24 +383,36 @@ def validate_input_binding(fact: dict, *, board_id: str, node_id: str) -> None:
         raise ValueError("input binding does not belong to the authenticated board and node")
 
 
-def remote_discovery_view(record: dict) -> dict:
+def remote_discovery_view(record: dict, *, redactor=None) -> dict:
     """Project discovery onto the operational facts a remote Board can receive."""
+    from .remote_redaction import RemotePathRedactor, redact_remote_reason
+
+    if redactor is None:
+        redactor = RemotePathRedactor()
+        redactor.add_discovery(record)
+
+    def project(item, fields):
+        view = {field: item[field] for field in fields if field in item}
+        if "reason" in view:
+            view["reason"] = redact_remote_reason(view["reason"], redactor=redactor)
+        return view
+
     fields = ("harness", "status", "available", "version", "source", "permissions",
-              "permissionsVerifiedVersion", "account", "billingByProvider", "reason", "accountReadFailure")
-    view = {field: record[field] for field in fields if field in record}
+              "permissionsVerifiedVersion", "account", "billingByProvider", "reason")
+    view = project(record, fields)
+    if (failure := record.get("accountReadFailure")) is not None:
+        view["accountReadFailure"] = project(failure, ("reason", "errorType", "diagnosticCode", "observedAt", "status"))
 
     def candidates(items):
-        return [{field: item[field] for field in ("source", "status", "reason") if field in item}
-                for item in items]
+        return [project(item, ("source", "status", "reason")) for item in items]
 
     if record.get("candidates") is not None:
         view["candidates"] = candidates(record["candidates"])
     if (probe := record.get("lastProbe")) is not None:
-        view["lastProbe"] = {field: probe[field] for field in ("status", "reason", "observedAt", "diagnosticCode")
-                             if field in probe}
+        view["lastProbe"] = project(probe, ("status", "reason", "observedAt", "diagnosticCode"))
         if probe.get("candidates") is not None:
             view["lastProbe"]["candidates"] = candidates(probe["candidates"])
-    return view
+    return redactor.redact_value(view)
 
 
 def decode_discovery(raw: bytes) -> dict:

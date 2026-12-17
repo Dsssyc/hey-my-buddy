@@ -48,8 +48,10 @@ def inquiry_paths(context: ExecutionContext) -> dict:
 
 
 def verify_workspace(context: ExecutionContext) -> None:
-    manifest = turn_manifest(Path(context.environment["HMB_STATE_DIR"]), context.turn_input,
-                             node_workspace=context.node_workspace)
+    manifest = context.effective_workspace
+    if manifest is None:
+        manifest = turn_manifest(Path(context.environment["HMB_STATE_DIR"]), context.turn_input,
+                                 node_workspace=context.node_workspace)
     if context.turn_input["version"] == NONE_TURN_INPUT_VERSION:
         context.effective_workspace = manifest
         return

@@ -15,11 +15,12 @@ from .run_contract import SessionRecordFailure
 class SessionRecord:
     """One attempt's lazy writer; a failed write disables only this record."""
 
-    def __init__(self, path: Path, attempt_id: str, *, failure: dict | None = None):
+    def __init__(self, path: Path, attempt_id: str, *, failure: dict | None = None, redactor=None):
         self.path = Path(path).absolute()
         self.session_id = attempt_id
         self._fd: int | None = None
         self.failure = failure
+        self.redactor = redactor
 
     def project(self, method, *args, **kwargs):
         """Isolate display projection from the native facts it observes."""
@@ -42,10 +43,11 @@ class SessionRecord:
                 error.session_record_failure = SessionRecordFailure(**self.failure)
             raise
 
-    @staticmethod
-    def _line(value) -> bytes:
-        return (canonical_json(value.model_dump(mode="json", by_alias=True,
-                                                exclude_none=True)) + "\n").encode("utf-8")
+    def _line(self, value) -> bytes:
+        payload = value.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if self.redactor is not None:
+            payload = self.redactor.redact_value(payload)
+        return (canonical_json(payload) + "\n").encode("utf-8")
 
     @staticmethod
     def _write(fd: int, line: bytes) -> None:
@@ -78,9 +80,16 @@ class SessionRecord:
             self._write(fd, self._line(SESSION_FORMAT))
         return fd
 
-    @staticmethod
-    def _diagnostic(error: Exception) -> dict:
-        encoded = str(error).encode("utf-8", errors="backslashreplace")
+    def _diagnostic(self, error: Exception) -> dict:
+        if (self.redactor is not None and isinstance(error, OSError)
+                and (error.errno is not None or error.filename is not None)):
+            errno = f" [Errno {error.errno}]" if error.errno is not None else ""
+            message = f"{type(error).__name__}{errno}: {error.strerror or 'I/O error'}"
+        else:
+            message = str(error)
+        if self.redactor is not None:
+            message = self.redactor.redact_text(message)
+        encoded = message.encode("utf-8", errors="backslashreplace")
         category = type(error).__name__.encode("utf-8", errors="backslashreplace")
         return {"category": category[:128].decode("utf-8", errors="ignore"),
                 "message": encoded[:8192].decode("utf-8", errors="ignore"),

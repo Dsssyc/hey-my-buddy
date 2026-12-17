@@ -33,7 +33,9 @@ from ...errors import BoardError
 from ...protocol.capabilities import model_start_unseen
 from ...protocol import activity as activity_module
 from ...protocol import execution as execution_protocol
-from ...protocol.workspace_manifest import record_reference
+from ...protocol.workspace_manifest import record_reference, turn_manifest
+from ...protocol.node_control import remote_discovery_view
+from ...protocol.remote_redaction import RemotePathRedactor, discovery_paths, redact_remote_reason, redact_remote_report
 from ...protocol.turn_input import NONE_TURN_INPUT_VERSION
 from ...protocol.contracts import ExecutionLive
 from ...protocol.run_identity import RunIdentity
@@ -457,10 +459,32 @@ class Execution:
             self.state_dir, execution_protocol.private_adapter(claim), claim["task"]["taskId"], claim["attempt"]["attemptId"])
         self.evidence_directory = (self.state_dir / "attempts" / claim["task"]["taskId"] /
                                    claim["attempt"]["attemptId"])
+        turn_input = claim.get("turn", {}).get("input", {})
+        self.host_none_cwd = (claim["task"]["spec"]["cwd"]
+                              if turn_input.get("version") == NONE_TURN_INPUT_VERSION else None)
+        self.redactor = None
+        self.effective_workspace = None
+        if self.remote:
+            node_root = self.state_dir.parent.parent if self.state_dir.parent.name == "boards" else None
+            self.redactor = RemotePathRedactor(state_dir=self.state_dir, node_root=node_root,
+                                               preserve_cwd=self.host_none_cwd)
+            if not self.directory.is_relative_to(self.state_dir):
+                self.redactor.add_node_root(self.directory.parent)
         self.live = _ExecutionLive(self)
 
     def log(self, message):
+        if self.redactor is not None:
+            message = self.redactor.redact_text(message)
         self._log(f"[execution {self.claim['attempt']['attemptId']}] {message}")
+
+    def _failure_diagnostic(self, error):
+        if not self.remote:
+            return repr(error)
+        if isinstance(error, BoardError):
+            return f"{error.code}: {self.redactor.redact_text(error.message)}"
+        if isinstance(error, OSError):
+            return f"{type(error).__name__}: {error.strerror or 'I/O error'}"
+        return type(error).__name__
 
     def request_stop(self, initiator="unknown", grace_deadline=None, *, force=False, from_signal=False):
         self.control.request_stop(initiator, grace_deadline, force=force, from_signal=from_signal)
@@ -481,6 +505,8 @@ class Execution:
         with self._hint_lock:
             for key, value in data.items():
                 if key == "activity":
+                    if self.redactor is not None:
+                        value = self.redactor.redact_value(value)
                     # A slower observation never overwrites a newer activity.
                     current = self._hints.get(key)
                     if current is None or activity_module.is_newer(value, current):
@@ -610,6 +636,11 @@ class Execution:
         try:
             if self.remote and self.node_workspace is None and not Path(spec["cwd"]).is_dir():
                 raise BoardError("WORKSPACE_UNAVAILABLE", "cwd is not a directory on the execution node", cwd=spec["cwd"])
+            if self.remote and self.node_workspace is not None:
+                self.effective_workspace = turn_manifest(
+                    self.state_dir, claim["turn"]["input"], node_workspace=self.node_workspace)
+                self.redactor.add_workspace(self.effective_workspace["checkoutRoot"],
+                                            self.effective_workspace["snapshot"]["repositoryPath"])
             return self._execute_guarded(claim, task, spec, attempt, directory, holder)
         except BaseException as error:  # noqa: BLE001 - every failure becomes a receipt
             handle = holder.get("handle") or getattr(error, "execution_handle", None)
@@ -622,16 +653,17 @@ class Execution:
                     role_seam.worker_cancel(implementation, handle)
                     handle.wait(timeout=None)
                 except Exception as cleanup_error:  # noqa: BLE001 - keep the honest default
-                    self.log(f"could not confirm this attempt's child stopped: {cleanup_error!r}")
+                    self.log(f"could not confirm this attempt's child stopped: {self._failure_diagnostic(cleanup_error)}")
                 try:
                     shutdown_confirmed = handle.shutdown_confirmed() is True
                 except Exception as proof_error:  # noqa: BLE001 - an unreadable proof is unknown
-                    self.log(f"could not inspect the native stop proof: {proof_error!r}")
+                    self.log(f"could not inspect the native stop proof: {self._failure_diagnostic(proof_error)}")
             elif not shutdown_confirmed and not holder.get("start_invoked"):
                 # Validation failed before start() could spawn anything.
                 shutdown_confirmed = True
+            diagnostic = self._failure_diagnostic(error)
             self.log(
-                f"execution failed after the attempt started: {error!r} "
+                f"execution failed after the attempt started: {diagnostic} "
                 f"(shutdownConfirmed={shutdown_confirmed})"
             )
             return self.receipt(
@@ -642,7 +674,7 @@ class Execution:
                                 "usage": {"elapsedMs": round((time.monotonic() - started_at) * 1000),
                                           "toolCalls": None}}
                                if isinstance(error, BoardError) and not holder.get("started") else None),
-                    "error": f"execution failure: {error!r}",
+                    "error": f"execution failure: {diagnostic}",
                     "exitCode": None,
                     "signal": None,
                     "shutdownConfirmed": shutdown_confirmed,
@@ -671,11 +703,12 @@ class Execution:
             if name not in HARNESS_NAMES:
                 return self._execute_selected(claim, task, spec, attempt, directory, holder)
             history = []
-            record = None
+            record = projected_record = None
+            harness_paths = set()
             for retry in (False, True):
                 unknown_reads = 0
                 def cancelled(view):
-                    return self._preflight_cancelled(claim, directory, record, view)
+                    return self._preflight_cancelled(claim, directory, projected_record, view)
                 while True:
                     control.raise_fatal()
                     if control.cancel_view is not None or self.stop_requested():
@@ -708,6 +741,14 @@ class Execution:
                                          PREFLIGHT_RETRY_SECONDS * 2 ** min(unknown_reads, 4)))
                         continue
                     record = response['harness']
+                    projected_record = record
+                    if self.redactor is not None and record is not None:
+                        paths = discovery_paths(record)
+                        if not harness_paths.issuperset(paths):
+                            harness_paths.update(paths)
+                            fsync_json(directory / "remote-harness-paths.json", sorted(harness_paths))
+                        self.redactor.add_discovery(record)
+                        projected_record = remote_discovery_view(record, redactor=self.redactor)
                     if record is None or (record.get('status') != 'unknown'
                                           and (record.get('lastProbe') or {}).get('status') != 'unknown'):
                         break
@@ -716,13 +757,13 @@ class Execution:
                                      PREFLIGHT_RETRY_SECONDS * 2 ** min(unknown_reads - 1, 4)))
                 if control.cancel_view is not None or self.stop_requested():
                     return cancelled(control.cancel_view)
-                history.append({'retry': retry, 'harness': record})
+                history.append({'retry': retry, 'harness': projected_record})
                 if record is None or record['status'] != 'ready':
                     if not retry:
                         continue
                     if review:
                         return self._review_unavailable(claim, directory, history, 'router-unavailable')
-                    return self.receipt(claim, {'status': 'failed', 'result': {'harness': record, 'harnessAttempts': history},
+                    return self.receipt(claim, {'status': 'failed', 'result': {'harness': projected_record, 'harnessAttempts': history},
                         'error': 'HARNESS_UNAVAILABLE',
                         'exitCode': None, 'signal': None, 'shutdownConfirmed': True, 'artifacts': [],
                         'terminationReason': TERMINATION_HARNESS_ERROR}, directory)
@@ -819,7 +860,10 @@ class Execution:
             node_workspace=self.node_workspace,
             model_response_wait=model_wait,
             accepted_stop=self.accepted_stop,
+            remote=self.remote,
+            redactor=self.redactor,
         )
+        context.effective_workspace = self.effective_workspace
         implementation = role_seam.worker_executor(spec["adapter"])
         control = holder['preflightControl']
         preparation = role_seam.prepare_worker_run(implementation, context)
@@ -963,7 +1007,11 @@ class Execution:
             self.hint(activity=result.activity.value)
         if outcome.result.get("code") == WorkingDirectoryRejected.code:
             rejection = result.end.working_directory_rejection
-            outcome.result["reason"] = WorkingDirectoryRejected.reason_for(rejection.cwd, rejection.system_reason)
+            rejection_reason = WorkingDirectoryRejected.reason_for(rejection.cwd, rejection.system_reason)
+            if self.remote:
+                rejection_reason = redact_remote_reason(rejection_reason, redactor=self.redactor,
+                                                        preserve_cwd=self.host_none_cwd)
+            outcome.result["reason"] = rejection_reason
         # A Router projection must retain a failure to preserve its native evidence.
         retention_failure = getattr(handle, "evidence_retention_failure", None)
         if isinstance(retention_failure, dict):
@@ -1017,7 +1065,8 @@ class Execution:
         log_paths = (context.log_paths() if spec["adapter"] == "command" else {
             "stdout": str(self.evidence_directory / "execution.stdout.log"),
             "stderr": str(self.evidence_directory / "execution.stderr.log")})
-        report["logPaths"] = {name: path for name, path in log_paths.items() if native_path(Path(path)).is_file()}
+        report["logPaths"] = {name: context.wire_path(Path(path)) for name, path in log_paths.items()
+                              if native_path(Path(path)).is_file()}
         report["runtimeIdentity"] = context.runtime.get("identity")
         return self.receipt(claim, report, directory)
 
@@ -1077,6 +1126,8 @@ class Execution:
 
     def receipt(self, claim: dict, report: dict, directory: Path) -> dict:
         attempt = claim["attempt"]
+        if self.remote:
+            report = redact_remote_report(report, redactor=self.redactor, preserve_cwd=self.host_none_cwd)
         receipt = {
             "version": 2,
             "attemptId": attempt["attemptId"],
@@ -1244,7 +1295,7 @@ class _ExecutionControl(threading.Thread):
                             self._activity = activity
                 except Exception as error:
                     # A failed live observation never disables native stop handling.
-                    self.execution.log(f"live activity unavailable: {error!r}")
+                    self.execution.log(f"live activity unavailable: {self.execution._failure_diagnostic(error)}")
             self._wake.wait(0.25)
             self._wake.clear()
 

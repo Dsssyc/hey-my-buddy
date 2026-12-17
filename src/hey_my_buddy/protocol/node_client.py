@@ -147,7 +147,7 @@ def archive_member_path(path):
     return Path(*relative.parts)
 
 
-def unpack_execution_archive(source, destination, *, binding, request_sha256, receipt_sha256, archive_kind):
+def unpack_execution_archive(source, destination, *, binding, request_sha256, receipt_sha256, archive_kind, remote: bool = False):
     """Retain independently verified archive members under one Board-owned directory."""
     with tarfile.open(native_path(source), "r:") as archive:
         member = archive.next()
@@ -185,6 +185,9 @@ def unpack_execution_archive(source, destination, *, binding, request_sha256, re
                     or (index != 0 and (not isinstance(original, str) or not original or original in sources
                                         or len(original) > 4096 or "\0" in original))):
                 raise BoardError("NODE_ARCHIVE_FORMAT", "Archive members disagree with the manifest")
+            if remote and original is not None and (not isinstance(original, str) or original.startswith("/")
+                                                    or "\\" in original or ":" in original):
+                raise BoardError("NODE_ARCHIVE_FORMAT", "Remote archive member source must be relative")
             paths.add(path)
             sources.add(original)
             with archive.extractfile(member) as stream:

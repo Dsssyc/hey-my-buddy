@@ -24,6 +24,8 @@ from ..routing import router_sequence
 from ...protocol import router_selection, schemas
 from ...protocol.turn_input import turn_buddy
 from ...protocol.reasons import reason_from_json
+from ...protocol.remote_redaction import redact_remote_report
+from ..store.db import local_node_id
 from ...errors import BoardError
 
 LIST_FIRST_LIMIT = 5
@@ -1067,6 +1069,8 @@ def _run_spans(store, connection, row) -> list[dict]:
     queued_from = row["created_at"]
     for attempt in attempts:
         receipt = json.loads(attempt["result_json"]) if attempt["result_json"] else {}
+        if attempt["node_id"] != local_node_id(connection):
+            receipt = redact_remote_report(receipt, preserve_cwd=store._remote_folder_cwd(connection, run_id))
         error = receipt.get("error")
         continuation = continuations.get(attempt["attempt_id"])
         queue_start = continuation["created_at"] if continuation is not None else queued_from
@@ -1169,13 +1173,15 @@ def _routing_spans(connection, decision_task_id: str, owner_run_id: str) -> list
     abstention = bool(record and record["reason_code"] == "router-abstained")
     spans = []
     for attempt in connection.execute(
-        "SELECT attempt_id, execution_state, shutdown_confirmed, ownership, started_at, finished_at, created_at,"
+        "SELECT attempt_id, node_id, execution_state, shutdown_confirmed, ownership, started_at, finished_at, created_at,"
         " json_extract(result_json,'$.status') AS result_status, result_json"
         " FROM attempts WHERE task_id=? ORDER BY generation", (decision_task_id,)
     ).fetchall():
         state, confirmed, uncertain = _attempt_state(attempt)
         receipt = json.loads(attempt["result_json"]) if attempt["result_json"] else {}
         attempt_output = receipt.get("result") or {}
+        if attempt["node_id"] != local_node_id(connection):
+            receipt = redact_remote_report(receipt)
         error = receipt.get("error")
         span_routing = routing
         if isinstance(attempt_output, dict) and 'routingMode' in attempt_output:

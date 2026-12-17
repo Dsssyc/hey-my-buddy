@@ -201,13 +201,30 @@ class ArchiveUnpackBoundaryTests(unittest.TestCase):
                 archive.addfile(entry, io.BytesIO(data))
         return source
 
-    def unpack(self, source):
+    def unpack(self, source, *, receipt_sha256=DIGEST, remote=False):
         destination = source.parent / "members"
         destination.mkdir(exist_ok=True)
         with self.assertRaises(BoardError) as caught:
             unpack_execution_archive(source, destination, binding=ATTEMPT, request_sha256="r" * 64,
-                                     receipt_sha256=DIGEST, archive_kind="normal")
+                                     receipt_sha256=receipt_sha256, archive_kind="normal", remote=remote)
         return caught.exception.code
+
+    def test_remote_archive_rejects_absolute_and_nonportable_sources(self):
+        from hashlib import sha256
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("HMB_CHECKS_TMPDIR"))))
+        receipt = b"fixed receipt"
+        artifact = b"evidence"
+        digest = sha256(receipt).hexdigest()
+        manifest = {"version": 2, "attempt": ATTEMPT, "requestSha256": "r" * 64, "archiveKind": "normal"}
+        receipt_entry = {"path": "result-receipt.json", "entry": "receipt", "sha256": digest}
+        for original in ("/private/file", r"\server\file", "D:/private/file", "D:relative", r"board\file"):
+            with self.subTest(source=original):
+                member = {"path": "board/file", "entry": "artifacts/1",
+                          "sha256": sha256(artifact).hexdigest(), "source": original}
+                source = self.write_archive(root, manifest | {"files": [receipt_entry, member]},
+                                            (("receipt", receipt), ("artifacts/1", artifact)))
+                self.assertEqual(self.unpack(source, receipt_sha256=digest, remote=True), "NODE_ARCHIVE_FORMAT")
 
     def test_malformed_manifest_shapes_fail_at_the_boundary_without_type_leaks(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(
