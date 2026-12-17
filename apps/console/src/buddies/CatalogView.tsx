@@ -2,6 +2,7 @@ import i18n from "i18next";
 import { useCopyState } from "../i18n/use-copy-state";
 import { NOTICE_FADE_MS, useTimedNotice } from "../use-timed-notice";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { cn } from "cn";
 import { z } from "zod";
 import { useTranslation } from "react-i18next";
 import { Hint } from "@/components/hint";
@@ -115,6 +116,10 @@ export function CatalogView({
   const nodeUnconfigured = nodeAvailableBuddies.length > 0 && nodeEnabledCount === 0;
   const otherNodeHasEnabled = scopedNode !== undefined && editor.view.buddies.some(buddy => buddy.enabled && buddy.nodeId !== scopedNode.nodeId);
   const scopeKey = nodeId ?? "__single__";
+  const visible = useRef(!hidden);
+  useEffect(() => { visible.current = !hidden; }, [hidden]);
+  const [panel, setPanel] = useState({ scopeKey, animated: false });
+  if (panel.scopeKey !== scopeKey) setPanel({ scopeKey, animated: visible.current && !hidden });
 
   const [autoRevealScope, setAutoRevealScope] = useState<string | null>(null);
   const autoHandledScope = useRef<string | null>(null);
@@ -361,8 +366,8 @@ export function CatalogView({
           {actions.note && <p role="status">{actions.note}</p>}
         </div></div></div>
       </div>}
-      <ScrollArea data-slot="catalog-models" className="min-h-0 min-w-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
-        <div className="mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6">
+      <ScrollArea key={scopeKey} data-slot="catalog-models" className="min-h-0 min-w-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
+        <div data-slot="catalog-stage" className={cn("mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6", panel.animated && "panel-enter")}>
           {!listed.length && <div className="px-6 py-10 text-center">
             <p className="font-medium">
               {showUnconfiguredEmpty

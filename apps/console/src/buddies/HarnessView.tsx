@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { cn } from "cn";
 import { useTranslation } from "react-i18next";
 import { Hint } from "@/components/hint";
 import { Button } from "@/components/ui/button";
@@ -41,6 +42,11 @@ export function HarnessView({ actions, active, hidden, location, nodes, nodeId, 
   const isLocal = selectedNode ? selectedNode.isLocal : true;
   const revoked = selectedNode?.trustState === "revoked";
   const refusal = actions.refusal || (revoked ? t("nodeScope.revoked") : actions.busy ? t("harness.checkAllBusy") : undefined);
+  const scopeKey = nodeId ?? "__single__";
+  const visible = useRef(!hidden);
+  useEffect(() => { visible.current = !hidden; }, [hidden]);
+  const [panel, setPanel] = useState({ scopeKey, animated: false });
+  if (panel.scopeKey !== scopeKey) setPanel({ scopeKey, animated: visible.current && !hidden });
   return <section hidden={hidden} aria-label={t("sections.harness")} className="view-presence flex min-h-0 flex-1 flex-col bg-background">
     <div data-slot="harness-toolbar" className="min-h-12 shrink-0 border-b bg-card px-3 py-2 text-ink2 sm:px-6">
       <div data-slot="harness-controls" className="mx-auto flex max-w-[1040px] min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 sm:gap-x-6">
@@ -66,8 +72,8 @@ export function HarnessView({ actions, active, hidden, location, nodes, nodeId, 
         </div>
       </div></div>
     </div>}
-    <ScrollArea data-slot="harness-list" className="min-h-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
-      <div className="mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6">
+    <ScrollArea key={scopeKey} data-slot="harness-list" className="min-h-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
+      <div data-slot="harness-stage" className={cn("mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6", panel.animated && "panel-enter")}>
         {rows.map(row => <div key={`${nodeId ?? ""}/${row.harness}`} data-slot="harness-card" className="rounded-(--radius-card) border bg-card">
           <HarnessDetails row={row} name={harnessName(row.harness)} isLocal={isLocal} canWrite={!actions.refusal && !revoked} refusal={revoked ? t("nodeScope.revoked") : actions.refusal}
             busy={actions.busy} onCheck={() => { if (!revoked) void actions.run({ kind: "check", harness: row.harness, nodeId }); }}

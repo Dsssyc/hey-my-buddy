@@ -108,6 +108,9 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
   const selectedSummary = filteredSummaries.find(summary => summary.group.groupId === selectedGroupId)
     ?? filteredSummaries[0]
     ?? null;
+  const detailKey = selectedSummary?.group.groupId ?? "__empty__";
+  const [detailPanel, setDetailPanel] = useState({ detailKey, animated: false });
+  if (detailPanel.detailKey !== detailKey) setDetailPanel({ detailKey, animated: active });
 
   useEffect(() => {
     if (!active || !target) { handledTarget.current = null; return; }
@@ -405,8 +408,8 @@ export function QuotaGroupsView({ snapshot, api, refresh, canWrite, active, loca
         </div>}
       </aside>
 
-      <ScrollArea data-slot="quota-detail" className="min-h-0 min-w-0 flex-1 bg-background" viewportProps={{ className: "[&>div]:block!" }}>
-        <div className="mx-auto max-w-3xl px-4 py-5 sm:px-8 sm:py-6">
+      <ScrollArea key={detailKey} data-slot="quota-detail" className="min-h-0 min-w-0 flex-1 bg-background" viewportProps={{ className: "[&>div]:block!" }}>
+        <div className={cn("mx-auto max-w-3xl px-4 py-5 sm:px-8 sm:py-6", detailPanel.animated && "panel-enter")}>
           {selectedSummary
             ? <GroupDetailPane summary={selectedSummary}
                 localNodeId={localNodeId} nodesById={nodesById}

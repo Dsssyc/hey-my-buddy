@@ -101,3 +101,28 @@ test.describe("configured network", () => {
     await expect(page.locator('[data-slot="execution-target"] dd')).toHaveText("Windows lab");
   });
 });
+
+test.describe("node switch transition parity", () => {
+  test.use({ locale: "en-US", colorScheme: "dark", viewport: { width: 1280, height: 900 }, reducedMotion: "no-preference" });
+  test("animates Models and Harnesses with the same panel-fade-up transition on node switch, and skips it under reduced motion", async ({ page, context }, testInfo) => {
+    await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": `nodes-${testInfo.testId}` });
+    await open(page, "#buddies/models");
+    const models = page.getByRole("region", { name: "Models", exact: true });
+    await expect(models.locator("[data-slot=catalog-stage]")).toHaveCSS("animation-name", "none");
+    await models.getByRole("button", { name: "Execution node scope: local" }).click();
+    await page.getByRole("option", { name: /Windows lab/ }).click();
+    await expect(models.locator("[data-slot=catalog-stage]")).toHaveCSS("animation-name", "panel-fade-up");
+
+    await page.goto("#buddies/harness");
+    const harnesses = page.getByRole("region", { name: "Harnesses", exact: true });
+    await expect(harnesses.locator("[data-slot=harness-stage]")).toHaveCSS("animation-name", "none");
+    await harnesses.getByRole("button", { name: "Execution node scope: Windows lab" }).click();
+    await page.getByRole("option", { name: /\blocal\b/ }).click();
+    await expect(harnesses.locator("[data-slot=harness-stage]")).toHaveCSS("animation-name", "panel-fade-up");
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await harnesses.getByRole("button", { name: "Execution node scope: local" }).click();
+    await page.getByRole("option", { name: /Windows lab/ }).click();
+    await expect(harnesses.locator("[data-slot=harness-stage]")).toHaveCSS("animation-name", "none");
+  });
+});
