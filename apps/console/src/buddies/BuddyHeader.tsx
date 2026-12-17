@@ -34,7 +34,7 @@ export function BuddyHeader({ location, attention, onNavigate, harnessCount, ena
 }) {
   const { t } = useTranslation("buddies");
   const hints = attentionHints(attention, t);
-  return <div data-slot="buddy-header" className="flex h-9 shrink-0 items-center justify-between gap-3 border-b bg-card px-3 sm:gap-6 sm:px-6"><UnderlineNav aria-label={t("sections.label")} className="flex h-full min-w-0 items-center gap-2.5 overflow-x-auto overflow-y-hidden bg-card [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-[22px]">
+  return <div data-slot="buddy-header" className="relative flex h-9 shrink-0 items-center justify-between gap-3 bg-card px-3 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-0 before:h-px before:bg-border sm:gap-6 sm:px-6"><UnderlineNav aria-label={t("sections.label")} className="relative z-10 flex h-full min-w-0 items-center gap-2.5 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-[22px]">
     <ViewLink view="harness" label={t("sections.harness")} current={location.view === "harness"} className={sectionClass} onNavigate={onNavigate} />
     <ViewLink view="models" label={t("sections.models")} current={location.view === "models"} className={sectionClass}
       onNavigate={onNavigate} />

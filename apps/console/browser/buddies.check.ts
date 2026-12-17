@@ -50,7 +50,7 @@ for (const { locale, sections, enabled } of languages) {
             underlineBottom: bounds.bottom - parseFloat(underline.bottom), height: parseFloat(underline.height) };
         });
         expect(Math.abs(geometry.textMiddle - geometry.linkMiddle)).toBeLessThanOrEqual(1);
-        expect(geometry.underlineBottom).toBeCloseTo(baseline.y + baseline.height - 1, 0);
+        expect(geometry.underlineBottom).toBeCloseTo(baseline.y + baseline.height, 0);
         expect(geometry.height).toBe(2);
         if (view === "models") {
           const toolbar = main.locator('[data-slot="catalogue-toolbar"]');
