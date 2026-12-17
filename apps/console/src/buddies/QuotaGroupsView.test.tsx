@@ -9,6 +9,7 @@ import { snapshot } from "./roles.testing";
 
 const codexModel = { harness: "codex", provider: "openai", model: "gpt-5-codex" };
 const miniModel = { harness: "codex", provider: "openai", model: "gpt-5-mini" };
+const dshModel = { harness: "dsh", provider: "deepseek-official", model: "deepseek-v4-flash" };
 const remoteCodex = { ...codexModel, nodeId: remoteNode.nodeId };
 const shared = quotaGroup("shared", {
   name: "Shared", active: 2, members: [
@@ -27,6 +28,7 @@ function open(
   quotaGroups = [shared, other],
   target?: string,
 ) {
+  localStorage.clear();
   const state = snapshot({ extra: { quotaGroups, executionNodes: [localNode, remoteNode] } });
   const refresh = vi.fn(async () => state);
   render(<TooltipProvider><QuotaGroupsView snapshot={state} api={{ command } as unknown as ConsoleApi}
@@ -36,27 +38,60 @@ function open(
 
 const dataTransfer = () => ({ setData: vi.fn(), effectAllowed: "", dropEffect: "" });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
-it("archives same-model services across nodes by default and merges split instances in one click", async () => {
-  const localOnly = quotaGroup("g-local", {
+it("strips redundant default prefixes, highlights cross-harness pools, and hides disabled groups and members by default", async () => {
+  const defaultEnabled = quotaGroup("g-default", {
     name: "codex / openai / gpt-5-codex",
-    members: [{ ...codexModel, nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 2 }],
+    members: [
+      { ...codexModel, nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 2 },
+      { ...remoteCodex, nodeAlias: remoteNode.alias, enabledEffortCount: 0 },
+    ],
   });
-  const remoteOnly = quotaGroup("g-remote", {
-    name: "gpt-5-codex · Windows lab",
-    members: [{ ...remoteCodex, nodeAlias: remoteNode.alias, enabledEffortCount: 1 }],
+  const byokPool = quotaGroup("g-byok", {
+    name: "BYOK Shared Pool",
+    members: [
+      { ...miniModel, nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 1 },
+      { ...dshModel, nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 1 },
+    ],
   });
-  const { command, refresh } = open(undefined, [localOnly, remoteOnly]);
+  const disabledMulti = quotaGroup("g-disabled", {
+    name: "codex / openai / unused-model",
+    members: [
+      { harness: "codex", provider: "openai", model: "unused-model", nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 0 },
+      { harness: "codex", provider: "openai", model: "unused-model", nodeId: remoteNode.nodeId, nodeAlias: remoteNode.alias, enabledEffortCount: 0 },
+    ],
+  });
+  open(undefined, [defaultEnabled, byokPool, disabledMulti]);
   const user = userEvent.setup();
 
+  const nav = screen.getByRole("navigation", { name: "额度组列表" });
+  // Cross-harness BYOK pool is emphasized and visible; default group strips "codex / openai / " prefix.
+  expect(within(nav).getByRole("button", { name: /BYOK Shared Pool.*跨 Harness · 2/ })).toBeTruthy();
+  const defaultBtn = within(nav).getByRole("button", { name: /gpt-5-codex.*2 节点/ });
+  expect(defaultBtn.textContent).not.toContain("codex / openai /");
+  // Zero-enabled multi-node group stays hidden until Show disabled is checked.
+  expect(within(nav).queryByRole("button", { name: /unused-model/ })).toBeNull();
+
+  // Clicking the default group hides its disabled Windows member behind an inline reveal footer.
+  await user.click(defaultBtn);
   const detail = screen.getByRole("region", { name: "gpt-5-codex" });
-  expect(within(detail).getByText("当前分属 2 个额度组")).toBeTruthy();
-  await user.click(within(detail).getByRole("button", { name: "合并到同一额度组" }));
-  expect(command).toHaveBeenCalledExactlyOnceWith("quota_group_assign", {
-    requestId: expect.any(String), groupId: "g-local", members: [remoteCodex],
-  }, "csrf");
-  await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+  expect(within(detail).getAllByRole("listitem")).toHaveLength(1);
+  expect(detail.querySelector('[data-slot="quota-hidden-members"]')?.textContent).toContain("Windows lab");
+
+  // Searching for a disabled group offers one-click reveal of hidden matches.
+  const search = screen.getByRole("searchbox", { name: "搜索模型、节点或额度组" });
+  await user.type(search, "unused");
+  await user.click(screen.getByRole("button", { name: "显示未启用（1 个匹配）" }));
+  expect(within(nav).getByRole("button", { name: /unused-model/ })).toBeTruthy();
+  await user.clear(search);
+
+  // Now disabled members also appear in detail view.
+  await user.click(within(nav).getByRole("button", { name: /gpt-5-codex/ }));
+  expect(within(screen.getByRole("region", { name: "gpt-5-codex" })).getAllByRole("listitem")).toHaveLength(2);
 });
 
 it("drags a member onto a sidebar group row, moves via keyboard, and adds cross-model members", async () => {
@@ -130,24 +165,6 @@ it("retries a split assignment against its already created group and request ID"
   await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
 });
 
-it("hides unenabled single-service defaults until Show all or search is used", async () => {
-  const noise = quotaGroup("noise", {
-    name: "codex / openai / unused-model",
-    members: [{ harness: "codex", provider: "openai", model: "unused-model", nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 0 }],
-  });
-  open(undefined, [shared, noise]);
-  const user = userEvent.setup();
-
-  const nav = () => screen.getByRole("navigation", { name: "同型模型归档列表" });
-  expect(within(nav()).queryByRole("button", { name: /unused-model/ })).toBeNull();
-  await user.type(screen.getByRole("searchbox", { name: "搜索模型、节点或额度组" }), "unused");
-  expect(within(nav()).getByRole("button", { name: /unused-model/ })).toBeTruthy();
-  await user.clear(screen.getByRole("searchbox", { name: "搜索模型、节点或额度组" }));
-  expect(within(nav()).queryByRole("button", { name: /unused-model/ })).toBeNull();
-  await user.click(screen.getByRole("checkbox", { name: /显示全部/ }));
-  expect(within(nav()).getByRole("button", { name: /unused-model/ })).toBeTruthy();
-});
-
 it("keeps search usable for a deleted deep-link target and respects UTF-8 byte bounds on split names", async () => {
   const longAlias = "开发机".repeat(20);
   const longModel = "m".repeat(120);
@@ -190,4 +207,3 @@ it("submits edited form values on Enter after a failure instead of re-triggering
   expect(command).toHaveBeenCalledTimes(2);
   expect((command.mock.calls[1][1] as { name: string }).name).toBe("Second");
 });
-

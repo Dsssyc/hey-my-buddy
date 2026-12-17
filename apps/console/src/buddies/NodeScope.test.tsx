@@ -24,14 +24,16 @@ it("stays hidden when only one node exists", () => {
   expect(container.firstChild).toBeNull();
 });
 
-it("shows original node name subtitle when aliased and filters when more than six nodes exist", async () => {
+it("shows enabled counts and original node name subtitle when aliased, and filters when more than six nodes exist", async () => {
   const aliased = makeNode(1, { nodeName: "win-box", userAlias: "GPU Lab", alias: "GPU Lab" });
   const nodes = [localNode, aliased, makeNode(2), makeNode(3), makeNode(4), makeNode(5), makeNode(6)];
+  const counts = new Map<string, number>([[localNode.nodeId, 4], [aliased.nodeId, 0]]);
   const onChange = vi.fn();
   const user = userEvent.setup();
-  render(<NodeScope nodes={nodes} includeAll value={undefined} onChange={onChange} />);
+  render(<NodeScope nodes={nodes} value={localNode.nodeId} onChange={onChange} enabledCountByNode={counts} />);
 
-  await user.click(screen.getByRole("button", { name: "执行节点范围: 所有节点" }));
+  await user.click(screen.getByRole("button", { name: "执行节点范围: local" }));
+  expect(screen.getByText("4 启用")).toBeTruthy();
   expect(screen.getByText(/原名 win-box/)).toBeTruthy();
   const search = screen.getByRole("searchbox", { name: "搜索节点" });
   await user.type(search, "win-box");

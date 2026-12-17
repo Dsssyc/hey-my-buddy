@@ -15,14 +15,9 @@ test.beforeEach(async ({ context }, testInfo) => {
 test.describe("quota writes", () => {
   test.use({ locale: "en-US", colorScheme: "dark", reducedMotion: "reduce", viewport: { width: 1280, height: 950 } });
 
-  test("moves across nodes by sidebar drag and keyboard, splits, and merges from model archives", async ({ page }) => {
+  test("moves across nodes by sidebar drag and keyboard, splits, and adds cross-model services", async ({ page }) => {
     await open(page, "#buddies/quota");
-    // Defaults to the By model archive perspective; select gpt-5-codex and inspect its two node instances.
-    await page.locator(sidebar).getByRole("button", { name: /gpt-5-codex/ }).click();
-    const archiveDetail = page.getByRole("region", { name: "gpt-5-codex", exact: true });
-    await expect(archiveDetail.locator("[data-slot=archive-instance]")).toHaveCount(2);
-    await archiveDetail.getByRole("button", { name: "Codex subscription", exact: true }).first().click();
-
+    await page.locator(sidebar).getByRole("button", { name: /Codex subscription/ }).click();
     const shared = page.getByRole("region", { name: "Codex subscription", exact: true });
     const destinationNav = page.locator(sidebar).getByRole("button", { name: /DeepSeek Flash/ });
     const service = `${member}[data-member-node="${windows}"]`;
@@ -37,14 +32,16 @@ test.describe("quota writes", () => {
     const destination = page.getByRole("region", { name: "DeepSeek Flash", exact: true });
     await expect(destination.locator(service)).toHaveCount(1);
 
-    // Move back using keyboard Move dialog (search filters when > 6 groups exist).
+    // Move back using keyboard Move dialog.
     const move = destination.locator(service).getByRole("button", { name: "Move" });
     await move.focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Move model service" });
     const search = dialog.getByRole("searchbox", { name: "Search target groups" });
-    await expect(search).toBeFocused();
-    await search.fill("Codex subscription");
+    if (await search.count()) {
+      await expect(search).toBeFocused();
+      await search.fill("Codex subscription");
+    }
     const choose = dialog.getByRole("button", { name: /Codex subscription/ });
     await choose.focus();
     await page.keyboard.press("Enter");
@@ -62,15 +59,16 @@ test.describe("quota writes", () => {
     const newGroup = page.getByRole("region", { name: "gpt-5-codex · Windows lab", exact: true });
     await expect(newGroup.locator(service)).toHaveCount(1);
 
-    // Switch back to By model archive and merge the split instances back into one group in a single click.
-    await page.locator(sidebar).getByRole("radio", { name: "By model" }).click();
-    await page.locator(sidebar).getByRole("button", { name: /gpt-5-codex/ }).click();
-    await expect(archiveDetail.getByText("Split across 2 quota groups")).toBeVisible();
-    await archiveDetail.getByRole("button", { name: "Merge into one group" }).click();
-    await expect(archiveDetail.getByText("Shared in one quota group")).toBeVisible();
+    // Merge back via Add services dialog.
+    await page.locator(sidebar).getByRole("button", { name: /Codex subscription/ }).click();
+    await shared.getByRole("button", { name: "Add services" }).click();
+    const addDialog = page.getByRole("dialog", { name: /Add model services/ });
+    await addDialog.getByRole("checkbox", { name: /Windows lab/ }).click();
+    await addDialog.getByRole("button", { name: "Move into group (1)" }).click();
+    await expect(shared.locator(service)).toHaveCount(1);
   });
 
-  test("creates, validates, edits, adds cross-model services, deletes groups and clears a cooling deadline", async ({ page }) => {
+  test("creates, validates, edits, deletes groups and clears a cooling deadline", async ({ page }) => {
     await open(page, "#buddies/quota");
     await page.getByRole("button", { name: "New group" }).click();
     const create = page.getByRole("dialog", { name: "New group" });
@@ -117,7 +115,6 @@ for (const theme of ["dark", "light"] as const) for (const width of [390, 1280])
       expect(overflow.scrollHeight).toBeLessThanOrEqual(overflow.clientHeight);
       if (width >= 1280) expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
 
-      await page.locator(sidebar).getByRole("radio", { name: "Groups" }).click();
       await page.locator(sidebar).getByRole("button", { name: /Codex subscription/ }).click();
       await expect(page.locator(panel)).toBeVisible();
       await expect(page.locator("select")).toHaveCount(0);

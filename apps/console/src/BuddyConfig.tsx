@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ConsoleApi } from "./api";
 import type { Editor } from "./use-editor";
 import type { Snapshot } from "./types";
@@ -26,10 +26,18 @@ export function BuddyConfig({ snapshot, editor, api, refresh, active = true, mut
   const defaultView = hasConfiguredBuddies ? "models" : "harness";
   const [location, setLocation] = useState<BuddyLocation>(() => buddyLocation(window.location.hash, defaultView) ?? { view: defaultView });
   const [evaluationVisited, setEvaluationVisited] = useState(location.view === "evaluation");
-  const [harnessNode, setHarnessNode] = useState<string>();
+  const [selectedNode, setSelectedNode] = useState<string>();
   const nodes = snapshot.executionNodes;
-  const harnessNodeId = nodes.length > 1
-    ? (nodes.find(node => node.nodeId === harnessNode) ?? nodes.find(node => node.isLocal))?.nodeId : undefined;
+  const selectedNodeId = nodes.length > 1
+    ? (nodes.find(node => node.nodeId === selectedNode) ?? nodes.find(node => node.isLocal))?.nodeId : undefined;
+  const enabledCountByNode = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const node of nodes) counts.set(node.nodeId, 0);
+    for (const buddy of editor.view.buddies) {
+      if (buddy.enabled) counts.set(buddy.nodeId, (counts.get(buddy.nodeId) ?? 0) + 1);
+    }
+    return counts;
+  }, [editor.view.buddies, nodes]);
   const attention = buddyAttention(editor.view, snapshot);
   const harnessActions = useHarnessActions({ snapshot, api, refresh, mutationsAvailable, sessionWritable: editor.sessionWritable });
   useEffect(() => {
@@ -53,10 +61,12 @@ export function BuddyConfig({ snapshot, editor, api, refresh, active = true, mut
     <BuddyHeader location={location} attention={attention} onNavigate={navigate}
       harnessCount={new Set([...(snapshot.harnesses ?? []).map(row => row.harness), ...editor.view.buddies.map(buddy => buddy.harness)]).size}
       enabled={editor.view.buddies.filter(buddy => buddy.enabled).length} total={editor.view.buddies.length} />
-    <HarnessView {...shared} nodes={nodes} nodeId={harnessNodeId} onNodeChange={setHarnessNode}
+    <HarnessView {...shared} nodes={nodes} nodeId={selectedNodeId} onNodeChange={setSelectedNode}
+      enabledCountByNode={enabledCountByNode}
       actions={harnessActions} active={active && location.view === "harness"} hidden={location.view !== "harness"} />
     <CatalogView {...shared} editor={editor} api={api} refresh={refresh} mutationsAvailable={mutationsAvailable} actions={harnessActions}
-      active={active && location.view === "models"} hidden={location.view !== "models"} onHarnessNode={setHarnessNode} />
+      nodeId={selectedNodeId} onNodeChange={setSelectedNode} enabledCountByNode={enabledCountByNode}
+      active={active && location.view === "models"} hidden={location.view !== "models"} />
     {location.view === "quota" && <QuotaGroupsView {...shared} api={api} refresh={refresh}
       canWrite={mutationsAvailable && editor.sessionWritable} active={active} />}
     <RouterView {...shared} attention={attention} editor={editor} api={api} refresh={refresh} mutationsAvailable={mutationsAvailable} active={active && location.view === "router"} hidden={location.view !== "router"} />

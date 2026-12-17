@@ -1,5 +1,6 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { cn } from "cn";
+import { Layers } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -12,6 +13,7 @@ import { modelServiceKey } from "../console-data";
 import { formatNumber } from "../i18n/format";
 import type { QuotaGroup, QuotaMember } from "../types";
 import { HarnessLogo } from "./HarnessLogo";
+import type { QuotaGroupSummary } from "./quota-model";
 
 export const DEFAULT_QUOTA_LIMIT = 2;
 export type QuotaFields = { name: string; concurrencyLimit: number };
@@ -67,7 +69,7 @@ export function QuotaGroupForm({ group, member, defaultName, disabled, feedback,
 }
 
 export function QuotaMoveDialog({ member, targets, disabled, feedback, onMove, onNew }: {
-  member: QuotaMember; targets: QuotaGroup[]; disabled: boolean; feedback: ReactNode;
+  member: QuotaMember; targets: QuotaGroupSummary[]; disabled: boolean; feedback: ReactNode;
   onMove: (groupId: string) => void; onNew: () => void;
 }) {
   const { t } = useTranslation("buddies");
@@ -76,8 +78,11 @@ export function QuotaMoveDialog({ member, targets, disabled, feedback, onMove, o
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return targets;
-    return targets.filter(group => group.name.toLowerCase().includes(needle)
-      || group.members.some(item => item.model.toLowerCase().includes(needle) || item.nodeAlias.toLowerCase().includes(needle)));
+    return targets.filter(({ group, title, subtitle }) =>
+      [group.name, title, subtitle ?? ""].some(field => field.toLowerCase().includes(needle))
+      || group.members.some(item =>
+        [item.model, item.harness, harnessName(item.harness), item.provider, item.nodeAlias]
+          .some(field => field.toLowerCase().includes(needle))));
   }, [targets, query]);
 
   return <>
@@ -86,35 +91,44 @@ export function QuotaMoveDialog({ member, targets, disabled, feedback, onMove, o
     {showSearch && <Input type="search" value={query} autoFocus onChange={event => setQuery(event.target.value)}
       aria-label={t("quota.searchGroups")} placeholder={t("quota.searchGroups")} className="h-8 text-xs shadow-none" />}
     <ul className="max-h-64 divide-y overflow-y-auto border-y">
-      {filtered.map(group => <li key={group.groupId}>
-        <Button variant="ghost" size="sm" className="h-auto w-full justify-between gap-3 rounded-none py-2 text-left"
+      {filtered.map(({ group, title, subtitle, harnesses }) => <li key={group.groupId}>
+        <Button type="button" variant="ghost" size="sm" className="h-auto w-full justify-between gap-3 rounded-none py-2 text-left"
           disabled={disabled} onClick={() => onMove(group.groupId)}>
-          <span className="min-w-0 truncate">{group.name}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            {harnesses.length > 0
+              ? <span className="inline-flex shrink-0 items-center gap-0.5">{harnesses.slice(0, 2).map(harness => <HarnessLogo key={harness} harness={harness} className="size-4" />)}</span>
+              : <Layers size={14} aria-hidden="true" className="shrink-0 text-ink3" />}
+            <span className="min-w-0 truncate">{title}</span>
+            {subtitle && <span className="shrink-0 text-xs font-normal text-ink3">{subtitle}</span>}
+          </span>
           <span className="shrink-0 text-xs font-normal text-ink3 tabular-nums">
             {formatNumber(group.active)} / {formatNumber(group.effectiveLimit)}
           </span>
         </Button>
       </li>)}
       {showSearch && !filtered.length && <li className="px-3 py-4 text-center text-xs text-ink3">{t("quota.noMatches")}</li>}
-      <li><Button variant="ghost" size="sm" className="w-full justify-start rounded-none text-live transition-colors duration-150 hover:text-live motion-reduce:transition-none" disabled={disabled} onClick={onNew}>{t("quota.newTarget")}</Button></li>
+      <li><Button type="button" variant="ghost" size="sm" className="w-full justify-start rounded-none text-live transition-colors duration-150 hover:text-live motion-reduce:transition-none" disabled={disabled} onClick={onNew}>{t("quota.newTarget")}</Button></li>
     </ul>
     {feedback}
   </>;
 }
 
-export function QuotaAddMembersDialog({ group, groups, localNodeId, showProvider, disabled, feedback, onAdd, onClose }: {
-  group: QuotaGroup; groups: QuotaGroup[]; localNodeId: string | undefined;
+export function QuotaAddMembersDialog({
+  group, summaries, localNodeId, showProvider, disabled, feedback, onAdd, onClose,
+}: {
+  group: QuotaGroup; summaries: QuotaGroupSummary[]; localNodeId: string | undefined;
   showProvider: (member: QuotaMember) => boolean;
   disabled: boolean; feedback: ReactNode;
   onAdd: (members: QuotaMember[]) => void; onClose: () => void;
 }) {
   const { t } = useTranslation("buddies");
+  const targetSummary = summaries.find(item => item.group.groupId === group.groupId);
   const candidates = useMemo(() => {
-    const items: { key: string; member: QuotaMember; sourceGroup: QuotaGroup }[] = [];
-    for (const sourceGroup of groups) {
-      if (sourceGroup.groupId === group.groupId) continue;
-      for (const member of sourceGroup.members) {
-        items.push({ key: modelServiceKey(member), member, sourceGroup });
+    const items: { key: string; member: QuotaMember; sourceSummary: QuotaGroupSummary }[] = [];
+    for (const sourceSummary of summaries) {
+      if (sourceSummary.group.groupId === group.groupId) continue;
+      for (const member of sourceSummary.group.members) {
+        items.push({ key: modelServiceKey(member), member, sourceSummary });
       }
     }
     items.sort((a, b) => {
@@ -128,23 +142,24 @@ export function QuotaAddMembersDialog({ group, groups, localNodeId, showProvider
       return a.member.nodeAlias.localeCompare(b.member.nodeAlias);
     });
     return items;
-  }, [group.groupId, groups]);
+  }, [group.groupId, summaries]);
 
   const hasEnabled = candidates.some(item => item.member.enabledEffortCount > 0);
-  const [enabledOnly, setEnabledOnly] = useState(hasEnabled);
+  const hasDisabled = candidates.some(item => item.member.enabledEffortCount === 0);
+  const [showDisabled, setShowDisabled] = useState(!hasEnabled);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const filterEnabled = hasEnabled && enabledOnly;
+  const effectiveShowDisabled = !hasEnabled || showDisabled;
 
   const eligible = useMemo(() => (
-    filterEnabled ? candidates.filter(({ member }) => member.enabledEffortCount > 0) : candidates
-  ), [candidates, filterEnabled]);
+    effectiveShowDisabled ? candidates : candidates.filter(({ member }) => member.enabledEffortCount > 0)
+  ), [candidates, effectiveShowDisabled]);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return eligible;
-    return eligible.filter(({ member, sourceGroup }) => (
-      [member.harness, member.provider, member.model, member.nodeAlias, sourceGroup.name]
+    return eligible.filter(({ member, sourceSummary }) => (
+      [member.harness, harnessName(member.harness), member.provider, member.model, member.nodeAlias, sourceSummary.title, sourceSummary.group.name]
         .some(field => field.toLowerCase().includes(needle))
     ));
   }, [eligible, query]);
@@ -161,28 +176,28 @@ export function QuotaAddMembersDialog({ group, groups, localNodeId, showProvider
   const chosenMembers = eligible.filter(item => selected.has(item.key)).map(item => item.member);
 
   return <>
-    <DialogTitle>{t("quota.group.addMembersTitle", { name: group.name })}</DialogTitle>
+    <DialogTitle>{t("quota.group.addMembersTitle", { name: targetSummary?.title ?? group.name })}</DialogTitle>
     <DialogDescription>{t("quota.group.addMembersHint")}</DialogDescription>
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center gap-3">
         <Input type="search" value={query} autoFocus onChange={event => setQuery(event.target.value)}
           aria-label={t("quota.group.addSearch")} placeholder={t("quota.group.addSearch")}
           className="h-8 min-w-44 flex-1 text-xs shadow-none" />
-        {hasEnabled && <label className="flex items-center gap-2 text-xs whitespace-nowrap text-ink2">
-          <Checkbox checked={filterEnabled} onCheckedChange={checked => setEnabledOnly(checked === true)} />
-          {t("quota.group.addEnabledOnly")}
+        {hasEnabled && hasDisabled && <label className="flex items-center gap-2 text-xs whitespace-nowrap text-ink2">
+          <Checkbox checked={showDisabled} onCheckedChange={checked => setShowDisabled(checked === true)} />
+          {t("quota.group.addShowDisabled")}
         </label>}
       </div>
       <ScrollArea className="h-72 border-y" viewportProps={{ className: "h-72 [&>div]:block!" }}>
         {visible.length > 0 ? <ul className="divide-y">
-          {visible.map(({ key, member, sourceGroup }) => {
+          {visible.map(({ key, member, sourceSummary }) => {
             const isLocal = member.nodeId === localNodeId;
             const checked = selected.has(key);
             return <li key={key}>
               <label className={cn("flex cursor-pointer items-center gap-2.5 px-2.5 py-2 text-xs transition-colors duration-150 hover:bg-sunk motion-reduce:transition-none",
                 checked && "bg-selected-row")}>
                 <Checkbox checked={checked} disabled={disabled} onCheckedChange={() => toggle(key)} />
-                <HarnessLogo harness={member.harness} />
+                <HarnessLogo harness={member.harness} className="size-4" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium text-foreground">{member.model}</span>
                   <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink2">
@@ -191,12 +206,12 @@ export function QuotaAddMembersDialog({ group, groups, localNodeId, showProvider
                     {showProvider(member) && <span className="wrap-anywhere">{member.provider}</span>}
                     <span className="inline-flex items-center gap-1">
                       <StateMark kind={member.enabledEffortCount ? "live" : "idle"} />
-                      {t("quota.enabled", { n: formatNumber(member.enabledEffortCount) })}
+                      {member.enabledEffortCount > 0 ? t("quota.enabled", { n: formatNumber(member.enabledEffortCount) }) : t("quota.disabledMember")}
                     </span>
                   </span>
                 </span>
                 <span className="max-w-36 shrink-0 truncate text-xs text-ink3">
-                  {t("quota.group.currentGroup", { name: sourceGroup.name })}
+                  {t("quota.group.currentGroup", { name: sourceSummary.title })}
                 </span>
               </label>
             </li>;

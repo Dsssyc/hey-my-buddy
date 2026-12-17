@@ -15,11 +15,11 @@ export default {
   maintenance, quota,
   nodeScope: {
     label: "执行节点范围",
-    all: "所有节点",
     revoked: "此执行节点的信任已撤销。",
     search: "搜索节点",
     noMatches: "没有匹配的节点",
     originalName: "原名 {{name}}",
+    enabledCount: "{{n}} 启用",
   },
   modelProfile,
   profile: {
@@ -101,11 +101,18 @@ export default {
     discovered: "新增 {{n}} 个 buddy，默认不启用",
     discoveredNone: "没有新的 buddy",
     refused: "连接中断或没有写入资格，暂时不能发现模型；草稿仍保留。",
+    autoRevealedNode: "节点 {{node}} 尚未配置任何启用模型，已自动取消“仅显示已启用”以展示全部可用模型。",
+    harnessAllDisabled: "此 harness 下的 {{n}} 个模型当前均未启用。",
+    showDisabledAction: "显示未启用模型",
     empty: {
       none: "暂无模型",
       noneHint: "使用“发现模型”查找本机 harness 可用的模型。",
       filtered: "没有匹配的模型",
       filteredHint: "更换搜索词或清除筛选。",
+      unconfiguredNode: "节点 {{node}} 尚未启用任何模型",
+      unconfiguredNodeHint: "当前有 {{n}} 个可用模型未启用，取消“仅显示已启用”即可配置。",
+      unconfigured: "当前尚未启用任何模型",
+      unconfiguredHint: "当前有 {{n}} 个可用模型未启用，取消“仅显示已启用”即可配置。",
     },
   },
   pane: {

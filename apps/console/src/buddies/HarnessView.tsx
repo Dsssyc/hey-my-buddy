@@ -14,9 +14,10 @@ import type { ExecutionNode } from "../types";
 import { NodeScope } from "./NodeScope";
 
 /** A dedicated, persistent view for checking and configuring harnesses. */
-export function HarnessView({ actions, active, hidden, location, nodes, nodeId, onNodeChange }: {
+export function HarnessView({ actions, active, hidden, location, nodes, nodeId, onNodeChange, enabledCountByNode }: {
   actions: ReturnType<typeof useHarnessActions>; active: boolean; hidden: boolean; location: BuddyLocation;
-  nodes: ExecutionNode[]; nodeId: string | undefined; onNodeChange: (nodeId: string | undefined) => void;
+  nodes: ExecutionNode[]; nodeId: string | undefined; onNodeChange: (nodeId: string) => void;
+  enabledCountByNode?: ReadonlyMap<string, number>;
 }) {
   const { t } = useTranslation("buddies");
   const handledTarget = useRef<string | null>(null);
@@ -43,7 +44,7 @@ export function HarnessView({ actions, active, hidden, location, nodes, nodeId, 
   return <section hidden={hidden} aria-label={t("sections.harness")} className="view-presence flex min-h-0 flex-1 flex-col bg-background">
     <div data-slot="harness-toolbar" className="min-h-12 shrink-0 border-b bg-card px-3 py-2 text-ink2 sm:px-6">
       <div data-slot="harness-controls" className="mx-auto flex max-w-[1040px] min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 sm:gap-x-6">
-        <NodeScope nodes={nodes} value={nodeId} onChange={onNodeChange} />
+        <NodeScope nodes={nodes} value={nodeId} onChange={onNodeChange} enabledCountByNode={enabledCountByNode} active={active} />
         {rows.length > 0 ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <span className="inline-flex items-center gap-2"><StateMark kind={rows.filter(row => row.status === "ready").length === rows.length ? "live" : "idle"} />{t("harness.found", { found: rows.filter(row => row.status === "ready").length, total: rows.length })}</span>
           {checkedTime && <span className="text-xs text-ink3 tabular-nums">{t("harness.checkedAt", { time: checkedTime })}</span>}

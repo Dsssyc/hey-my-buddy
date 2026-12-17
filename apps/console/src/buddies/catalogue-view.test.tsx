@@ -498,26 +498,39 @@ describe("model-keyed evaluation links", () => {
   });
 });
 
-it("scopes catalog rows and retained-history reads to the chosen execution node", async () => {
+it("scopes catalog rows and retained-history reads to the chosen execution node, and auto-reveals unconfigured nodes", async () => {
   const state = snapshot({ executionNodes: [localNode, remoteNode], unavailableBuddyCount: 1,
     buddies: [buddy(sonnet, "medium", { enabled: true }), buddy(sol, "medium", {
-      buddyId: "remote-sol", enabled: true, nodeId: remoteNode.nodeId, nodeAlias: remoteNode.alias, isLocal: false,
+      buddyId: "remote-sol", enabled: false, nodeId: remoteNode.nodeId, nodeAlias: remoteNode.alias, isLocal: false,
     })],
   });
   const f = fixture(state, { buddy_list: () => page([], state) });
   const user = userEvent.setup();
   open(f);
-  const trigger = await screen.findByRole("button", { name: "执行节点范围: 所有节点" });
+  const trigger = await screen.findByRole("button", { name: "执行节点范围: local" });
+  expect(screen.getByRole("button", { name: SONNET })).toBeTruthy();
+  const remoteName = "Windows lab / codex / openai / gpt-6-sol";
+  expect(screen.queryByRole("button", { name: remoteName })).toBeNull();
+  // Enable "Enabled only" on local, then switch to an unconfigured remote node.
+  await user.click(screen.getByRole("checkbox", { name: "仅显示已启用" }));
+  expect(screen.getByRole("checkbox", { name: "仅显示已启用" }).getAttribute("data-state")).toBe("checked");
+
   await user.click(trigger);
   const remoteOption = screen.getByRole("option", { name: new RegExp(remoteNode.alias) });
   await user.click(remoteOption);
   expect(screen.getByRole("button", { name: `执行节点范围: ${remoteNode.alias}` })).toBeTruthy();
   expect(screen.queryByRole("button", { name: SONNET })).toBeNull();
-  const remoteName = "Windows lab / codex / openai / gpt-6-sol";
+  // Auto-disables Enabled only for the unconfigured node, shows notice, and unfolds its ready harness.
+  expect(screen.getByRole("checkbox", { name: "仅显示已启用" }).getAttribute("data-state")).toBe("unchecked");
+  expect(document.querySelector('[data-slot="node-unconfigured-notice"]')?.textContent).toContain(remoteNode.alias);
   expect(screen.getByRole("button", { name: remoteName })).toBeTruthy();
+
   await user.click(screen.getByRole("checkbox", { name: "显示不可用" }));
   await waitFor(() => expect(f.command).toHaveBeenCalledWith("buddy_list", expect.objectContaining({ nodeId: remoteNode.nodeId }), "csrf"));
+
+  // Switching back to the configured local node restores the saved Enabled only preference.
   await user.click(screen.getByRole("button", { name: `执行节点范围: ${remoteNode.alias}` }));
-  await user.click(screen.getByRole("option", { name: /所有节点/ }));
+  await user.click(screen.getByRole("option", { name: /\blocal\b/ }));
+  expect(screen.getByRole("checkbox", { name: "仅显示已启用" }).getAttribute("data-state")).toBe("checked");
   expect(screen.getByRole("button", { name: SONNET })).toBeTruthy();
 });

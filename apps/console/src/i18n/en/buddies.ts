@@ -15,11 +15,11 @@ export default {
   maintenance, quota,
   nodeScope: {
     label: "Execution node scope",
-    all: "All nodes",
     revoked: "Trust for this execution node was revoked.",
     search: "Search nodes",
     noMatches: "No matching nodes",
     originalName: "Original: {{name}}",
+    enabledCount: "{{n}} enabled",
   },
   modelProfile,
   profile: {
@@ -100,11 +100,18 @@ export default {
     discovered: "New buddies: {{n}}, not enabled by default",
     discoveredNone: "No new buddies",
     refused: "The connection is lost or this session cannot write, so models cannot be discovered now; the draft is kept.",
+    autoRevealedNode: "Node {{node}} has no enabled models yet; “Enabled only” was turned off to show all available models.",
+    harnessAllDisabled: "All {{n}} models under this harness are disabled.",
+    showDisabledAction: "Show disabled models",
     empty: {
       none: "No models yet",
       noneHint: "Use “Discover models” to find the models this machine’s harnesses offer.",
       filtered: "No matching models",
       filteredHint: "Try another search, or remove a filter.",
+      unconfiguredNode: "No enabled models on {{node}}",
+      unconfiguredNodeHint: "{{n}} available models are disabled. Turn off “Enabled only” to configure them.",
+      unconfigured: "No enabled models yet",
+      unconfiguredHint: "{{n}} available models are disabled. Turn off “Enabled only” to configure them.",
     },
   },
   pane: {

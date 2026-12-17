@@ -26,7 +26,7 @@ export function ModelLine({ row, cooling, harnessState, data, expanded, onSelect
   const modelId = data.modelCorrespondences.find(entry => modelServiceKey(entry) === row.key)?.modelId;
   const noProfile = enabled.length > 0 && !data.models.find(model => model.modelId === modelId)?.profile;
   return <div data-slot="model-row" className={cn("grid border-t transition-colors duration-150 motion-reduce:transition-none",
-    row.quotaGroup && "sm:grid-cols-[minmax(0,1fr)_minmax(8rem,26%)]", expanded && "bg-past-wash")}>
+    row.quotaGroup && "sm:grid-cols-[minmax(0,1fr)_minmax(7.75rem,auto)]", expanded && "bg-past-wash")}>
     <CollapsibleTrigger asChild>
       <button type="button" aria-label={modelIdentity(row.modelService)} aria-description={enabled.length > 0 ? t("models.enabled") : undefined} onClick={onSelect}
         className={cn("grid min-h-10 w-full cursor-pointer grid-cols-[20px_minmax(0,1fr)_max-content] items-center gap-x-2 gap-y-1 px-3 py-2 text-left outline-none transition-colors duration-150 aria-[expanded=true]:bg-transparent aria-[expanded=true]:transition-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none sm:grid-cols-[20px_minmax(0,1fr)_minmax(0,1.5fr)_max-content] sm:px-4", row.fresh && "row-fresh")}>
@@ -34,7 +34,6 @@ export function ModelLine({ row, cooling, harnessState, data, expanded, onSelect
         <span className={cn("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1", !enabled.length && "text-ink3")}>
           <span className="wrap-anywhere font-medium">{member.model}</span>
           {showProvider && <span data-slot="model-provider" className="text-xs text-ink3">{member.provider}</span>}
-          {data.executionNodes.length > 1 && <span className="text-xs text-ink3">{member.nodeAlias}</span>}
           {!row.available && !harnessState && <Hint text={row.reasons.length ? <ReasonMessages reasons={row.reasons} /> : undefined} description={reasonTexts(row.reasons, t).join(" · ") || undefined}>
             <span className="text-xs text-ink3">{t("models.unavailable")}</span>
           </Hint>}
@@ -53,8 +52,8 @@ export function ModelLine({ row, cooling, harnessState, data, expanded, onSelect
         </span>
       </button>
     </CollapsibleTrigger>
-    {row.quotaGroup && <div className="flex min-w-0 items-center px-3 pb-2 pl-10 sm:border-l sm:p-2 sm:pl-3">
-      <ModelQuota group={row.quotaGroup} cooling={cooling} onNavigate={onNavigate} />
+    {row.quotaGroup && <div className="flex min-w-0 items-center px-3 pb-2 pl-10 sm:border-l sm:px-3.5 sm:py-2">
+      <ModelQuota compact group={row.quotaGroup} cooling={cooling} onNavigate={onNavigate} />
     </div>}
   </div>;
 }

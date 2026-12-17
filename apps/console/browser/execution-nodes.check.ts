@@ -64,24 +64,26 @@ test.describe("configured network", () => {
     await expect(remote.getByRole("button", { name: "Stop node" })).toHaveCount(0);
   });
 
-  test("scopes catalog and harnesses via popover, hides remote paths, and displays a remote task's node alias", async ({ page }) => {
+  test("scopes catalog and harnesses via shared single-node popover, hides remote paths, and displays a remote task's node alias", async ({ page }) => {
     await open(page, "#buddies/models");
     const models = page.getByRole("region", { name: "Models", exact: true });
     const model = (node: string) => models.getByRole("button", { name: `${node} / codex / openai / gpt-5-codex`, exact: true });
     await expect(model("local")).toBeVisible();
-    await expect(model("Windows lab")).toBeVisible();
-    await models.getByRole("button", { name: "Execution node scope: All nodes" }).click();
+    await expect(model("Windows lab")).toHaveCount(0);
+    // Compact model row keeps only occupancy meter on the right, without verbose quota group name text.
+    const localRow = model("local").locator("..");
+    await expect(localRow.locator("[data-slot=model-quota]")).not.toContainText("Codex subscription");
+    await models.getByRole("button", { name: "Execution node scope: local" }).click();
     await page.getByRole("option", { name: /Windows lab/ }).click();
     await expect(model("local")).toHaveCount(0);
+    await expect(model("Windows lab")).toBeVisible();
     await model("Windows lab").click();
     await expect(models.getByRole("region", { name: "Windows lab / codex / openai / gpt-5-codex", exact: true })
       .getByRole("link", { name: "Codex subscription" })).toHaveAttribute("href", /#buddies\/quota\//);
 
+    // Selected node persists when switching to Harnesses.
     await page.goto("#buddies/harness");
     const harnesses = page.getByRole("region", { name: "Harnesses", exact: true });
-    await expect(harnesses.getByRole("button", { name: "Set path" }).first()).toBeVisible();
-    await harnesses.getByRole("button", { name: "Execution node scope: local" }).click();
-    await page.getByRole("option", { name: /Windows lab/ }).click();
     await expect(harnesses.locator("[data-slot=harness-path]")).toHaveCount(0);
     await expect(harnesses.getByRole("button", { name: "Set path" })).toHaveCount(0);
     await expect(harnesses.locator("[data-slot=harness-source]").first()).toBeVisible();
@@ -89,6 +91,11 @@ test.describe("configured network", () => {
       && response.request().postDataJSON().operation === "capabilities");
     await harnesses.getByRole("button", { name: "Check all" }).click();
     expect((await checked).request().postDataJSON().params).toEqual({ refresh: true, nodeId: "00000000-0000-4000-8000-000000000046" });
+
+    // Switching back to local restores local Set path control.
+    await harnesses.getByRole("button", { name: "Execution node scope: Windows lab" }).click();
+    await page.getByRole("option", { name: /\blocal\b/ }).click();
+    await expect(harnesses.getByRole("button", { name: "Set path" }).first()).toBeVisible();
 
     await page.goto(target);
     await expect(page.locator('[data-slot="execution-target"] dd')).toHaveText("Windows lab");

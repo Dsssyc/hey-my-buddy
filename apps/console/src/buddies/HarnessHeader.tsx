@@ -26,7 +26,7 @@ export function HarnessHeader({ block, health, state, gate, onRetry, onNavigate 
     {state && onNavigate && <a href={buddyHash({ view: "harness", target: block.harness })}
       onClick={event => { event.preventDefault(); event.stopPropagation(); onNavigate({ view: "harness", target: block.harness }); }}
       className="pointer-events-auto rounded-sm px-2 py-0.5 text-xs text-ink2 underline decoration-line2 underline-offset-4 outline-none transition-colors duration-150 hover:text-foreground hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none">{t("models.viewHarness")}</a>}
-    {block.folded && <span className="ml-auto text-xs text-ink3 tabular-nums">{t("models.modelCount", { n: block.modelCount })} · {t("models.enabled")} {block.enabled} / {block.total}</span>}
+    {(block.folded || block.models.length === 0) && <span className="ml-auto text-xs text-ink3 tabular-nums">{t("models.modelCount", { n: block.modelCount })} · {t("models.enabled")} {block.enabled} / {block.total}</span>}
   </>;
   return <div data-slot="harness-header" className="group/header relative flex min-h-12 items-stretch">
     <CollapsibleTrigger type="button" data-slot="fold-handle" aria-label={t(block.folded ? "models.unfold" : "models.fold", { name: block.name })}

@@ -74,9 +74,9 @@ function reasonsOf(buddies: Buddy[]): Reason[] {
  * harness with no enabled buddy, or one that cannot work, starts folded until
  * the user says otherwise.
  */
-export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh }: {
+export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh, unfoldReady = false }: {
   listed: ModelServiceGroup[]; data: ConsoleView; recorded: Snapshot; harnesses: HarnessHealth[];
-  folded: Record<string, boolean>; fresh: ReadonlySet<string>;
+  folded: Record<string, boolean>; fresh: ReadonlySet<string>; unfoldReady?: boolean;
 }): HarnessBlock[] {
   const quotas = new Map(recorded.quotaGroups.flatMap(group => group.members.map(member => [modelServiceKey(member), group] as const)));
   const blocks = harnessGroups(listed, data.buddies).map((group): HarnessBlock => {
@@ -114,7 +114,7 @@ export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh
       name: group.name,
       state,
       reasons: group.reasons,
-      folded: folded[group.harness] ?? (enabled === 0 || state !== null),
+      folded: folded[group.harness] ?? (state !== null || (!unfoldReady && enabled === 0)),
       models,
       providers: [...new Set(models.map(model => model.modelService.provider))],
       enabled,
