@@ -106,7 +106,7 @@ export default {
   termination: {
     pause: "The user paused this work in the console; the turn was interrupted.",
     "wrap-up": "Host wrap-up finished", "grace-expired": "Stopped after the wrap-up grace period expired", "forced-stop": "Forced stop",
-    "service-stop": "Service stopped", "unknown-stop": "Stopped (initiator unknown)", deadline: "The Router's model did not start responding in time", "harness-error": "Harness error",
+    "service-stop": "Service stopped", "node-owner-stop": "Stopped by the remote node owner", "unknown-stop": "Stopped (initiator unknown)", deadline: "The Router's model did not start responding in time", "harness-error": "Harness error",
     "transport-error": "Transport failure", "workspace-error": "Workspace error", completed: "Completed normally", wrapUpLead: "Lead wrap-up finished",
   },
   inputFailure: {

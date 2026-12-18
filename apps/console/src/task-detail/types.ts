@@ -253,7 +253,7 @@ export type Ending = {
   /** Why the execution stopped, as recorded; null when the cause is not recorded. */
   cause: string | null;
   /** Who stopped it, when it was stopped. */
-  stoppedBy: "host" | "lead" | "console" | "service" | "unknown" | null;
+  stoppedBy: "host" | "lead" | "console" | "service" | "node-owner" | "unknown" | null;
   actor: Actor | null;
   note: string | null;
   rejectionCode: ProviderRejection["code"] | null;

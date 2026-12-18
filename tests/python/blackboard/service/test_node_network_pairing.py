@@ -154,6 +154,49 @@ class NodeNetworkPairingTests(BoardTestCase):
             ("node.revoked", node | {"nodeAlias": "Laptop", "trustState": "revoked"}),
         ])
 
+    def test_deferred_legacy_relay_migration_waits_for_upgrade_verification(self):
+        from hey_my_buddy.blackboard.service.daemon import Daemon
+
+        board = self.board()
+        daemon = Daemon(self.directory, start_node=lambda *_: None)
+        self.addCleanup(daemon.store.db.close)
+        node_id = board.store.list_nodes()[0]["nodeId"]
+        daemon.node = SimpleNamespace(node_id=node_id)
+        legacy_id = f"hmb-board-{uuid.uuid4()}"
+        config = {"relayId": legacy_id, "bridge": "https://synthetic.invalid", "bridgeToken": "tok"}
+        write_private_json(network_config_path(self.directory), config)
+
+        started = []
+        left = []
+        stopped = []
+
+        class StubRelay:
+            def __init__(self, relay_id):
+                self.relay_id = relay_id
+
+            def force_leave(self, target):
+                left.append(target)
+
+            def stop(self):
+                stopped.append(self.relay_id)
+
+        daemon.relay = StubRelay(legacy_id)
+        daemon._start_relay = lambda network: (started.append(network), setattr(daemon, "relay", StubRelay(network["relayId"])))
+
+        upgrading = True
+        daemon.store.upgrading = lambda: upgrading
+        self.assertFalse(daemon._migrate_legacy_relay())
+        self.assertEqual(read_private_json(network_config_path(self.directory))["relayId"], legacy_id)
+        self.assertEqual(left, [])
+
+        upgrading = False
+        self.assertTrue(daemon._migrate_legacy_relay())
+        expected = f"hmb-node-{node_id}"
+        self.assertEqual(left, [legacy_id])
+        self.assertEqual(stopped, [legacy_id])
+        self.assertEqual(started[-1]["relayId"], expected)
+        self.assertEqual(read_private_json(network_config_path(self.directory))["relayId"], expected)
+
     def test_pair_rotate_revoke_and_stop_over_c4(self):
         binary = test_binary(self)
         native = Path(__file__).parent / "fixtures" / "node_catalog_codex.py"

@@ -54,6 +54,10 @@ class NodeCatalogControlTests(unittest.TestCase):
         self.addCleanup(self.node.ledger.close)
         self.node.local_board_id = board_id_from_store(self.store)
         self.node.grant_inbound({
+            "boardId": BOARD_A, "token": TOKEN_A, "peerNodeId": str(uuid.uuid4()),
+            "peerNodeName": "Active peer", "pairedAt": "2026-12-18T11:00:00Z", "state": "active",
+        })
+        self.node.grant_inbound({
             "boardId": BOARD_B, "token": TOKEN_B, "peerNodeId": self.peer_node_id,
             "peerNodeName": "Peer source", "pairedAt": "2026-12-18T12:00:00Z", "state": "active",
         })
@@ -153,13 +157,47 @@ class NodeCatalogControlTests(unittest.TestCase):
 
     def test_list_inbound_peers_is_sanitized_and_reports_active_counts(self):
         peers = self.node.list_inbound_peers()
-        self.assertEqual(len(peers), 1)
-        self.assertEqual(peers[0], {
+        self.assertEqual(len(peers), 2)
+        by_board = {peer["boardId"]: peer for peer in peers}
+        self.assertEqual(by_board[BOARD_B], {
             "boardId": BOARD_B, "peerNodeId": self.peer_node_id, "peerNodeName": "Peer source",
             "pairedAt": "2026-12-18T12:00:00Z", "state": "draining-revoked", "activeCount": 1,
         })
         self.assertNotIn(TOKEN_B, json.dumps(peers))
         self.assertNotIn(TOKEN_A, json.dumps(peers))
+
+    def test_ungranted_remote_board_and_upgrade_fence_are_enforced(self):
+        ungranted = "10000000-0000-4000-8000-000000000099"
+        for method, fact in (
+            ("get_catalog_snapshot", {"boardId": ungranted, "nodeId": NODE}),
+            ("refresh_harnesses", {"boardId": ungranted, "nodeId": NODE}),
+            ("set_local_buddy_enabled", {"boardId": ungranted, "nodeId": NODE, "changes": []}),
+            ("dispatch_attempt", Attempt(ungranted, NODE, str(uuid.uuid4()), str(uuid.uuid4()), 1).fact()
+             | {"requestSha256": "c" * 64}),
+        ):
+            with self.subTest(method=method), self.assertRaises(BoardError) as denied:
+                result = getattr(self.control, method).operation(self.control, fact)
+                if hasattr(result, "__iter__"):
+                    list(result)
+            self.assertEqual(denied.exception.code, "NODE_INBOUND_REVOKED")
+
+        self.node.upgrading = lambda: True
+        for method, fact in (
+            ("refresh_harnesses", {"boardId": BOARD_A, "nodeId": NODE}),
+            ("set_local_buddy_enabled", {"boardId": BOARD_A, "nodeId": NODE, "changes": []}),
+        ):
+            with self.subTest(f"upgrade-{method}"), self.assertRaises(BoardError) as fenced:
+                result = getattr(self.control, method).operation(self.control, fact)
+                if hasattr(result, "__iter__"):
+                    list(result)
+            self.assertEqual(fenced.exception.code, "UPGRADE_IN_PROGRESS")
+
+        self.store.upgrading = lambda: True
+        with self.assertRaises(BoardError) as local_fenced:
+            local_sync.local_set_buddy_enabled(self.store, [{
+                "harness": "dsh", "provider": "fixture", "model": "alpha", "effort": "max", "enabled": True,
+            }])
+        self.assertEqual(local_fenced.exception.code, "UPGRADE_IN_PROGRESS")
 
 
 if __name__ == "__main__":

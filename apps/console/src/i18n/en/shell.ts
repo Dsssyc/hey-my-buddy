@@ -236,7 +236,7 @@ export default {
     unrecorded: "Not recorded", identity: "{{role}} · {{id}}", recordedBy: "Recorded by",
     markerIdentity: "{{sentence}}, recorded by {{actor}}", origin: "Initiating {{role}}", reason: "Stop reason",
     roles: { host: "Host", lead: "Lead", console: "Console", service: "Service", workflow: "Blackboard", bridge: "Bridge" },
-    stop: { host: "Stopped by Host", lead: "Stopped by Lead", console: "Stopped from the console", service: "Stopped by the service", workflow: "Stopped by Blackboard", bridge: "Stopped by Bridge", unknown: "Stopped (initiator unknown)" },
+    stop: { host: "Stopped by Host", lead: "Stopped by Lead", console: "Stopped from the console", service: "Stopped by the service", workflow: "Stopped by Blackboard", bridge: "Stopped by Bridge", "node-owner": "Stopped by the remote node owner", unknown: "Stopped (initiator unknown)" },
   },
   duration: { hour: "{{n}} h", minute: "{{n}} min", second: "{{n}} s" },
   relative: { second: "{{n}} s ago", minute: "{{n}} min ago", hour: "{{n}} h ago", day: "{{n}} d ago" },

@@ -139,7 +139,7 @@ export type TimelineEvent = {
   actor: Actor | null;
   attemptId: string | null; requestId: string | null; artifactId: string | null;
   integrationId?: string | null; continuationId?: string | null; eventKind?: string;
-  stopInitiator?: "host" | "lead" | "console" | "service" | "unknown" | null;
+  stopInitiator?: "host" | "lead" | "console" | "service" | "node-owner" | "unknown" | null;
 };
 export const macroTaskTimelineSchema = z.object({
   macroTask: macroTaskDetailSchema, observedAt: z.string(), cursor: integer,

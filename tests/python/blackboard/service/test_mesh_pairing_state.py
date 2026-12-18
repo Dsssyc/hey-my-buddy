@@ -24,6 +24,7 @@ class MeshPairingStateTests(BoardTestCase):
         self.boards = [str(uuid.uuid4()) for _ in range(2)]
         self.ledgers = [str(uuid.uuid4()) for _ in range(2)]
         self.grants = [{}, {}]
+        self.revoked = [[], []]
         self.commits = [{}, {}]
         self.fail_once = False
         self.nodes = [self.make_node(0), self.make_node(1)]
@@ -36,6 +37,10 @@ class MeshPairingStateTests(BoardTestCase):
             if previous is not None:
                 self.assertEqual(previous["token"], record["token"])
             self.grants[index][record["boardId"]] = record.copy()
+
+        def revoke(board_id):
+            self.revoked[index].append(board_id)
+            self.grants[index].pop(board_id, None)
 
         def verify(node_id, token, board_id):
             self.assertEqual((node_id, board_id), (self.ids[peer], self.boards[peer]))
@@ -60,6 +65,7 @@ class MeshPairingStateTests(BoardTestCase):
                            board_id=self.boards[index], node_name=lambda: f"node-{index}",
                            network_status=lambda: {"running": True, "seedUrl": "iroh://" + "a" * 64},
                            configure_network=lambda network: network, grant_inbound=grant,
+                           revoke_inbound=revoke,
                            verify_node=verify, commit_outbound=commit,
                            upgrading=lambda: False, local_info=lambda: info(index))
         return node
@@ -212,3 +218,45 @@ class MeshPairingStateTests(BoardTestCase):
         with self.assertRaises(BoardError) as expired:
             inviter._in_claim_invite(self.claim(tickets[1]))
         self.assertEqual(expired.exception.code, "PAIRING_INVITE_EXPIRED")
+
+    def test_bidirectional_complete_revokes_inbound_on_definite_refusal_only(self):
+        initiator = self.nodes[0]
+        peer_info = {"nodeId": self.ids[1], "nodeName": "node-1", "boardId": self.boards[1],
+                     "platform": "test", "arch": "test", "contractVersion": CONTRACT_VERSION}
+        request_id = str(uuid.uuid4())
+        secret = "c" * 64
+        initiator._state["outgoing"][request_id] = {
+            "requestId": request_id, "mode": "interactive", "direction": "bidirectional",
+            "route": f"hmb-pair-{self.ids[1]}", "peer": peer_info, "sas": "123456",
+            "challengeSecret": secret, "challengeHash": _hash(secret),
+            "initiatorToken": "d" * 64, "initiatorNodeName": "node-0",
+            "initiatorPlatform": "test", "initiatorArch": "test",
+            "status": "pending", "createdAt": self.now, "expiresAt": self.now + 300,
+        }
+        initiator._save()
+
+        def fail_transport(_route, method, _fact):
+            if method == "poll_pair":
+                return {"status": "approved"}
+            raise BoardError("C4_UNAVAILABLE", "temporary link drop")
+
+        initiator._rpc = fail_transport
+        with self.assertRaises(BoardError) as dropped:
+            initiator.complete(request_id)
+        self.assertEqual(dropped.exception.code, "C4_UNAVAILABLE")
+        self.assertIn(self.boards[1], self.grants[0])
+        self.assertEqual(self.revoked[0], [])
+        self.assertEqual(initiator._state["outgoing"][request_id]["status"], "completing")
+
+        def fail_refused(_route, method, _fact):
+            if method == "poll_pair":
+                return {"status": "approved"}
+            raise BoardError("PAIRING_INVITE_EXPIRED", "expired")
+
+        initiator._rpc = fail_refused
+        with self.assertRaises(BoardError) as refused:
+            initiator.complete(request_id)
+        self.assertEqual(refused.exception.code, "PAIRING_INVITE_EXPIRED")
+        self.assertEqual(self.revoked[0], [self.boards[1]])
+        self.assertNotIn(self.boards[1], self.grants[0])
+        self.assertEqual(initiator._state["outgoing"][request_id]["status"], "expired")

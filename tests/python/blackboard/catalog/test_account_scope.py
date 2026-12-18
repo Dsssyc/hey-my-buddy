@@ -141,3 +141,18 @@ class AccountScopeTests(BoardTestCase):
         self.assertEqual(result["splitMembers"], [])
         self.assertEqual(self.store.node_record(other)["account_scope"], "separate")
         self.assertEqual(self.group_for(other)["concurrency_group_id"], group_id)
+
+    def test_switching_last_owner_to_separate_releases_shared_default_key(self):
+        remote = self.pair("remote-only", scope="shared")
+        self.record(remote)
+        remote_group = self.group_for(remote)
+        self.assertEqual(remote_group["default_key"], canonical_json(("dsh", "fixture", "alpha")))
+
+        catalog_store.set_account_scope(self.store, {
+            "nodeId": remote, "accountScope": "separate", "preview": False, "splitExisting": False})
+        self.assertIsNone(self.group_for(remote)["default_key"])
+
+        self.record(self.local_id)
+        local_group = self.group_for(self.local_id)
+        self.assertNotEqual(local_group["concurrency_group_id"], remote_group["concurrency_group_id"])
+        self.assertEqual(local_group["default_key"], canonical_json(("dsh", "fixture", "alpha")))

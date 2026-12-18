@@ -443,7 +443,7 @@ describe("the turn that ended otherwise than it should", () => {
 
   it("names each cause in words, and a wrap-up that a Lead asked for as the Lead's", async () => {
     for (const [cause, words] of [["deadline", "Router 的模型未能及时开始作答"], ["forced-stop", "强制停止"], ["console-stop", "控制台停止"], ["service-stop", "服务停止"],
-      ["unknown-stop", "停止（发起者未知）"], ["harness-error", "harness 错误"], ["transport-error", "传输故障"], ["grace-expired", "有序收尾的宽限期到期后停止"]] as const) {
+      ["node-owner-stop", "远端节点所有者停止"], ["unknown-stop", "停止（发起者未知）"], ["harness-error", "harness 错误"], ["transport-error", "传输故障"], ["grace-expired", "有序收尾的宽限期到期后停止"]] as const) {
       cleanup();
       ended({ state: "failed", selectedAttempt: { result: { terminationReason: cause } } });
       await ready();
@@ -480,6 +480,11 @@ describe("the turn that ended otherwise than it should", () => {
     await ready();
     expect(pane().textContent).toContain("已停止（发起者未知）");
     expect(pane().textContent).not.toContain("用户取消");
+    cleanup();
+    ended({ state: "cancelled", selectedAttempt: { stopInitiator: "node-owner", result: { terminationReason: "node-owner-stop" } } });
+    await ready();
+    expect(pane().textContent).toContain("远端节点所有者停止");
+    expect(pane().textContent).toContain("由远端节点所有者停止");
   });
 
   it("says the cause is not recorded when a run is over and recorded none, and nothing for one that ended as it should", async () => {

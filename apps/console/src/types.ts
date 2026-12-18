@@ -298,7 +298,7 @@ export type Task = {
   activity?: TaskActivity | null;
   /** Recorded real termination cause when the task view carries it directly. */
   terminationReason?: string | null;
-  stopInitiator?: "host" | "lead" | "console" | "service" | "unknown" | null;
+  stopInitiator?: "host" | "lead" | "console" | "service" | "node-owner" | "unknown" | null;
   graceDeadline?: string | null;
   /** First durable cancellation event for this run, when recorded. */
   cancellation?: { actor: Actor | null; note: string | null } | null;
@@ -335,7 +335,7 @@ type AttemptReceipt = {
   error?: string | null;
   releaseReason?: Reason | null;
   terminationReason?: string | null;
-  stopInitiator?: "host" | "lead" | "console" | "service" | "unknown" | null;
+  stopInitiator?: "host" | "lead" | "console" | "service" | "node-owner" | "unknown" | null;
   graceDeadline?: string | null;
   /** Native usage of exactly this execution; null or absent means unknown. */
   tokenUsage?: TokenUsage | null;

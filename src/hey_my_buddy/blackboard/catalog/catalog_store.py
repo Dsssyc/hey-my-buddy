@@ -182,7 +182,12 @@ def default_concurrency_group(db, node_id, harness, provider, model, now):
         if member is not None:
             return member[0]
         key = canonical_json(identity)
-        group = db.execute("SELECT group_id FROM concurrency_groups WHERE default_key=?", (key,)).fetchone()
+        group = db.execute(
+            "SELECT group_id FROM concurrency_groups WHERE default_key=?"
+            " AND NOT EXISTS (SELECT 1 FROM model_services ms JOIN execution_nodes n ON n.node_id=ms.node_id"
+            "  WHERE ms.concurrency_group_id=concurrency_groups.group_id AND n.account_scope='separate')",
+            (key,),
+        ).fetchone()
         if group is not None:
             return group[0]
         name = " / ".join(identity)
@@ -783,6 +788,17 @@ def set_account_scope(store, params) -> dict:
         now = store.now()
         db.execute('UPDATE execution_nodes SET account_scope=?,updated_at=? WHERE node_id=?',
                    (scope, now, node_id))
+        if scope == 'separate':
+            # Release any shared default_key on groups now held exclusively by separate nodes
+            # so a future shared-node discovery cannot reuse that isolated group.
+            db.execute(
+                "UPDATE concurrency_groups SET default_key=NULL, updated_at=?"
+                " WHERE default_key IS NOT NULL AND group_id IN ("
+                "  SELECT concurrency_group_id FROM model_services WHERE node_id=?"
+                " ) AND NOT EXISTS ("
+                "  SELECT 1 FROM model_services ms JOIN execution_nodes n ON n.node_id=ms.node_id"
+                "  WHERE ms.concurrency_group_id=concurrency_groups.group_id AND n.account_scope='shared'"
+                " )", (now, node_id))
         split_members = []
         if scope == 'separate' and split_existing:
             for member in affected:

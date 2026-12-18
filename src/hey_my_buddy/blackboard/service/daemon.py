@@ -125,6 +125,7 @@ class Daemon:
         self.register_pairing_relay = register_pairing_relay
         self.relay = None
         self.mesh = None
+        self._pending_relay_migration = False
         self._network_lock = threading.RLock()
 
     def acquire_exclusive(self) -> None:
@@ -183,6 +184,7 @@ class Daemon:
                 network_status=self.network_status,
                 configure_network=lambda network: self.configure_network({"action": "configure", "network": network}),
                 grant_inbound=self._grant_pairing_inbound,
+                revoke_inbound=self.node.revoke_inbound,
                 verify_node=self._verify_pairing_node,
                 commit_outbound=self._commit_pairing_node,
                 upgrading=self.store.upgrading,
@@ -197,6 +199,8 @@ class Daemon:
                 pass
             else:
                 self._start_relay(network)
+                if network.get("relayId") != f"hmb-node-{self.node.node_id}":
+                    self._pending_relay_migration = not self._migrate_legacy_relay()
             self.scheduler = NodeScheduler(service, self.nodes, live_registry=self.live_registry)
             self.store.on_change = self._board_changed
             self.console = Console(self.store, service, runtime_identity=self.control["runtime"])
@@ -321,6 +325,7 @@ class Daemon:
             if action == "disable":
                 path.unlink(missing_ok=True)
                 self._stop_relay()
+                self._pending_relay_migration = False
             elif action == "configure":
                 network = {key: value for key, value in params["network"].items() if value is not None}
                 try:
@@ -351,15 +356,55 @@ class Daemon:
                         if previous is not None:
                             self._start_relay(previous)
                         raise
+                self._pending_relay_migration = False
             elif action == "force-leave":
                 if self.relay is None:
                     raise BoardError("C4_UNAVAILABLE", "Board networking is disabled")
                 self.relay.force_leave(params["relayId"])
             return self.network_status()
 
+    def _migrate_legacy_relay(self) -> bool:
+        """Retire a pre-0.84.0 relayId once upgrade verification is complete."""
+        if self.store.upgrading() or self.stopping.is_set():
+            return False
+        path = network_config_path(self.directory)
+        expected = f"hmb-node-{self.node.node_id}"
+        with self._network_lock:
+            if self.store.upgrading() or self.stopping.is_set() or self.relay is None:
+                return False
+            if self.relay.relay_id == expected:
+                return True
+            try:
+                previous = read_private_json(path)
+            except FileNotFoundError:
+                return True
+            updated = dict(previous)
+            updated["relayId"] = expected
+            old_id = previous.get("relayId")
+            if old_id and old_id != expected:
+                try:
+                    self.relay.force_leave(old_id)
+                except BoardError as error:
+                    logging.warning("Could not retire legacy c4 relay identity %s: %s", old_id, error.code)
+            self._stop_relay()
+            try:
+                self._start_relay(updated)
+                write_private_json(path, updated)
+            except BaseException:
+                self._stop_relay()
+                self._start_relay(previous)
+                raise
+            return True
+
     def _maintain(self) -> None:
         next_reclaim = 0
         while not self.stopping.is_set():
+            if self._pending_relay_migration and not self.store.upgrading():
+                try:
+                    if self._migrate_legacy_relay():
+                        self._pending_relay_migration = False
+                except Exception as error:
+                    logging.warning("Deferred legacy relay migration failed: %s", error)
             if time.monotonic() >= next_reclaim:
                 try:
                     try:

@@ -29,7 +29,8 @@ function meshTiles(snapshot: Snapshot, live: NodesLive, t: Translate): Tile[] {
   const platform = (node: Pick<ExecutionNode, "platform" | "arch">) => `${node.platform} / ${node.arch}`;
   const enabledTag = (id: string) => t("enabled", { n: formatNumber(enabled.get(id) ?? 0) });
   const inbound = live.inboundExecutions.filter(execution => execution.status === "running" && !execution.stopped);
-  const localOutbound = live.activeExecutionsByNode[local.nodeId] ?? 0;
+  const localOutbound = Object.entries(live.activeExecutionsByNode)
+    .reduce((total, [nodeId, count]) => nodeId === local.nodeId ? total : total + count, 0);
   const tiles: Tile[] = [{
     subject: { kind: "local", node: local },
     card: { id: LOCAL, kind: "local", title: local.alias, platform: local.platform, subtitle: platform(local), tag: t("local"),
@@ -87,7 +88,7 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
   const commands = { api, csrf: snapshot.csrfToken, writable, refreshLive, refreshSnapshot, onExpired };
   const actions = useNodeActions(commands);
   const sharing = useMeshSharing(actions);
-  const pairing = usePairingCompletion(commands, active && visible, live?.pairingRequests ?? noRequests);
+  const pairing = usePairingCompletion(commands, visible, live?.pairingRequests ?? noRequests);
   const tiles = useMemo(() => live ? meshTiles(snapshot, live, t) : [], [live, snapshot, t]);
   const cards = useMemo(() => tiles.map(tile => tile.card), [tiles]);
   if (!live) return <div className="nodes-loading">

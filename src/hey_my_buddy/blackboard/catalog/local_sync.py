@@ -34,6 +34,8 @@ def local_refresh_harnesses(service, harnesses=None):
 def local_set_buddy_enabled(store, changes, *, node_id=None):
     results = []
     with store.db.write() as db:
+        if store.upgrading():
+            raise BoardError("UPGRADE_IN_PROGRESS", "Catalog publication is fenced until upgrade verification finishes")
         node_id = local_node_id(db) if node_id is None else node_id
         for change in changes:
             identity = (change["harness"], change["provider"], change["model"], change["effort"])

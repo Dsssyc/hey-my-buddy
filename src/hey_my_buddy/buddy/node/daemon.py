@@ -111,8 +111,8 @@ class _BoardControl:
         if self.node.is_local_board(fact["boardId"]):
             return
         entry = self.node._configuration()["boards"].get(fact["boardId"])
-        if isinstance(entry, dict) and entry.get("state") == "draining-revoked":
-            raise BoardError("NODE_INBOUND_REVOKED", "Inbound authorization is draining")
+        if entry is None or (isinstance(entry, dict) and entry.get("state") != "active"):
+            raise BoardError("NODE_INBOUND_REVOKED", "Inbound authorization is not active")
 
     def _snapshot_chunks(self, snapshot):
         raw = canonical_json(snapshot).encode("utf-8")
@@ -126,9 +126,10 @@ class _BoardControl:
         with self.node._admission_lock:
             if self.node.upgrading():
                 raise BoardError("UPGRADE_IN_PROGRESS", "Installation verification or recovery is in progress")
-            entry = self.node._configuration()["boards"].get(fact["boardId"])
-            if isinstance(entry, dict) and entry.get("state") == "draining-revoked":
-                raise BoardError("NODE_INBOUND_REVOKED", "Inbound authorization is draining")
+            if not self.node.is_local_board(fact["boardId"]):
+                entry = self.node._configuration()["boards"].get(fact["boardId"])
+                if entry is None or (isinstance(entry, dict) and entry.get("state") != "active"):
+                    raise BoardError("NODE_INBOUND_REVOKED", "Inbound authorization is not active")
             result = self.node.ledger.dispatch(Attempt.from_fact(fact), fact, draining=self.node.draining,
                                                workspace_cleanup=fact["boardId"] in self.node.cleaning_workspaces)
         if result["status"] == "accepted":
@@ -220,6 +221,8 @@ class _BoardControl:
 
     @_board_rpc
     def refresh_harnesses(self, fact):
+        if self.node.upgrading():
+            raise BoardError("UPGRADE_IN_PROGRESS", "Installation verification or recovery is in progress")
         self._require_inbound_active(fact)
         if "harnesses" in fact:
             harnesses = fact["harnesses"]
@@ -234,6 +237,8 @@ class _BoardControl:
 
     @_board_rpc
     def set_local_buddy_enabled(self, fact):
+        if self.node.upgrading():
+            raise BoardError("UPGRADE_IN_PROGRESS", "Installation verification or recovery is in progress")
         self._require_inbound_active(fact)
         changes = (fact.get("changes") if "changes" in fact else
                    fact.get("buddies") if "buddies" in fact else fact.get("buddySettings"))

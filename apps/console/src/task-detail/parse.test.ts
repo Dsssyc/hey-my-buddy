@@ -352,6 +352,9 @@ describe("the task view", () => {
     expect(overloaded).toMatchObject({ cause: "harness-error", rejectionCode: "overloaded" });
     // A stop with no recorded initiator is unknown, never a person.
     expect(parseTask(task({ state: "cancelled", selectedAttempt: attempt({ result: { terminationReason: "unknown-stop" } }) }), "m1").attempt!.ending).toMatchObject({ stoppedBy: "unknown" });
+    const remoteStopped = parseTask(task({ state: "cancelled",
+      selectedAttempt: attempt({ stopInitiator: "node-owner", result: { terminationReason: "node-owner-stop" } }) }), "m1").attempt!.ending;
+    expect(remoteStopped).toEqual({ cause: "node-owner-stop", stoppedBy: "node-owner", actor: null, note: null, rejectionCode: null });
     expect(() => parseTask(task({ state: "failed", providerRejection: { code: "blocked" } }), "m1")).toThrow(ApiError);
   });
 

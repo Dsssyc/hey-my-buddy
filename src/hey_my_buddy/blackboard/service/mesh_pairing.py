@@ -88,7 +88,8 @@ class _PairingResource:
 
 class MeshPairing:
     def __init__(self, directory, *, node_id, board_id, node_name, network_status,
-                 configure_network, grant_inbound, verify_node, commit_outbound, upgrading, local_info):
+                 configure_network, grant_inbound, verify_node, commit_outbound, upgrading, local_info,
+                 revoke_inbound=None):
         self.directory = directory
         self.node_id = node_id
         self.board_id = board_id
@@ -96,6 +97,7 @@ class MeshPairing:
         self.network_status = network_status
         self.configure_network = configure_network
         self.grant_inbound = grant_inbound
+        self.revoke_inbound = revoke_inbound
         self.verify_node = verify_node
         self.commit_outbound = commit_outbound
         self.local_info = local_info
@@ -586,27 +588,43 @@ class MeshPairing:
                                 "peerNodeId": record["peer"]["nodeId"],
                                 "peerNodeName": record["peer"]["nodeName"],
                                 "pairedAt": _paired_at(record["createdAt"]), "state": "active"})
-        if "inviteId" in record:
-            request = {"inviteId": record["inviteId"], "inviteSecret": record["inviteSecret"],
-                       "initiatorNodeId": self.node_id, "initiatorBoardId": self.board_id,
-                       "initiatorNodeName": record["initiatorNodeName"],
-                       "initiatorPlatform": record["initiatorPlatform"],
-                       "initiatorArch": record["initiatorArch"],
-                       "bidirectional": record["direction"] == "bidirectional",
-                       "contractVersion": CONTRACT_VERSION}
-            if token is not None:
-                request.update({"reverseToken": token, "reverseRelayRoute": f"hmb-node-{self.node_id}",
-                                "reverseInputRoute": f"hmb-board-input-{self.board_id}"})
-            response = self._rpc(record["route"], "claim_invite", request)
-        else:
-            request = {"requestId": request_id, "challengeSecret": record["challengeSecret"]}
-            if token is not None:
-                request.update({"reverseToken": token, "reverseRelayRoute": f"hmb-node-{self.node_id}",
-                                "reverseInputRoute": f"hmb-board-input-{self.board_id}"})
-            response = self._rpc(record["route"], "complete_pair", request)
-        if (response["nodeBoardId"] != record["peer"]["boardId"]
-                or response["relayRoute"] != f"hmb-node-{record['peer']['nodeId']}"):
-            raise BoardError("NODE_IDENTITY_MISMATCH", "Pairing completion differs from the preview")
+        definite_refusal = {
+            "PAIRING_INVITE_EXPIRED", "PAIRING_INVITE_INVALID", "PAIRING_INVITE_CLAIMED",
+            "PAIRING_NOT_APPROVED", "PAIRING_NOT_FOUND", "PAIRING_CHALLENGE_MISMATCH",
+            "NODE_IDENTITY_MISMATCH", "INVALID_ARGUMENT",
+        }
+        try:
+            if "inviteId" in record:
+                request = {"inviteId": record["inviteId"], "inviteSecret": record["inviteSecret"],
+                           "initiatorNodeId": self.node_id, "initiatorBoardId": self.board_id,
+                           "initiatorNodeName": record["initiatorNodeName"],
+                           "initiatorPlatform": record["initiatorPlatform"],
+                           "initiatorArch": record["initiatorArch"],
+                           "bidirectional": record["direction"] == "bidirectional",
+                           "contractVersion": CONTRACT_VERSION}
+                if token is not None:
+                    request.update({"reverseToken": token, "reverseRelayRoute": f"hmb-node-{self.node_id}",
+                                    "reverseInputRoute": f"hmb-board-input-{self.board_id}"})
+                response = self._rpc(record["route"], "claim_invite", request)
+            else:
+                request = {"requestId": request_id, "challengeSecret": record["challengeSecret"]}
+                if token is not None:
+                    request.update({"reverseToken": token, "reverseRelayRoute": f"hmb-node-{self.node_id}",
+                                    "reverseInputRoute": f"hmb-board-input-{self.board_id}"})
+                response = self._rpc(record["route"], "complete_pair", request)
+            if (response["nodeBoardId"] != record["peer"]["boardId"]
+                    or response["relayRoute"] != f"hmb-node-{record['peer']['nodeId']}"):
+                raise BoardError("NODE_IDENTITY_MISMATCH", "Pairing completion differs from the preview")
+        except BoardError as error:
+            if error.code in definite_refusal:
+                if token is not None and self.revoke_inbound is not None:
+                    self.revoke_inbound(record["peer"]["boardId"])
+                with self._lock:
+                    if request_id in self._state["outgoing"]:
+                        self._state["outgoing"][request_id]["status"] = (
+                            "expired" if "EXPIRED" in error.code else "rejected")
+                        self._save()
+            raise
         self._commit(record["peer"], response["token"])
         with self._lock:
             self._state["outgoing"][request_id]["status"] = "complete"

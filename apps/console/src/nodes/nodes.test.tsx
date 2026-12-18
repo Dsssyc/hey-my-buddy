@@ -197,3 +197,29 @@ it("draws deterministic, separated pills with many spokes and suppresses SVG mot
   expect(select).toHaveBeenCalledWith(BRIDGE);
   vi.unstubAllGlobals();
 });
+
+it("counts remote outbound work on the local card and completes outgoing pairing while on another tab", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const request: PairingRequest = { side: "outgoing", requestId: "outgoing", nodeId: remote.nodeId, nodeName: remote.nodeName,
+    status: "pending", sas: "008571", expiresAt: Math.floor(Date.now() / 1000) + 180 };
+  const peer = { nodeId: remote.nodeId, nodeName: remote.nodeName, boardId: remote.peerBoardId, relayRoute: remote.relayRoute,
+    contractVersion: "0.84.0", platform: remote.platform, arch: remote.arch };
+  const command = vi.fn(async () => ({ requestId: "outgoing", peer, status: "complete" })) as unknown as ReturnType<typeof vi.fn<ConsoleApi["command"]>>;
+  const refreshLive = vi.fn(async () => {});
+  const refreshSnapshot = vi.fn(async () => {});
+  const live: NodesLive = {
+    ...liveMesh,
+    pairingRequests: [request],
+    activeExecutionsByNode: { [localNode.nodeId]: 4, [remote.nodeId]: 2 },
+  };
+  render(<TooltipProvider>
+    <NodesView api={{ command } as unknown as ConsoleApi} snapshot={snapshot({ extra: { executionNodes: [localNode, remote] } })}
+      active={false} writable live={live} readError={null} refreshLive={refreshLive} refreshSnapshot={refreshSnapshot} onExpired={vi.fn()} />
+  </TooltipProvider>);
+  expect(document.querySelector('[data-mesh-target="local"]')?.textContent).toContain("入站 1 · 出站 2");
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(command).toHaveBeenCalledWith("mesh_complete", { requestId: "outgoing" }, "csrf");
+  expect(refreshLive).toHaveBeenCalledOnce();
+  expect(refreshSnapshot).toHaveBeenCalledOnce();
+});

@@ -235,7 +235,7 @@ export default {
     unrecorded: "未记录", identity: "{{role}} · {{id}}", recordedBy: "记录来源",
     markerIdentity: "{{sentence}}，记录来源 {{actor}}", origin: "发起 {{role}}", reason: "停止理由",
     roles: { host: "Host", lead: "Lead", console: "控制台", service: "服务", workflow: "黑板", bridge: "桥接" },
-    stop: { host: "由 Host 停止", lead: "由 Lead 停止", console: "从控制台停止", service: "由服务停止", workflow: "由黑板停止", bridge: "由桥接停止", unknown: "已停止（发起者未知）" },
+    stop: { host: "由 Host 停止", lead: "由 Lead 停止", console: "从控制台停止", service: "由服务停止", workflow: "由黑板停止", bridge: "由桥接停止", "node-owner": "由远端节点所有者停止", unknown: "已停止（发起者未知）" },
   },
   /** A length of time: the number comes first, then the unit. */
   duration: { hour: "{{n}} 时", minute: "{{n}} 分", second: "{{n}} 秒" },
