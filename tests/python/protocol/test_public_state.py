@@ -410,7 +410,7 @@ class PublicStateTests(unittest.TestCase):
         command = [sys.executable, str(Path(__file__).resolve()), "--case", name, str(work)]
         process = subprocess.Popen(command, env=environment, text=True, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, encoding="utf-8")
-        stdout, stderr = process.communicate(timeout=100)
+        stdout, stderr = process.communicate(timeout=DAEMON_READY_TIMEOUT_SECONDS + 40)
         (work / "stdout.log").write_text(stdout, encoding="utf-8", newline="\n")
         (work / "stderr.log").write_text(stderr, encoding="utf-8", newline="\n")
         (work / "case-process.json").write_text(json.dumps({"pid": process.pid, "command": command,

@@ -78,15 +78,17 @@ class LocalNode:
             params["searchPath"] = search_path
         return self.client.discover_harnesses(self.binding | params)["details"][name]
 
-    def ensure(self, *, timeout=20.0):
+    def ensure(self, *, timeout=60.0):
         endpoint = native_path(self.root / "node.json")
         if node_running(self.state) and endpoint.exists():
             return
+        startup_error = self.root / "node-startup-error.json"
         deadline = time.monotonic() + timeout
         with _fence(self.root / "node-start.lock", deadline):
             child = None
             if not node_running(self.state):
                 endpoint.unlink(missing_ok=True)
+                native_path(startup_error).unlink(missing_ok=True)
                 with os.fdopen(open_regular_fd(self.root / "node.log", os.O_CREAT | os.O_APPEND | os.O_WRONLY), 'ab') as log:
                     child = independent_service_popen(
                         [sys.executable, "-m", ENTRY_MODULES['hey_my_buddy']['node'],
@@ -99,10 +101,10 @@ class LocalNode:
                     return
                 if child is not None and child.poll() is not None:
                     try:
-                        problem = decode_strict_json(read_bytes(self.root / "node-startup-error.json"))
+                        problem = decode_strict_json(read_bytes(startup_error))
                     except FileNotFoundError:
                         break
-                    if problem["pid"] == child.pid and "code" in problem:
+                    if "code" in problem:
                         raise BoardError(problem["code"], problem["error"])
                     break
                 time.sleep(0.05)

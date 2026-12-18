@@ -1,7 +1,9 @@
 """Project real node archives and historical receipts through the Board and console."""
 from hashlib import sha256
 import json
+import os
 import tarfile
+import tempfile
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -11,6 +13,7 @@ import uuid
 
 from blackboard.tasks.test_workflow import WorkflowTestCase
 from console.test_console import Browser
+from support import cleanup_fixture_tree
 
 from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
@@ -26,6 +29,7 @@ from hey_my_buddy.buddy.node.workspace import _materialize, portable_seal
 from hey_my_buddy.buddy.roles.attention import AttentionRecorder
 from hey_my_buddy.buddy.roles.run_execution import _artifacts, _worker_result
 from hey_my_buddy.buddy.runtime.execution import Execution
+from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import attempt_root, ensure_private_dir, session_record_path
 from hey_my_buddy.protocol.execution import RECEIPT, fsync_json, receipt_reference
 from hey_my_buddy.errors import BoardError
@@ -44,7 +48,9 @@ class RemotePathRedactionTests(WorkflowTestCase):
         task_id, attempt_id = run["runId"], claim["attempt"]["attemptId"]
         if settled:
             self.finish_turn(board, admitted, seal=False)
-        root = self.workdir("node-private-" + uuid.uuid4().hex)
+        root = Path(tempfile.mkdtemp(prefix="np-", dir=self.directory.parent)).resolve()
+        os.chmod(root, 0o700)
+        self.addCleanup(cleanup_fixture_tree, root)
         node_id = str(uuid.uuid4())
         ledger = Ledger(root / "ledger.sqlite3", node_id, 1)
         self.addCleanup(ledger.close)
@@ -70,7 +76,7 @@ class RemotePathRedactionTests(WorkflowTestCase):
         logs = {}
         for stream in ("stdout", "stderr"):
             path = evidence / f"execution.{stream}.log"
-            path.write_text(f"opened {state / 'config'} from {host}\n")
+            native_path(path).write_text(f"opened {state / 'config'} from {host}\n")
             logs[stream] = "board/" + path.relative_to(state).as_posix()
 
         display = SessionRecord(record_path, key.attempt_id, redactor=execution.redactor)
@@ -113,7 +119,7 @@ class RemotePathRedactionTests(WorkflowTestCase):
             archive_bytes = stream.read()
         self.assertNotIn(root.name.encode(), archive_bytes)
         self.assertIn(str(host).encode() if host.anchor == "/" else host.name.encode(), archive_bytes)
-        node_receipt = (files / RECEIPT).read_bytes()
+        node_receipt = native_path(files / RECEIPT).read_bytes()
 
         client = Mock()
         client.pull_archive.side_effect = lambda fact, path, **kwargs: path.write_bytes(archive_bytes)
@@ -127,15 +133,15 @@ class RemotePathRedactionTests(WorkflowTestCase):
         board_evidence = board.directory / "attempts" / key.task_id / key.attempt_id
         retained = board_evidence / "node-result"
         receipt_dir = attempt_root(board.directory, claim["task"]["spec"]["adapter"], key.task_id, key.attempt_id)
-        self.assertEqual((retained / RECEIPT).read_bytes(), node_receipt)
-        self.assertEqual((receipt_dir / RECEIPT).read_bytes(), node_receipt)
-        self.assertNotIn(root.name, (retained / "members.json").read_text())
+        self.assertEqual(native_path(retained / RECEIPT).read_bytes(), node_receipt)
+        self.assertEqual(native_path(receipt_dir / RECEIPT).read_bytes(), node_receipt)
+        self.assertNotIn(root.name, native_path(retained / "members.json").read_text())
         with store.db.read() as db:
             for table in ("attempts", "execution_issues", "service_issues", "harness_health", "events"):
                 self.assertNotIn(root.name, repr([tuple(row) for row in db.execute(f"SELECT * FROM {table}")]))
         view = board.call("workflow_get", {"runId": key.task_id, "includeAudit": True})
         fixed = next(artifact["resultFile"] for artifact in view["artifacts"] if artifact["kind"] == "result")
-        self.assertEqual(Path(fixed["path"]).read_bytes(), node_receipt)
+        self.assertEqual(native_path(Path(fixed["path"])).read_bytes(), node_receipt)
         self.assertEqual(fixed["sha256"], sha256(node_receipt).hexdigest())
         self.assertEqual(view["audit"]["turns"][0]["turnResultPath"], str(board_evidence / "turn-output.json"))
         self._assert_public_surfaces(board, key, root.name)
@@ -174,7 +180,7 @@ class RemotePathRedactionTests(WorkflowTestCase):
         execution = Execution(claim, state, "", remote=True, node_workspace=reference, directory=files)
         evidence = ensure_private_dir(execution.evidence_directory)
         log = evidence / "execution.stdout.log"
-        log.write_text(f"git cache {bare} checkout {checkout}\n")
+        native_path(log).write_text(f"git cache {bare} checkout {checkout}\n")
         outcome = {"disposition": "completed", "summary": f"Edited {checkout / 'output.txt'} using {bare}",
                    "remaining": [], "request": None, "artifacts": [], "decisions": []}
 
@@ -212,7 +218,7 @@ class RemotePathRedactionTests(WorkflowTestCase):
         retained = self.workdir("isolated-result")
         unpack_execution_archive(destination, retained, binding=key.fact(), request_sha256=digest,
                                  receipt_sha256=receipt_ref["sha256"], archive_kind="normal", remote=True)
-        self.assertEqual((retained / RECEIPT).read_bytes(), (files / RECEIPT).read_bytes())
+        self.assertEqual(native_path(retained / RECEIPT).read_bytes(), native_path(files / RECEIPT).read_bytes())
         projected = project_report(self.directory, original, key.fact(), retained, receipt["report"],
                                    original_commit=original["inputCommit"])
         self.assertEqual(projected["status"], "ok", projected)
@@ -246,13 +252,13 @@ class RemotePathRedactionTests(WorkflowTestCase):
                 projected = receipt["report"]["result"]["harness"]
                 self.assertEqual(projected["version"], "9.0")
                 self.assertEqual(projected["reason"]["code"], "harness.remote-working-directory-rejected")
-                self.assertNotIn(root.name, (directory / RECEIPT).read_text())
+                self.assertNotIn(root.name, native_path(directory / RECEIPT).read_text())
 
         directory = ensure_private_dir(key.directory(root) / "os-failure")
         execution = Execution(claim, state, "", remote=True, directory=directory)
         execution._execute_guarded = Mock(side_effect=PermissionError(13, "Permission denied", str(root / "outside")))
         self.assertEqual(execution.execute()["report"]["error"], "execution failure: PermissionError: Permission denied")
-        self.assertNotIn(root.name, (directory / RECEIPT).read_text())
+        self.assertNotIn(root.name, native_path(directory / RECEIPT).read_text())
 
     def test_interrupted_archive_redacts_logs_without_rewriting_original_evidence(self):
         _, admitted, key, host, root, ledger, _ = self.remote_fixture()
@@ -264,7 +270,7 @@ class RemotePathRedactionTests(WorkflowTestCase):
         fsync_json(files / "remote-harness-paths.json", [str(executable)])
         log = evidence / "execution.stderr.log"
         original = f"Stopped {executable} from {host}\\n".encode()
-        log.write_bytes(original)
+        native_path(log).write_bytes(original)
         ledger.dispatch(key, {"requestSha256": sha256(b"interrupt").hexdigest()}, draining=Event())
         archives = Archives(root, ledger)
         archives.observe_stop(key, "identity-absent", None)
@@ -280,7 +286,7 @@ class RemotePathRedactionTests(WorkflowTestCase):
             self.assertIn(b"<remote-harness>", archived)
             self.assertNotIn(root.name.encode(), archived)
             self.assertEqual(member["sha256"], sha256(archived).hexdigest())
-        self.assertEqual(log.read_bytes(), original)
+        self.assertEqual(native_path(log).read_bytes(), original)
 
     def test_inquiry_display_and_journal_redact_paths_without_changing_replay(self):
         _, admitted, key, _, root, _, _ = self.remote_fixture()
@@ -329,7 +335,7 @@ class RemotePathRedactionTests(WorkflowTestCase):
         evidence = state / "attempts" / key.task_id / key.attempt_id
         view = board.call("workflow_get", {"runId": key.task_id})
         fixed = next(artifact["resultFile"] for artifact in view["artifacts"] if artifact["kind"] == "result")
-        path = Path(fixed["path"])
+        path = native_path(Path(fixed["path"]))
         receipt = json.loads(path.read_bytes())
         result = receipt["report"]["result"]
         result["turnResultPath"] = str(evidence / "turn-output.json")

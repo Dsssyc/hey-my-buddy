@@ -130,7 +130,7 @@ def _materialize(state, attempt_id, meta, archive, bundle):
                            str(repository))
         if workspace.ensure_project_id(repository, preferred=meta["projectId"]) != meta["projectId"]:
             raise BoardError("WORKSPACE_CHANGED", "Execution node cache project identity changed")
-        temporary = directory / (attempt_id + ".bundle")
+        temporary = repository.parent / (attempt_id + ".bundle")
         try:
             with archive.extractfile(bundle) as stream:
                 publish_node_artifact(stream, temporary, sha256=meta["sha256"])
@@ -233,7 +233,7 @@ def portable_seal(manifest, output, *, partial):
         try:
             stream = open_read(destination)
         except FileNotFoundError:
-            temporary = make_temporary_dir(prefix="bundle-", directory=directory)
+            temporary = make_temporary_dir(prefix="bundle-", directory=repository.parent)
             try:
                 bundle = temporary / destination.name
                 workspace._git(repository, "bundle", "create", str(bundle),
