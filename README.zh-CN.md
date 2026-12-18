@@ -8,7 +8,7 @@
 <p align="center"><b>工作委派出去，责任留在自己手里。</b></p>
 
 <p align="center">
-  你正在用的编码 agent 把边界明确的任务交给本机的其他编码 agent，<br>
+  你正在用的编码 agent 把边界明确的任务交给本机或已配对设备上的其他编码 agent，<br>
   每一份结果都由它核对之后才验收。
 </p>
 
@@ -24,11 +24,12 @@
 
 ## hey-my-buddy 是什么
 
-hey-my-buddy 让你正在用的编码 agent 把一部分工作交给本机的其他编码 agent，每一份结果都由它核对之后才落地。
+hey-my-buddy 让你正在用的编码 agent 把一部分工作交给本机或已配对设备上的其他编码 agent，每一份结果都由它核对之后才落地。
 
 - **你的 agent 始终做主。** 你平常用的编码 agent 就是 *Host buddy*：它拆分工作，把边界明确的部分交给别的 agent，由它决定验收什么。能运行 hey-my-buddy 命令的 agent 都可以当 Host。
 - **别的 agent 分头去做。** *Worker buddy* 是在 DeepSeek Harness、ZCode、Codex、Claude Code 或 Antigravity 的 CLI 里运行的编码 agent，用的是你启用的模型与推理强度；每一部分交给谁，由 hey-my-buddy 挑选，或者由 Host 指定。
 - **没有核对过的东西不会被验收。** 在 Git 仓库里，每个 Worker 在一份单独的检出里工作；Host 审查结果、跑过检查之后，才会有东西进到你的分支。Worker 也可以不要检出，在你指定的文件夹里工作，适合只要一个回答或一份文档的事；它在那里写下的改动不封存，由 Host 自己去文件夹里看。
+- **一起使用自己的设备。** 0.84.0 源码将每台设备的黑板和执行节点合在一个服务里。私有个人网格通过共享链接加六位验证码，或一次性邀请配对受信任设备；每台设备保留自己的 harness 设置与目录。
 - **工作比你的会话活得久。** 终端关掉、连接断开、服务重启都不会取消工作；凭它的标识接着处理。
 - **看得见谁在做什么。** 本机私有的控制台把每一项工作画成一条时间线，显示每个 buddy 的负载与你的设置。
 - **用你自己配好的 harness。** Worker 跑在你自己的 harness 里，用你的设置、provider、登录、skills、MCP 与 hooks；hey-my-buddy 不改动其中任何一项，也从不保存或转交你的凭据。见[账户与条款](docs/terms.zh-CN.md)。
@@ -65,7 +66,7 @@ uvx hey-my-buddy@0.79.2 install
 
 它把一个共享的 agent skill 装到 `~/.agents/skills/hey-my-buddy`，自带启动器；私有的服务装在 `~/.local/share/hey-my-buddy` 之下（Windows 上是 `%LOCALAPPDATA%\hey-my-buddy`）。装了 Claude Code 或 Antigravity 时，它还在它们找 skill 的地方放一个指向这个 skill 的链接：`~/.claude/skills/hey-my-buddy` 与 `~/.gemini/config/skills/hey-my-buddy`。安装不改你的 `PATH`、shell 与 agent 设置。
 
-也可以从这个仓库的检出构建 wheel 再安装：
+上面的已发布包示例是 0.79.2。这个检出是 0.84.0；要试用源码，可构建 wheel 再安装：
 
 ```sh
 uv build --wheel --out-dir dist
@@ -110,7 +111,7 @@ uvx --from "$PWD/dist/hey_my_buddy-0.84.0-py3-none-any.whl" hey-my-buddy install
 - **0.x。** 版本号是 0.x 期间，契约可以在中间那位数字变动时改变；这样的升级会在一次明确的、先做备份的步骤里转换你的黑板。
 - **平台。** macOS、Linux 与 Windows 11（x64 与 ARM64）。
 - **Harness。** Worker 在 DeepSeek Harness、ZCode、Codex、Claude Code 或 Antigravity 的 CLI 里运行。各个 harness 支持什么、在各个平台上验证到哪一步，见[harness](docs/reference/harnesses.md)。
-- **执行节点。** 可通过 `executionTarget` 显式选择已配对的执行节点。后端与控制台均支持跨节点并发组与可选冷却组。macOS ARM64 与 Windows 11 x64 之间的 `worktree` 跨机委派、双端重启恢复、次轮零对象增量续做与断网本地验收已在测试替身下完成实机验证（[阶段 2 验收记录](docs/acceptance/adr038/phase2.md)）；仅经公网中继的 WAN 路径、笔记本跨网漫游与远端真实模型回合仍待验证。见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
+- **执行节点。** 0.84.0 源码支持通过命令行显式选择已配对节点并操作个人网格。此前的独立进程实现已用测试替身在 macOS ARM64 与 Windows 11 x64 之间验证（[阶段 2 验收记录](docs/acceptance/adr038/phase2.md)）；现有记录尚未验证 0.84.0 统一服务、Windows 11 单进程三路 CRM Named Pipe 探针和真实跨机组网。计划中的节点拓扑页面尚未出现在这个检出中。仅经公网中继的路径、跨网漫游与远端真实模型回合仍待验证。见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
 - **账户与条款。** hey-my-buddy 用的是你自己的 harness 账户与套餐。它怎样使用这些账户、任务的文字会发到哪里、哪些条款适用，见[账户与条款](docs/terms.zh-CN.md)。
 
 ## 文档

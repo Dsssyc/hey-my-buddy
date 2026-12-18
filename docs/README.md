@@ -43,8 +43,8 @@ Both READMEs stay concise and avoid internal terminology; details belong in the 
 | [reference/antigravity.md](reference/antigravity.md) | Antigravity CLI (`agy acp`) Worker and Router execution: discovery, `antigravity` subscription billing, permission matrix, realtime steering, resume and conversation cleanup |
 | [reference/cli.md](reference/cli.md) | Host, user operations and role entry points with combinations and examples, model-generated help, action ids and wait envelopes |
 | [reference/operations.md](reference/operations.md) | Installation and upgrade, runtime lifecycle, private state and environment, session privacy, recovery and removal |
-| [reference/evaluation.md](reference/evaluation.md) | Shared buddies, preferences, model profiles and correspondences, buddy aliases, the private console HTTP surface, the four Buddy sections and the 设置 page |
-| [reference/console.md](reference/console.md) | Console access and CLI lifecycle, persistent sessions, buddy sections, deep links and verification |
+| [reference/evaluation.md](reference/evaluation.md) | Shared buddies, preferences, model profiles and correspondences, buddy aliases, the private console HTTP surface, the Buddy sections, node read surface and settings page |
+| [reference/console.md](reference/console.md) | Console access and CLI lifecycle, node topology status, persistent sessions, buddy sections, deep links and verification |
 | [reference/macro-tasks.md](reference/macro-tasks.md) | independent macro task creation and goals, Git and folder project identity, empty groups, Host collections and console timeline/deletion reads |
 | [reference/decision.md](reference/decision.md) | The harness-neutral Router protocol in both modes: the tool-free fast request and the read-only review request, frozen candidates, answer bounds, the model response wait, input verification and the native capability boundary |
 | [reference/workers.md](reference/workers.md) | The five harness adapters and the model-free `command` adapter, each harness's launch and turn, receipts, bounded activity and stop evidence |

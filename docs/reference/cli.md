@@ -130,14 +130,22 @@ These top-level commands have separate `help operations` documentation. [Host op
 | `harnesses` | Read cached availability or refresh harnesses on the selected `nodeId` (local by default). | `"$HMB" harnesses '{"refresh":true,"harness":"codex"}'` |
 | `harness-set` | Select an absolute executable path on the local execution node or pass null to restore automatic detection. | `"$HMB" harness-set '{"harness":"codex","path":null}'` |
 | `cooling-clear` | Clear a cooling group by `groupId`, or clear matching services by `harness` and `provider` with optional `model` and `nodeId`. Supply a replayable `requestId`. | `"$HMB" cooling-clear '{"harness":"dsh","provider":"deepseek-official","requestId":"clear-1"}'` |
-| `node-list` | Inspect the Board relay and its execution node directory. | `"$HMB" node-list '{}'` |
-| `node-network` | Inspect or configure the Board relay. | `"$HMB" node-network '{"action":"status"}'` |
-| `node-init`, `node-run` | Initialize a standalone execution node and run its daemon on that machine. | `"$HMB" node-run '{"stateDir":"/abs/node-state"}'` |
-| `node-pair` | Pair an execution node using the credentials from `node-init`. | `"$HMB" node-pair --params-file <pairing-file>` |
-| `node-rename`, `node-revoke` | Set or clear a node alias, or revoke remote trust by `nodeId`. | `"$HMB" node-rename '{"nodeId":"<nodeId>","nodeAlias":"Lab"}'` |
-| `node-account-scope` | Preview or switch one node's account scope between `shared` and `separate`, optionally splitting existing shared concurrency groups. | `"$HMB" node-account-scope '{"nodeId":"<nodeId>","accountScope":"separate","preview":true}'` |
-| `node-stop` | Request a node daemon stop with optional `requireIdle` and `drainSeconds`. | `"$HMB" node-stop '{"nodeId":"<nodeId>","requireIdle":true}'` |
-| `node-rotate-key` | Generate a new token for one Board on the execution node. | `"$HMB" node-rotate-key '{"boardId":"<boardId>","stateDir":"/abs/node-state"}'` |
+| `node-list` | Read the local node directory and relay status. | `"$HMB" node-list '{}'` |
+| `node-network` | Inspect, configure or disable networking, or `force-leave` a named `relayId`. `configure` requires `network`; `force-leave` requires `relayId`. | `"$HMB" node-network '{"action":"status"}'` |
+| `node-pair` | Verify and add or update an outbound node credential using `nodeId`, `nodeName`, `relayRoute` and `token`; optional `ledgerId`, `boardId`, `peerBoardId`, `nodeAlias` and `accountScope` constrain or set the record. The route must be `hmb-node-<nodeId>`. Prefer the mesh pairing flow. | `"$HMB" node-pair --params-file ./private-pairing.json` |
+| `node-rename`, `node-revoke` | Set or clear a node alias, or revoke outbound trust by `nodeId`. | `"$HMB" node-rename '{"nodeId":"<nodeId>","nodeAlias":"Lab"}'` |
+| `node-account-scope` | Preview or set `accountScope` to `shared` or `separate`; `splitExisting:true` splits affected existing members when setting `separate`. The local node remains `shared`. | `"$HMB" node-account-scope '{"nodeId":"<nodeId>","accountScope":"separate","preview":true}'` |
+| `mesh-configure` | Configure the local relay with a `network` object; a bridged mesh can generate its own cluster secret. | `"$HMB" mesh-configure --params-file ./private-network.json` |
+| `mesh-link`, `mesh-join` | Export a private `hmb-mesh://` link from a running bridged mesh, or join with `link`. | `"$HMB" mesh-join '{"link":"<hmb-mesh-link>"}'` |
+| `mesh-invite` | Create a single-use 10-minute `hmb-pair://` invitation; `includeMesh:true` includes the mesh configuration. | `"$HMB" mesh-invite '{"includeMesh":true}'` |
+| `mesh-discover` | Discover unpaired nodes on the current mesh. | `"$HMB" mesh-discover '{}'` |
+| `mesh-pair` | Start pairing with a discovered `hmb-pair-<nodeId>` route or redeem an invitation as `target`; `bidirectional` defaults to false. | `"$HMB" mesh-pair '{"target":"<pair-route-or-invitation>","bidirectional":true}'` |
+| `mesh-requests` | List pending incoming and unfinished outgoing interactive requests, including their SAS. | `"$HMB" mesh-requests '{}'` |
+| `mesh-approve`, `mesh-reject` | On the receiving node approve or reject an incoming interactive request by `requestId`, after comparing the six digits. | `"$HMB" mesh-approve '{"requestId":"<requestId>"}'` |
+| `mesh-complete` | On the initiating node poll and complete the approved interactive request by `requestId`. | `"$HMB" mesh-complete '{"requestId":"<requestId>"}'` |
+| `inbound-list` | List this node's inbound attempts. | `"$HMB" inbound-list '{}'` |
+| `inbound-stop` | Stop one inbound attempt using its `boardId`, `nodeId`, `taskId`, `attemptId`, `generation` and `ledgerId` from the listing. | `"$HMB" inbound-stop --params-file ./attempt-binding.json` |
+| `inbound-revoke` | Revoke an inbound authorization by `boardId`, allowing already accepted work to drain. | `"$HMB" inbound-revoke '{"boardId":"<boardId>"}'` |
 | `runtime` | Inspect pinned runtime identity and source leakage, optionally at a destination. | `"$HMB" runtime '{}'` |
 | `install` | Install or upgrade this distribution locally; no parameters. | `"$HMB" install '{}'` |
 | `paths` | Read installation locations locally; no parameters. | `"$HMB" paths '{}'` |
@@ -149,7 +157,7 @@ These top-level commands have separate `help operations` documentation. [Host op
 | `relocate` | Record a known marked Git project's new location using only cwd; no stop or cleanup. | `"$HMB" relocate '{"cwd":"/abs/moved-repo"}'` |
 
 
-[Execution node operations](operations.md#execution-nodes-and-networking) covers pairing, the relay and the Batch 2.6 hardware verification boundary. The console API lets users manage concurrency groups and cooling groups. The CLI can clear a cooling deadline.
+[Execution node operations](operations.md#execution-nodes-and-networking) covers pairing, the relay and the verification boundary. The console API lets users manage concurrency groups and cooling groups. The CLI can clear a cooling deadline.
 
 ```sh
 "$HMB" help operations storage-apply

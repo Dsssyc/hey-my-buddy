@@ -134,9 +134,9 @@ The payload is a closed whitelist. `phase` is one of `starting`, `waiting-model`
 
 ## Execution processes
 
-The local execution node starts one execution process (`python -m hey_my_buddy.buddy.runtime.execution`) for each admitted attempt, in its own session. The blackboard binds the attempt to the frozen execution target and dispatches it through `NodeControl`. The node owns its local capacity and records dispatch and the process identity in its ledger under `local-node/`. The process reports its identity before it starts native work.
+The local execution node starts one execution process (`python -m hey_my_buddy.buddy.runtime.execution`) for each admitted attempt, in its own session. The blackboard binds the attempt to the frozen execution target and dispatches through its direct local adapter or remote `NodeControl`. The node owns its local capacity and records dispatch and the process identity in its ledger under `local-node/`. The process reports its identity before it starts native work.
 
-The process owns its native children and keeps the durable result receipt. It sends execution facts and the receipt to the local node through `NodeExecutionSink`. The node archives the result for the blackboard, which checks attempt identity and generation before recording it. An execution process can outlive restarts of either owner. The node uses the saved dispatch, process identity and archive to resume observation.
+The process owns its native children and keeps the durable result receipt. It sends execution facts and the receipt to the local node through `NodeExecutionSink`. The node archives the result for the blackboard, which checks attempt identity and generation before recording it. An execution process can outlive a restart of the unified daemon. The node uses the saved dispatch, process identity and archive to resume observation.
 
 Stops go through the execution node and are tied to the attempt’s recorded process identity. The node checks the POSIX boot session, process start time and session membership, or the Windows process creation time and Job, to prove the processes ended. An unresolved stop holds capacity and the blackboard retains the attempt evidence. [Architecture](architecture.md#process-topology) and [Operations](operations.md#runtime-lifecycle) describe the process boundary and restart behavior.
 
