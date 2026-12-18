@@ -74,6 +74,16 @@ class NodeScheduler:
                         worker.start()
             self._wake.wait(ExecutionScheduler.TICK_SECONDS)
 
+    def request_catalog_sync(self, node_id=None):
+        self._wake.set()
+        with self._lock:
+            workers = list(self._workers.values())
+        for worker in workers:
+            if node_id is None or worker.node.node_id == node_id:
+                worker._next_catalog_sync = 0.0
+                worker._catalog_check.set()
+                worker.wake()
+
     def send_pending_stops(self):
         with self._lock:
             workers = list(self._workers.values())
@@ -109,6 +119,7 @@ class ExecutionScheduler:
     TICK_SECONDS = 0.5
     STOP_GRACE_SECONDS = 8.0
     NODE_INFO_SECONDS = 60.0
+    CATALOG_SYNC_SECONDS = 30.0
 
     def __init__(self, service, node, *, live_registry):
         self.service = service
@@ -121,6 +132,9 @@ class ExecutionScheduler:
         self._stop_wake = threading.Event()
         self.stops_forwarded = threading.Event()
         self._next_node_info = 0.0
+        self._catalog_check = threading.Event()
+        self._last_catalog_digest = None
+        self._next_catalog_sync = 0.0
         self._channels = {}
         self._stops_sent = {}
         self._thread = threading.Thread(target=self._run, name=f"execution-reconcile:{node.node_id}", daemon=True)
@@ -167,6 +181,7 @@ class ExecutionScheduler:
             except (BoardError, rpc_error.CCBaseError):
                 self._stopping.wait(self.TICK_SECONDS)
             else:
+                self._catalog_check.set()
                 self.wake()
 
     def _run(self):
@@ -184,6 +199,15 @@ class ExecutionScheduler:
                         self._issue(stage, error)
                 if self._stopping.is_set():
                     break
+                if not self.node.is_local:
+                    try:
+                        self._sync_catalog()
+                    except (BoardError, rpc_error.CCBaseError, OSError, sqlite3.OperationalError,
+                            ValueError, KeyError, tarfile.TarError) as error:
+                        self._last_catalog_digest = None
+                        self._next_catalog_sync = time.monotonic() + 1.0
+                        if not self._stopping.is_set() and not self._lost_contact(error):
+                            self._issue(f"catalog-sync:{self.node.node_id}", error)
                 if self.node.is_local and self._admitting():
                     try:
                         self._admit_available()
@@ -194,6 +218,35 @@ class ExecutionScheduler:
         finally:
             for attempt_id in tuple(self._channels):
                 self._unbind(attempt_id)
+
+    def _sync_catalog(self, *, force=False):
+        """Compare the target's catalogDigest and pull its committed snapshot on drift."""
+        from ..catalog import catalog_store
+        if self.store.upgrading():
+            return
+        now = time.monotonic()
+        forced = self._catalog_check.is_set()
+        if not force and not forced and now < self._next_catalog_sync:
+            return
+        self._next_catalog_sync = now + self.CATALOG_SYNC_SECONDS
+        if forced:
+            self._catalog_check.clear()
+        info = self.client.call("node_info", self.node.binding)
+        if not isinstance(info, dict):
+            return
+        digest = info.get("catalogDigest")
+        if not isinstance(digest, str):
+            return
+        if digest == self._last_catalog_digest:
+            return
+        generation = self.store.catalog_generation(self.node.node_id)
+        snapshot = self.client.get_catalog_snapshot(self.node.binding)
+        applied = catalog_store.apply_remote_catalog_snapshot(
+            self.store, self.node.node_id, snapshot, generation=generation)
+        if applied:
+            self._last_catalog_digest = snapshot["catalogDigest"]
+        else:
+            self._next_catalog_sync = now + self.TICK_SECONDS
 
     def _issue(self, stage, error, *, attempt_id=None):
         try:

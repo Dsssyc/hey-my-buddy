@@ -130,11 +130,22 @@ class NodePoolTests(BoardTestCase):
         self.assertEqual((rep["nodeName"], rep["userAlias"], rep["alias"]), ("Repaired", None, "Repaired"))
 
     def test_remote_probe_does_not_lock_local_harness_or_read_board_paths(self):
+        from hey_my_buddy.protocol.node_control import catalog_snapshot_digest
         entered, release, local_finished = Event(), Event(), Event()
+        facts = {
+            "harnesses": [{"harness": "codex", "status": "missing"}],
+            "catalogCurrent": [], "modelServices": [], "buddies": [],
+        }
+        snapshot = {**facts, "catalogDigest": catalog_snapshot_digest(facts)}
         remote = Mock()
-        remote.discover.side_effect = lambda *a, **k: (
-            entered.set(), release.wait(10), {"discovery": {"status": "missing"}}
-        )[-1]
+
+        def refresh(harnesses):
+            self.assertEqual(harnesses, ["codex"])
+            entered.set()
+            release.wait(10)
+            return snapshot
+
+        remote.refresh_harnesses.side_effect = refresh
         local = Mock()
         local.discover.return_value = {"discovery": {"status": "missing"}}
         health = HarnessHealth(self.store, node=local, nodes=Mock(get=Mock(return_value=remote)))
@@ -156,7 +167,7 @@ class NodePoolTests(BoardTestCase):
             finally:
                 release.set()
                 worker.join(5)
-        remote.discover.assert_called_once_with("codex", refresh=True, include_catalog=False)
+        remote.refresh_harnesses.assert_called_once_with(["codex"])
         self.assertEqual(health.get("codex", node_id=REMOTE)["status"], "missing")
 
     @staticmethod

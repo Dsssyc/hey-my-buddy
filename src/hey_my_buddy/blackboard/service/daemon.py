@@ -261,9 +261,14 @@ class Daemon:
     def _commit_pairing_node(self, params, info):
         with self._network_lock:
             result = self.store.pair_node(params, info)
+            if self.nodes is not None:
+                self.nodes.forget(params["nodeId"], current=(params["relayRoute"], params["token"]))
             if self.relay is not None:
                 self.relay.allow_peer(params["relayRoute"])
-            return result
+        if self.scheduler is not None:
+            self.scheduler.request_catalog_sync(params["nodeId"])
+            self.scheduler.wake()
+        return result
 
     def _grant_pairing_inbound(self, record):
         with self._network_lock:

@@ -98,6 +98,24 @@ class MeshPairingStateTests(BoardTestCase):
         found = node.discover()["discoveredPeers"]
         self.assertEqual({item["nodeId"] for item in found}, set(identities[1:]))
 
+    def test_requests_separate_incoming_and_outgoing_sides_with_expiry(self):
+        responder = self.nodes[1]
+        fact, _ = self.request()
+        responder._in_request_pair(fact)
+        preview = responder._identity()
+        self.nodes[0]._rpc = lambda route, method, payload: (
+            preview if method == "preview" else {"status": "pending"})
+        outgoing = self.nodes[0].pair(f"hmb-pair-{self.ids[1]}")
+        incoming = next(row for row in responder.requests()["pairingRequests"]
+                        if row["requestId"] == fact["requestId"])
+        sent = next(row for row in self.nodes[0].requests()["pairingRequests"]
+                    if row["requestId"] == outgoing["requestId"])
+        self.assertEqual(incoming["side"], "incoming")
+        self.assertEqual(sent["side"], "outgoing")
+        self.assertEqual(incoming["expiresAt"], 1180)
+        self.assertEqual(sent["expiresAt"], outgoing["expiresAt"])
+        self.assertEqual(sent["sas"], outgoing["sas"])
+
     def test_mesh_link_rejects_non_string_seeds_at_the_boundary(self):
         mesh = {"v": 1, "bridge": "https://bridge.test", "bridgeToken": "token",
                 "clusterSecret": "a" * 64, "seeds": [[]]}

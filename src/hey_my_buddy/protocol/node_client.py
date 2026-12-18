@@ -20,8 +20,8 @@ from ..paths import native_path
 from ..private_dirs import ensure_private_dir, linked
 from ..private_files import open_read, read_bytes, sync_directory
 from .node_control import (
-    BOARD_ID_METADATA, INPUT_BINDING_METADATA, MAX_DISCOVERY_BYTES, NODE_ID_METADATA,
-    BoardInput, NodeControl, decode_chunk, decode_discovery, decode_hint, decode_response, encode_envelope,
+    BOARD_ID_METADATA, INPUT_BINDING_METADATA, MAX_SNAPSHOT_BYTES, NODE_ID_METADATA,
+    BoardInput, NodeControl, decode_catalog_snapshot, decode_chunk, decode_hint, decode_response, encode_envelope,
     node_transport_failed, validate_call_id, validate_node_identity,
 )
 
@@ -492,7 +492,8 @@ class NodeClient:
         return self.targets[fact["nodeId"]]
 
     def call(self, method: str, fact: dict, *, timeout=None):
-        if method in {"dispatch_attempt", "pull_archive", "discover_harnesses", "node_changed"}:
+        if method in {"dispatch_attempt", "pull_archive", "get_catalog_snapshot", "refresh_harnesses",
+                      "node_changed"}:
             raise ValueError(f"use the dedicated client method for {method}")
         target = self._target(fact)
         with target.lease() as lease:
@@ -570,24 +571,33 @@ class NodeClient:
     def archive_stream(self, fact: dict, *, timeout=None):
         return self._stream("pull_archive", fact, timeout=timeout)
 
-    def discover_harnesses(self, fact: dict, *, timeout=60):
+    def _snapshot_stream(self, method: str, fact: dict, *, timeout: float):
         raw = bytearray()
         try:
-            with self._stream("discover_harnesses", fact, timeout=timeout) as stream:
+            with self._stream(method, fact, timeout=timeout) as stream:
                 for expected, chunk in enumerate(stream):
                     with chunk:
                         seq, data = decode_chunk(chunk)
                     if expected != seq or not data:
-                        raise BoardError("NODE_DISCOVERY_SEQUENCE", "Invalid harness discovery chunk sequence")
-                    if len(raw) + len(data) > MAX_DISCOVERY_BYTES:
-                        raise BoardError("NODE_DISCOVERY_TOO_LARGE", "Harness discovery exceeds its byte limit")
+                        raise BoardError("NODE_CATALOG_SEQUENCE", "Invalid catalog snapshot chunk sequence")
+                    if len(raw) + len(data) > MAX_SNAPSHOT_BYTES:
+                        raise BoardError("NODE_CATALOG_TOO_LARGE", "Catalog snapshot exceeds its byte limit")
                     raw.extend(data)
-            return decode_discovery(bytes(raw))
+            return decode_catalog_snapshot(bytes(raw))
         except rpc_error.CCBaseError as error:
-            code = getattr(error, "details", {}).get("error_code", "NODE_DISCOVERY_STREAM")
-            raise BoardError(code, "Harness discovery stream did not complete") from error
+            code = getattr(error, "details", {}).get("error_code", "NODE_CATALOG_STREAM")
+            raise BoardError(code, "Catalog snapshot stream did not complete") from error
         except (ValueError, RecursionError) as error:
-            raise BoardError("NODE_DISCOVERY_STREAM", "Harness discovery stream is incomplete or invalid") from error
+            raise BoardError("NODE_CATALOG_STREAM", "Catalog snapshot stream is incomplete or invalid") from error
+
+    def get_catalog_snapshot(self, fact: dict, *, timeout=60):
+        return self._snapshot_stream("get_catalog_snapshot", fact, timeout=timeout)
+
+    def refresh_harnesses(self, fact: dict, *, timeout=120):
+        return self._snapshot_stream("refresh_harnesses", fact, timeout=timeout)
+
+    def set_local_buddy_enabled(self, fact: dict, *, timeout=30):
+        return self.call("set_local_buddy_enabled", fact, timeout=timeout)
 
     def pull_archive(self, fact: dict, destination: Path, *, timeout=None) -> Path:
         with self.archive_stream(fact, timeout=timeout) as stream:

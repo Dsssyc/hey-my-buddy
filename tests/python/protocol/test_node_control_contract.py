@@ -249,6 +249,8 @@ class ArchiveUnpackBoundaryTests(unittest.TestCase):
 class _Node:
     def __init__(self):
         self.dispatches = 0
+        facts = {"harnesses": [], "catalogCurrent": [], "modelServices": [], "buddies": []}
+        self.snapshot = {**facts, "catalogDigest": nc.catalog_snapshot_digest(facts)}
 
     def node_info(self, request):
         return nc.encode_envelope({**_incoming("node_info", request), "nodeBoardId": OTHER_BOARD_ID,
@@ -271,9 +273,31 @@ class _Node:
     query_attempt = cancel_attempt = send_inquiry = _unused
     cleanup_archive = delete_sessions = repo_refs = cleanup_workspace = _unused
 
-    def discover_harnesses(self, request):
-        _incoming("discover_harnesses", request)
-        yield nc.encode_chunk(0, b'{"harnesses":[],"details":{}}')
+    def _empty_snapshot(self):
+        facts = {"harnesses": [], "catalogCurrent": [], "modelServices": [], "buddies": []}
+        return {**facts, "catalogDigest": nc.catalog_snapshot_digest(facts)}
+
+    def get_catalog_snapshot(self, request):
+        fact = _incoming("get_catalog_snapshot", request)
+        self.snapshot_request = fact
+        raw = json.dumps(self.snapshot).encode()
+        for seq, offset in enumerate(range(0, len(raw), nc.MAX_CHUNK_BYTES)):
+            yield nc.encode_chunk(seq, raw[offset:offset + nc.MAX_CHUNK_BYTES])
+
+    def refresh_harnesses(self, request):
+        fact = _incoming("refresh_harnesses", request)
+        self.refresh_request = fact
+        raw = json.dumps(self.snapshot).encode()
+        for seq, offset in enumerate(range(0, len(raw), nc.MAX_CHUNK_BYTES)):
+            yield nc.encode_chunk(seq, raw[offset:offset + nc.MAX_CHUNK_BYTES])
+
+    def set_local_buddy_enabled(self, request):
+        fact = _incoming("set_local_buddy_enabled", request)
+        self.enabled_request = fact
+        results = [{key: item[key] for key in ("harness", "provider", "model", "effort", "enabled")}
+                   for item in fact["changes"]]
+        return nc.encode_envelope({"results": results,
+                                   "catalogDigest": self._empty_snapshot()["catalogDigest"]})
 
 
 class _ExecutionSink:
@@ -386,14 +410,14 @@ class NodeLocalIPCTests(unittest.TestCase):
         with nc.encode_envelope(ATTEMPT) as request, client.cancel_state(request) as response:
             self.assertEqual(nc.decode_response("cancel_state", response), {"cancelRequested": False})
 
-    def test_discovery_stream_collects_large_directories_and_fails_closed(self):
-        class DiscoveryNode(_Node):
-            def discover_harnesses(self, request):
-                _incoming("discover_harnesses", request)
+    def test_catalog_snapshot_stream_collects_large_snapshots_and_fails_closed(self):
+        class CatalogNode(_Node):
+            def get_catalog_snapshot(self, request):
+                _incoming("get_catalog_snapshot", request)
                 for seq, data in enumerate(self.chunks):
                     yield nc.encode_chunk(seq, data)
 
-        resource = DiscoveryNode()
+        resource = CatalogNode()
         root = self.enterContext(tempfile.TemporaryDirectory(dir=os.environ["HMB_CHECKS_TMPDIR"]))
         runtime = cc.Runtime(inherit_env=False)
         self.addCleanup(self._shutdown, runtime)
@@ -404,17 +428,21 @@ class NodeLocalIPCTests(unittest.TestCase):
         endpoint = NodeEndpoint(NODE['nodeId'], runtime.server_address(), ipc_root)
         client = NodeClient(BOARD_ID, {NODE['nodeId']: NodeTarget('catalog', lambda: endpoint)})
         self.addCleanup(client.close)
-        large = {"harnesses": [{"harness": "codex", "available": True}],
-                 "details": {"codex": {"catalog": {"model": "星" * nc.MAX_CHUNK_BYTES}}}}
+        facts = {
+            "harnesses": [{"harness": "codex", "status": "ready",
+                           "reason": {"code": "fixture", "params": {"blob": "星" * nc.MAX_CHUNK_BYTES}}}],
+            "catalogCurrent": [], "modelServices": [], "buddies": [],
+        }
+        large = {**facts, "catalogDigest": nc.catalog_snapshot_digest(facts)}
         raw = json.dumps(large, ensure_ascii=False).encode()
         resource.chunks = [raw[i:i + nc.MAX_CHUNK_BYTES] for i in range(0, len(raw), nc.MAX_CHUNK_BYTES)]
-        self.assertEqual(client.discover_harnesses(NODE), large)
+        self.assertEqual(client.get_catalog_snapshot(NODE), large)
         resource.chunks = resource.chunks[:-1]
         with self.assertRaises(BoardError) as broken:
-            client.discover_harnesses(NODE)
-        self.assertEqual(broken.exception.code, 'NODE_DISCOVERY_STREAM')
-        resource.chunks = [b'x' * nc.MAX_CHUNK_BYTES] * (1 + nc.MAX_DISCOVERY_BYTES // nc.MAX_CHUNK_BYTES)
+            client.get_catalog_snapshot(NODE)
+        self.assertEqual(broken.exception.code, 'NODE_CATALOG_STREAM')
+        resource.chunks = [b'x' * nc.MAX_CHUNK_BYTES] * (1 + nc.MAX_SNAPSHOT_BYTES // nc.MAX_CHUNK_BYTES)
         with self.assertRaises(BoardError) as big:
-            client.discover_harnesses(NODE)
-        self.assertEqual(big.exception.code, 'NODE_DISCOVERY_TOO_LARGE')
+            client.get_catalog_snapshot(NODE)
+        self.assertEqual(big.exception.code, 'NODE_CATALOG_TOO_LARGE')
         self.assertEqual(registration.active_subscribers, 1)

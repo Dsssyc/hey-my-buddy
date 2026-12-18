@@ -1,6 +1,7 @@
 """Process cutpoints for real IPC tests. All C-Two calls remain live."""
 from contextlib import closing, ExitStack
 import os
+import platform
 import signal
 import time
 from pathlib import Path
@@ -110,12 +111,43 @@ def run_node(root, *, board_state=None, strict=False):
             store = BoardStore(board_state)
             resources.callback(store.db.close)
             local_input = lambda fact, destination: read_local_input(store, fact, destination)
-        node = CutpointNode(root, board_state=board_state, local_board_id=local_board,
-                            local_input=local_input, relay_endpoint=lambda: relay.endpoint())
+        catalog_callbacks = {}
+        fixture_local_board = local_board
         if local_board is None:
-            # The standalone fixture has no Blackboard, but its public node
-            # identity still needs a stable board UUID for pairing responses.
-            node.local_board_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fixture-node-board:{config['nodeId']}"))
+            # The standalone fixture still owns its committed local board catalog
+            # so single-source NodeControl catalog operations work end to end.
+            from hey_my_buddy.blackboard.catalog import local_sync
+            from hey_my_buddy.blackboard.service.live_registry import LiveRegistry
+            from hey_my_buddy.blackboard.service.service import BoardService
+            from hey_my_buddy.blackboard.store.store import BoardStore
+            from hey_my_buddy.protocol.contracts import CONTRACT_VERSION
+            board_root = root / "board"
+            store = BoardStore(board_root)
+            store.initialize()
+            resources.callback(store.db.close)
+            with store.db.write() as db:
+                db.execute("UPDATE execution_nodes SET node_id=?,node_name=?,platform=?,arch=? WHERE is_local=1",
+                           (config["nodeId"], config["nodeName"], sys.platform, platform.machine()))
+            from hey_my_buddy.blackboard.store.db import board_id
+            with store.db.read() as db:
+                local_board = board_id(db)
+            registry = LiveRegistry()
+            resources.callback(registry.close)
+            service = BoardService(
+                store, live_registry=registry, token="fixture-catalog", control={
+                    "contract_version": CONTRACT_VERSION, "runtime": "fixture"},
+                on_stop=lambda _params: {}, on_restart=lambda _params: {},
+                automatic_discovery=False, node=None, nodes=None)
+            resources.callback(service.harnesses.close)
+            catalog_callbacks = {
+                "catalog_snapshot": lambda: local_sync.local_catalog_snapshot(store),
+                "catalog_refresh": lambda harnesses: local_sync.local_refresh_harnesses(service, harnesses),
+                "buddy_enable": lambda changes: local_sync.local_set_buddy_enabled(store, changes),
+                "catalog_digest": lambda: local_sync.local_catalog_digest(store),
+            }
+        node = CutpointNode(root, board_state=board_state, local_board_id=local_board,
+                            local_input=local_input, relay_endpoint=lambda: relay.endpoint(),
+                            **catalog_callbacks)
         node.start()
         resources.callback(node.close)
         node.control = CutpointControl(node)
@@ -134,7 +166,7 @@ def run_node(root, *, board_state=None, strict=False):
             resources.callback(relay.stop)
         else:
             def admit(context):
-                if local_board is None or strict:
+                if fixture_local_board is None or strict:
                     return node._board_admission(context)
                 # The fixture also drives command executions for a second board
                 # over private IPC. Production only registers the remote hook.
@@ -152,7 +184,7 @@ def run_node(root, *, board_state=None, strict=False):
                         return cc.AdmissionDecision.deny(str(error))
                 return cc.AdmissionDecision.allow(extension=board)
 
-            if local_board is not None and not strict:
+            if fixture_local_board is not None and not strict:
                 def decode(method, request):
                     board = cc.current_call_context().extension
                     return node.control._check_ledger(daemon._request(method, request, board, node.node_id))

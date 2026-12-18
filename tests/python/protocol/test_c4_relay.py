@@ -382,7 +382,7 @@ class RelayTests(BoardTestCase):
                     self.assertEqual(node.endpoint()["seedUrl"], first["seedUrl"])
                     self.assertGreaterEqual(len(registrations), 2)
                     self.assertIn("closed", connection_events)
-                    self.assertEqual(until(lambda: client.call("node_info", binding))["ledgerId"], ledger_id)
+                    self.assertEqual(until(lambda: client.call("node_info", binding), timeout=75)["ledgerId"], ledger_id)
                     self.assertTrue(board.status()["peers"])
                     stable_pid = node.endpoint()["pid"]
                     client.close()

@@ -463,8 +463,12 @@ class LocalNodeTests(unittest.TestCase):
             self.dispatch(key)
         self.assertEqual(self.client.query_attempt(key)["status"], "unknown")
         with self.assertRaises(BoardError) as refused:
-            self.client.discover_harnesses({"boardId": BOARD_A, "nodeId": NODE_ID, "searchPath": "custom"})
-        self.assertEqual(refused.exception.code, "NODE_DISCOVERY_STREAM")
+            self.client.refresh_harnesses({"boardId": BOARD_A, "nodeId": NODE_ID, "searchPath": "custom"})
+        self.assertEqual(refused.exception.code, "NODE_CATALOG_STREAM")
+        with self.assertRaises(ValueError):
+            self.client.call("get_catalog_snapshot", {"boardId": BOARD_A, "nodeId": NODE_ID})
+        snapshot = self.client.get_catalog_snapshot({"boardId": BOARD_A, "nodeId": NODE_ID})
+        self.assertIn("catalogDigest", snapshot)
         self.stop_node()
         self.attempts.remove(key)
 

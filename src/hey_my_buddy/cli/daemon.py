@@ -4,6 +4,9 @@ import signal
 import sys
 import c_two as cc
 
+from ..blackboard.catalog.local_sync import (
+    local_catalog_digest, local_catalog_snapshot, local_refresh_harnesses, local_set_buddy_enabled,
+)
 from ..blackboard.service.daemon import Daemon, DRAIN_SECONDS_DEFAULT, atomic_json
 from ..buddy.node.daemon import NodeRuntime
 from ..buddy.node.ledger import Attempt
@@ -11,7 +14,7 @@ from ..errors import BoardError
 from ..json_codec import canonical_json, decode_strict_json
 from ..private_files import open_read
 from ..protocol.node_client import publish_node_artifact
-from ..protocol.node_control import MAX_CHUNK_BYTES, decode_discovery
+from ..protocol.node_control import MAX_CHUNK_BYTES, decode_catalog_snapshot
 from ..protocol.transport import ServiceError
 from ..state_root import check_state_root, get_state_dir
 from ..text import configure_utf8_output
@@ -40,6 +43,12 @@ class LocalNode:
             "maintenance_answer": callback(service.execution_maintenance),
             "profile_answer": callback(service.execution_profile),
         }
+        self.runtime.configure_catalog(
+            snapshot=lambda: local_catalog_snapshot(service.store),
+            refresh=lambda harnesses: local_refresh_harnesses(service, harnesses),
+            enable=lambda changes: local_set_buddy_enabled(service.store, changes),
+            digest=lambda: local_catalog_digest(service.store),
+        )
         self.runtime.start()
 
     def call(self, method, fact=None, *, timeout=None, **fields):
@@ -59,12 +68,41 @@ class LocalNode:
         return self.call("query_attempt", fact)
 
     def discover(self, name, *, manual_path=None, refresh=True, include_catalog=False, search_path=None):
-        fields = {"harness": name, "refresh": refresh, "includeCatalog": include_catalog}
-        if manual_path:
-            fields["manualPath"] = manual_path
+        from ..buddy.harnesses import discovery, registry
+        from ..harness_selection import bound
+        from ..private_dirs import ensure_private_dir
+
+        state = ensure_private_dir(self.runtime.attempt_state(self.board_id))
+        environment = os.environ | {"HMB_STATE_DIR": str(state)}
         if search_path:
-            fields["searchPath"] = search_path
-        return decode_discovery(b"".join(self.call("discover_harnesses", **fields)))["details"][name]
+            environment["PATH"] = search_path
+        adapter = registry.adapter(name)
+        records = []
+        details = {}
+        if refresh or manual_path:
+            current = discovery.discover(name, state_dir=state, manual_path=manual_path, environment=environment)
+            records.append(current)
+            details["discovery"] = current
+        with bound(records, environment=environment):
+            available = records[0]["available"] if records else adapter.available()[0]
+            if include_catalog and available and adapter.model_discovery:
+                details["catalog"] = adapter.discover_models(state_dir=state)
+        return details
+
+    def get_catalog_snapshot(self):
+        return decode_catalog_snapshot(b"".join(self.call("get_catalog_snapshot")))
+
+    def refresh_harnesses(self, harnesses=None):
+        if harnesses is None:
+            fields = {}
+        elif isinstance(harnesses, str):
+            fields = {"harness": harnesses}
+        else:
+            fields = {"harnesses": list(harnesses)}
+        return decode_catalog_snapshot(b"".join(self.call("refresh_harnesses", **fields)))
+
+    def set_local_buddy_enabled(self, changes):
+        return self.call("set_local_buddy_enabled", changes=changes)
 
     def pull_archive(self, fact, destination, *, timeout=None):
         self._require_binding(fact)
@@ -112,6 +150,9 @@ class LocalNode:
     def list_inbound_attempts(self, *, limit=100):
         return self.runtime.list_inbound_attempts(limit=limit)
 
+    def list_inbound_peers(self):
+        return self.runtime.list_inbound_peers()
+
     def stop_inbound_attempt(self, binding, *, ledger_id):
         return self.runtime.stop_inbound_attempt(binding, ledger_id=ledger_id)
 
@@ -136,7 +177,10 @@ def start_node(daemon, board_id, local):
                        node_identity={"nodeId": local["node_id"], "nodeName": local["node_name"],
                                       "capacity": daemon.store.max_concurrent},
                        local_input=lambda fact, destination: read_local_input(daemon.store, fact, destination),
-                       relay_endpoint=relay_endpoint, upgrading=daemon.store.upgrading)
+                       relay_endpoint=relay_endpoint, upgrading=daemon.store.upgrading,
+                       catalog_snapshot=lambda: local_catalog_snapshot(daemon.store),
+                       buddy_enable=lambda changes: local_set_buddy_enabled(daemon.store, changes),
+                       catalog_digest=lambda: local_catalog_digest(daemon.store))
     return LocalNode(node, local["node_id"])
 
 

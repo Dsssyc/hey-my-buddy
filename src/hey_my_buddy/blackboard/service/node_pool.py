@@ -17,20 +17,49 @@ class _NodeHandle:
         self.is_local = False
         self.binding = {"boardId": board_id, "nodeId": node_id}
 
+    def set_local_buddy_enabled(self, changes):
+        return self.call("set_local_buddy_enabled", changes=changes)
+
     def call(self, method, *, timeout=None, **fields):
         try:
             return self.client.call(method, self.binding | fields, timeout=timeout)
         except CCBaseError as error:
+            details = getattr(error, "details", {})
+            code = details.get("error_code") if isinstance(details, dict) else None
+            if isinstance(code, str) and code:
+                raise BoardError(code, str(error), nodeId=self.node_id) from error
             raise BoardError("NODE_CONTROL_UNAVAILABLE", f"Could not complete {method} on the execution node",
                              nodeId=self.node_id, transportCode=getattr(error, "code", None)) from error
 
-    def discover(self, harness, *, manual_path=None, refresh=True, include_catalog=False, search_path=None):
-        fields = {"harness": harness, "refresh": refresh, "includeCatalog": include_catalog}
-        if manual_path is not None:
-            fields["manualPath"] = manual_path
-        if search_path:
-            fields["searchPath"] = search_path
-        return self.client.discover_harnesses(self.binding | fields)["details"][harness]
+    def get_catalog_snapshot(self):
+        try:
+            return self.client.get_catalog_snapshot(self.binding)
+        except CCBaseError as error:
+            details = getattr(error, "details", {})
+            code = details.get("error_code") if isinstance(details, dict) else None
+            if isinstance(code, str) and code:
+                raise BoardError(code, str(error), nodeId=self.node_id) from error
+            raise BoardError("NODE_CONTROL_UNAVAILABLE",
+                             "Could not complete get_catalog_snapshot on the execution node",
+                             nodeId=self.node_id, transportCode=getattr(error, "code", None)) from error
+
+    def refresh_harnesses(self, harnesses=None):
+        if harnesses is None:
+            fields = {}
+        elif isinstance(harnesses, str):
+            fields = {"harness": harnesses}
+        else:
+            fields = {"harnesses": list(harnesses)}
+        try:
+            return self.client.refresh_harnesses(self.binding | fields)
+        except CCBaseError as error:
+            details = getattr(error, "details", {})
+            code = details.get("error_code") if isinstance(details, dict) else None
+            if isinstance(code, str) and code:
+                raise BoardError(code, str(error), nodeId=self.node_id) from error
+            raise BoardError("NODE_CONTROL_UNAVAILABLE",
+                             "Could not complete refresh_harnesses on the execution node",
+                             nodeId=self.node_id, transportCode=getattr(error, "code", None)) from error
 
 
 class NodePool:

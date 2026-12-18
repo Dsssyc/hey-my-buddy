@@ -84,6 +84,9 @@ class BuddyControl:
     def node_rename(self, request_json: str) -> str:
         ...
 
+    def node_account_scope(self, request_json: str) -> str:
+        ...
+
     def mesh_configure(self, request_json: str) -> str:
         ...
 

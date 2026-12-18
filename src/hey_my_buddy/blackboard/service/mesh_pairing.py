@@ -103,6 +103,10 @@ class MeshPairing:
         self.path = directory / "network" / "pairing.json"
         self._lock = threading.RLock()
         self._rates = {}
+        self._discovered_lock = threading.Lock()
+        self._discovered_peers = []
+        self._discovered_at = 0.0
+        self._discovering = False
         try:
             self._state = read_private_json(self.path)
         except FileNotFoundError:
@@ -425,7 +429,7 @@ class MeshPairing:
         return {"link": encode_link("hmb-pair", fact), "inviteId": invite_id,
                 "expiresAt": self._state["invites"][invite_id]["expiresAt"]}
 
-    def discover(self):
+    def _discover_now(self):
         status = self.network_status()
         if not status["running"]:
             return {"discoveredPeers": []}
@@ -448,6 +452,36 @@ class MeshPairing:
                     if (preview := future.result()) is not None:
                         peers.append(preview)
         return {"discoveredPeers": sorted(peers, key=lambda peer: peer["nodeId"])}
+
+    def discover(self):
+        result = self._discover_now()
+        with self._discovered_lock:
+            self._discovered_peers = result["discoveredPeers"]
+            self._discovered_at = time.monotonic()
+        return result
+
+    def discovered_peers(self):
+        """Non-blocking cached discovery; a stale cache refreshes in the background."""
+        now = time.monotonic()
+        with self._discovered_lock:
+            peers = list(self._discovered_peers)
+            stale = now - self._discovered_at >= 10.0 and not self._discovering
+            if stale:
+                self._discovering = True
+        if stale:
+            def refresh():
+                try:
+                    result = self._discover_now()
+                except Exception:
+                    return
+                finally:
+                    with self._discovered_lock:
+                        self._discovering = False
+                with self._discovered_lock:
+                    self._discovered_peers = result["discoveredPeers"]
+                    self._discovered_at = time.monotonic()
+            threading.Thread(target=refresh, name="mesh-discover-refresh", daemon=True).start()
+        return peers
 
     def pair(self, target, *, direction="one-way"):
         self._ready()
@@ -587,12 +621,14 @@ class MeshPairing:
             incoming = [{"requestId": key, "nodeId": record["initiatorNodeId"],
                          "nodeName": record["initiatorNodeName"], "boardId": record["initiatorBoardId"],
                          "direction": "bidirectional" if record["bidirectional"] else "one-way", "sas": record["sas"],
-                         "status": self._public_status(record), "expiresAt": record["expiresAt"]}
+                         "status": self._public_status(record), "expiresAt": record["expiresAt"],
+                         "side": "incoming"}
                         for key, record in self._state["incoming"].items()
                         if self._public_status(record) == "pending"]
             outgoing = [{"requestId": key, "nodeId": record["peer"]["nodeId"],
                          "nodeName": record["peer"]["nodeName"], "status": record["status"],
-                         "sas": self._outgoing_sas(record)}
+                         "sas": self._outgoing_sas(record), "expiresAt": record["expiresAt"],
+                         "side": "outgoing"}
                         for key, record in self._state["outgoing"].items()
                         if "challengeHash" in record and record["status"] != "complete"]
         return {"pairingRequests": incoming + outgoing}

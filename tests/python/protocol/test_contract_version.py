@@ -74,7 +74,7 @@ def _fact_digest(schemas: dict, pairing_schemas: dict | None = None) -> str:
         "maxControlBytes": node_control.MAX_CONTROL_BYTES,
         "maxPairingBytes": node_control.MAX_PAIRING_BYTES,
         "maxChunkBytes": node_control.MAX_CHUNK_BYTES,
-        "maxDiscoveryBytes": node_control.MAX_DISCOVERY_BYTES,
+        "maxSnapshotBytes": node_control.MAX_SNAPSHOT_BYTES,
         "maxInputBytes": node_control.MAX_INPUT_BYTES,
         "maxI64": node_control.MAX_I64,
         "maxTextBytes": node_control.MAX_TEXT_BYTES,
@@ -115,7 +115,7 @@ class ContractVersionTests(unittest.TestCase):
 
         names = set(vars(BuddyControl))
         self.assertEqual({name for name in names if name.startswith("node_")}, {
-            "node_network", "node_pair", "node_revoke", "node_list", "node_rename",
+            "node_network", "node_pair", "node_revoke", "node_list", "node_rename", "node_account_scope",
         })
 
     def test_bare_imports_do_not_load_fastdb_or_numpy(self):

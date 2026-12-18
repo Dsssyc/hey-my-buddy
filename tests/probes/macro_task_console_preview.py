@@ -259,7 +259,7 @@ ALLOWED_OPERATIONS = (
     "macro_task_deletion_preview", "macro_task_delete", "cooling_clear", "profile_start",
     "concurrency_group_create", "concurrency_group_update", "concurrency_group_assign", "concurrency_group_delete",
     "cooling_group_create", "cooling_group_update", "cooling_group_assign", "cooling_group_delete",
-    "node_network", "node_list", "node_rename", "node_pair", "node_revoke", "harness_set",
+    "node_network", "node_list", "node_rename", "node_pair", "node_revoke", "node_account_scope", "harness_set",
 )
 #: Operations the 0.15.1 read-only repair removed from the browser surface.
 REMOVED_OPERATIONS = (
@@ -3437,9 +3437,43 @@ def preview_node_command(operation, params, state):
     previous = next((node for node in execution_nodes(state) if node["nodeId"] == node_id), None)
     if operation != "node_pair" and previous is None:
         raise BoardError("NOT_FOUND", "Unknown execution node")
-    if operation != "node_rename" and node_id == EXECUTION_NODE_ID:
+    if operation != "node_rename" and operation != "node_account_scope" and node_id == EXECUTION_NODE_ID:
         raise BoardError("FORBIDDEN", "This action is for remote execution nodes")
     now = instant(0, state.node_changes % 60)
+    if operation == "node_account_scope":
+        from hey_my_buddy.blackboard.catalog import catalog_store
+        if node_id == EXECUTION_NODE_ID and params["accountScope"] == "separate":
+            raise BoardError("INVALID_ARGUMENT", "The local execution node must keep a shared account scope",
+                             nodeId=node_id)
+        affected = catalog_store.account_scope_affected_members(connection, node_id)
+        if params.get("preview", False):
+            return {"nodeId": node_id, "accountScope": params["accountScope"],
+                    "currentAccountScope": previous["accountScope"], "preview": True,
+                    "splitExisting": bool(params.get("splitExisting", False)),
+                    "affectedMembers": affected}
+        with connection:
+            connection.execute("UPDATE execution_nodes SET account_scope=?,updated_at=? WHERE node_id=?",
+                               (params["accountScope"], now, node_id))
+            split = []
+            if params["accountScope"] == "separate" and params.get("splitExisting", False):
+                for member in affected:
+                    group_id = catalog_store.default_concurrency_group(
+                        connection, node_id, member["harness"], member["provider"], member["model"], now)
+                    if member["currentLimit"] is not None:
+                        connection.execute(
+                            "UPDATE concurrency_groups SET concurrency_limit=?,updated_at=? WHERE group_id=?",
+                            (member["currentLimit"], now, group_id))
+                    connection.execute(
+                        "UPDATE model_services SET concurrency_group_id=? WHERE node_id=? AND harness=?"
+                        " AND provider=? AND model=?",
+                        (group_id, node_id, member["harness"], member["provider"], member["model"]))
+                    split.append({key: member[key] for key in ("harness", "provider", "model")}
+                                 | {"groupId": group_id})
+        state.node_changes += 1
+        return {"nodeId": node_id, "accountScope": params["accountScope"],
+                "currentAccountScope": previous["accountScope"], "preview": False,
+                "splitExisting": bool(params.get("splitExisting", False)),
+                "affectedMembers": affected, "splitMembers": split}
     with connection:
         if operation == "node_pair":
             if not state.multinode:

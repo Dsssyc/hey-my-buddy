@@ -950,7 +950,7 @@ def seed_buddy(db, *, buddy_id: str, harness: str, provider: str, model: str,
     from hey_my_buddy.blackboard.store.db import local_node_id
 
     node_id = local_node_id(db) if node_id is None else node_id
-    group_id = default_concurrency_group(db, harness, provider, model, now)
+    group_id = default_concurrency_group(db, node_id, harness, provider, model, now)
     db.execute(
         "INSERT INTO model_services(node_id,harness,provider,model,concurrency_group_id,description,context_window,"
         "input_modalities_json,unavailable_code,unavailable_params_json) VALUES(?,?,?,?,?,?,?,?,?,?)"

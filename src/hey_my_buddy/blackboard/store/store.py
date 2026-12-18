@@ -215,6 +215,11 @@ class BoardStore:
         self.on_change = None
         self.on_publish: Callable[[int], None] | None = None
         self.persistence_error: str | None = None
+        # Remote catalog mirror guards: one monotonic generation per node and
+        # the count of in-flight user-level remote catalog writes.
+        self._catalog_lock = threading.RLock()
+        self._catalog_generations: dict[str, int] = {}
+        self._catalog_pending: dict[str, int] = {}
         # The board is the single composition root for durable evaluation and
         # decision state: both wrap this same store (one SQLite file, one event
         # stream) and neither opens a transaction of its own.
@@ -235,6 +240,25 @@ class BoardStore:
 
     def upgrading(self) -> bool:
         return (self.directory / "upgrade.json").exists()
+
+    def catalog_generation(self, node_id: str) -> int:
+        with self._catalog_lock:
+            return self._catalog_generations.get(node_id, 0)
+
+    def begin_catalog_write(self, node_id: str) -> int:
+        with self._catalog_lock:
+            generation = self._catalog_generations.get(node_id, 0) + 1
+            self._catalog_generations[node_id] = generation
+            self._catalog_pending[node_id] = self._catalog_pending.get(node_id, 0) + 1
+            return generation
+
+    def end_catalog_write(self, node_id: str) -> None:
+        with self._catalog_lock:
+            pending = max(0, self._catalog_pending.get(node_id, 0) - 1)
+            if pending:
+                self._catalog_pending[node_id] = pending
+            else:
+                self._catalog_pending.pop(node_id, None)
 
     # -- lifecycle -----------------------------------------------------------
     def initialize(self) -> None:

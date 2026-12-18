@@ -248,17 +248,18 @@ class NodeNetworkPairingTests(BoardTestCase):
                 self.assertEqual(denied.exception.code, "REMOTE_HARNESS_PATH_FORBIDDEN")
 
                 node = node_client(init["token"])
-                discovery_request = {"boardId": board_id, "nodeId": node_id, "harness": "codex", "refresh": True}
+                refresh_request = {"boardId": board_id, "nodeId": node_id, "harnesses": ["codex"]}
                 with self.assertRaises(BoardError) as invalid_discovery:
-                    node.discover_harnesses(discovery_request | {"manualPath": executable})
-                self.assertIn("remote harness discovery cannot supply manualPath",
-                              str(invalid_discovery.exception.__cause__))
-                discovery = node.discover_harnesses(discovery_request)["details"]["codex"]["discovery"]
+                    node.refresh_harnesses(refresh_request | {"manualPath": executable})
+                self.assertEqual(invalid_discovery.exception.code, "NODE_CATALOG_STREAM")
+                snapshot = node.refresh_harnesses(refresh_request)
+                discovery = next(entry for entry in snapshot["harnesses"] if entry["harness"] == "codex")
                 self.assertEqual(discovery["status"], "ready")
                 self.assertTrue(discovery["candidates"])
                 self.assertNotIn(executable, json.dumps(discovery))
                 self.assertNotIn("command", discovery)
                 self.assertTrue(all("path" not in row for row in discovery["candidates"]))
+                self.assertEqual(snapshot, node.get_catalog_snapshot({"boardId": board_id, "nodeId": node_id}))
 
                 reply = self.call("capabilities", nodeId=node_id, harness="codex", refresh=True)
                 health = next(row for row in reply["harnesses"] if row["harness"] == "codex")

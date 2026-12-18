@@ -313,7 +313,7 @@ class NodeFaultMatrixTests(BoardTestCase):
             try:
                 node.start()
                 self.assertEqual(until(lambda: self.call("node-pair", **init))["trustState"], "active")
-                self.set_harness(node_id)
+                self.set_harness(node_id, client=client, board_id=board["boardId"])
                 if second:
                     self.assertNotEqual(init["token"], second["token"])
                     second = NodeClient(second["boardId"], {node_id: NodeTarget(second["token"], endpoint)})
@@ -326,15 +326,29 @@ class NodeFaultMatrixTests(BoardTestCase):
                     second.close()
                 node.close()
 
-    def set_harness(self, node_id, executable=None):
+    def set_harness(self, node_id, executable=None, *, client=None, board_id=None):
         if executable is None:
             reply = self.call("capabilities", nodeId=node_id, harness="codex", refresh=True)
             health = next(row for row in reply["harnesses"] if row["harness"] == "codex")
         else:
             health = self.call("harness-set", harness="codex", nodeId=node_id, path=executable)["harness"]
         self.assertEqual(health["status"], "ready", health)
-        with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
-            db.execute("UPDATE buddies SET enabled=1 WHERE node_id=? AND harness='codex'", (node_id,))
+        if executable is None and client is not None:
+            snapshot = client.get_catalog_snapshot({"boardId": board_id, "nodeId": node_id})
+            changes = [{"harness": item["harness"], "provider": item["provider"],
+                        "model": item["model"], "effort": item["effort"], "enabled": True}
+                       for item in snapshot["buddies"] if item["harness"] == "codex"]
+            self.assertTrue(changes)
+            client.set_local_buddy_enabled({"boardId": board_id, "nodeId": node_id, "changes": changes})
+            def mirrored_enabled():
+                with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                    return db.execute(
+                        "SELECT COUNT(*) FROM buddies WHERE node_id=? AND harness='codex' AND enabled=1",
+                        (node_id,)).fetchone()[0] > 0
+            until(mirrored_enabled)
+        else:
+            with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
+                db.execute("UPDATE buddies SET enabled=1 WHERE node_id=? AND harness='codex'", (node_id,))
 
     def submit(self, source, node_id, alias, task, *, model="fixture-model", git=False):
         return self.call("submit", cwd=str(source), title=task, task=task, macroTaskId="standalone",

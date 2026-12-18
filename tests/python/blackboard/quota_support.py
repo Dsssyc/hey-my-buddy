@@ -7,7 +7,7 @@ def seed_model_service(db, harness, provider, model, *, node_id=None, limit=None
     if node_id is None:
         node_id = local_node_id(db)
     now = '2026-01-01T00:00:00.000Z'
-    group_id = default_concurrency_group(db, harness, provider, model, now)
+    group_id = default_concurrency_group(db, node_id, harness, provider, model, now)
     db.execute(
         'INSERT INTO model_services(node_id,harness,provider,model,concurrency_group_id) VALUES(?,?,?,?,?)'
         ' ON CONFLICT(node_id,harness,provider,model) DO NOTHING',

@@ -135,6 +135,7 @@ These top-level commands have separate `help operations` documentation. [Host op
 | `node-init`, `node-run` | Initialize a standalone execution node and run its daemon on that machine. | `"$HMB" node-run '{"stateDir":"/abs/node-state"}'` |
 | `node-pair` | Pair an execution node using the credentials from `node-init`. | `"$HMB" node-pair --params-file <pairing-file>` |
 | `node-rename`, `node-revoke` | Set or clear a node alias, or revoke remote trust by `nodeId`. | `"$HMB" node-rename '{"nodeId":"<nodeId>","nodeAlias":"Lab"}'` |
+| `node-account-scope` | Preview or switch one node's account scope between `shared` and `separate`, optionally splitting existing shared concurrency groups. | `"$HMB" node-account-scope '{"nodeId":"<nodeId>","accountScope":"separate","preview":true}'` |
 | `node-stop` | Request a node daemon stop with optional `requireIdle` and `drainSeconds`. | `"$HMB" node-stop '{"nodeId":"<nodeId>","requireIdle":true}'` |
 | `node-rotate-key` | Generate a new token for one Board on the execution node. | `"$HMB" node-rotate-key '{"boardId":"<boardId>","stateDir":"/abs/node-state"}'` |
 | `runtime` | Inspect pinned runtime identity and source leakage, optionally at a destination. | `"$HMB" runtime '{}'` |

@@ -43,6 +43,11 @@ MAX_BODY_BYTES = 1024 * 1024
 SESSION_COOKIE = "hey_my_buddy_console_session"
 CSRF_HEADER = "X-Hey-My-Buddy-CSRF"
 ACCESS_OPERATIONS = frozenset({"console_access_set", "console_logout", "console_session_revoke"})
+#: Commands whose service handler may perform remote node RPCs; the console
+#: lock is released after authentication and before the call.
+CONSOLE_NETWORK_OPERATIONS = frozenset({
+    "node_pair", "node_account_scope", "user_policy_publish", "model_catalog_refresh", "capabilities",
+})
 
 #: Conditional read responses are private to this browser and always revalidate:
 #: the browser may keep one cached copy and skip the transfer on 304, but it can
@@ -107,6 +112,7 @@ CONSOLE_OPERATIONS = (
     "node_revoke",
     "node_list",
     "node_rename",
+    "node_account_scope",
     "mesh_configure", "mesh_link", "mesh_join", "mesh_invite", "mesh_pair", "mesh_complete",
     "mesh_requests", "mesh_approve", "mesh_reject", "mesh_discover",
     "inbound_list", "inbound_stop", "inbound_revoke",
@@ -436,7 +442,7 @@ class Console:
         # Serialize authentication and mutation with console close/revocation.
         with self._lock:
             self._authenticate(session)
-            if operation != "node_pair" and not operation.startswith("mesh_"):
+            if operation not in CONSOLE_NETWORK_OPERATIONS and not operation.startswith("mesh_"):
                 return self._command(operation, params, session=session)
         # Network calls must not hold the console lock. The service verifies the
         # console authority again at the operation boundary.
@@ -783,6 +789,8 @@ class Console:
                     return self._page()
                 if relative == "/api/console":
                     return self._console_read()
+                if relative == "/api/nodes/live":
+                    return self._nodes_live()
                 if relative == "/api/runtime-version":
                     return self._runtime_version()
                 if relative == "/api/published-version":
@@ -856,6 +864,14 @@ class Console:
                 except BoardError as error:
                     return self._board_error(error)
                 self._send_read(outcome, coding)
+
+            def _nodes_live(self) -> None:
+                """Live topology, pairing and inbound reads independent of the board cursor."""
+                try:
+                    view = reads.node_live_view(console.service)
+                except BoardError as error:
+                    return self._board_error(error)
+                self._json(200, view)
 
             def _runtime_version(self) -> None:
                 """Version facts are read only when settings explicitly asks for them."""

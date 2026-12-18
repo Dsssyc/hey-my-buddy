@@ -28,8 +28,8 @@ from ...protocol.live import InquiryPayload, LiveRequest, MAX_OBSERVE_LIMIT
 from ...protocol.node_client import private_node_path
 from ...protocol.node_control import (
     BOARD_ID_METADATA,
-    MAX_CHUNK_BYTES, MAX_DISCOVERY_BYTES, MAX_FACT_ITEMS, NodeControl, NodeExecutionSink, decode_request,
-    encode_chunk, encode_envelope, encode_hint, remote_discovery_view as _remote_discovery_view,
+    MAX_CHUNK_BYTES, MAX_FACT_ITEMS, MAX_SNAPSHOT_BYTES, NodeControl, NodeExecutionSink, decode_request,
+    encode_chunk, encode_envelope, encode_hint,
     validate_call_id, validate_node_identity,
 )
 from ...state_root import check_state_root
@@ -87,10 +87,6 @@ class _BoardControl:
         fact = _request(method, request, board, self.node.node_id)
         if method == "dispatch_attempt" and "executionInput" not in fact:
             raise ValueError("remote dispatch requires structured executionInput")
-        if method == "discover_harnesses":
-            for field in ("searchPath", "manualPath"):
-                if field in fact:
-                    raise ValueError(f"remote harness discovery cannot supply {field}")
         return self._check_ledger(fact)
 
     def _check_ledger(self, fact):
@@ -100,13 +96,30 @@ class _BoardControl:
 
     @_board_rpc
     def node_info(self, fact):
+        reader = getattr(self.node, "catalog_digest_value", None)
+        digest = reader() if reader is not None else None
         return {**fact, "nodeName": self.node.name, "pid": os.getpid(),
                 "nodeBoardId": self.node.local_board_id,
                 "ledgerId": self.node.ledger.ledger_id,
                 "runtimeIdentity": self.node.runtime_id, "capacity": self.node.ledger.capacity,
                 **({"runtime": self.node.runtime} if self.node.runtime else {}),
                 "activeCount": self.node.ledger.active_count(fact["boardId"]),
-                "platform": sys.platform, "arch": platform.machine()}
+                "platform": sys.platform, "arch": platform.machine(),
+                **({"catalogDigest": digest} if digest is not None else {})}
+
+    def _require_inbound_active(self, fact):
+        if self.node.is_local_board(fact["boardId"]):
+            return
+        entry = self.node._configuration()["boards"].get(fact["boardId"])
+        if isinstance(entry, dict) and entry.get("state") == "draining-revoked":
+            raise BoardError("NODE_INBOUND_REVOKED", "Inbound authorization is draining")
+
+    def _snapshot_chunks(self, snapshot):
+        raw = canonical_json(snapshot).encode("utf-8")
+        if len(raw) > MAX_SNAPSHOT_BYTES:
+            raise BoardError("NODE_SNAPSHOT_TOO_LARGE", "Catalog snapshot exceeds its byte limit")
+        for offset in range(0, len(raw), MAX_CHUNK_BYTES):
+            yield raw[offset:offset + MAX_CHUNK_BYTES]
 
     @_board_rpc
     def dispatch_attempt(self, fact):
@@ -201,44 +214,33 @@ class _BoardControl:
         return response
 
     @_board_rpc
-    def discover_harnesses(self, fact):
-        state = ensure_private_dir(self.node.attempt_state(fact["boardId"]))
-        redactor = (None if self.node.is_local_board(fact["boardId"])
-                    else RemotePathRedactor(node_root=self.node.root, state_dir=state))
-        from ...harness_selection import bound
+    def get_catalog_snapshot(self, fact):
+        self._require_inbound_active(fact)
+        yield from self._snapshot_chunks(self.node.catalog_snapshot())
 
-        harnesses = []
-        details = {}
-        adapters = registry.adapters()
-        if "harness" in fact:
-            name = fact["harness"]
-            adapters = {name: registry.adapter(name)}
-        if "manualPath" in fact and "harness" not in fact:
-            raise ValueError("manualPath requires a harness")
-        environment = os.environ | {"HMB_STATE_DIR": str(state)}
-        if "searchPath" in fact:
-            environment["PATH"] = fact["searchPath"]
-        for name, adapter in adapters.items():
-            records = []
-            if fact.get("refresh") or "manualPath" in fact:
-                current = discovery.discover(name, state_dir=state, manual_path=fact.get("manualPath"),
-                                             environment=environment)
-                records.append(current)
-                if redactor is not None:
-                    redactor.add_discovery(current)
-                details[name] = {"discovery": current if redactor is None
-                                 else _remote_discovery_view(current, redactor=redactor)}
-            with bound(records, environment=environment):
-                available = records[0]["available"] if records else adapter.available()[0]
-                if fact.get("includeCatalog") and available and adapter.model_discovery:
-                    catalog = adapter.discover_models(state_dir=state)
-                    details.setdefault(name, {})["catalog"] = (redactor.redact_value(catalog) if redactor else catalog)
-            harnesses.append({"harness": name, "available": available})
-        raw = canonical_json({"harnesses": harnesses, "details": details}).encode("utf-8")
-        if len(raw) > MAX_DISCOVERY_BYTES:
-            raise BoardError("NODE_DISCOVERY_TOO_LARGE", "Harness discovery exceeds its byte limit")
-        for offset in range(0, len(raw), MAX_CHUNK_BYTES):
-            yield raw[offset:offset + MAX_CHUNK_BYTES]
+    @_board_rpc
+    def refresh_harnesses(self, fact):
+        self._require_inbound_active(fact)
+        if "harnesses" in fact:
+            harnesses = fact["harnesses"]
+        elif "harness" in fact:
+            harnesses = [fact["harness"]]
+        else:
+            harnesses = None
+        snapshot = self.node.refresh_catalog(harnesses)
+        self.node._catalog_dirty = True
+        self.node.wake.set()
+        yield from self._snapshot_chunks(snapshot)
+
+    @_board_rpc
+    def set_local_buddy_enabled(self, fact):
+        self._require_inbound_active(fact)
+        changes = (fact.get("changes") if "changes" in fact else
+                   fact.get("buddies") if "buddies" in fact else fact.get("buddySettings"))
+        result = self.node.set_local_buddies_enabled(changes)
+        self.node._catalog_dirty = True
+        self.node.wake.set()
+        return result
 
     @_board_rpc
     def repo_refs(self, fact):
@@ -389,7 +391,8 @@ class _ExecutionSink:
 class NodeRuntime:
     def __init__(self, root: Path, *, local_board_id=None, board_state=None, node_identity=None,
                  local_input=None, execution_operations=None, input_endpoints=None, relay_endpoint=None,
-                 upgrading=lambda: False):
+                 upgrading=lambda: False, catalog_snapshot=None, catalog_refresh=None, buddy_enable=None,
+                 catalog_digest=None):
         self.root = root.absolute()
         self.local_board_id = local_board_id
         self.board_state = board_state
@@ -414,10 +417,49 @@ class NodeRuntime:
         self.cleaning_workspaces = set()
         self._resources = ExitStack()
         self._publisher = None
+        self._catalog_snapshot_callback = catalog_snapshot
+        self._catalog_refresh_callback = catalog_refresh
+        self._buddy_enable_callback = buddy_enable
+        self._catalog_digest_callback = catalog_digest
+        self._catalog_dirty = False
+        self._catalog_check_at = 0.0
+        self._last_catalog_digest = None
         self.control = _BoardControl(self)
 
     def is_local_board(self, board_id):
         return self.local_board_id is not None and board_id == self.local_board_id
+
+    def configure_catalog(self, *, snapshot=None, refresh=None, enable=None, digest=None):
+        if snapshot is not None:
+            self._catalog_snapshot_callback = snapshot
+        if refresh is not None:
+            self._catalog_refresh_callback = refresh
+        if enable is not None:
+            self._buddy_enable_callback = enable
+        if digest is not None:
+            self._catalog_digest_callback = digest
+        self._catalog_dirty = True
+        self.wake.set()
+
+    def catalog_snapshot(self):
+        if self._catalog_snapshot_callback is None:
+            raise BoardError("NODE_CATALOG_UNAVAILABLE", "Execution node has no local Board catalog")
+        return self._catalog_snapshot_callback()
+
+    def refresh_catalog(self, harnesses=None):
+        if self._catalog_refresh_callback is None:
+            raise BoardError("NODE_CATALOG_UNAVAILABLE", "Execution node has no local Board catalog")
+        return self._catalog_refresh_callback(harnesses)
+
+    def catalog_digest_value(self):
+        if self._catalog_digest_callback is None:
+            return None
+        return self._catalog_digest_callback()
+
+    def set_local_buddies_enabled(self, changes):
+        if self._buddy_enable_callback is None:
+            raise BoardError("NODE_CATALOG_UNAVAILABLE", "Execution node has no local Board catalog")
+        return self._buddy_enable_callback(changes)
 
     def attempt_state(self, board_id):
         return self.board_state if self.is_local_board(board_id) else self.root / "boards" / board_id
@@ -503,6 +545,23 @@ class NodeRuntime:
             updated["boardInputs"] = dict(config.get("boardInputs") or {})
             updated["boardInputs"].pop(board_id, None)
             write_private_json(self.root / "node-config.json", updated)
+
+    def list_inbound_peers(self) -> list[dict]:
+        config = self._configuration()
+        peers = []
+        for board_id, entry in sorted(config["boards"].items()):
+            if self.is_local_board(board_id):
+                continue
+            metadata = entry if isinstance(entry, dict) else {}
+            peers.append({
+                "boardId": board_id,
+                "peerNodeId": metadata.get("peerNodeId"),
+                "peerNodeName": metadata.get("peerNodeName"),
+                "pairedAt": metadata.get("pairedAt"),
+                "state": metadata.get("state", "active"),
+                "activeCount": self.ledger.active_count(board_id),
+            })
+        return peers
 
     def list_inbound_attempts(self, *, limit: int = 100) -> list[dict]:
         if type(limit) is not int or not 1 <= limit <= 100:
@@ -790,15 +849,26 @@ class NodeRuntime:
                 if self._sequence != seq:
                     self._sequence = seq
                     self._change.notify_all()
+            catalog_digest = self._last_catalog_digest
+            if self._catalog_digest_callback is not None:
+                moment = time.monotonic()
+                if self._catalog_dirty or moment >= self._catalog_check_at:
+                    try:
+                        catalog_digest = self._catalog_digest_callback()
+                    except Exception:
+                        catalog_digest = self._last_catalog_digest
+                    self._last_catalog_digest = catalog_digest
+                    self._catalog_dirty = False
+                    self._catalog_check_at = moment + 0.5
             publisher = self._publisher
-            if publisher is not None and (publisher, seq) != last:
+            if publisher is not None and (publisher, seq, catalog_digest) != last:
                 try:
                     with encode_hint(seq) as hint:
                         publisher.publish(hint)
                 except rpc_error.CCBaseError:
                     pass  # The relay supervisor may be replacing this registration.
                 else:
-                    last = (publisher, seq)
+                    last = (publisher, seq, catalog_digest)
             self.wake.wait(0.05 if self.ledger.active_count() else 0.5)
 
     def next_change(self, previous):

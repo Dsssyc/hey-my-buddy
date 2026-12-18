@@ -106,9 +106,6 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
                                      harness="codex", refresh=True)
             health = next(item for item in capabilities["harnesses"] if item["harness"] == "codex")
             self.assertEqual(health["status"], "ready", health)
-            with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
-                self.assertGreater(db.execute("UPDATE buddies SET enabled=1 WHERE node_id=? AND harness='codex'",
-                                              (node_id,)).rowcount, 0)
             credentials = read_private_json(node_credential_path(self.directory, node_id))
 
             def endpoint():
@@ -118,10 +115,28 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
             client = NodeClient(origin_network["boardId"], {
                 node_id: NodeTarget(credentials["token"], endpoint)}, timeout=5)
             try:
+                self.enable_remote(peer, origin_network["boardId"], client)
                 yield owner, native, peer, client
             finally:
                 (native / "release").touch()
                 client.close()
+
+    def enable_remote(self, peer, board_id, client):
+        node_id = peer["nodeId"]
+        snapshot = client.get_catalog_snapshot({"boardId": board_id, "nodeId": node_id})
+        changes = [{"harness": item["harness"], "provider": item["provider"],
+                    "model": item["model"], "effort": item["effort"], "enabled": True}
+                   for item in snapshot["buddies"] if item["harness"] == "codex"]
+        self.assertTrue(changes)
+        client.set_local_buddy_enabled({"boardId": board_id, "nodeId": node_id, "changes": changes})
+
+        def mirrored_enabled():
+            with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                return db.execute(
+                    "SELECT COUNT(*) FROM buddies WHERE node_id=? AND harness='codex' AND enabled=1",
+                    (node_id,)).fetchone()[0] > 0
+
+        until(mirrored_enabled)
 
     def submit(self, peer, title="MATRIX_HOLD"):
         source = self.workdir("source")
@@ -253,8 +268,18 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
                                    harness="codex", refresh=True)
                 self.assertEqual(next(item for item in health["harnesses"] if item["harness"] == "codex")["status"],
                                  "ready")
-                with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
-                    db.execute("UPDATE buddies SET enabled=1 WHERE node_id=? AND harness='codex'", (peer["nodeId"],))
+                credentials = read_private_json(node_credential_path(self.directory, peer["nodeId"]))
+
+                def endpoint():
+                    relay = read_private_json(self.directory / "network" / "relay.json")
+                    return NodeEndpoint(peer["nodeId"], relay["url"], relay["ipcRoot"], peer["relayRoute"])
+
+                client = NodeClient(origin_network["boardId"], {
+                    peer["nodeId"]: NodeTarget(credentials["token"], endpoint)}, timeout=5)
+                try:
+                    self.enable_remote(peer, origin_network["boardId"], client)
+                finally:
+                    client.close()
                 run = self.submit(peer)
                 binding = self.binding(peer, run)
                 until((native / "held").exists, timeout=45)

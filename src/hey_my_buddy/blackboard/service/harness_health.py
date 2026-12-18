@@ -217,6 +217,8 @@ class HarnessHealth:
             old = self.get(name, node_id=node_id)
             if self.board.upgrading():
                 return old
+            if remote:
+                return self._refresh_remote(name, old, node_id)
             now = utc_now()
             if (not force and (old.get('lastProbe') or {}).get('status') == 'unknown'
                     and (old.get('scanAfter') or '') > now and not catalog_scan_claimed):
@@ -226,24 +228,23 @@ class HarnessHealth:
                     return old
                 if old['status'] != 'ready' and (old.get('expiresAt') or '') > now:
                     return old
-            stale_catalog_due = not (remote or force or preflight) and self._stale_catalog(name, now, node_id=node_id)
+            stale_catalog_due = not (force or preflight) and self._stale_catalog(name, now, node_id=node_id)
             signature = None
             unchanged = False
-            if not remote:
-                environment = self.environment()
-                snapshot = _snapshot(name, old['manualPath'], environment)
-                from ...harness_locations import location_fingerprint
-                signature = location_fingerprint(snapshot)
-                unchanged = old.get('locationFingerprint') == signature
-                if (not force and unchanged and (old.get('expiresAt') or '') > now
-                        and (old.get('lastProbe') or {}).get('status') != 'unknown'):
-                    if name == "codex":
-                        self._codex_account_read(old)
-                    if stale_catalog_due:
-                        current = self.get(name, node_id=node_id)
-                        if current['status'] == 'ready':
-                            self._shared_stale_catalog_read(name, current)
-                    return self.get(name, node_id=node_id)
+            environment = self.environment()
+            snapshot = _snapshot(name, old['manualPath'], environment)
+            from ...harness_locations import location_fingerprint
+            signature = location_fingerprint(snapshot)
+            unchanged = old.get('locationFingerprint') == signature
+            if (not force and unchanged and (old.get('expiresAt') or '') > now
+                    and (old.get('lastProbe') or {}).get('status') != 'unknown'):
+                if name == "codex":
+                    self._codex_account_read(old)
+                if stale_catalog_due:
+                    current = self.get(name, node_id=node_id)
+                    if current['status'] == 'ready':
+                        self._shared_stale_catalog_read(name, current)
+                return self.get(name, node_id=node_id)
             with self.board.db.write() as db:
                 if self._closed or self.board.upgrading():
                     return read_health(db, name, node_id=node_id)
@@ -255,25 +256,16 @@ class HarnessHealth:
                            'ON CONFLICT(node_id,harness) DO UPDATE SET revision=excluded.revision',
                            (node_id, name, generation, canonical_json({'reason': _not_checked()})))
             native = None
-            diagnostic_code = None
-            stage = f'harness-discovery:{node_id}:{name}' if remote else f'harness-discovery:{name}'
+            stage = f'harness-discovery:{name}'
             try:
-                if remote:
-                    if self.nodes is None:
-                        raise BoardError('C4_UNAVAILABLE', 'Board networking is unavailable', nodeId=node_id)
-                    details = self.nodes.get(node_id).discover(
-                        name, refresh=True, include_catalog=self.catalog_refresh is not None)
-                    record = remote_discovery_view(details['discovery'])
-                    native = details.get('catalog')
-                elif self.node is None:
+                if self.node is None:
                     record = _discover(name, old['manualPath'], environment, state_dir=self.board.directory)
                 else:
                     record = self.node.discover(name, manual_path=old['manualPath'],
                                                 search_path=environment.get('PATH'))['discovery']
             except Exception as error:
-                diagnostic_code = str(getattr(error, 'code', type(error).__name__))
                 self.board.record_service_issue(stage, error)
-                record = {'harness': name, 'status': 'unknown' if remote or self.node is not None else 'unhealthy',
+                record = {'harness': name, 'status': 'unknown' if self.node is not None else 'unhealthy',
                           'reason': make_reason('harness.probe-failed', operation='probe')}
             else:
                 self.board.clear_service_issue(stage)
@@ -285,12 +277,8 @@ class HarnessHealth:
                     if current['revision'] != generation:
                         return read_health(db, name, node_id=node_id)
                     retained = json.loads(current['record_json'])
-                    if remote:
-                        retained = remote_discovery_view(retained)
                     retained['lastProbe'] = {'status': 'unknown', 'reason': record.get('reason'),
                                              'observedAt': now, 'candidates': record.get('candidates', [])}
-                    if remote and diagnostic_code is not None:
-                        retained['lastProbe']['diagnosticCode'] = diagnostic_code
                     db.execute('UPDATE harness_health SET record_json=?,scan_after=? WHERE node_id=? AND harness=?',
                                (canonical_json(retained), _later(SCAN_SECONDS), node_id, name))
                     self.board._append_event(db, 'harness.probe_unknown', payload={
@@ -304,11 +292,10 @@ class HarnessHealth:
             record = {**retained, **record,
                       'lastProbe': {'status': 'complete', 'observedAt': now,
                                     'reason': record.get('reason')}}
-            if not remote:
-                record['locationFingerprint'] = signature
+            record['locationFingerprint'] = signature
             status = record.get('status')
             native_ready = status == 'ready'
-            if not remote and native_ready and (record.get('accountReadFailure', {}).get('reason') or {}).get('code') == 'harness.shutdown-unverified':
+            if native_ready and (record.get('accountReadFailure', {}).get('reason') or {}).get('code') == 'harness.shutdown-unverified':
                 status = 'unhealthy'
                 record['reason'] = record['accountReadFailure']['reason']
             if status not in ('ready', 'missing', 'login-required', 'unhealthy'):
@@ -329,19 +316,13 @@ class HarnessHealth:
                 head = self.board._head_of(db)
             self.board._notify(head)
             current = self.get(name, node_id=node_id)
-            if not remote and name == "codex" and native_ready:
+            if name == "codex" and native_ready:
                 self._codex_account_read(current)
                 current = self.get(name, node_id=node_id)
                 status = current['status']
             # Necessary eager reads (manual force, a status or version change, a
             # moved binary) stay outside the shared window; only the stale-catalog
             # read shares rule 3's claim and single flight.
-            if remote:
-                if not self._closed and status == 'ready' and native is not None and self.catalog_refresh:
-                    self.catalog_refresh(name, current, node_id=node_id, native=native)
-                if not catalog_scan_claimed:
-                    self._note_catalog_scan(name, node_id=node_id)
-                return self.get(name, node_id=node_id)
             if not self._closed and status == 'ready' and self.catalog_refresh:
                 if force or old['status'] != 'ready' or old.get('version') != record.get('version') or not unchanged:
                     self.catalog_refresh(name, current, catalog_scan_claimed=catalog_scan_claimed)
@@ -350,6 +331,46 @@ class HarnessHealth:
                 elif stale_catalog_due:
                     self._shared_stale_catalog_read(name, current)
             return self.get(name, node_id=node_id)
+
+    def _refresh_remote(self, name, old, node_id):
+        """Refresh through the target node's own coordinator and mirror its snapshot."""
+        stage = f'harness-discovery:{node_id}:{name}'
+        now = utc_now()
+        try:
+            if self.nodes is None:
+                raise BoardError('C4_UNAVAILABLE', 'Board networking is unavailable', nodeId=node_id)
+            handle = self.nodes.get(node_id)
+            snapshot = handle.refresh_harnesses([name])
+            from ..catalog import catalog_store
+            catalog_store.apply_remote_catalog_snapshot(self.board, node_id, snapshot)
+        except Exception as error:
+            diagnostic_code = str(getattr(error, 'code', type(error).__name__))
+            self.board.record_service_issue(stage, error)
+            return self._remote_probe_unknown(name, node_id, now, diagnostic_code)
+        self.board.clear_service_issue(stage)
+        return self.get(name, node_id=node_id)
+
+    def _remote_probe_unknown(self, name, node_id, now, diagnostic_code):
+        """Keep the mirrored catalog and health; record only the failed probe."""
+        with self.board.db.write() as db:
+            if self._closed or self.board.upgrading():
+                return read_health(db, name, node_id=node_id)
+            row = db.execute('SELECT revision,record_json FROM harness_health WHERE node_id=? AND harness=?',
+                             (node_id, name)).fetchone()
+            if row is None:
+                return read_health(db, name, node_id=node_id)
+            retained = json.loads(row['record_json'])
+            reason = make_reason('harness.probe-failed', operation='probe')
+            retained['lastProbe'] = {'status': 'unknown', 'reason': reason, 'observedAt': now, 'candidates': []}
+            if diagnostic_code:
+                retained['lastProbe']['diagnosticCode'] = diagnostic_code
+            db.execute('UPDATE harness_health SET record_json=?,scan_after=? WHERE node_id=? AND harness=?',
+                       (canonical_json(retained), _later(SCAN_SECONDS), node_id, name))
+            self.board._append_event(db, 'harness.probe_unknown', payload={
+                'nodeId': node_id, 'harness': name, 'revision': row['revision'], 'reason': reason})
+            head = self.board._head_of(db)
+        self.board._notify(head)
+        return self.get(name, node_id=node_id)
 
     def _stale_catalog(self, name, now, *, node_id=None):
         """True when this harness owes one bounded stale-catalog re-read now."""

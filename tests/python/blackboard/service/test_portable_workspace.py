@@ -22,7 +22,7 @@ from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import remove_tree
 from hey_my_buddy.protocol.c4_relay import read_private_json
 from hey_my_buddy.protocol.transport import call_service
-from hey_my_buddy.protocol.node_client import attempt_directory, dispatch_input_path
+from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, attempt_directory, dispatch_input_path
 
 
 class PortableWorkspaceTests(BoardTestCase):
@@ -99,7 +99,7 @@ class PortableWorkspaceTests(BoardTestCase):
         options = {"HMB_CODEX_CLI": executable}
         with bridge(self.directory, binary) as mesh, self.daemon(env=options):
             node = None
-            network = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
+            network = self.call("node-network", action="configure", network=mesh)
             remote = self.directory / "portable-node"
             init = configure_peer({"stateDir": str(remote), "nodeName": "portable", "boardId": network["boardId"],
                               "network": mesh | {"relayId": "portable", "seeds": [network["seedUrl"]]}})
@@ -114,8 +114,28 @@ class PortableWorkspaceTests(BoardTestCase):
                 health = next(row for row in self.call("capabilities", nodeId=node, harness="codex", refresh=True)["harnesses"]
                               if row["harness"] == "codex")
                 self.assertEqual(health["status"], "ready", health)
-                with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
-                    db.execute("UPDATE buddies SET enabled=1 WHERE node_id=?", (node,))
+                def remote_endpoint():
+                    relay = read_private_json(remote / "network" / "relay.json")
+                    return NodeEndpoint(node, relay["url"], relay["ipcRoot"], init["relayRoute"])
+                remote_client = NodeClient(network["boardId"], {
+                    node: NodeTarget(init["token"], remote_endpoint)})
+                try:
+                    snapshot = remote_client.get_catalog_snapshot(
+                        {"boardId": network["boardId"], "nodeId": node})
+                    changes = [{"harness": item["harness"], "provider": item["provider"],
+                                "model": item["model"], "effort": item["effort"], "enabled": True}
+                               for item in snapshot["buddies"] if item["harness"] == "codex"]
+                    self.assertTrue(changes)
+                    remote_client.set_local_buddy_enabled({
+                        "boardId": network["boardId"], "nodeId": node, "changes": changes})
+                finally:
+                    remote_client.close()
+                def mirrored_enabled():
+                    with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                        return db.execute(
+                            "SELECT COUNT(*) FROM buddies WHERE node_id=? AND harness='codex' AND enabled=1",
+                            (node,)).fetchone()[0] > 0
+                until(mirrored_enabled)
                 buddy = "portable / codex / openai / fixture-model / low"
                 source, _base = self.repository()
                 run = self.call("submit", cwd=str(source), title="Portable Git", task="PORTABLE_TURN_ONE",

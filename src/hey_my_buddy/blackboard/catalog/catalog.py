@@ -393,11 +393,13 @@ def discover(*, directory: Path, harnesses: list[dict], node_id=None, nodes=None
             else:
                 if nodes is None:
                     raise BoardError("C4_UNAVAILABLE", "Board networking is unavailable", nodeId=node_id)
-                details = nodes.get(node_id).discover(
-                    name, refresh=True, include_catalog=True)
-                if details["discovery"]["status"] != "ready" or "catalog" not in details:
-                    raise BoardError("CATALOG_UNAVAILABLE", "Execution node supplied no ready catalog", nodeId=node_id)
-                payload = details["catalog"]
+                from . import catalog_store
+                snapshot = nodes.get(node_id).refresh_harnesses([name])
+                health = next((entry for entry in snapshot["harnesses"] if entry["harness"] == name), None)
+                if health is None or health.get("status") != "ready":
+                    raise BoardError("CATALOG_UNAVAILABLE", "Execution node supplied no ready catalog",
+                                     nodeId=node_id)
+                payload = catalog_store.snapshot_catalog_payload(snapshot, harness=name)
             payload = discovery_payload(payload, harness=name)
         except (BoardError, CCBaseError) as error:
             failure = reason("catalog.discovery-failed", harness=name, errorCode=str(error.code))

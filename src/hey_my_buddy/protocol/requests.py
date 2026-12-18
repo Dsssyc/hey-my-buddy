@@ -658,6 +658,13 @@ class NodeRenameRequest(NodeSelectionRequest):
     nodeAlias: str | None
 
 
+class NodeAccountScopeRequest(NodeSelectionRequest):
+    """Preview or switch one execution node's account scope and split groups."""
+    accountScope: Literal["shared", "separate"]
+    preview: bool = False
+    splitExisting: bool = False
+
+
 MeshLink = Annotated[str, AfterValidator(lambda value: _bounded(value, 32768))]
 
 
@@ -718,6 +725,7 @@ OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "relocate": RelocateRequest,
     "node-network": NodeNetworkRequest, "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
     "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
+    "node-account-scope": NodeAccountScopeRequest,
     "mesh-configure": MeshConfigureRequest, "mesh-link": EmptyRequest, "mesh-join": MeshJoinRequest,
     "mesh-invite": MeshInviteRequest, "mesh-pair": MeshPairRequest, "mesh-complete": MeshRequestSelection,
     "mesh-requests": EmptyRequest, "mesh-approve": MeshRequestSelection, "mesh-reject": MeshRequestSelection,

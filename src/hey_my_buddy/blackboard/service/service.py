@@ -34,7 +34,7 @@ from .live_registry import LiveRegistry
 PROTOCOL_VERSION = 2
 
 CONSOLE_NODE_OPERATIONS = frozenset({
-    "node.network", "node.pair", "node.revoke", "node.list", "node.rename",
+    "node.network", "node.pair", "node.revoke", "node.list", "node.rename", "node.account_scope",
     "mesh.configure", "mesh.link", "mesh.join", "mesh.invite", "mesh.pair", "mesh.complete",
     "mesh.requests", "mesh.approve", "mesh.reject", "mesh.discover",
     "inbound.list", "inbound.stop", "inbound.revoke",
@@ -63,6 +63,7 @@ CONTROL_OPERATIONS = (
     "node_revoke",
     "node_list",
     "node_rename",
+    "node_account_scope",
     "mesh_configure",
     "mesh_link",
     "mesh_join",
@@ -510,7 +511,132 @@ class BoardService(_BaseResource):
         return self._guard("reminder.settings.set", request_json, handler)
 
     def user_policy_publish(self, request_json: str) -> str:
-        return self._guard("user.policy.publish", request_json, self.evaluation.user_policy_publish)
+        def handler(params: dict) -> dict:
+            return self._publish_user_policy(params)
+        return self._guard("user.policy.publish", request_json, handler)
+
+    def _publish_user_policy(self, params: dict) -> dict:
+        from ..evaluation import user_policy
+        user_policy.require_console()
+        schemas.reject_unknown(params, {"commandId", *user_policy.PATCH_FIELDS}, "user_policy.publish")
+        command_id = schemas.required_string(params, "commandId", max_length=128)
+        request = {key: value for key, value in params.items() if key != "commandId"}
+        with self.store.db.read() as db:
+            receipt = self.board_receipt(db, command_id, "user_policy.publish", request)
+        if receipt is not None:
+            return {**receipt, "duplicate": True}
+        entries = user_policy._changes(params, "buddySettings", {"buddyId", "enabled", "alias"})
+        remote_changes: dict[str, list[dict]] = {}
+        local_entries = []
+        with self.store.db.read() as db:
+            for entry in entries:
+                if "enabled" not in entry and "alias" not in entry:
+                    raise BoardError("INVALID_ARGUMENT", "buddySettings requires enabled or alias",
+                                     buddyId=entry["buddyId"])
+                if "enabled" in entry and type(entry["enabled"]) is not bool:
+                    raise BoardError("INVALID_ARGUMENT", "enabled must be a boolean", buddyId=entry["buddyId"])
+                row = db.execute(
+                    "SELECT b.buddy_id,b.node_id,b.harness,b.provider,b.model,b.effort,n.is_local"
+                    " FROM buddies b JOIN execution_nodes n USING(node_id) WHERE b.buddy_id=?",
+                    (entry["buddyId"],)).fetchone()
+                if row is None:
+                    raise BoardError("NOT_FOUND", "Unknown buddyId", buddyId=entry["buddyId"])
+                if "enabled" in entry and not row["is_local"]:
+                    remote_changes.setdefault(row["node_id"], []).append({
+                        "harness": row["harness"], "provider": row["provider"],
+                        "model": row["model"], "effort": row["effort"], "enabled": entry["enabled"],
+                    })
+                    if "alias" in entry:
+                        local_entries.append({"buddyId": entry["buddyId"], "alias": entry["alias"]})
+                else:
+                    local_entries.append(entry)
+        remote_results = []
+        confirmed: dict[str, dict] = {}
+        tokens: dict[str, int] = {}
+        if remote_changes:
+            nodes = self.nodes or getattr(self.store, "node_pool", None)
+            if nodes is None:
+                raise BoardError("NODE_CONTROL_UNAVAILABLE",
+                                 "Execution node connections require the Board daemon")
+            try:
+                for node_id in remote_changes:
+                    tokens[node_id] = self.store.begin_catalog_write(node_id)
+                single = len(remote_changes) == 1
+                for node_id, changes in remote_changes.items():
+                    try:
+                        handle = nodes.get(node_id)
+                        reply = handle.set_local_buddy_enabled(changes)
+                    except BoardError as error:
+                        offline = error.code in {
+                            "NODE_CONTROL_UNAVAILABLE", "C4_UNAVAILABLE", "NODE_OFFLINE",
+                            "NODE_RECONNECT_BACKOFF", "NODE_CONNECT_PENDING", "NODE_CLIENT_CLOSED",
+                            "NODE_CALL_CAPACITY",
+                        }
+                        mapped = "NODE_OFFLINE" if error.code in {"C4_UNAVAILABLE", "NODE_OFFLINE"} else (
+                            "NODE_CONTROL_UNAVAILABLE" if offline else error.code)
+                        if single:
+                            raise BoardError(mapped, error.message, nodeId=node_id) from error
+                        remote_results.append({
+                            "nodeId": node_id, "status": "offline" if offline else "failed",
+                            "error": {"code": mapped, "message": error.message},
+                        })
+                        continue
+                    except Exception as error:  # transport SDK errors from an injected handle
+                        from c_two.error import CCBaseError
+                        if not isinstance(error, CCBaseError):
+                            raise
+                        offline = True
+                        if single:
+                            raise BoardError("NODE_CONTROL_UNAVAILABLE",
+                                             f"Could not complete set_local_buddy_enabled on the execution node",
+                                             nodeId=node_id, transportCode=getattr(error, "code", None)) from error
+                        remote_results.append({
+                            "nodeId": node_id, "status": "offline",
+                            "error": {"code": "NODE_CONTROL_UNAVAILABLE",
+                                      "message": "Could not reach the execution node"},
+                        })
+                        continue
+                    confirmed[node_id] = reply
+                    remote_results.append({
+                        "nodeId": node_id, "status": "confirmed", "results": reply.get("results", []),
+                        "catalogDigest": reply.get("catalogDigest"),
+                    })
+                local_params = dict(params)
+                if "buddySettings" in params:
+                    local_params["buddySettings"] = local_entries
+                with self.store._catalog_lock:
+                    with self.store.db.write() as connection:
+                        receipt = self.board_receipt(connection, command_id, "user_policy.publish", request)
+                        if receipt is not None:
+                            return {**receipt, "duplicate": True}
+                        now = self.evaluation._now()
+                        for node_id, reply in confirmed.items():
+                            if tokens[node_id] != self.store._catalog_generations.get(node_id, 0):
+                                continue  # a newer local write superseded this response
+                            for result in reply.get("results", []):
+                                connection.execute(
+                                    "UPDATE buddies SET enabled=? WHERE node_id=? AND harness=? AND provider=?"
+                                    " AND model=? AND effort=?",
+                                    (int(result["enabled"]), node_id, result["harness"], result["provider"],
+                                     result["model"], result["effort"]))
+                        published = user_policy.publish(self.evaluation, connection, now=now, params=local_params)
+                        counts = {**published["counts"], "buddySettings": len(entries)}
+                        self.store._append_event(connection, "evaluation.published",
+                                                 payload={"kind": "human", "counts": counts})
+                        response = {"published": True, "counts": counts, "duplicate": False,
+                                    **({"remoteResults": remote_results} if remote_changes else {})}
+                        self.store._store_receipt(connection, command_id, "user_policy.publish", request, response)
+                        head = self.store._head_of(connection)
+                    self.store._notify(head)
+                return response
+            finally:
+                for node_id in tokens:
+                    self.store.end_catalog_write(node_id)
+        published = self.evaluation.user_policy_publish(params)
+        return published
+
+    def board_receipt(self, connection, command_id, operation, request):
+        return self.store._receipt(connection, command_id, operation, request)
 
     def _catalog_node(self, node_id):
         if node_id is None:
@@ -529,7 +655,7 @@ class BoardService(_BaseResource):
             if self._catalog_node(node_id)['is_local']:
                 node_id = None
             else:
-                self.harnesses.refresh(name, force=True, catalog_scan_claimed=catalog_scan_claimed, node_id=node_id)
+                self.refresh_remote_catalog(node_id, [name], refresh=True)
                 return
         if self.harnesses.get(name, node_id=node_id)['revision'] != record['revision']:
             return
@@ -568,6 +694,27 @@ class BoardService(_BaseResource):
     def _reread_catalog_for_validation(self, name, *, node_id=None):
         """One bounded re-read through the service's ordinary refresh path."""
         self.harnesses.refresh(name, force=True, catalog_scan_claimed=True, node_id=node_id)
+
+    def refresh_remote_catalog(self, node_id, harnesses=None, *, refresh=True):
+        """Explicitly route remote discovery into the target's own coordinator."""
+        from ..catalog import catalog_store
+        nodes = self.nodes or getattr(self.store, "node_pool", None)
+        if nodes is None:
+            raise BoardError("NODE_CONTROL_UNAVAILABLE",
+                             "Execution node connections require the Board daemon")
+        handle = nodes.get(node_id)
+        generation = self.store.catalog_generation(node_id)
+        snapshot = (handle.refresh_harnesses(harnesses) if refresh
+                    else handle.get_catalog_snapshot())
+        catalog_store.apply_remote_catalog_snapshot(self.store, node_id, snapshot, generation=generation)
+        return snapshot
+
+    def node_account_scope(self, request_json: str) -> str:
+        from ..catalog import catalog_store
+
+        def handler(params: dict) -> dict:
+            return catalog_store.set_account_scope(self.store, params)
+        return self._guard("node.account_scope", request_json, handler)
 
     def harness_set(self, request_json: str) -> str:
         def handler(params):
@@ -755,6 +902,10 @@ class BoardService(_BaseResource):
             relay = getattr(self.network, "relay", None)
             if relay is not None:
                 relay.allow_peer(params["relayRoute"])
+            scheduler = getattr(self.network, "scheduler", None)
+            if scheduler is not None:
+                scheduler.request_catalog_sync(node_id)
+                scheduler.wake()
             return result
         return self._guard("node.pair", request_json, handler)
 
@@ -888,26 +1039,32 @@ class BoardService(_BaseResource):
 
             schemas.reject_unknown(params, {"nodeId"}, "model.catalog.refresh")
             node_id = schemas.optional_string(params, "nodeId", max_length=36)
-            self._catalog_node(node_id)
+            selected = self._catalog_node(node_id)
             if self.automatic_discovery or node_id is not None:
                 from .harness_health import HARNESSES
 
-                def refresh(selected):
+                def refresh_local():
                     for name in HARNESSES:
-                        self.harnesses.refresh(name, force=True, node_id=selected)
+                        self.harnesses.refresh(name, force=True)
 
-                if node_id is not None or self.nodes is None:
-                    refresh(node_id)
+                if node_id is not None:
+                    if selected['is_local']:
+                        refresh_local()
+                    else:
+                        self.refresh_remote_catalog(node_id, None, refresh=True)
                 else:
-                    remote_ids = [item for item in self.nodes.active_ids() if item != self.nodes.local.node_id]
+                    nodes = self.nodes or getattr(self.store, "node_pool", None)
+                    remote_ids = ([item for item in nodes.active_ids() if item != nodes.local.node_id]
+                                  if nodes is not None and getattr(nodes, "local", None) is not None else [])
                     if remote_ids:
                         with ThreadPoolExecutor(max_workers=len(remote_ids)) as executor:
-                            pending = [executor.submit(refresh, remote) for remote in remote_ids]
-                            refresh(None)
+                            pending = [executor.submit(self.refresh_remote_catalog, remote, None, refresh=True)
+                                       for remote in remote_ids]
+                            refresh_local()
                             for probe in pending:
                                 probe.result()
                     else:
-                        refresh(None)
+                        refresh_local()
                 return catalog_store.response(self.evaluation, node_id=node_id)
             from ...harness_selection import bound
             observation = catalog_store.begin(self.evaluation)

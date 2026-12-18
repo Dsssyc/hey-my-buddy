@@ -42,6 +42,112 @@ def node_network_view(status: dict) -> dict:
     }
 
 
+_UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+
+def _selected_path(peer: dict) -> dict | None:
+    """Extract the active transport path from real c4 /_peers connection telemetry."""
+    candidates = []
+    for connection in peer.get("connections") or ():
+        if not isinstance(connection, dict):
+            continue
+        raw = connection.get("selected_path")
+        if isinstance(raw, dict) and raw:
+            lane = connection.get("lane")
+            candidates.append((lane, raw))
+    if not candidates:
+        return None
+
+    def number(raw: dict, *names: str):
+        for name in names:
+            value = raw.get(name)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return value
+        return None
+
+    def priority(item: tuple[str | None, dict]):
+        lane, raw = item
+        kind = raw.get("kind") or ""
+        rtt = number(raw, "rtt_ms", "rttMs")
+        return (
+            0 if lane == "data" else 1,
+            0 if isinstance(kind, str) and kind.startswith("direct") else 1,
+            rtt if rtt is not None else float("inf"),
+        )
+
+    _, best = min(candidates, key=priority)
+    return {
+        "kind": best.get("kind"),
+        "rttMs": number(best, "rtt_ms", "rttMs"),
+        "sentBytes": number(best, "sent_bytes", "sentBytes", "bytes_sent"),
+        "receivedBytes": number(best, "received_bytes", "receivedBytes", "bytes_received"),
+    }
+
+
+def _live_peers(status: dict) -> list[dict]:
+    import re
+    peers = []
+    for peer in status.get("peers") or []:
+        if not isinstance(peer, dict):
+            continue
+        relay_id = peer.get("relay_id") or peer.get("relayId")
+        node_id = None
+        if isinstance(relay_id, str) and relay_id.startswith("hmb-node-"):
+            candidate = relay_id.removeprefix("hmb-node-")
+            if re.fullmatch(_UUID_PATTERN, candidate):
+                node_id = candidate
+        route_count = peer.get("route_count", peer.get("routeCount", 0))
+        peers.append({
+            "relayId": relay_id,
+            "nodeId": node_id,
+            "status": peer.get("status"),
+            "routeCount": route_count if isinstance(route_count, int) and not isinstance(route_count, bool) else 0,
+            "selectedPath": _selected_path(peer),
+        })
+    return peers
+
+
+def node_live_view(service) -> dict:
+    """The independent live node/topology read surface; no board cursor or cache."""
+    status = service.network_status()
+    network = node_network_view(status)
+    network["seedUrl"] = status.get("seedUrl")
+    network["peers"] = _live_peers(status)
+    daemon = getattr(service, "network", None)
+    mesh = getattr(daemon, "mesh", None) if daemon is not None else None
+    discovered = []
+    pairing_requests = []
+    if mesh is not None:
+        reader = getattr(mesh, "discovered_peers", None)
+        if callable(reader):
+            discovered = reader()
+        requests = mesh.requests()
+        pairing_requests = requests.get("pairingRequests", [])
+    local_node = getattr(service, "node", None) or getattr(service.store, "local_node", None)
+    inbound_peers = []
+    inbound_executions = []
+    if local_node is not None:
+        if callable(getattr(local_node, "list_inbound_peers", None)):
+            inbound_peers = local_node.list_inbound_peers()
+        if callable(getattr(local_node, "list_inbound_attempts", None)):
+            inbound_executions = local_node.list_inbound_attempts(limit=100)
+    from ..blackboard.store.store import BoardStore
+    with service.store.db.read() as connection:
+        active = {
+            row["node_id"]: row["count"] for row in connection.execute(
+                "SELECT node_id, COUNT(*) AS count FROM attempts"
+                f" WHERE {BoardStore.UNRESOLVED_SQL} GROUP BY node_id")
+        }
+    return {
+        "network": network,
+        "discoveredPeers": discovered,
+        "pairingRequests": pairing_requests,
+        "inboundPeers": inbound_peers,
+        "inboundExecutions": inbound_executions,
+        "activeExecutionsByNode": active,
+    }
+
+
 def _maintenance_view(connection) -> dict:
     runs = list(connection.execute(
         "SELECT m.maintenance_run_id,m.trigger_type,m.buddy_id,m.task_id,m.state,m.reason_code,"

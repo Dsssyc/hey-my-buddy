@@ -26,7 +26,7 @@ from .schemas import INQUIRY_ID_PATTERN, MAX_QUESTION_BYTES, SHA256_PATTERN
 MAX_CONTROL_BYTES = 1024 * 1024
 MAX_PAIRING_BYTES = 8192
 MAX_CHUNK_BYTES = 1024 * 1024
-MAX_DISCOVERY_BYTES = 8 * 1024 * 1024
+MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
 MAX_INPUT_BYTES = 1024**4
 CALL_ID_PATTERN = r"^[A-Za-z0-9_-]{1,128}$"
 CALL_ID_SEPARATOR = "_"
@@ -200,7 +200,13 @@ _ID_PATTERNS = {"uuid": UUID_PATTERN, "sha256": SHA256_PATTERN, "inquiryId": INQ
                 "hex64": SHA256_PATTERN, "sas": r"[0-9]{6}",
                 "commit": GIT_OBJECT_PATTERN,
                 "workspace": r"ws-[0-9a-f]{32}", "sessionGroup": SESSION_GROUP_PATTERN}
-_DISCOVERY = _record({"harnesses": [_record({"harness": "text", "available": "bool"})], "details": "object"})
+_CATALOG_SNAPSHOT_SCHEMA = _record({
+    "catalogDigest": "sha256", "harnesses": ["object"], "catalogCurrent": ["object"],
+    "modelServices": ["object"], "buddies": ["object"],
+})
+_BUDDY_ENABLE_CHANGES = [_record({
+    "harness": "text", "provider": "text", "model": "text", "effort": "text", "enabled": "bool",
+})]
 _INQUIRY_FACT = _record({"questionSha256": "sha256",
                          "state": ("queued", "claimed", "delivered", "answered", "discarded", "unavailable"),
                          "delivery": "nullableObject", "answer": "nullableObject"})
@@ -212,7 +218,7 @@ NODE_FACT_SCHEMAS = {
         "request": _record(_NODE),
         "response": _record({**_NODE, "nodeBoardId": "uuid", "nodeName": "text", "capacity": "nonnegative", "ledgerId": "uuid"},
                             {"runtimeIdentity": "text", "runtime": "text", "pid": "positive", "activeCount": "nonnegative",
-                             "platform": "text", "arch": "text"}),
+                             "platform": "text", "arch": "text", "catalogDigest": "sha256"}),
     },
     "dispatch_attempt": {
         "request": _record({**_ATTEMPT, "requestSha256": "sha256", "ledgerId": "uuid"}, _LAUNCH),
@@ -246,11 +252,24 @@ NODE_FACT_SCHEMAS = {
         "request": _record(_ATTEMPT, {"archiveSha256": "sha256"}),
         "response": _record({"accepted": "bool"}, {"status": "text", "alreadyCleaned": "bool"}),
     },
-    "discover_harnesses": {
-        "request": _record(_NODE, {"harness": "text", "manualPath": "text",
-                                  "refresh": "bool", "includeCatalog": "bool", "searchPath": "text"}),
+    "get_catalog_snapshot": {
+        "request": _record(_NODE),
         "response": None,
-        "streamResult": _DISCOVERY,
+        "streamResult": _CATALOG_SNAPSHOT_SCHEMA,
+    },
+    "refresh_harnesses": {
+        "request": _record(_NODE, {"harness": "text", "harnesses": ["text"]}),
+        "response": None,
+        "streamResult": _CATALOG_SNAPSHOT_SCHEMA,
+    },
+    "set_local_buddy_enabled": {
+        "request": _record(_NODE, {"changes": _BUDDY_ENABLE_CHANGES,
+                                   "buddies": _BUDDY_ENABLE_CHANGES,
+                                   "buddySettings": _BUDDY_ENABLE_CHANGES}),
+        "response": _record({
+            "results": _BUDDY_ENABLE_CHANGES,
+            "catalogDigest": "sha256",
+        }),
     },
     "repo_refs": {
         "request": _record({**_NODE, "projectId": "sha256"}),
@@ -373,6 +392,12 @@ def decode_request(method: str, payload: Payload, *, board_id: str) -> dict:
             raise ValueError("a question requires inquiryId and a nonblank question")
         if not ask and "question" in fact:
             raise ValueError("observe mode cannot carry a question")
+    if method == "refresh_harnesses" and "harness" in fact and "harnesses" in fact:
+        raise ValueError("refresh_harnesses accepts harness or harnesses, not both")
+    if method == "set_local_buddy_enabled":
+        present = [key for key in ("changes", "buddies", "buddySettings") if key in fact]
+        if len(present) != 1:
+            raise ValueError("set_local_buddy_enabled requires exactly one of changes, buddies or buddySettings")
     return fact
 
 
@@ -414,16 +439,134 @@ def remote_discovery_view(record: dict, *, redactor=None) -> dict:
     return redactor.redact_value(view)
 
 
-def decode_discovery(raw: bytes) -> dict:
-    _bounded_size(len(raw), MAX_DISCOVERY_BYTES, "discovery stream")
-    fact = decode_strict_json(raw)
-    _validate_record(fact, NODE_FACT_SCHEMAS["discover_harnesses"]["streamResult"], "discover_harnesses.result")
-    harnesses = {item["harness"] for item in fact["harnesses"]}
-    if len(harnesses) != len(fact["harnesses"]) or not fact["details"].keys() <= harnesses:
-        raise ValueError("discovery details do not match the listed harnesses")
-    for entry in fact["details"].values():
-        _validate_record(entry, _record({}, {"discovery": "object", "catalog": "object"}), "discovery details")
+_SYNC_HEALTH_EXCLUDED_KEYS = frozenset({
+    "manualPath", "locationFingerprint", "fingerprint", "scanFingerprint", "executable", "command",
+    "observedAt", "checkedAt", "expiresAt", "scanAfter", "updatedAt", "readAt", "updated_at", "read_at",
+})
+_SYNC_HEALTH_FIELDS = frozenset({
+    "harness", "status", "available", "version", "source", "permissions", "permissionsVerifiedVersion",
+    "account", "billingByProvider", "reason", "accountReadFailure", "candidates", "lastProbe",
+})
+_CATALOG_CURRENT_FIELDS = frozenset({"harness", "status", "accountStatus", "reason", "content"})
+_MODEL_SERVICE_FIELDS = frozenset({
+    "harness", "provider", "model", "description", "contextWindow", "inputModalities",
+    "unavailable", "unavailableContent", "pendingSince", "confirmedAbsentAt",
+})
+_BUDDY_SYNC_FIELDS = frozenset({
+    "harness", "provider", "model", "effort", "effortRank", "retired", "enabled",
+})
+
+
+def _strip_sync_health(value):
+    if isinstance(value, dict):
+        return {key: _strip_sync_health(item) for key, item in value.items()
+                if key not in _SYNC_HEALTH_EXCLUDED_KEYS}
+    if isinstance(value, list):
+        return [_strip_sync_health(item) for item in value]
+    return value
+
+
+def canonical_catalog_facts(facts: dict) -> dict:
+    """The canonical syncable catalog facts over which catalogDigest is defined."""
+    return {
+        "harnesses": sorted((_strip_sync_health(item) for item in facts["harnesses"]),
+                            key=lambda item: item.get("harness", "")),
+        "catalogCurrent": sorted(
+            ({key: item[key] for key in _CATALOG_CURRENT_FIELDS} for item in facts["catalogCurrent"]),
+            key=lambda item: item["harness"]),
+        "modelServices": sorted(
+            ({key: item[key] for key in _MODEL_SERVICE_FIELDS} for item in facts["modelServices"]),
+            key=lambda item: (item["harness"], item["provider"], item["model"])),
+        "buddies": sorted(
+            ({key: item[key] for key in _BUDDY_SYNC_FIELDS} for item in facts["buddies"]),
+            key=lambda item: (item["harness"], item["provider"], item["model"], item["effort"])),
+    }
+
+
+def catalog_snapshot_digest(facts: dict) -> str:
+    return hashlib.sha256(canonical_json(canonical_catalog_facts(facts)).encode("utf-8")).hexdigest()
+
+
+def _snapshot_text(value, field, *, nullable=False, allow_empty=True):
+    if value is None and nullable:
+        return
+    if not isinstance(value, str) or "\0" in value or (not allow_empty and not value):
+        raise ValueError(f"invalid catalog snapshot {field}")
+    _bounded_size(len(value.encode("utf-8")), MAX_TEXT_BYTES, field)
+
+
+def validate_catalog_snapshot(fact: dict) -> dict:
+    """Validate a catalog snapshot at the node/board boundary and check its digest."""
+    _validate_record(fact, _CATALOG_SNAPSHOT_SCHEMA, "catalog_snapshot")
+    seen_harnesses = set()
+    for item in fact["harnesses"]:
+        if not isinstance(item, dict) or not item.keys() <= _SYNC_HEALTH_FIELDS:
+            raise ValueError("invalid catalog snapshot harness health")
+        if not isinstance(item.get("harness"), str) or not item["harness"] or item["harness"] in seen_harnesses:
+            raise ValueError("invalid catalog snapshot harness name")
+        if not isinstance(item.get("status"), str) or not item["status"]:
+            raise ValueError("invalid catalog snapshot harness status")
+        if any(key in item for key in _SYNC_HEALTH_EXCLUDED_KEYS):
+            raise ValueError("catalog snapshot harness health carries a local-only field")
+        seen_harnesses.add(item["harness"])
+    seen_current = set()
+    for item in fact["catalogCurrent"]:
+        if not isinstance(item, dict) or set(item) != _CATALOG_CURRENT_FIELDS:
+            raise ValueError("invalid catalog snapshot catalog_current entry")
+        for field in ("harness", "status", "accountStatus"):
+            if not isinstance(item[field], str) or not item[field]:
+                raise ValueError(f"invalid catalog snapshot catalog_current {field}")
+        if item["harness"] in seen_current:
+            raise ValueError("repeated catalog snapshot catalog_current harness")
+        if item["reason"] is not None and not isinstance(item["reason"], dict):
+            raise ValueError("invalid catalog snapshot catalog_current reason")
+        _snapshot_text(item["content"], "content", nullable=True)
+        seen_current.add(item["harness"])
+    seen_models = set()
+    for item in fact["modelServices"]:
+        if not isinstance(item, dict) or set(item) != _MODEL_SERVICE_FIELDS:
+            raise ValueError("invalid catalog snapshot model_services entry")
+        identity = tuple(item[key] for key in ("harness", "provider", "model"))
+        if any(not isinstance(value, str) or not value for value in identity) or identity in seen_models:
+            raise ValueError("invalid catalog snapshot model service identity")
+        seen_models.add(identity)
+        _snapshot_text(item["description"], "description")
+        if item["contextWindow"] is not None and (
+                type(item["contextWindow"]) is not int or item["contextWindow"] <= 0):
+            raise ValueError("invalid catalog snapshot contextWindow")
+        modalities = item["inputModalities"]
+        if not isinstance(modalities, list) or any(not isinstance(value, str) for value in modalities):
+            raise ValueError("invalid catalog snapshot inputModalities")
+        if item["unavailable"] is not None and (
+                not isinstance(item["unavailable"], dict)
+                or set(item["unavailable"]) != {"code", "params"}
+                or not isinstance(item["unavailable"]["code"], str)
+                or not isinstance(item["unavailable"]["params"], dict)):
+            raise ValueError("invalid catalog snapshot unavailable reason")
+        _snapshot_text(item["unavailableContent"], "unavailableContent", nullable=True)
+        _snapshot_text(item["pendingSince"], "pendingSince", nullable=True, allow_empty=False)
+        _snapshot_text(item["confirmedAbsentAt"], "confirmedAbsentAt", nullable=True, allow_empty=False)
+    seen_buddies = set()
+    for item in fact["buddies"]:
+        if not isinstance(item, dict) or set(item) != _BUDDY_SYNC_FIELDS:
+            raise ValueError("invalid catalog snapshot buddy entry")
+        identity = tuple(item[key] for key in ("harness", "provider", "model", "effort"))
+        if any(not isinstance(value, str) or not value for value in identity) or identity in seen_buddies:
+            raise ValueError("invalid catalog snapshot buddy identity")
+        seen_buddies.add(identity)
+        if type(item["effortRank"]) is not int or item["effortRank"] < 0:
+            raise ValueError("invalid catalog snapshot effortRank")
+        if type(item["retired"]) is not bool or type(item["enabled"]) is not bool:
+            raise ValueError("invalid catalog snapshot buddy flags")
+    if fact["catalogDigest"] != catalog_snapshot_digest(fact):
+        raise ValueError("catalogDigest does not match the catalog snapshot facts")
     return fact
+
+
+def decode_catalog_snapshot(raw: bytes) -> dict:
+    _bounded_size(len(raw), MAX_SNAPSHOT_BYTES, "catalog snapshot stream")
+    fact = decode_strict_json(raw)
+    return validate_catalog_snapshot(fact)
 
 
 def validate_launch(fact: dict) -> None:
@@ -661,7 +804,16 @@ class NodeControl:
     @cc.read
     @cc.stream
     @cc.transfer(input=ENVELOPE_SPEC, output=CHUNK_SPEC)
-    def discover_harnesses(self, request: Payload) -> Iterator[Payload]:
+    def get_catalog_snapshot(self, request: Payload) -> Iterator[Payload]:
+        ...
+
+    @cc.stream
+    @cc.transfer(input=ENVELOPE_SPEC, output=CHUNK_SPEC)
+    def refresh_harnesses(self, request: Payload) -> Iterator[Payload]:
+        ...
+
+    @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
+    def set_local_buddy_enabled(self, request: Payload) -> Payload:
         ...
 
     @cc.read
