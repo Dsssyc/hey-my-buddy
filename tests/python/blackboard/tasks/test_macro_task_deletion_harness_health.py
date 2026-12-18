@@ -33,8 +33,8 @@ class DeletionHarnessHealthTests(WorkflowTestCase):
                                                    'taskId': run['runId'], 'attemptId': attempt_id}}}
         now = board.store.now()
         with board.store.db.write() as db:
-            db.execute('INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,'
-                       "adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'current-report-v2',?,?)",
+            db.execute('INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,'
+                       "adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,'current-report-v2',?,?)",
                        (attempt_id, run['runId'], 1, 'fixture', 'finished', 'codex', 1,
                         json.dumps(receipt), now, now))
         return attempt_id

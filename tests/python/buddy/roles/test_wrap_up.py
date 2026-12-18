@@ -232,7 +232,7 @@ class RoleStopTests(unittest.TestCase):
                 handle.force_cancelled.set()
             return request_for(candidate), None, lambda _fact: rc.FEEDBACK_CONTINUE, None, PromptText((("task", "worker prompt"),)).parts
         module = SimpleNamespace()
-        def publish(selected, _control, _turn_input, _prompt):
+        def publish(selected, _control, _turn_input, _prompt, *, redactor=None):
             if invalid_summary:
                 raise ValueError("invalid summary")
             return {"sessionId": selected.native_identity.session_id,
@@ -463,7 +463,7 @@ class RoleStopTests(unittest.TestCase):
         self.assertEqual(result.identity, calls[1][0].identity)
         self.assertEqual(result.native_identity.session_id, "foreign-session")
         handle = self._finished_handle(result, code)
-        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"},
+        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"}, remote=False, redactor=None,
             effective_workspace=None, turn_output_file=lambda: self.root / "turn-output.json")
         module = SimpleNamespace(session_facts=lambda root, session: {"bindingPresent": True},
                                  validate_turn_provenance=lambda record: None)
@@ -512,7 +512,7 @@ class RoleStopTests(unittest.TestCase):
                 handle = self._finished_handle(result, code,
                     grace_deadline=time.monotonic() - 1 if summary_raises else time.monotonic() + 300,
                     grace_expired=summary_raises)
-                context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"},
+                context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"}, remote=False, redactor=None,
                     effective_workspace=None, turn_output_file=lambda: self.root / "turn-output.json")
                 module = SimpleNamespace(session_facts=lambda root, session: {"bindingPresent": False},
                                          validate_turn_provenance=lambda record: None)
@@ -535,7 +535,7 @@ class RoleStopTests(unittest.TestCase):
                                        grace_expired=False)
         turn = {"outcome": {"disposition": "attention", "summary": "partial work"},
                 "sessionId": "native-session"}
-        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"},
+        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"}, remote=False, redactor=None,
                                   effective_workspace=None, turn_output_file=lambda: self.root / "turn-output.json")
         module = SimpleNamespace(session_facts=lambda root, session: {"bindingPresent": True,
                                                                        "sessionId": session},
@@ -622,7 +622,7 @@ class RoleStopTests(unittest.TestCase):
         handle = self._finished_handle(result, code, initiator="console",
                                        force_stop_requested=True, grace_deadline=None,
                                        grace_expired=False)
-        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"},
+        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"}, remote=False, redactor=None,
                                   effective_workspace=None, turn_output_file=lambda: self.root / "turn-output.json")
         module = SimpleNamespace(session_facts=lambda root, session: {"bindingPresent": True},
                                  validate_turn_provenance=lambda record: None)
@@ -636,7 +636,7 @@ class RoleStopTests(unittest.TestCase):
         result, _, _ = self._execute()
         handle = self._finished_handle(result, 0, grace_deadline=time.monotonic() - 1,
                                        grace_expired=True)
-        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"},
+        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"}, remote=False, redactor=None,
                                   effective_workspace=None, turn_output_file=lambda: self.root / "turn-output.json")
         module = SimpleNamespace(session_facts=lambda root, session: {"bindingPresent": True},
                                  validate_turn_provenance=lambda record: None)
@@ -654,7 +654,7 @@ class RoleStopTests(unittest.TestCase):
         self.assertIs(verdict["wrapUpDelivered"], False)
         self.assertIs(verdict["graceExpired"], True)
         handle = self._finished_handle(result, code)
-        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"},
+        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"}, remote=False, redactor=None,
             effective_workspace=None, turn_output_file=lambda: self.root / "turn-output.json")
         module = SimpleNamespace(session_facts=lambda root, session: {"bindingPresent": True},
                                  validate_turn_provenance=lambda record: None)
@@ -671,7 +671,7 @@ class RoleStopTests(unittest.TestCase):
         self.assertIs(verdict["wrapUpDelivered"], False)
         self.assertIs(verdict["graceExpired"], False)
         handle = self._finished_handle(result, code)
-        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"},
+        context = SimpleNamespace(turn_input={"resumeMode": "initial"}, spec={"harness": "zcode"}, remote=False, redactor=None,
             effective_workspace=None, turn_output_file=lambda: self.root / "turn-output.json")
         module = SimpleNamespace(session_facts=lambda root, session: {"bindingPresent": True},
                                  validate_turn_provenance=lambda record: None)

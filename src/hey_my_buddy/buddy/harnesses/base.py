@@ -7,10 +7,12 @@ structured result the execution process submits through C-Two.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ...errors import BoardError
+from ...paths import resolved_path
+from ...protocol.remote_redaction import RemotePathRedactor
 from ...protocol.process_identity import COMMAND_STOP_GRACE_SECONDS
 from ...protocol.process_handle import ProcessHandle, open_logs
 
@@ -41,6 +43,9 @@ class ExecutionContext:
     #: Execution-local supervision, never serialized or passed to a harness.
     model_response_wait: Any = None
     accepted_stop: Any = None
+    node_workspace: dict | None = None
+    remote: bool = False
+    redactor: RemotePathRedactor | None = None
     effective_workspace: dict | None = field(default=None, init=False)
 
     @property
@@ -50,7 +55,7 @@ class ExecutionContext:
         if turn_input is not None:
             from ...protocol.workspace_manifest import turn_manifest
             if self.effective_workspace is None:
-                self.effective_workspace = turn_manifest(Path(self.environment["HMB_STATE_DIR"]), turn_input)
+                self.effective_workspace = turn_manifest(Path(self.environment["HMB_STATE_DIR"]), turn_input, node_workspace=self.node_workspace)
             return self.effective_workspace["path"]
         return self.spec["cwd"]
 
@@ -79,6 +84,12 @@ class ExecutionContext:
     def credential_file(self) -> Path:
         from ...private_dirs import context_root
         return context_root(self) / "agent-credential.json"
+
+    def wire_path(self, path: Path) -> str:
+        if self.remote:
+            state_dir = Path(self.environment["HMB_STATE_DIR"])
+            return PurePosixPath("board", *path.relative_to(state_dir).parts).as_posix()
+        return str(resolved_path(path))
 
     def log_paths(self) -> dict:
         return {

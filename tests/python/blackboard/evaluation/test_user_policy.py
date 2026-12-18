@@ -1,12 +1,13 @@
 """Authenticated policy changes cannot be forged by a Host."""
 
+from support import FIXTURE_NODE_ID
 from support import BoardTestCase, seed_buddy
 from hey_my_buddy.console.reads import console_snapshot_projection
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol import schemas
 
 #: ``live`` and ``retired`` are each their own model service in this fixture.
-LIVE_MODEL_SERVICE = {'harness': 'dsh', 'provider': 'fixture', 'model': 'live'}
+LIVE_MODEL_SERVICE = {'nodeId': FIXTURE_NODE_ID, 'harness': 'dsh', 'provider': 'fixture', 'model': 'live'}
 
 
 class UserPolicyTests(BoardTestCase):
@@ -90,7 +91,7 @@ class UserPolicyTests(BoardTestCase):
         self.assertEqual(error.details, {
             'buddyId': 'live', 'conflictingBuddyId': 'retired',
             'reason': {'code': 'alias.conflict', 'params': {
-                'conflictingBuddy': {'harness': 'dsh', 'provider': 'fixture',
+                'conflictingBuddy': {'nodeId': FIXTURE_NODE_ID, 'nodeAlias': 'local', 'harness': 'dsh', 'provider': 'fixture',
                                      'model': 'retired', 'effort': 'max'}}}})
         self.assertEqual(self.aliases(), {'live': (None, 1), 'retired': ('Straße', 1)})
 
@@ -103,7 +104,7 @@ class UserPolicyTests(BoardTestCase):
         self.assertEqual({caught.exception.details['buddyId'],
                           caught.exception.details['conflictingBuddyId']}, {'live', 'retired'})
         self.assertEqual(caught.exception.details['reason']['params'], {
-            'conflictingBuddy': {'harness': 'dsh', 'provider': 'fixture',
+            'conflictingBuddy': {'nodeId': FIXTURE_NODE_ID, 'nodeAlias': 'local', 'harness': 'dsh', 'provider': 'fixture',
                                 'model': caught.exception.details['conflictingBuddyId'], 'effort': 'max'}})
         self.assertEqual(self.aliases(), {'live': (None, 1), 'retired': (None, 1)})
 
@@ -200,12 +201,12 @@ class UserPolicyTests(BoardTestCase):
 
     def test_model_service_concurrency_is_a_console_only_human_patch(self):
         grant = self.publication_params()
-        patch = [{'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 3}]
+        patch = [{'nodeId': FIXTURE_NODE_ID, 'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 3}]
         # The authenticated console writer may set model service limits...
         result = self.user('user_policy_publish', self.payload(grant, modelServiceConcurrency=patch))
         self.assertEqual(result['counts']['modelServiceConcurrency'], 1)
         with self.board_.store.db.read() as db:
-            stored = db.execute('SELECT concurrency_limit FROM model_services WHERE concurrency_limit IS NOT NULL').fetchall()
+            stored = db.execute('SELECT concurrency_limit FROM concurrency_groups WHERE concurrency_limit IS NOT NULL').fetchall()
         self.assertEqual([row['concurrency_limit'] for row in stored], [3])
         self.assert_denied('user_policy_publish', self.payload(self.publication_params(), 'forged-limits', modelServiceConcurrency=patch))
 
@@ -214,7 +215,7 @@ class UserPolicyTests(BoardTestCase):
         patch = [{**LIVE_MODEL_SERVICE, 'limit': 2 ** 63 - 1}]
         self.user('user_policy_publish', self.payload(grant, 'raised-limit', modelServiceConcurrency=patch))
         with self.board_.store.db.read() as db:
-            stored = db.execute('SELECT concurrency_limit FROM model_services WHERE concurrency_limit IS NOT NULL').fetchone()
+            stored = db.execute('SELECT concurrency_limit FROM concurrency_groups WHERE concurrency_limit IS NOT NULL').fetchone()
         self.assertEqual(stored['concurrency_limit'], 2 ** 63 - 1)
 
     def test_model_service_concurrency_rejects_integer_beyond_sqlite_without_mutation(self):
@@ -227,22 +228,22 @@ class UserPolicyTests(BoardTestCase):
         self.assertEqual(caught.exception.code, 'INVALID_ARGUMENT')
         self.assertIn('positive SQLite integer', str(caught.exception))
         with self.board_.store.db.read() as db:
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM model_services WHERE concurrency_limit IS NOT NULL').fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM concurrency_groups WHERE concurrency_limit IS NOT NULL').fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT enabled FROM buddies WHERE buddy_id='live'").fetchone()[0], 1)
 
     def test_model_service_concurrency_rejects_derived_fields_and_bad_limits(self):
         grant = self.publication_params()
         for patch in (
-            [{'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 3, 'active': 1}],
-            [{'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 0}],
-            [{'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 1.5}],
-            [{'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': True}],
+            [{'nodeId': FIXTURE_NODE_ID, 'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 3, 'active': 1}],
+            [{'nodeId': FIXTURE_NODE_ID, 'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 0}],
+            [{'nodeId': FIXTURE_NODE_ID, 'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 1.5}],
+            [{'nodeId': FIXTURE_NODE_ID, 'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': True}],
             [{'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'effort': 'max', 'limit': 3}],
-            [{'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 3},
-             {'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 4}],
+            [{'nodeId': FIXTURE_NODE_ID, 'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 3},
+             {'nodeId': FIXTURE_NODE_ID, 'harness': 'dsh', 'provider': 'fixture', 'model': 'live', 'limit': 4}],
         ):
             with self.assertRaises(BoardError) as caught:
                 self.user('user_policy_publish', self.payload(grant, modelServiceConcurrency=patch))
             self.assertEqual(caught.exception.code, 'INVALID_ARGUMENT')
         with self.board_.store.db.read() as db:
-            self.assertEqual(db.execute('SELECT COUNT(*) AS count FROM model_services WHERE concurrency_limit IS NOT NULL').fetchone()['count'], 0)
+            self.assertEqual(db.execute('SELECT COUNT(*) AS count FROM concurrency_groups WHERE concurrency_limit IS NOT NULL').fetchone()['count'], 0)

@@ -116,19 +116,15 @@ def _validate_path(path: Path, *, boundary: Path | None = None) -> bool:
     return True
 
 
-def configure_local_endpoint(state_dir: Path, *, create: bool = True) -> Path | None:
-    """Select explicit state/ipc; native C-Two validates access on first I/O.
+def ipc_root(state_dir: Path, *, create: bool = True) -> str | None:
+    """This state directory's private local endpoint root, without applying the profile.
 
-    ``create=False`` never creates or chmods directories. Completed native shutdown
-    allows a new selection. Windows retains its native Named Pipe domain.
+    POSIX prepares and returns ``<state>/ipc`` so a scoped runtime can select it
+    independently of the process-global domain; Windows has no root override.
     """
-    state = state_dir
     if os.name == "nt":
-        # Windows has a user-scoped Named Pipe domain, never a Unix root.
-        # Core rejects even an inherited root override before selecting it.
-        os.environ.pop("C2_IPC_ROOT", None)
-        cc.endpoint.set_local_endpoint()
         return None
+    state = Path(state_dir)
     root = state / "ipc"
     for directory in (state, root):
         if not _validate_path(directory, boundary=state):
@@ -139,6 +135,22 @@ def configure_local_endpoint(state_dir: Path, *, create: bool = True) -> Path | 
             except FileExistsError:
                 pass
         _validate_path(directory, boundary=state)
+    return str(root)
+
+
+def configure_local_endpoint(state_dir: Path, *, create: bool = True) -> Path | None:
+    """Select explicit state/ipc; native C-Two validates access on first I/O.
+
+    ``create=False`` never creates or chmods directories. Completed native shutdown
+    allows a new selection. Windows retains its native Named Pipe domain.
+    """
+    if os.name == "nt":
+        # Windows has a user-scoped Named Pipe domain, never a Unix root.
+        # Core rejects even an inherited root override before selecting it.
+        os.environ.pop("C2_IPC_ROOT", None)
+        cc.endpoint.set_local_endpoint()
+        return None
+    root = Path(ipc_root(state_dir, create=create))
     # Core owns both the active-domain fence and endpoint access validation.
     try:
         cc.endpoint.set_local_endpoint(root=str(root))

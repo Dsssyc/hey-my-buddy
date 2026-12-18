@@ -27,7 +27,7 @@ from pathlib import Path
 from unittest import mock
 
 from hey_my_buddy.blackboard.service.harness_health import HARNESSES as HEALTH_HARNESSES
-from hey_my_buddy.blackboard.store.db import HARNESS_SCHEMA
+from hey_my_buddy.blackboard.store.db import SCHEMA, initialize_execution_identity
 from hey_my_buddy import harness_locations
 from hey_my_buddy.buddy.harnesses.discovery import native_environment
 from hey_my_buddy.protocol.live import EXISTING_CAPABILITIES
@@ -295,11 +295,12 @@ class HarnessConformanceTests(unittest.TestCase):
         connection = sqlite3.connect(":memory:")
         negative = _unregistered_name()
         try:
-            connection.executescript(HARNESS_SCHEMA)
+            connection.executescript(SCHEMA)
+            initialize_execution_identity(connection)
             for name in HARNESS_NAMES:
                 with self.subTest(harness=name):
                     self.assertEqual(harness_health._name(name), name)
-                    connection.execute("INSERT INTO harness_health(harness) VALUES (?)", (name,))
+                    connection.execute("INSERT INTO harness_health(node_id,harness) VALUES ((SELECT node_id FROM execution_nodes WHERE is_local=1),?)", (name,))
             with self.subTest(harness=negative):
                 with self.assertRaises(BoardError) as caught:
                     harness_health._name(negative)

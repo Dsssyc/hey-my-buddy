@@ -26,7 +26,7 @@ def service(daemon):
             command = selected.get(name, {}).get('command', command)
             record = {'harness': name, 'status': 'ready', 'command': command,
                       'executable': executable, 'version': 'fixture', 'source': 'fixture', 'reason': None}
-            db.execute("INSERT OR REPLACE INTO harness_health(harness,status,record_json) VALUES(?,'ready',?)", (name, json.dumps(record)))
+            db.execute("INSERT OR REPLACE INTO harness_health(node_id,harness,status,record_json) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,'ready',?)", (name, json.dumps(record)))
     result.harnesses.refresh = lambda name, **kwargs: result.harnesses.get(name)
     # The file-catalog branch disables automatic discovery. Bind availability
     # reads to the same synthetic records, including the capabilities operation,

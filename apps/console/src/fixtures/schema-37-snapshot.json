@@ -23,7 +23,24 @@
     "id": "fixture-session"
   },
   "preferences": [],
-  "modelServiceConcurrency": [],
+  "concurrencyGroups": [],
+  "coolingGroups": [],
+  "standaloneCooling": [],
+  "nodeNetwork": {"configured": false, "state": "offline", "boardId": "fixture-board", "relayId": null, "bridgeUrl": null},
+  "harnessesByNode": {},
+  "executionNodes": [{
+    "nodeId": "node-local",
+    "nodeName": "local",
+    "userAlias": null,
+    "alias": "local",
+    "isLocal": true,
+    "platform": "synthetic",
+    "arch": "synthetic",
+    "trustState": "active",
+    "relayRoute": null,
+    "createdAt": "2026-11-01T00:00:00Z",
+    "updatedAt": "2026-11-01T00:00:00Z"
+  }],
   "domainNodes": [],
   "kindEvaluations": [
     {
@@ -34,6 +51,7 @@
       "previousGroups": [],
       "modelNames": [
         {
+          "nodeId": "node-local",
           "harness": "claude",
           "provider": "anthropic",
           "model": "claude-opus-4-8"
@@ -70,6 +88,7 @@
       "modelDisplayName": "claude-opus-4-8",
       "modelNames": [
         {
+          "nodeId": "node-local",
           "harness": "claude",
           "provider": "anthropic",
           "model": "claude-opus-4-8"
@@ -107,6 +126,7 @@
       "displayName": "claude-opus-4-8",
       "names": [
         {
+          "nodeId": "node-local",
           "harness": "claude",
           "provider": "anthropic",
           "model": "claude-opus-4-8"
@@ -118,6 +138,7 @@
   ],
   "modelCorrespondences": [
     {
+      "nodeId": "node-local",
       "harness": "claude",
       "provider": "anthropic",
       "model": "claude-opus-4-8",
@@ -133,6 +154,9 @@
   "buddies": [
     {
       "buddyId": "claude:anthropic:claude-opus-4-8:low",
+      "nodeId": "node-local",
+      "nodeAlias": "local",
+      "isLocal": true,
       "harness": "claude",
       "provider": "anthropic",
       "model": "claude-opus-4-8",
@@ -166,6 +190,9 @@
     },
     {
       "buddyId": "claude:anthropic:claude-opus-4-8:medium",
+      "nodeId": "node-local",
+      "nodeAlias": "local",
+      "isLocal": true,
       "harness": "claude",
       "provider": "anthropic",
       "model": "claude-opus-4-8",
@@ -199,6 +226,9 @@
     },
     {
       "buddyId": "claude:anthropic:claude-opus-4-8:high",
+      "nodeId": "node-local",
+      "nodeAlias": "local",
+      "isLocal": true,
       "harness": "claude",
       "provider": "anthropic",
       "model": "claude-opus-4-8",
@@ -232,6 +262,9 @@
     },
     {
       "buddyId": "claude:anthropic:claude-opus-4-8:xhigh",
+      "nodeId": "node-local",
+      "nodeAlias": "local",
+      "isLocal": true,
       "harness": "claude",
       "provider": "anthropic",
       "model": "claude-opus-4-8",
@@ -265,6 +298,9 @@
     },
     {
       "buddyId": "claude:anthropic:claude-opus-4-8:max",
+      "nodeId": "node-local",
+      "nodeAlias": "local",
+      "isLocal": true,
       "harness": "claude",
       "provider": "anthropic",
       "model": "claude-opus-4-8",

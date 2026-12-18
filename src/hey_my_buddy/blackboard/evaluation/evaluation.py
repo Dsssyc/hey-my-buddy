@@ -6,6 +6,7 @@ import sqlite3
 
 from ...protocol import schemas
 from ...protocol.reasons import reason_from_json
+from ..store.db import execution_node_view, ordered_execution_nodes
 from . import user_policy
 
 MAX_DECISION_PAGE = 50
@@ -38,9 +39,9 @@ class EvaluationStore:
                 if row["available"] or row["buddy_id"] in configured_ids
             ]
             from ..service.harness_health import for_provider
-            from ..routing.quota_routing import cooling
+            from ..routing.cooling import cooling
             for buddy in buddies:
-                buddy["billing"] = for_provider(connection, buddy["harness"], buddy["provider"])
+                buddy["billing"] = for_provider(connection, buddy["harness"], buddy["provider"], node_id=buddy["nodeId"])
                 buddy['providerCooling'] = cooling(connection, buddy)
             buddy_ids = [buddy["buddyId"] for buddy in buddies]
             policy = user_policy.policy_view(connection, buddy_ids)
@@ -60,23 +61,22 @@ class EvaluationStore:
                 )
             ]
             unavailable_count = sum(not row["available"] for row in all_buddies)
-            # One row per model service represented in this response, with the
-            # effective limit (explicit setting or default) and the unresolved
-            # attempt count. Effort variants collapse into their shared model service.
-            model_services = {
-                (buddy["harness"], buddy["provider"], buddy["model"])
-                for buddy in buddies
-            }
-            model_service_concurrency = self.board.model_capacity_rows(connection, model_services)
+            execution_nodes = [execution_node_view(row) for row in ordered_execution_nodes(connection)]
+            concurrency_groups = user_policy.concurrency_group_views(connection, self.board._model_active_counts(connection))
+            cooling_groups = user_policy.cooling_group_views(connection)
+            standalone_cooling = user_policy.standalone_cooling_views(connection)
             event_cursor = self.board._head_of(connection)
         return {
             "eventCursor": event_cursor,
+            "executionNodes": execution_nodes,
             "configuration": {
                 **settings,
                 "profileUnavailableReason": profile_problem,
             },
             "buddies": buddies,
-            "modelServiceConcurrency": model_service_concurrency,
+            "concurrencyGroups": concurrency_groups,
+            "coolingGroups": cooling_groups,
+            "standaloneCooling": standalone_cooling,
             "unavailableBuddyCount": unavailable_count,
             **policy,
             "decisions": decisions,
@@ -108,9 +108,9 @@ class EvaluationStore:
             "modelCatalogDiscovery": bool(catalog.discovery_available()),
         }
 
-    def record_catalog(self, discovered: dict, sequence=None) -> dict:
+    def record_catalog(self, discovered: dict, sequence=None, *, node_id=None) -> dict:
         from ..catalog import catalog_store
-        return catalog_store.record(self, discovered, sequence)
+        return catalog_store.record(self, discovered, sequence, node_id=node_id)
 
     @staticmethod
     def _buddy_view(row: dict, references: dict) -> dict:
@@ -119,6 +119,9 @@ class EvaluationStore:
         capabilities = buddy_capabilities(row["harness"], json.loads(row["capabilities_json"]))
         view = {
             "buddyId": row["buddy_id"],
+            "nodeId": row["node_id"],
+            "nodeAlias": row["node_alias"],
+            "isLocal": bool(row["is_local"]),
             "alias": row["alias"],
             "harness": row["harness"],
             "provider": row["provider"],

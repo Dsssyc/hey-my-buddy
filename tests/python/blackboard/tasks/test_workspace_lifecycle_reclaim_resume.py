@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 from support import FakeClock
 from blackboard.tasks.test_workflow_real import GIT_ENV
-from hey_my_buddy.blackboard.tasks import workspace as workspace_module
+from hey_my_buddy import workspace as workspace_module
 from hey_my_buddy.errors import BoardError
 
 from blackboard.tasks.workspace_lifecycle_case import LifecycleTestCase, git
@@ -156,7 +156,7 @@ class ReclaimResumeLifecycleTests(LifecycleTestCase):
         self.assertIsNone(workspace_module._worktree_record(self.repo, checkout))
 
     def test_a_crashed_windows_removal_converges_before_the_resume_proof(self):
-        from hey_my_buddy.blackboard.tasks.checkout_processes import removal_sibling
+        from hey_my_buddy.checkout_processes import removal_sibling
         board, submitted, manifest, checkout, artifact = self.interrupted_reclaim(missing=("tracked.txt",))
         run_id = submitted["runId"]
         plan_id = self.view(board, run_id)["cleanup"]["planId"]

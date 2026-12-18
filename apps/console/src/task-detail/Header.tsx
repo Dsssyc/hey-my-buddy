@@ -7,6 +7,7 @@ import { Hint } from "@/components/hint";
 import { ScrollingTitle } from "@/components/ScrollingTitle";
 import { Button } from "@/components/ui/button";
 import { StateMark } from "@/components/ui/state-mark";
+import { modelServiceName } from "../buddy-name";
 import { CopyableIdentifier } from "@/components/CopyableIdentifier";
 import { formatDuration } from "../i18n/format";
 import { taskStatus, taskTitle } from "../task-state";
@@ -90,6 +91,7 @@ export function Header({ view, workflow, endMs, error, busy, onRefresh, onBack, 
   const blocker = workflow?.blockingTask ?? view.task.blockingTask ?? view.task.workflow?.blockingTask;
   const leadOwner = view.task.lineage?.leadOwnership?.leadRunId ?? view.task.lineage?.rootLeadRunId;
   const modelService = view.task.lineage?.buddy ?? workflow?.buddy;
+  const executionTarget = workflow?.executionTarget ?? view.task.lineage?.executionTarget;
   const reminders = view.attempt ?? { overdue: false, possiblyStuck: false };
   const start = Date.parse(view.task.createdAt);
   // The bar shares the left column header's ground, height and bottom line. One
@@ -102,8 +104,12 @@ export function Header({ view, workflow, endMs, error, busy, onRefresh, onBack, 
         <ScrollingTitle as="h2" text={text} focusable className="min-w-40 rounded-sm text-base font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"/>
         <CopyableIdentifier value={view.task.runId}/>
       </div>
-      <div className="ml-auto flex shrink-0 items-center gap-x-4 @max-[650px]:w-full @max-[650px]:flex-wrap @max-[650px]:gap-2">
+      <div className="ml-auto flex min-w-0 max-w-full shrink-0 items-center gap-x-4 @max-[650px]:w-full @max-[650px]:flex-wrap @max-[650px]:gap-2">
         <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums @max-[650px]:basis-full">
+          {executionTarget && !executionTarget.isLocal && <div className="flex min-w-0 gap-1.5" data-slot="execution-target">
+            <dt className="shrink-0 text-ink3">{t("header.executionTarget")}</dt>
+            <dd className="min-w-0 wrap-anywhere">{executionTarget.alias}</dd>
+          </div>}
           {leadOwner && <div className="flex min-w-0 gap-1.5"><dt className="shrink-0 text-ink3">{t("delegation.owner")}</dt><dd className="min-w-0 wrap-anywhere">{workflowOwnerText(view.task)}</dd></div>}
           <div className="flex gap-1.5"><dt className="text-ink3">{t("header.elapsed")}</dt><dd>{Number.isFinite(start) ? formatDuration(Math.max(0, endMs - start)) : t("unrecorded")}</dd></div>
         </dl>
@@ -111,7 +117,7 @@ export function Header({ view, workflow, endMs, error, busy, onRefresh, onBack, 
           <Hint text={word.key === "stopping" && workflow?.shutdown ? t("acceptance.unconfirmed", { n: workflow.shutdown.unconfirmedCount }) : undefined}>
             <span data-slot="detail-status" tabIndex={word.key === "stopping" ? 0 : undefined} className={cn("inline-flex items-center gap-1.5 text-xs whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring", word.key === "confirmingStop" || word.mark === "hand" || word.mark === "review" ? "text-hand" : word.mark === "live" ? "text-ink state-breathe" : word.mark === "fail" ? "text-fail" : "text-ink2")}><StateMark kind={word.mark} breathing={word.mark === "live" || word.mark === "paused" && !view.task.shutdownConfirmed}/>{t(`state.${word.key}`)}</span>
           </Hint>
-          {queueReason && <span data-slot="detail-queue-reason" className="max-w-64 text-xs leading-snug text-ink3">{t(`queueReason.${queueReason}`)}{queueReason === "model-capacity" && modelService && <> · {modelService.harness} / {modelService.provider} / {modelService.model}</>}{blocker && <> · {blocker.macroTaskId ? <button type="button" data-slot="detail-blocking-task"
+          {queueReason && <span data-slot="detail-queue-reason" className="max-w-64 text-xs leading-snug text-ink3">{t(`queueReason.${queueReason}`)}{queueReason === "model-capacity" && modelService && <> · {modelServiceName(modelService)}</>}{blocker && <> · {blocker.macroTaskId ? <button type="button" data-slot="detail-blocking-task"
             className="max-w-full truncate align-bottom text-ink underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring"
             aria-label={blocker.title || blocker.runId} onClick={() => onOpenRun(blocker.runId, blocker.macroTaskId!)}>
             {blocker.title || (blocker.runId.length > 20 ? `${blocker.runId.slice(0, 16)}…` : blocker.runId)}

@@ -1,11 +1,7 @@
+import { matchesModelService } from "../buddy-display";
 import type { Reason } from "../reason";
 import { hasDecisionCapability, hasFastRoutingCapability, routerAttention } from "../policy";
-import type { Configuration, Draft, Buddy, RouterHealthEntry, RouterHealthIdentity, RoutingHealth, RoutingMode } from "../types";
-
-/** The complete name of a buddy: `harness / provider / model / effort`. */
-export function buddyQuad(identity: RouterHealthIdentity & { alias?: string | null }): string {
-  return `${identity.harness} / ${identity.provider} / ${identity.model} / ${identity.effort}`;
-}
+import type { Configuration, Draft, Buddy, RouterHealthEntry, RoutingHealth, RoutingMode } from "../types";
 
 /** The Router's current unavailability. */
 type HealthWarning = { kind: "unavailable"; reason: Reason | null };
@@ -73,9 +69,8 @@ type RouterCandidate = { buddy: Buddy; refusal: RouterRefusal | null };
 
 /** The buddies of the catalogue outside the list that match the search, those that can serve in `mode` first. */
 export function routerCandidates(buddies: Buddy[], list: string[], mode: RoutingMode, query: string): RouterCandidate[] {
-  const needle = query.trim().toLowerCase();
   const candidates = buddies
-    .filter(buddy => !list.includes(buddy.buddyId) && [buddyQuad(buddy), buddy.alias].join(" ").toLowerCase().includes(needle))
+    .filter(buddy => !list.includes(buddy.buddyId) && matchesModelService(buddy, query))
     .map(buddy => ({ buddy, refusal: routerRefusalOf(buddy, mode) }));
   return [...candidates.filter(entry => !entry.refusal), ...candidates.filter(entry => entry.refusal)];
 }

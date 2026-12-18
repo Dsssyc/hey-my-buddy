@@ -6,7 +6,7 @@ from unittest.mock import patch
 from blackboard.tasks.test_workflow_real import BUDDY
 from blackboard.tasks.workspace_lifecycle_case import LifecycleTestCase
 from hey_my_buddy.blackboard.tasks import macro_task_deletion as deletion
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
 
@@ -15,7 +15,7 @@ class DeletionAdmissionTests(LifecycleTestCase):
     def submit_case(self, board, *, title, task, cwd, checkout, write_scope, macro_task_id="standalone"):
         return board.call("workflow_submit", {
             "cwd": str(cwd), "macroTaskId": macro_task_id, "title": title, "task": task,
-            "buddy": " / ".join(BUDDY.values()), "checkout": checkout, "access": "write",
+            "buddy": "local / " + " / ".join(BUDDY.values()), "checkout": checkout, "access": "write",
             "writeScope": list(write_scope), "inputs": [], "expectedSeconds": 1800,
         })
 

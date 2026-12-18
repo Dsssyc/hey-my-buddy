@@ -9,6 +9,7 @@ health never writes anything.
 from __future__ import annotations
 
 import json
+from support import FIXTURE_NODE_ID
 import unittest
 from unittest.mock import patch
 
@@ -88,7 +89,7 @@ class RouterListHealthTestCase(BoardTestCase):
                 db.execute(
                     "INSERT INTO tasks(task_id,request_id,spec_json,input_fingerprint,fingerprint_version,adapter,cwd,state,revision,created_at,updated_at) VALUES(?,?,json_set('{}','$.modelResponseWaitSeconds',60),'digest',1,'decision','<private>','completed',1,?,?)",
                     (task_id, task_id, at, at))
-                db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,result_json,result_form,shutdown_confirmed,started_at,created_at,updated_at) VALUES(?,?,0,'nonce','finished','decision',?,'archived-report-v1',1,?,?,?)", (attempt_id, task_id, canonical_json(receipt), at, at, at))
+                db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,result_json,result_form,shutdown_confirmed,started_at,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,0,'nonce','finished','decision',?,'archived-report-v1',1,?,?,?)", (attempt_id, task_id, canonical_json(receipt), at, at, at))
         requested = {"kind": "select", "routerBuddyId": buddy_id,
                      "routingBasis": {"candidateCount": candidates}}
         with self.db.write() as db:
@@ -290,7 +291,7 @@ class CurrentRoleTests(RouterListHealthTestCase):
         with self.db.write() as db:
             db.execute(
                 "INSERT INTO tasks(task_id,request_id,spec_json,input_fingerprint,fingerprint_version,adapter,cwd,state,revision,created_at,updated_at) VALUES('task-live','req-live',json_set('{}','$.modelResponseWaitSeconds',60),'digest',1,'decision','<private>','running',1,?,?)", (T0, T0))
-            db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,result_json,shutdown_confirmed,created_at,updated_at) VALUES('attempt-live','task-live',1,'nonce','executing','decision',NULL,0,?,?)", (T0, T0))
+            db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,result_json,shutdown_confirmed,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'attempt-live','task-live',1,'nonce','executing','decision',NULL,0,?,?)", (T0, T0))
             db.execute("INSERT INTO evaluation_decisions(decision_id,status,created_at) VALUES('dec-live','running',?)", (T0,))
             db.execute("INSERT INTO decision_requests(decision_id,request_id,input_fingerprint,requested_json,updated_at) VALUES('dec-live','req-live','live','{}',?)", (T0,))
             router_sequence.freeze_request(db, 'dec-live', snapshot={"baseInput": {"task": "live"}}, now=T0)
@@ -328,7 +329,7 @@ class CurrentRoleTests(RouterListHealthTestCase):
         summary = self.state()
         self.assertEqual([item["index"] for item in summary["routers"]], [0, 1])
         self.assertEqual(self.entry(summary, A)["identity"],
-                         {"harness": "dsh", "provider": "fixture", "model": A, "effort": "max"})
+                         {"nodeId": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture", "model": A, "effort": "max"})
 
 
 class AttributionTests(RouterListHealthTestCase):

@@ -225,5 +225,6 @@ class StateBoundaryTests(unittest.TestCase):
                                          env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
                 stdout, stderr = child.communicate(timeout=15)
                 self.assertEqual(child.returncode, 2, (stdout, stderr))
-                self.assertIn("HMB_STATE_DIR is required", stderr)
+                selected = "HMB_NODE_EXECUTION" if module == "buddy.runtime.execution" else "HMB_STATE_DIR"
+                self.assertIn(f"{selected} is required", stderr)
                 self.assertEqual(list(home.iterdir()), [], "internal process selected default state")

@@ -4,6 +4,7 @@ from __future__ import annotations
 from ...errors import BoardError
 from ...protocol.reasons import reason
 from .macro_tasks import group_for_task
+from ..store.db import local_node_id
 
 
 def _marked(connection, group_id: str | None) -> bool:
@@ -15,7 +16,7 @@ def _marked(connection, group_id: str | None) -> bool:
 def identity(store, task_id: str, attempt_id: str) -> dict:
     with store.db.read() as connection:
         row = connection.execute('''
-            SELECT a.execution_state, a.result_json,
+            SELECT a.execution_state, a.result_json, a.node_id,
                    COALESCE(a.model_harness, a.adapter) AS harness,
                    a.session_group_id
               FROM attempts a
@@ -27,7 +28,9 @@ def identity(store, task_id: str, attempt_id: str) -> dict:
         if _marked(connection, group_id):
             raise BoardError('SESSION_DELETED', 'The session record was deleted',
                              reason=reason('session.deleted'))
-    return {**dict(row), 'group_id': group_id}
+        remote = row['node_id'] != local_node_id(connection)
+        preserve_cwd = store._remote_folder_cwd(connection, task_id) if remote else None
+    return {**dict(row), 'group_id': group_id, 'remote': remote, 'preserve_cwd': preserve_cwd}
 
 
 def deleting(store, task_id: str, attempt_id: str) -> bool:

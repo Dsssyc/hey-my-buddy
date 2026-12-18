@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 from blackboard.tasks import test_workflow as workflow_fixtures, test_workspace as workspace_fixtures
 from console.test_console import ConsoleTestCase
-from hey_my_buddy.blackboard.tasks import macro_task_deletion, workflow, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import macro_task_deletion, workflow
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.reasons import reason
 from hey_my_buddy.protocol.workspace_manifest import resolve_manifest
@@ -313,8 +314,8 @@ class ConsoleMacroTaskDeletionTests(workflow_fixtures.WorkflowTestCase, ConsoleT
         not_found = reason('harness.not-found', operation='probe')
         now = board.store.now()
         with board.store.db.write() as connection:
-            connection.execute('INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,'
-                               'adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            connection.execute('INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,'
+                               'adapter,shutdown_confirmed,result_json,result_form,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?,?,?)',
                                ('health-attempt-1', run['runId'], 1, 'fixture', 'finished', 'codex', 1,
                                 json.dumps(receipt), 'archived-report-v1', now, now))
             connection.execute("UPDATE harness_health SET status='missing',record_json=? WHERE harness='codex'",
@@ -358,7 +359,7 @@ class ConsoleMacroTaskDeletionTests(workflow_fixtures.WorkflowTestCase, ConsoleT
         run = self.create(board, create_macro={'title': 'Retained checkout', 'goal': 'Retained checkout'})
         manifest = self.manifest(board, run['runId'])
         checkout = Path(manifest['path'])
-        from hey_my_buddy.blackboard.tasks import workspace
+        from hey_my_buddy import workspace
         workspace._git(checkout, 'worktree', 'unlock', str(checkout))
         workspace._git(checkout, 'worktree', 'lock', '--reason', 'foreign-owner', str(checkout))
         _, browser = self.open_console(board)

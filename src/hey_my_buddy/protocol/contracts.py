@@ -14,7 +14,7 @@ connection, so waiting clients occupy no server callback threads.
 import c_two as cc
 
 # Patch releases share the software's major/minor contract (major.minor.0).
-CONTRACT_VERSION = "0.79.0"
+CONTRACT_VERSION = "0.83.0"
 CONTROL_NAME = "hey-my-buddy-control"
 
 
@@ -42,7 +42,49 @@ class BuddyControl:
     def harness_prepare(self, request_json: str) -> str:
         ...
 
-    def quota_redetect(self, request_json: str) -> str:
+    def cooling_clear(self, request_json: str) -> str:
+        ...
+
+    def concurrency_group_create(self, request_json: str) -> str:
+        ...
+
+    def concurrency_group_update(self, request_json: str) -> str:
+        ...
+
+    def concurrency_group_assign(self, request_json: str) -> str:
+        ...
+
+    def concurrency_group_delete(self, request_json: str) -> str:
+        ...
+
+    def cooling_group_create(self, request_json: str) -> str:
+        ...
+
+    def cooling_group_update(self, request_json: str) -> str:
+        ...
+
+    def cooling_group_assign(self, request_json: str) -> str:
+        ...
+
+    def cooling_group_delete(self, request_json: str) -> str:
+        ...
+
+    def node_network(self, request_json: str) -> str:
+        ...
+
+    def node_pair(self, request_json: str) -> str:
+        ...
+
+    def node_revoke(self, request_json: str) -> str:
+        ...
+
+    def node_stop(self, request_json: str) -> str:
+        ...
+
+    def node_list(self, request_json: str) -> str:
+        ...
+
+    def node_rename(self, request_json: str) -> str:
         ...
 
     def service_control(self, request_json: str) -> str:
@@ -105,12 +147,6 @@ class BuddyControl:
 
 
     # -- executions ---------------------------------------------------------
-    def execution_progress(self, request_json: str) -> str:
-        ...
-
-    def execution_result(self, request_json: str) -> str:
-        ...
-
     def execution_profile(self, request_json: str) -> str:
         ...
 

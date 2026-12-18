@@ -7,7 +7,8 @@ from unittest import mock
 
 from blackboard.tasks.test_workflow import WorkflowTestCase, BUDDY
 from blackboard.tasks.test_workflow_worker import MicroTaskWorkerTestCase
-from hey_my_buddy.blackboard.tasks import workflow, workspace, projects, macro_task_deletion
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import workflow, projects, macro_task_deletion
 from hey_my_buddy.cli.blocking import await_run
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.turn_input import NONE_TURN_INPUT_VERSION
@@ -24,7 +25,7 @@ class NoneWorkflowTests(WorkflowTestCase):
         cwd = str(cwd or self.workdir())
         enable_fixture_buddy(board.store, BUDDY)
         packet = {'cwd': cwd, 'title': title, 'task': title, 'macroTaskId': macro or 'standalone',
-                  'buddy': ' / '.join(BUDDY.values()), 'checkout': 'none', 'access': access,
+                  'buddy': 'local / ' + ' / '.join(BUDDY.values()), 'checkout': 'none', 'access': access,
                   'expectedSeconds': 30}
         if lead is not None:
             packet.pop('macroTaskId')
@@ -259,7 +260,7 @@ class NoneWorkerTurnTests(MicroTaskWorkerTestCase):
     def test_offline_native_worker_runs_at_folder_cwd_publishes_receipt_and_accepts(self):
         folder = self.workdir('ordinary-folder')
         task = {'cwd': str(folder), 'title': 'Answer in folder', 'task': 'run the mock turn',
-                'macroTaskId': 'standalone', 'buddy': ' / '.join(BUDDY.values()),
+                'macroTaskId': 'standalone', 'buddy': 'local / ' + ' / '.join(BUDDY.values()),
                 'checkout': 'none', 'access': 'write', 'expectedSeconds': 30}
         with self.daemon(env=self.env()):
             code, submitted = self.cli('submit', json.dumps(task), env=self.env())

@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+from support import FIXTURE_NODE_ID, catalog_buddy_id
 from blackboard.store.test_store import StoreConcurrencyTestCase
 
 from hey_my_buddy.errors import BoardError
@@ -20,7 +21,7 @@ from hey_my_buddy.console import reads as console_reads
 
 MODEL_SERVICE_A = ("dsh", "deepseek-official", "deepseek-flash")
 MODEL_SERVICE_B = ("dsh", "deepseek-official", "deepseek-v4-pro")
-DECISION_BUDDY = "dsh:deepseek-official:deepseek-flash:off"
+DECISION_BUDDY = catalog_buddy_id("dsh:deepseek-official:deepseek-flash:off")
 
 
 class ModelServiceConcurrencyTestCase(StoreConcurrencyTestCase):
@@ -43,7 +44,7 @@ class ModelServiceConcurrencyTestCase(StoreConcurrencyTestCase):
                 # Router path; a sole candidate would be selected by the program
                 # directly and never reach the model service quota check under test.
                 "buddySettings": [{"buddyId": DECISION_BUDDY, "enabled": True},
-                                    {"buddyId": "dsh:deepseek-official:deepseek-v4-pro:off", "enabled": True}],
+                                    {"buddyId": catalog_buddy_id("dsh:deepseek-official:deepseek-v4-pro:off"), "enabled": True}],
                 "configuration": {"defaultRoutingMode": "review", "routerBuddyIds": [DECISION_BUDDY]},
             },
         )
@@ -56,11 +57,15 @@ class ModelServiceConcurrencyTestCase(StoreConcurrencyTestCase):
 
 
 
-                "modelServiceConcurrency": list(patches),
+                "modelServiceConcurrency": [{"nodeId": FIXTURE_NODE_ID, **patch} for patch in patches],
             },
         )
 
     def model_service_row(self, payload: dict, model_service: tuple[str, str, str]) -> dict:
+        if "concurrencyGroups" in payload:
+            group = next(group for group in payload["concurrencyGroups"] for member in group["members"]
+                         if (member["harness"], member["provider"], member["model"]) == model_service)
+            return {**group, "limit": group["effectiveLimit"]}
         rows = payload.get("modelServiceConcurrency", payload.get("models"))
         return next(
             row
@@ -75,21 +80,22 @@ class PublicationInterfaceTests(ModelServiceConcurrencyTestCase):
         self.board_ = self.board(max_concurrent=8)
         self.board_.call("model_catalog_refresh", {})
 
-    def test_snapshot_reports_one_row_per_represented_model_service_with_defaults(self):
+    def test_snapshot_reports_default_concurrency_groups_and_service_members(self):
         snapshot = console_reads.console_snapshot_projection(self.board_.service)[0]
-        rows = {(row["harness"], row["provider"], row["model"]): row for row in snapshot["modelServiceConcurrency"]}
-        # The fixture catalog represents two dsh model services; every row carries exactly
-        # the frozen fields, effort variants collapse, and defaults apply.
-        self.assertEqual(set(rows), {MODEL_SERVICE_A, MODEL_SERVICE_B})
-        for row in rows.values():
-            self.assertEqual(set(row), {"harness", "provider", "model", "limit", "active"})
-            self.assertEqual(row["limit"], 2)
-            self.assertEqual(row["active"], 0)
+        groups = snapshot["concurrencyGroups"]
+        self.assertEqual(
+            {(member["harness"], member["provider"], member["model"])
+             for group in groups for member in group["members"]}, {MODEL_SERVICE_A, MODEL_SERVICE_B},
+        )
+        for group in groups:
+            self.assertEqual(len(group["members"]), 1)
+            self.assertEqual(group["effectiveLimit"], 2)
+            self.assertEqual(group["active"], 0)
 
     def test_model_buddies_pages_carry_the_same_model_service_rows(self):
         first = self.board_.call("buddy_list", {"limit": 1})
         self.assertEqual(len(first["modelServiceConcurrency"]), 1)
-        self.assertEqual(set(first["modelServiceConcurrency"][0]), {"harness", "provider", "model", "limit", "active"})
+        self.assertEqual(set(first["modelServiceConcurrency"][0]), {"nodeId", "harness", "provider", "model", "limit", "active", "concurrencyGroupId", "concurrencyGroupName", "coolingGroupId", "coolingGroupName"})
         full = self.board_.call("buddy_list", {"limit": 200})
         self.assertEqual(
             {(row["harness"], row["provider"], row["model"]) for row in full["modelServiceConcurrency"]},
@@ -178,7 +184,7 @@ class PolicyPatchTests(ModelServiceConcurrencyTestCase):
             self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
         # Nothing was published by a rejected draft.
         with board.store.db.read() as connection:
-            count = connection.execute("SELECT COUNT(*) AS count FROM model_services WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
+            count = connection.execute("SELECT COUNT(*) AS count FROM concurrency_groups WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
         self.assertEqual(count, 0)
 
     def test_limits_are_positive_integers(self):
@@ -237,7 +243,7 @@ class PolicyPatchTests(ModelServiceConcurrencyTestCase):
 
 
 
-            "modelServiceConcurrency": [{"harness": MODEL_SERVICE_A[0], "provider": MODEL_SERVICE_A[1], "model": MODEL_SERVICE_A[2], "limit": 4}],
+            "modelServiceConcurrency": [{"nodeId": FIXTURE_NODE_ID, "harness": MODEL_SERVICE_A[0], "provider": MODEL_SERVICE_A[1], "model": MODEL_SERVICE_A[2], "limit": 4}],
         }
         first = board.console_call("user_policy_publish", payload)
         self.assertFalse(first["duplicate"])
@@ -245,7 +251,7 @@ class PolicyPatchTests(ModelServiceConcurrencyTestCase):
         again = board.console_call("user_policy_publish", payload)
         self.assertTrue(again["duplicate"])
         with board.store.db.read() as connection:
-            count = connection.execute("SELECT COUNT(*) AS count FROM model_services WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
+            count = connection.execute("SELECT COUNT(*) AS count FROM concurrency_groups WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
         self.assertEqual(count, 1)
 
     def test_a_setting_survives_discovery_marking_the_model_unavailable(self):
@@ -255,13 +261,12 @@ class PolicyPatchTests(ModelServiceConcurrencyTestCase):
             connection.execute(
                 "UPDATE model_services SET unavailable_code='catalog.model-unavailable',unavailable_params_json='{}' WHERE model=?", (MODEL_SERVICE_B[2],)
             )
-        # The unavailable model service is no longer represented in the response, but the
-        # stored setting remains and applies again when the model service returns.
+        # The quota group still exposes its unavailable member and the recorded limit.
         snapshot = console_reads.console_snapshot_projection(board.service)[0]
-        self.assertNotIn(MODEL_SERVICE_B, {(row["harness"], row["provider"], row["model"]) for row in snapshot["modelServiceConcurrency"]})
+        self.assertEqual(self.model_service_row(snapshot, MODEL_SERVICE_B)["limit"], 7)
         with board.store.db.read() as connection:
             row = connection.execute(
-                "SELECT concurrency_limit FROM model_services WHERE model=?", (MODEL_SERVICE_B[2],)
+                "SELECT concurrency_limit FROM concurrency_groups WHERE group_id=(SELECT concurrency_group_id FROM model_services WHERE model=?)", (MODEL_SERVICE_B[2],)
             ).fetchone()
         self.assertEqual(row["concurrency_limit"], 7)
 

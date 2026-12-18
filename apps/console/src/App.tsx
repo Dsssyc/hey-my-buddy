@@ -219,7 +219,7 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
           authority={authority} writesAvailable={writesAvailable} onAddress={setTasksAddress} connectionError={connectionError} verifiedAtMs={verifiedAt} /> :
           key === "buddies" ? <BuddyConfig snapshot={snapshot} editor={editor} api={api} refresh={refresh} active={tab === key} mutationsAvailable={mutationsAvailable} /> :
             <Settings api={api} csrfToken={snapshot.csrfToken} connectionError={connectionError}
-              access={snapshot.consoleAccess} reminders={snapshot.reminderSettings} refresh={refresh} writesAvailable={writesAvailable}
+              executionNodes={snapshot.executionNodes} nodeNetwork={snapshot.nodeNetwork} access={snapshot.consoleAccess} reminders={snapshot.reminderSettings} refresh={refresh} writesAvailable={writesAvailable}
               active={tab === "settings"}
               theme={theme.choice} onTheme={theme.setChoice} language={getLanguageChoice()} onLanguage={setLanguageChoice} />}
       </section>)}

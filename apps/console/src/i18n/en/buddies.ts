@@ -7,11 +7,20 @@ import type zh from "../zh/buddies";
 import harness from "./buddies-harness";
 import roles from "./buddies-roles";
 import evaluation from "./evaluation";
+import limits from "./buddies-limits";
 import maintenance from "./maintenance";
 
 export default {
   routerWork, domainTree, routerProfiles, routerErrors,
-  maintenance,
+  maintenance, limits,
+  nodeScope: {
+    label: "Execution node scope",
+    revoked: "Trust for this execution node was revoked.",
+    search: "Search nodes",
+    noMatches: "No matching nodes",
+    originalName: "Original: {{name}}",
+    enabledCount: "{{n}} enabled",
+  },
   modelProfile,
   profile: {
     choose: "Choose buddy",
@@ -21,6 +30,7 @@ export default {
     dataFlow: "Building a profile sends model names and correspondence candidates to the profile buddy's model provider; the buddy can search public web sources.",
   },
   sections: {
+    limits: "Concurrency & Cooling",
     harness: "Harnesses",
     models: "Models",
     evaluation: "Evaluation",
@@ -84,19 +94,24 @@ export default {
     pendingHint: "Missing from the latest read since {{time}}; it remains usable as before. It is read again one hour after first going missing and marked unavailable only if still absent. No action is needed.",
     noProfile: "Enabled; no model profile yet.",
     fresh: "New",
-    occupancyUnknown: "In use: unknown",
-    occupancy: "In use {{active}} / {{limit}}",
     reading: "Reading unavailable buddies",
     retry: "Retry",
     limit: "Only the first {{n}} unavailable buddies are shown; search for earlier ones.",
     discovered: "New buddies: {{n}}, not enabled by default",
     discoveredNone: "No new buddies",
     refused: "The connection is lost or this session cannot write, so models cannot be discovered now; the draft is kept.",
+    autoRevealedNode: "Node {{node}} has no enabled models yet; “Enabled only” was turned off to show all available models.",
+    harnessAllDisabled: "All {{n}} models under this harness are disabled.",
+    showDisabledAction: "Show disabled models",
     empty: {
       none: "No models yet",
       noneHint: "Use “Discover models” to find the models this machine’s harnesses offer.",
       filtered: "No matching models",
       filteredHint: "Try another search, or remove a filter.",
+      unconfiguredNode: "No enabled models on {{node}}",
+      unconfiguredNodeHint: "{{n}} available models are disabled. Turn off “Enabled only” to configure them.",
+      unconfigured: "No enabled models yet",
+      unconfiguredHint: "{{n}} available models are disabled. Turn off “Enabled only” to configure them.",
     },
   },
   pane: {
@@ -114,10 +129,6 @@ export default {
     available: "Available",
     unavailable: "Unavailable",
     pending: "Pending",
-    concurrency: "Concurrency",
-    concurrencyLimit: "Concurrency limit",
-    occupancy: "In use: {{n}}",
-    range: "A positive integer is needed",
     note: "Reason",
     locked: {
       session: "Browser authorization has expired; authorize this browser again to change this",

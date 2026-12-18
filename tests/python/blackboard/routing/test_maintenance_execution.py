@@ -5,6 +5,7 @@ import json
 import hashlib
 from unittest.mock import Mock, patch
 
+from support import FIXTURE_NODE_ID
 from admission import admit_board, release_before_spawn
 from blackboard.routing.fixtures.maintenance_answers import coverage_events
 from blackboard.routing.fixtures.snapshot_coverage import read_sections
@@ -192,7 +193,7 @@ class MaintenanceExecutionTests(WorkflowTestCase):
         from hey_my_buddy.blackboard.routing.evidence import _loads
         self.configure()
         started = self.start()
-        identity = ('dsh', 'fixture', 'maintenance')
+        identity = (FIXTURE_NODE_ID, 'dsh', 'fixture', 'maintenance')
         def load():
             with self.board_.store.db.read() as db:
                 return _loads(self.board_.store, db, {identity}, now=self.clock.value)[identity]
@@ -1086,7 +1087,7 @@ class MaintenanceExecutionTests(WorkflowTestCase):
         self.board_.store.max_concurrent = 8
         with self.board_.store.db.write() as db:
             buddy_id = ":".join(BUDDY[key] for key in ("harness", "provider", "model", "effort"))
-            db.execute("UPDATE model_services SET concurrency_limit=1 WHERE harness=? AND provider=? AND model=?",
+            db.execute("UPDATE concurrency_groups SET concurrency_limit=1 WHERE group_id=(SELECT concurrency_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
                        tuple(BUDDY[key] for key in ("harness", "provider", "model")))
         work = self.submit(self.board_, request_id="same-service-worker", task="Occupy a model slot",
                            cwd=str(self.workdir("same-service-worker")), kind="worktree")

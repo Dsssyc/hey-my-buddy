@@ -5,16 +5,17 @@ import { afterEach, expect, it, vi } from "vitest";
 import i18n from "i18next";
 import { App } from "./App";
 import { ApiError, createApi } from "./api";
-import { BuddyName, BuddyNamesProvider } from "./components/AliasTag";
+import { BuddyIdentityName, BuddyName, BuddyNamesProvider } from "./components/AliasTag";
 import { snapshot, fixture, MEDIUM_ID, MEDIUM } from "./buddies/roles.testing";
 import { makeDraft, publication, rebaseDraft, draftDiffers } from "./draft";
 import { blockingIssues } from "./policy";
 import { modelServiceSearchText } from "./buddy-display";
-import { buddyQuad, routerCandidates } from "./buddies/roles";
+import { completeBuddyName } from "./buddy-name";
+import { routerCandidates } from "./buddies/roles";
 import { reasonText } from "./i18n/reason";
 import type { Reason } from "./reason";
 
-const model = "claude / anthropic / claude-sonnet-5";
+const model = "local / claude / anthropic / claude-sonnet-5";
 afterEach(async () => { cleanup(); window.location.hash = ""; await i18n.changeLanguage("zh"); });
 
 it("publishes setting and clearing an alias through the drawer without republishing enabled", async () => {
@@ -96,12 +97,12 @@ it("merges alias drafts per field, retains concurrent enabled changes and report
   expect(rebaseDraft(draft, baseline, fresh).conflicts).toMatchObject([{ field: "alias", buddyId: MEDIUM_ID, kind: "changed" }]);
 });
 
-it("searches aliases and four-part names in both catalogue and Router candidates", () => {
+it("searches aliases and complete names in both catalogue and Router candidates", () => {
   const buddy = { ...snapshot().buddies[0], alias: "Review desk" };
   expect(modelServiceSearchText(buddy)).toContain("review desk");
   expect(modelServiceSearchText(buddy)).toContain(MEDIUM.toLowerCase());
   expect(routerCandidates([buddy], [], "review", "REVIEW DESK")[0].buddy).toBe(buddy);
-  expect(buddyQuad(buddy)).toBe(MEDIUM);
+  expect(completeBuddyName(buddy)).toBe(MEDIUM);
 });
 
 it("resolves aliases by identity fields and draws no tag for an unset alias", () => {
@@ -112,9 +113,26 @@ it("resolves aliases by identity fields and draws no tag for an unset alias", ()
   expect(document.querySelector('[data-slot=alias-tag]')).toBeNull();
 });
 
+it("uses the recorded node to resolve the alias and omits a missing node segment", () => {
+  const local = { ...snapshot().buddies[0], alias: "Local reviewer" };
+  const remote = { ...local, buddyId: "other-buddy", nodeId: "node-other", nodeAlias: "Workshop", isLocal: false, alias: "Workshop reviewer" };
+  const { container } = render(<BuddyNamesProvider buddies={[local, remote]}>
+    <BuddyIdentityName buddy={{ ...remote, alias: "Older alias" }} />
+    <BuddyIdentityName buddy={{ harness: local.harness, provider: local.provider, model: local.model, effort: local.effort }} />
+  </BuddyNamesProvider>);
+  const names = [...container.querySelectorAll('[data-slot="buddy-name"]')];
+  expect(names.map(name => name.textContent)).toEqual([
+    "Workshop / claude / anthropic / claude-sonnet-5 / mediumWorkshop reviewer",
+    "claude / anthropic / claude-sonnet-5 / mediumLocal reviewer",
+  ]);
+  expect(routerCandidates([local, remote], [], "review", "workSHOP/claude /anthropic")).toEqual([
+    expect.objectContaining({ buddy: remote }),
+  ]);
+});
+
 it("adds the current alias to buddy identities nested in routing reasons", () => {
   const buddy = { ...snapshot().buddies[0], alias: "Review desk" };
-  const identity = { harness: buddy.harness, provider: buddy.provider, model: buddy.model, effort: buddy.effort };
+  const identity = { nodeId: buddy.nodeId, nodeAlias: buddy.nodeAlias, harness: buddy.harness, provider: buddy.provider, model: buddy.model, effort: buddy.effort };
   const { container } = render(<BuddyNamesProvider buddies={[buddy]}><ReasonMessage reason={{ code: "alias.conflict", params: { conflictingBuddy: identity } }} /></BuddyNamesProvider>);
   expect(container.textContent).toBe(`这个别名已被 ${MEDIUM}Review desk 使用。`);
   expect(container.querySelector('[data-slot=alias-tag]')?.textContent).toBe("Review desk");

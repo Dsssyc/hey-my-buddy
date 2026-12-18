@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import blackboard.tasks.test_workspace as fixtures
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.errors import BoardError
 
 
@@ -250,7 +250,7 @@ class WorkspaceBoundaryTests(unittest.TestCase):
         manifest = self.prepare()
         checkout = Path(manifest["path"])
         real_remove = workspace.private_dirs.remove_tree
-        from hey_my_buddy.blackboard.tasks.checkout_processes import removal_sibling
+        from hey_my_buddy.checkout_processes import removal_sibling
         sibling = removal_sibling(checkout)
 
         def failed_remove(path, **kwargs):

@@ -57,7 +57,7 @@ def _session_receipts(connection, harnesses: set[str], task_ids: set[str] | None
                     f" OR json_extract({valid},'$.result.turn.sessionId') IN (SELECT value FROM json_each(?)))")
         args.extend([json.dumps(sorted(session_ids))] * 2)
     attempts = connection.execute(
-        "SELECT a.attempt_id,a.task_id,a.adapter,a.execution_state,a.shutdown_confirmed,a.result_json,a.result_form "
+        "SELECT a.node_id,a.attempt_id,a.task_id,a.adapter,a.execution_state,a.shutdown_confirmed,a.result_json,a.result_form "
         "FROM attempts a WHERE a.adapter IN (SELECT value FROM json_each(?)) AND a.result_json IS NOT NULL" + filters
         + " ORDER BY a.attempt_id", args
     ).fetchall()
@@ -95,7 +95,7 @@ def _session_receipts(connection, harnesses: set[str], task_ids: set[str] | None
             mode = native.get('resumeMode')
             if mode not in {'initial', 'reconstructed-new-session', 'native-session'}:
                 continue
-            rows.append({'harness': harness, 'taskId': row['task_id'], 'attemptId': row['attempt_id'],
+            rows.append({'nodeId': row['node_id'], 'harness': harness, 'taskId': row['task_id'], 'attemptId': row['attempt_id'],
                          'sessionId': session_id, 'shutdownConfirmed': bool(row['shutdown_confirmed']),
                          'executionState': row['execution_state'], 'resumeMode': mode,
                          'storageOwner': native['storageOwner'],
@@ -107,11 +107,11 @@ def _session_receipts(connection, harnesses: set[str], task_ids: set[str] | None
 
 def _created_sessions(rows):
     rows = [row for row in rows if row['executionState'] == 'finished' and row['shutdownConfirmed']]
-    created = {(row['harness'], row['taskId'], row['sessionId']) for row in rows
+    created = {(row['nodeId'], row['harness'], row['taskId'], row['sessionId']) for row in rows
                if row['resumeMode'] in {'initial','reconstructed-new-session'}}
     threads = {}
     for row in rows:
-        key = (row['harness'], row['taskId'], row['sessionId'])
+        key = (row['nodeId'], row['harness'], row['taskId'], row['sessionId'])
         if key not in created:
             continue
         if key not in threads:
@@ -120,7 +120,7 @@ def _created_sessions(rows):
     return list(threads.values())
 
 
-def session_references(connection, session_keys: set[tuple[str, str]]) -> list[dict]:
+def session_references(connection, session_keys: set[tuple[str, str, str]]) -> list[dict]:
     """Exact user-store references, including interrupted turns without a receipt.
 
     Preparing a native continuation writes previous_session_id before its
@@ -128,22 +128,22 @@ def session_references(connection, session_keys: set[tuple[str, str]]) -> list[d
     thread even if its execution has not produced a native receipt yet.
     """
     harnesses = _user_store_harnesses()
-    session_keys = {(harness, session_id) for harness, session_id in session_keys if harness in harnesses}
+    session_keys = {(node_id, harness, session_id) for node_id, harness, session_id in session_keys if harness in harnesses}
     if not session_keys:
         return []
-    harnesses = {harness for harness, _ in session_keys}
-    session_ids = {session_id for _, session_id in session_keys}
+    harnesses = {harness for _, harness, _ in session_keys}
+    session_ids = {session_id for _, _, session_id in session_keys}
     references = [row for row in _session_receipts(connection, harnesses, session_ids=session_ids)
                   if row['storageOwner'] == 'harness-user-store'
-                  and (row['harness'], row['sessionId']) in session_keys]
+                  and (row['nodeId'], row['harness'], row['sessionId']) in session_keys]
     for row in connection.execute(
-            'SELECT a.adapter,t.run_id,t.previous_session_id FROM workflow_turns t'
+            'SELECT a.node_id,a.adapter,t.run_id,t.previous_session_id FROM workflow_turns t'
             ' JOIN attempts a ON a.attempt_id=t.attempt_id'
             " WHERE a.result_json IS NULL AND t.resume_mode='native-session'"
-            " AND (a.adapter,t.previous_session_id) IN ("
-            "SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))",
+            " AND (a.node_id,a.adapter,t.previous_session_id) IN ("
+            "SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?))",
             (json.dumps(sorted(session_keys)),)):
-        references.append({'taskId': row['run_id'], 'harness': row['adapter'], 'sessionId': row['previous_session_id']})
+        references.append({'nodeId': row['node_id'], 'taskId': row['run_id'], 'harness': row['adapter'], 'sessionId': row['previous_session_id']})
     return references
 
 

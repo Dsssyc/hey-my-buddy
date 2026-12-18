@@ -45,7 +45,7 @@ class StoreConcurrencyTestCase(EvaluationFixtures):
             {
                 "cwd": cwd, "title": title, "task": task,
                 "macroTaskId": "standalone",
-                "buddy": " / ".join((*model_service, effort)),
+                "buddy": " / ".join(("local", *model_service, effort)),
                 "checkout": "existing", "access": "write", "inputs": [], "writeScope": ["."],
                 "expectedSeconds": 1800,
             },
@@ -98,9 +98,9 @@ class CurrentSchemaTests(BoardTestCase):
             }
         self.assertEqual(
             columns,
-            {"harness", "provider", "model", "description", "context_window", "input_modalities_json",
+            {"node_id", "harness", "provider", "model", "description", "context_window", "input_modalities_json",
              "unavailable_code", "unavailable_params_json", "unavailable_content", "pending_since",
-             "confirmed_absent_at", "concurrency_limit", "source_sequence"},
+             "confirmed_absent_at", "concurrency_group_id", "cooling_group_id", "source_sequence"},
         )
         self.assertEqual(model_services, 0)
         self.assertTrue({"model_harness", "model_provider", "model_model"} <= attempt_columns)

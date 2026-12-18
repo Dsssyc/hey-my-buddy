@@ -1,3 +1,4 @@
+from support import FIXTURE_NODE_ID
 """Cumulative facts share lifecycle transactions and outlive deleted records."""
 from contextlib import ExitStack
 from datetime import datetime, timedelta
@@ -22,7 +23,9 @@ class StatisticsStorageTests(WorkflowTestCase):
 
     def facts(self):
         with self.board_.store.db.read() as db:
-            return domain_statistics(db, [{"buddy_id": "fixture", **BUDDY}])["fixture"]
+            buddy = dict(db.execute("SELECT * FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=? AND effort=?",
+                                    (FIXTURE_NODE_ID, *BUDDY.values())).fetchone())
+            return domain_statistics(db, [buddy])[buddy["buddy_id"]]
 
     def maintenance(self):
         task_id = self.board_.submit_execution(
@@ -110,7 +113,7 @@ class StatisticsStorageTests(WorkflowTestCase):
         with self.board_.store.db.write() as db:
             stage_and_commit(db, packet=packet, answer=answer, maintenance_run_id="maintenance")
             statistics.accumulate_infrastructure(db, BUDDY,
-                {"terminationReason": "harness-error", "result": {"code": "harness-unavailable"}}, self.board_.store.now())
+                {"terminationReason": "harness-error", "result": {"code": "harness-unavailable"}}, self.board_.store.now(), node_id=FIXTURE_NODE_ID)
         before = self.facts()
         with ExitStack() as stack:
             for stage in ("_delete_sessions", "_delete_workspaces", "_delete_private_roots"):

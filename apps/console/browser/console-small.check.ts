@@ -11,7 +11,7 @@ import { open, test } from "./preview";
  */
 const macro = "macro-11111111-1111-4111-8111-111111111111";
 const leads = "macro-22222222-2222-4222-8222-222222222222";
-const MODEL = "codex / openai / gpt-5-codex";
+const MODEL = "local / codex / openai / gpt-5-codex";
 const captures = fileURLToPath(new URL("../../../tmp/console-small", import.meta.url));
 
 const token = (page: Page, name: string) => page.evaluate(value => {
@@ -116,7 +116,7 @@ async function saveOnce(page: Page) {
   await open(page, "#buddies/models");
   await page.getByRole("button", { name: MODEL, exact: true }).click();
   const drawer = page.getByRole("region", { name: MODEL, exact: true });
-  await drawer.getByRole("spinbutton", { name: "并发上限", exact: true }).fill("3");
+  await drawer.getByRole("textbox", { name: "别名", exact: true }).fill("Preview alias");
   const saveBar = page.getByRole("region", { name: "未保存的修改" });
   await saveBar.getByRole("button", { name: /^保存$/ }).click();
   await expect(notice(page)).toBeVisible();
@@ -156,7 +156,7 @@ for (const motion of ["no-preference", "reduce"] as const) test.describe(`succes
     await saveOnce(page);
     await page.waitForTimeout(1000);
     const drawer = page.getByRole("region", { name: MODEL, exact: true });
-    await drawer.getByRole("spinbutton", { name: "并发上限", exact: true }).fill("4");
+    await drawer.getByRole("textbox", { name: "别名", exact: true }).fill("Second alias");
     await expect(notice(page)).toHaveCount(0);
     await page.waitForTimeout(4500);
     await expect(notice(page)).toHaveCount(0);
@@ -172,7 +172,7 @@ test.describe("a turn without a checkout", () => {
       await open(page, `#tasks/macro-77777777-7777-4777-8777-777777777777/preview-run-none-${access}/2`);
       const band = page.locator('[data-slot=detail-band]').first();
       await expect(band).toBeVisible();
-      await expect(band).toContainText("codex / openai / gpt-5-codex / high");
+      await expect(band).toContainText("local / codex / openai / gpt-5-codex / high");
       await expect(band).toContainText("未记录路由");
       if (theme === "dark") {
         mkdirSync(captures, { recursive: true });

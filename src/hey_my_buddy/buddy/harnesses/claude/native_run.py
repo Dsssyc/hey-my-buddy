@@ -50,6 +50,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from ....protocol.remote_redaction import redact_remote_message
 from ....protocol.reasons import reason as make_reason
 
 from ....errors import BoardError
@@ -1206,6 +1207,7 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
     deadline = execution_deadline(request.budget.timeout_seconds)
     tools = _tool_evidence(request)
     session_record = (SessionRecord(request.session_record_path, request.identity.attempt_id,
+                                    redactor=request._redactor,
                                     failure=request.session_record_failure.to_payload()
                                     if request.session_record_failure is not None else None)
                       if request.session_record_path is not None else None)
@@ -1312,6 +1314,7 @@ def _run_round(request: RunRequest, *, observer, services, cancelled, tools: Rea
             configuration = inquiry.configuration
             inquiry_bridge = InquiryBridge(
                 identity=configuration["identity"], journal_path=configuration["inquiryJournalPath"],
+                redactor=request._redactor,
                 attention_path=configuration.get("attentionPath"), live=live,
                 error_factory=ClaudeProtocolError,
                 event_metadata=lambda message: {"kind": str(message.get("kind") or "event")},
@@ -1413,7 +1416,8 @@ def _run_round(request: RunRequest, *, observer, services, cancelled, tools: Rea
             # a deadline or a process failure. A value the native stream never
             # reported stays null instead of being estimated.
             state.token_usage = collector.evidence.token_usage()
-            state.last_assistant_message = collector.evidence.last_assistant_message()
+            state.last_assistant_message = redact_remote_message(
+                collector.evidence.last_assistant_message(), request._redactor)
         if spawn is not None:
             state.shutdown, state.exit_code = _stop_native(spawn, preparation.deadline)
             expected_stop = collector is not None and collector.root_stop_requested

@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from admission import admit_board
 from blackboard.tasks.test_workflow_real import BUDDY, RealWorkspaceTestCase
-from hey_my_buddy.blackboard.tasks import workflow as workflow_module, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import workflow as workflow_module
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.workspace_manifest import turn_manifest
 from support import enable_fixture_buddy
@@ -21,12 +22,8 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
         board = self.board(max_concurrent=4)
         enable_fixture_buddy(board.store, BUDDY)
         with board.store.db.write() as db:
-            db.execute(
-                "INSERT INTO model_services(harness,provider,model,concurrency_limit)"
-                " VALUES(?,?,?,8) ON CONFLICT(harness,provider,model)"
-                " DO UPDATE SET concurrency_limit=8",
-                (BUDDY["harness"], BUDDY["provider"], BUDDY["model"]),
-            )
+            from blackboard.quota_support import seed_model_service
+            seed_model_service(db, BUDDY["harness"], BUDDY["provider"], BUDDY["model"], limit=8)
         return board
 
     def _submit(self, board, title: str, *, macro_task_id: str = "standalone",
@@ -34,7 +31,7 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
                 delegation: bool = False) -> dict:
         params = {
             "cwd": str(self.repo), "title": title, "task": "Scoped workspace task",
-            "buddy": " / ".join(BUDDY.values()), "checkout": checkout,
+            "buddy": "local / " + " / ".join(BUDDY.values()), "checkout": checkout,
             "access": "full" if delegation else "write",
             "writeScope": ["."] if delegation else list(scope),
             "inputs": [], "expectedSeconds": 1800,
@@ -290,7 +287,8 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
         self.assertFalse(checkout.exists())
 
     def test_schema_42_to_43_recovers_deadlocked_cancelled_conflict_to_conclude_and_reclaim(self):
-        from hey_my_buddy.blackboard.store.upgrade import upgrade_state
+        from hey_my_buddy.blackboard.store import schema_42_43
+        from hey_my_buddy.blackboard.store.db import SCHEMA_VERSION
 
         board = self._board()
         submitted = self._submit(board, "legacy-deadlocked-conflict")
@@ -301,7 +299,6 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
 
         # Reproduce the exact schema-42 deadlocked row produced by prior cancel-on-open-conflict.
         with board.store.db.write() as db:
-            db.execute("UPDATE meta SET value='42' WHERE key='schema_version'")
             db.execute("UPDATE workflow_requests SET state='cancelled' WHERE request_id=?", (old_request_id,))
             db.execute("UPDATE workflow_runs SET state='cancelled', active_request_id=NULL WHERE run_id=?", (run_id,))
             db.execute("UPDATE workspace_reservations SET state='released' WHERE holder_task_id=?", (run_id,))
@@ -310,9 +307,10 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
                 payload={"note": "Prior schema-42 cancel", "actor": {"role": "host"},
                          "stopInitiator": "host", "honestShutdown": True},
             )
+            schema_42_43.upgrade(db)
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "43")
+            db.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(SCHEMA_VERSION),))
         board.store.db.close()
-
-        self.assertEqual(upgrade_state(self.directory), {"sourceSchema": 42, "targetSchema": 44})
 
         reopened = self._board()
         after = reopened.call("workflow_get", {"runId": run_id, "includeAudit": True})

@@ -1,4 +1,4 @@
-"""Service lifecycle and direct execution scheduling."""
+"""Blackboard lifecycle and its connection to the local Execution Node."""
 from __future__ import annotations
 
 from ... import locking
@@ -20,14 +20,26 @@ from ...protocol import rpc_config
 from ...install import launcher, runtime
 from ..tasks import scheduling
 from ...console.server import Console
+from ...protocol.c4_relay import (
+    C4RelaySupervisor, network_config_path, node_credential_path, offline_relay_status, read_private_json,
+    write_private_json,
+)
 from ...protocol.contracts import CONTROL_NAME, CONTRACT_VERSION, BuddyControl
-from ..store.db import SCHEMA_VERSION, utc_now
-from ...private_files import publish_bytes, read_text
+from ...protocol.local_node import configure_local_node, node_running, stop_local_node
+from ...protocol.node_control import (
+    BOARD_ID_METADATA, INPUT_BINDING_METADATA, MAX_CHUNK_BYTES, NODE_ID_METADATA, BoardInput,
+    decode_envelope, encode_chunk, validate_input_binding, validate_node_identity,
+)
+from ..store.db import SCHEMA_VERSION, board_id, local_node, utc_now
+from ...json_codec import canonical_json, decode_strict_json
+from ...private_dirs import ensure_private_dir
+from ...private_files import open_read, publish_bytes, read_text
 from ...text import configure_utf8_output
 from ...errors import BoardError
 from .service import BoardService
-from .execution_scheduler import ExecutionScheduler
+from .execution_scheduler import NodeScheduler
 from .live_registry import LiveRegistry
+from .node_pool import NodePool
 from ..store.store import BoardStore
 from ...protocol.transport import LIFETIME_LOCKS, ServiceError, owner_held_message
 from ...state_root import check_state_root, get_state_dir
@@ -37,6 +49,48 @@ DRAIN_SECONDS_DEFAULT = 10
 
 def atomic_json(path: Path, value: dict) -> None:
     publish_bytes(path, json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+
+
+class _BoardInput:
+    def __init__(self, store, board_id, node_tokens=None):
+        self.store = store
+        self.board_id = board_id
+        self.node_tokens = node_tokens
+
+    def admit(self, context):
+        metadata = context.metadata
+        node_id = metadata.get(NODE_ID_METADATA)
+        if metadata.get(BOARD_ID_METADATA) != self.board_id:
+            return cc.AdmissionDecision.deny("board input credential refused")
+        try:
+            validate_node_identity(self.board_id, node_id)
+            if self.node_tokens is None:
+                expected = read_private_json(node_credential_path(self.store.directory, node_id))["token"]
+            else:
+                expected = self.node_tokens.get(node_id)
+            supplied = metadata.get("token", "")
+            if expected is None or not hmac.compare_digest(expected.encode(), supplied.encode()):
+                return cc.AdmissionDecision.deny("board input credential refused")
+            raw = metadata[INPUT_BINDING_METADATA]
+            if len(raw) > 1024:
+                raise ValueError("input binding exceeds its bound")
+            fact = decode_strict_json(raw)
+            validate_input_binding(fact, board_id=self.board_id, node_id=node_id)
+            path = self.store.authorize_node_input(fact)
+        except (KeyError, ValueError, OSError, BoardError):
+            return cc.AdmissionDecision.deny("board input binding refused")
+        return cc.AdmissionDecision.allow(extension=(fact, path))
+
+    def pull_input(self, request):
+        fact, path = cc.current_call_context().extension
+        with request:
+            if canonical_json(decode_envelope(request)) != canonical_json(fact):
+                raise ValueError("input request differs from the admitted binding")
+        with open_read(path) as stream:
+            if os.fstat(stream.fileno()).st_size != fact["sizeBytes"]:
+                raise BoardError("NODE_INPUT_MISMATCH", "Frozen input changed size")
+            for seq, data in enumerate(iter(lambda: stream.read(MAX_CHUNK_BYTES), b"")):
+                yield encode_chunk(seq, data)
 
 
 class Daemon:
@@ -73,7 +127,12 @@ class Daemon:
         self.endpoint_path = self.directory / "control.json"
         self.resume_path = self.directory / "restart.resume.json"
         self.stop_path = self.directory / "stop.request.json"
-        self.scheduler: ExecutionScheduler | None = None
+        self.scheduler: NodeScheduler | None = None
+        self.node = None
+        self.nodes = None
+        self.input_runtime = None
+        self.relay = None
+        self._network_lock = threading.RLock()
 
     def acquire_exclusive(self) -> None:
         for name in LIFETIME_LOCKS:
@@ -107,18 +166,36 @@ class Daemon:
             console_factory=self.on_console,
             automatic_discovery=True,
             admission_lock=self._admission_lock,
+            node=self.node, nodes=self.nodes, network=self,
         )
 
     def run(self) -> int:
         self.directory = check_state_root(self.directory, create=True)
         self.control["rpc_profile"] = rpc_config.configure_server(self.directory)
         self.acquire_exclusive()
+        rollback_local_node = False
         try:
             self.store.initialize()
+            with self.store.db.read() as connection:
+                identity = board_id(connection)
+                local = local_node(connection)
+            self.node = configure_local_node(self.directory, identity, local['node_id'], local['node_name'],
+                                             self.store.max_concurrent)
+            rollback_local_node = not node_running(self.directory)
+            self.node.ensure()
+            self._start_input_runtime()
+            try:
+                network = read_private_json(network_config_path(self.directory))
+            except FileNotFoundError:
+                pass
+            else:
+                self._start_relay(network)
+            self.nodes = NodePool(self.store, self.node, relay=lambda: self.relay)
+            self.store.node_pool = self.nodes
+            self.store.local_node = self.node
             service = self.service()
             self.harnesses = service.harnesses
-            self.scheduler = ExecutionScheduler(service, live_registry=self.live_registry)
-            service.execution_scheduler = self.scheduler
+            self.scheduler = NodeScheduler(service, self.nodes, live_registry=self.live_registry)
             self.store.on_change = self._board_changed
             self.console = Console(self.store, service, runtime_identity=self.control["runtime"])
             self.console.start(issue_ticket=False)
@@ -146,13 +223,88 @@ class Daemon:
             self._router_maintenance.thread.start()
             self._maintenance = threading.Thread(target=self._maintain, name="workspace-maintenance", daemon=True)
             self._maintenance.start()
+            rollback_local_node = False
             self.stopping.wait()
             return 0
         finally:
-            self.cleanup()
+            self.cleanup(rollback_local_node=rollback_local_node)
+
+    def _start_input_runtime(self):
+        self.input_runtime = cc.Runtime(inherit_env=False)
+        root = None if os.name == "nt" else str(ensure_private_dir(self.directory / "board-input-ipc"))
+        self.input_runtime.set_local_endpoint(root=root)
+        tokens = {self.node.node_id: self.node.token}
+        resource = _BoardInput(self.store, self.node.board_id, tokens)
+        self.input_runtime.set_server(admission_hook=resource.admit, max_payload_size=2 * MAX_CHUNK_BYTES)
+        self.input_runtime.register(BoardInput, resource, name=BoardInput.__name__,
+                                    concurrency=cc.ConcurrencyConfig(mode="parallel"))
+        atomic_json(self.directory / "board-input.json", {"address": self.input_runtime.server_address(), "ipcRoot": root})
+
+    def _register_relay_input(self, url, ipc_root):
+        relay_runtime = cc.Runtime(inherit_env=False)
+        try:
+            relay_runtime.set_local_endpoint(root=ipc_root)
+            relay_runtime.set_relay_anchor(url)
+            resource = _BoardInput(self.store, self.node.board_id)
+            relay_runtime.set_server(admission_hook=resource.admit, max_payload_size=2 * MAX_CHUNK_BYTES)
+            relay_runtime.register(BoardInput, resource, name=f"hmb-board-input-{self.node.board_id}",
+                                   concurrency=cc.ConcurrencyConfig(mode="parallel"))
+        except BaseException:
+            relay_runtime.shutdown(timeout=5)
+            raise
+        return relay_runtime
+
+    def _start_relay(self, network):
+        relay = C4RelaySupervisor(self.directory / "network", network, self._register_relay_input)
+        relay.start()
+        self.relay = relay
+
+    def _stop_relay(self):
+        if self.relay is not None:
+            relay, self.relay = self.relay, None
+            if self.nodes is not None:
+                self.nodes.reset_network()
+            relay.stop()
+
+    def network_status(self):
+        relay = self.relay
+        status = relay.status() if relay is not None else offline_relay_status()
+        return status | {"configured": relay is not None, "boardId": self.node.board_id,
+                         "bridgeUrl": relay.config.get("bridge") if relay is not None else None}
+
+    def configure_network(self, params):
+        path = network_config_path(self.directory)
+        action = params.get("action", "status")
+        with self._network_lock:
+            if self.stopping.is_set():
+                raise BoardError("SERVICE_STOPPING", "The Board is stopping")
+            if action == "disable":
+                path.unlink(missing_ok=True)
+                self._stop_relay()
+            elif action == "configure":
+                network = {key: value for key, value in params["network"].items() if value is not None}
+                try:
+                    previous = read_private_json(path)
+                except FileNotFoundError:
+                    previous = None
+                network.setdefault("relayId", previous["relayId"] if previous else f"hmb-board-{self.node.board_id}")
+                if previous != network:
+                    self._stop_relay()
+                    try:
+                        self._start_relay(network)
+                        write_private_json(path, network)
+                    except BaseException:
+                        self._stop_relay()
+                        if previous is not None:
+                            self._start_relay(previous)
+                        raise
+            elif action == "force-leave":
+                if self.relay is None:
+                    raise BoardError("C4_UNAVAILABLE", "Board networking is disabled")
+                self.relay.force_leave(params["relayId"])
+            return self.network_status()
 
     def _maintain(self) -> None:
-        next_recovery = time.monotonic() + 15
         next_reclaim = 0
         while not self.stopping.is_set():
             if time.monotonic() >= next_reclaim:
@@ -170,12 +322,6 @@ class Daemon:
                 next_reclaim = time.monotonic() + 60
             if self.stopping.wait(2):
                 break
-            if time.monotonic() >= next_recovery:
-                try:
-                    self.store.recover_executions()
-                except Exception as error:
-                    self.store.persistence_error = f"Execution recovery: {type(error).__name__}: {error}"
-                next_recovery = time.monotonic() + 15
 
     def on_stop(self, params: dict) -> dict:
         drain = int(params.get("drainSeconds", DRAIN_SECONDS_DEFAULT))
@@ -189,9 +335,18 @@ class Daemon:
         if self.scheduler is not None:
             self.scheduler.send_pending_stops()
         unresolved = self.drain(drain)
+        node_stopped = False
+        if not unresolved:
+            if self.scheduler is not None:
+                self.scheduler.stop()
+            try:
+                stop_local_node(self.directory, require_idle=True)
+                node_stopped = True
+            except BoardError as error:
+                self.store.record_service_issue("node-shutdown", error)
         self.stopping.set()
         self.store.stop_waiters()
-        return {"action": "stop", "stopped": not unresolved, "cancelledQueued": queued,
+        return {"action": "stop", "stopped": not unresolved and node_stopped, "cancelledQueued": queued,
                 "cancelRequested": active, "unresolvedAttempts": unresolved, "drainSeconds": drain}
 
     def on_restart(self, params: dict) -> dict:
@@ -269,11 +424,27 @@ class Daemon:
             for attempt in self.store.active_work()["attempts"]
         ]
 
-    def cleanup(self) -> None:
+    def cleanup(self, *, rollback_local_node: bool = False) -> None:
         self.stopping.set()
         self.store.stop_waiters()
+        with self._network_lock:
+            self._stop_relay()
         if self.scheduler is not None:
             self.scheduler.stop()
+        if rollback_local_node:
+            try:
+                stop_local_node(self.directory, require_idle=True)
+            except (BoardError, OSError, cc.error.CCBaseError):
+                logging.exception("Could not stop the idle local Execution Node after a failed Board startup")
+        if self.nodes is not None:
+            self.nodes.close()
+        elif self.node is not None:
+            self.node.client.close()
+        if self.input_runtime is not None:
+            (self.directory / "board-input.json").unlink(missing_ok=True)
+            outcome = self.input_runtime.shutdown(timeout=rpc_config.SERVICE_STARTUP_TIMEOUT_SECONDS)
+            if not outcome.get("completed"):
+                logging.warning("Board input runtime shutdown incomplete: %s", outcome)
         if getattr(self, '_reminders', None) is not None:
             self._reminders.thread.join()
         if getattr(self, '_router_maintenance', None) is not None:

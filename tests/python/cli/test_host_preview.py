@@ -809,18 +809,18 @@ class PreviewDeletionTest(unittest.TestCase):
     def test_provider_clear_replies_are_flat_and_idempotent(self) -> None:
         with self.server() as server:
             params = {"requestId": "synthetic-clear-1", "harness": "dsh", "provider": "deepseek-official"}
-            status, first = self.call(server, "/api/command", "quota_redetect", params)
+            status, first = self.call(server, "/api/command", "cooling_clear", params)
             self.assertEqual(200, status)
             self.assertEqual({"harness": "dsh", "provider": "deepseek-official", "cleared": True,
                               "duplicate": False}, first["result"])
-            _, replay = self.call(server, "/api/command", "quota_redetect", params)
+            _, replay = self.call(server, "/api/command", "cooling_clear", params)
             self.assertEqual({**first["result"], "duplicate": True}, replay["result"])
-            _, none = self.call(server, "/api/command", "quota_redetect", {**params, "requestId": "synthetic-clear-2"})
+            _, none = self.call(server, "/api/command", "cooling_clear", {**params, "requestId": "synthetic-clear-2"})
             self.assertEqual({"harness": "dsh", "provider": "deepseek-official", "cleared": False,
                               "duplicate": False}, none["result"])
             _, snapshot = self.call(server, "/api/console")
             self.assertIsNone(snapshot["harnesses"][0]["providers"][0]["coolingUntil"])
-            _, expired = self.call(server, "/api/command", "quota_redetect", {
+            _, expired = self.call(server, "/api/command", "cooling_clear", {
                 "requestId": "synthetic-clear-expired", "harness": "zcode", "provider": "zai"})
             self.assertEqual({"harness": "zcode", "provider": "zai", "cleared": True,
                               "duplicate": False}, expired["result"])

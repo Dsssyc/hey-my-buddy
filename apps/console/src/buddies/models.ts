@@ -1,12 +1,13 @@
 import { formatDateTime } from "../i18n/format";
 import type { Reason } from "../reason";
 import { reasonText } from "../i18n/reason";
+import { modelServiceName } from "../buddy-name";
 import type { TFunction } from "i18next";
-import { modelServiceSearchText, harnessGroups } from "../buddy-display";
-import { MODEL_SERVICE_CONCURRENCY_DEFAULT, concurrencyEntryFor, modelServicePending, modelServices } from "../console-data";
+import { matchesModelService, harnessGroups } from "../buddy-display";
+import { modelServiceKey, modelServicePending, modelServices } from "../console-data";
 import type { ModelServiceGroup } from "../console-data";
 import { effortText } from "../buddy-name";
-import type { ConsoleView, HarnessHealth, PreferenceMode, Buddy, Snapshot } from "../types";
+import type { ConsoleView, HarnessHealth, PreferenceMode, Buddy, ConcurrencyGroup, CoolingGroup, Snapshot } from "../types";
 
 /** One buddy on the reasoning-effort scale of one model. */
 export type BuddyChip = {
@@ -29,10 +30,8 @@ export type ModelRow = {
   pending: boolean;
   pendingSince: string | null;
   fresh: boolean;
-  /** The draft's limit; what the user typed stays here even while it is not a valid limit. */
-  limit: number;
-  /** Published occupancy; null while the board has not reported this model. */
-  occupancy: number | null;
+  concurrencyGroup: ConcurrencyGroup | undefined;
+  coolingGroup: CoolingGroup | undefined;
 };
 
 /** The rows of one harness, which fold into a single row. */
@@ -57,12 +56,11 @@ type ModelFilters = { query: string; enabledOnly: boolean; showUnavailable: bool
  * and 显示不可用 adds the models that have no available buddy at all.
  */
 export function listedModels(buddies: Buddy[], { query, enabledOnly, showUnavailable }: ModelFilters): ModelServiceGroup[] {
-  const needle = query.trim().toLowerCase();
   return modelServices(buddies).filter(modelService => {
     const shown = showUnavailable ? modelService.buddies : modelService.buddies.filter(buddy => buddy.available);
     return shown.length > 0
       && (!enabledOnly || shown.some(buddy => buddy.enabled))
-      && (!needle || modelService.buddies.some(buddy => modelServiceSearchText(buddy).includes(needle)));
+      && modelService.buddies.some(buddy => matchesModelService(buddy, query));
   });
 }
 
@@ -77,16 +75,16 @@ function reasonsOf(buddies: Buddy[]): Reason[] {
  * harness with no enabled buddy, or one that cannot work, starts folded until
  * the user says otherwise.
  */
-export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh }: {
+export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh, unfoldReady = false }: {
   listed: ModelServiceGroup[]; data: ConsoleView; recorded: Snapshot; harnesses: HarnessHealth[];
-  folded: Record<string, boolean>; fresh: ReadonlySet<string>;
+  folded: Record<string, boolean>; fresh: ReadonlySet<string>; unfoldReady?: boolean;
 }): HarnessBlock[] {
+  const concurrencyByKey = new Map(recorded.concurrencyGroups.flatMap(group => group.members.map(member => [modelServiceKey(member), group] as const)));
+  const coolingByKey = new Map(recorded.coolingGroups.flatMap(group => group.members.map(member => [modelServiceKey(member), group] as const)));
   const blocks = harnessGroups(listed, data.buddies).map((group): HarnessBlock => {
     const health = harnesses.find(row => row.harness === group.harness);
     const models = group.modelServices.map((modelService): ModelRow => {
       const pending = modelServicePending(modelService.buddies);
-      const limit = concurrencyEntryFor(data.modelServiceConcurrency, modelService.buddies[0])?.limit ?? MODEL_SERVICE_CONCURRENCY_DEFAULT;
-      const active = concurrencyEntryFor(recorded.modelServiceConcurrency, modelService.buddies[0])?.active;
       return {
         key: modelService.key,
         modelService,
@@ -107,8 +105,8 @@ export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh
         pending: pending.pending,
         pendingSince: pending.since,
         fresh: fresh.has(modelService.key),
-        limit,
-        occupancy: Number.isInteger(active) ? active! : null,
+        concurrencyGroup: concurrencyByKey.get(modelService.key),
+        coolingGroup: coolingByKey.get(modelService.key),
       };
     });
     const buddies = models.flatMap(model => model.chips);
@@ -119,7 +117,7 @@ export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh
       name: group.name,
       state,
       reasons: group.reasons,
-      folded: folded[group.harness] ?? (enabled === 0 || state !== null),
+      folded: folded[group.harness] ?? (state !== null || (!unfoldReady && enabled === 0)),
       models,
       providers: [...new Set(models.map(model => model.modelService.provider))],
       enabled,
@@ -143,9 +141,10 @@ export function reasonTexts(reasons: Reason[], _t: TFunction<"buddies">, harness
   return [...new Set(reasons.filter(reason => !harnessSaid || !reason.code.startsWith("harness.")).map(reason => reasonText(reason)))];
 }
 
-/** The complete name without the effort: `harness / provider / model`. */
+/** The catalog title of a model service. */
 export function modelIdentity(modelService: { harness: string; provider: string; buddies: Buddy[] }): string {
-  return `${modelService.harness} / ${modelService.provider} / ${modelService.buddies[0].model}`;
+  const { nodeAlias, harness, provider, model } = modelService.buddies[0];
+  return modelServiceName({ nodeAlias, harness, provider, model });
 }
 
 /** Missing from the latest read remains usable until the one-hour recheck. */

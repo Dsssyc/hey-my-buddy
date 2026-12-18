@@ -1,6 +1,6 @@
 """Real workspace module + the shared role seams, end to end over actual Git.
 
-These tests exercise the merged ``hey_my_buddy.blackboard.tasks.workspace`` implementation and, since ADR-025
+These tests exercise the merged ``hey_my_buddy.workspace`` implementation and, since ADR-025
 step four, the shared role seams that replaced the per-harness adapter carrier:
 ``worker_executor`` preparation, the ``roles.turn_io`` micro-task-turn import and
 seal, and the shared collection over this project's offline fake ACP agent. Git,
@@ -28,7 +28,7 @@ from hey_my_buddy.cli.checks import prepare_test_home
 from protocol.fixtures import native_turn
 from buddy.harnesses.acp.support import FAKE_AGENT
 
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.buddy.harnesses.base import ExecutionContext
 from hey_my_buddy.buddy.roles.controller import worker_executor
 from hey_my_buddy.json_codec import canonical_json, sha256_text
@@ -126,7 +126,7 @@ class RealWorkspaceTestCase(BoardTestCase):
         cwd = str(cwd or self.repo)
         params = {
             "cwd": cwd, "macroTaskId": "standalone", "title": request_id,
-            "task": "real workspace task", "buddy": " / ".join(BUDDY.values()),
+            "task": "real workspace task", "buddy": "local / " + " / ".join(BUDDY.values()),
             "checkout": kind, "access": access, "expectedSeconds": 1800,
         }
         if kind != "none":

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api";
 import { parseAudit, parseBasis, parseInquiries, parseRoutingPage, parseTask, parseTokenUsage, parseWorkflow } from "./parse";
-import { at, HOST, task } from "./task-detail.fixtures";
+import { at, HOST, LOCAL_TARGET, task } from "./task-detail.fixtures";
 
 const usage = { inputTokens: 20000, cachedInputTokens: 15000, outputTokens: 800, source: "codex-native", scope: "attempt" };
 
@@ -44,7 +44,7 @@ const partial = { ...output, artifactId: "o2", kind: "partial-output", partial: 
 const turn = { turnId: "t1", turnIndex: 1, attemptId: "a1", expectedSeconds: 1800, resumeMode: "initial", sessionId: null, state: "returned", disposition: "completed",
   createdAt: "x", updatedAt: "y", checkout: "worktree", projectKind: "git", access: "write", buddy: { harness: "codex", provider: "openai", model: "m", effort: "high" }, routing: { decisionId: null, buddyRevision: 1 }, tokenUsage: null };
 const reply = (overrides: Record<string, unknown> = {}) => ({
-  runId: "m1", state: "executing", checkout: "worktree", project: { kind: "git" }, buddy: null, delegationAuthority: false, routing: null,
+  executionTarget: LOCAL_TARGET, runId: "m1", state: "executing", checkout: "worktree", project: { kind: "git" }, buddy: null, delegationAuthority: false, routing: null,
   turns: [], currentTurn: null, activeRequest: null, requests: [], counts: { turns: 0, openRequests: 0 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [],
   finalArtifactId: null, hostConclusion: null, shutdown: null, workspace: null, task: { revision: 3 }, ...overrides,
 });
@@ -128,7 +128,7 @@ describe("the compact collaboration record", () => {
 
 describe("the audit", () => {
   const result = { ...turn, summary: "结果", remaining: ["还差一项"] };
-  const entry = { decisionId: "d1", status: "completed", source: "single-candidate", selectedBuddy: { harness: "dsh", provider: "p", model: "m", effort: "off", alias: "研究员" },
+  const entry = { decisionId: "d1", status: "completed", source: "single-candidate", selectedBuddy: { nodeId: "node-local", nodeAlias: "local", harness: "dsh", provider: "p", model: "m", effort: "off", alias: "研究员" },
     routerBuddy: null, routerIndex: null, exploration: { quota: false, reselected: false, preferredBuddyId: null }, routingMode: "review", reason: null, note: null };
   const audit = { runId: "m1", audit: { turns: [result], continuations: [], requests: [], hostConclusions: [] }, routingHistory: { entries: [entry], nextCursor: 12, total: 40 } };
 
@@ -136,7 +136,7 @@ describe("the audit", () => {
     const parsed = parseAudit(audit, "m1");
     expect(parsed.audit.turns[0]).toMatchObject({ turnId: "t1", attemptId: "a1", summary: "结果", remaining: ["还差一项"] });
     expect(parsed.routing.entries).toEqual([{ decisionId: "d1", status: "completed", source: "single-candidate", routerBuddy: null, routerIndex: null, exploration: { quota: false, reselected: false, preferredBuddyId: null }, routingMode: "review", reason: null, note: null,
-      selectedBuddy: { harness: "dsh", provider: "p", model: "m", effort: "off", alias: "研究员" } }]);
+      selectedBuddy: { nodeId: "node-local", nodeAlias: "local", harness: "dsh", provider: "p", model: "m", effort: "off", alias: "研究员" } }]);
     expect(parsed.routing.nextCursor).toBe(12);
   });
 
@@ -144,7 +144,7 @@ describe("the audit", () => {
     const read = (selectedBuddy: unknown) => parseAudit({ ...audit, routingHistory: { ...audit.routingHistory, entries: [{ ...entry, selectedBuddy }] } }, "m1");
     expect(read({ ...entry.selectedBuddy, alias: null }).routing.entries[0].selectedBuddy?.alias).toBeNull();
     const { alias: _alias, ...oldIdentity } = entry.selectedBuddy;
-    for (const selected of [oldIdentity, { ...entry.selectedBuddy, alias: 4 }, { ...entry.selectedBuddy, label: "L" }, { ...entry.selectedBuddy, buddyId: "x" }]) {
+    for (const selected of [oldIdentity, { ...entry.selectedBuddy, alias: 4 }, { ...entry.selectedBuddy, nodeId: 4 }, { ...entry.selectedBuddy, nodeAlias: false }, { ...entry.selectedBuddy, label: "L" }, { ...entry.selectedBuddy, buddyId: "x" }]) {
       expect(() => read(selected)).toThrow();
     }
   });

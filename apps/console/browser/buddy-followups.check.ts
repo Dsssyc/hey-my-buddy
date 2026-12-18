@@ -1,5 +1,6 @@
 import { expect, type Locator } from "@playwright/test";
 import type { Snapshot } from "../src/types";
+import { concurrencyGroup } from "../src/node-fixtures";
 import { expectNoSidewaysScroll, expectTextUncut, open, test } from "./preview";
 
 /** Measure rendered label lines and the shared grid, including the help button. */
@@ -66,7 +67,10 @@ for (const theme of ["dark", "light"] as const) for (const locale of ["zh-CN", "
       await page.route("**/api/console", async route => {
         const response = await route.fetch();
         const snapshot: Snapshot = await response.json();
-        snapshot.modelServiceConcurrency = reported;
+        const nodeId = snapshot.executionNodes.find(node => node.isLocal)!.nodeId;
+        snapshot.concurrencyGroups = reported.map(({ active, limit, ...member }, index) => concurrencyGroup(`probe-${index}`, {
+          active, limit, effectiveLimit: limit, members: [{ ...member, nodeId, nodeAlias: "local", enabledEffortCount: 1 }],
+        }));
         await route.fulfill({ response, json: snapshot });
       });
       await open(page, "#buddies/models");
@@ -78,31 +82,23 @@ for (const theme of ["dark", "light"] as const) for (const locale of ["zh-CN", "
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 1000 });
         for (const entry of reported) {
-          const row = page.getByRole("button", { name: `${entry.harness} / ${entry.provider} / ${entry.model}`, exact: true });
-          const label = locale === "zh-CN" ? `占用 ${entry.active} / ${entry.limit}` : `In use ${entry.active} / ${entry.limit}`;
-          const occupancy = row.getByLabel(label, { exact: true });
-          await expect(occupancy).toHaveText(`${entry.active} / ${entry.limit}`);
-          const meter = occupancy.locator('[data-slot="model-occupancy-meter"]');
+          const row = page.getByRole("button", { name: `local / ${entry.harness} / ${entry.provider} / ${entry.model}`, exact: true }).locator("..");
+          const quota = row.locator('[data-slot="model-concurrency"]');
+          await expect(quota).toContainText(`${entry.active} / ${entry.limit}`);
+          const meter = quota.getByRole("meter");
           const geometry = await meter.evaluate(node => {
             const box = node.getBoundingClientRect(), fill = node.firstElementChild!;
             return { width: box.width, height: box.height, filled: fill.getBoundingClientRect().width,
               background: getComputedStyle(node).backgroundColor, fill: getComputedStyle(fill).backgroundColor };
           });
-          expect(geometry.width).toBe(48);
+          expect(geometry.width).toBeGreaterThan(0);
           expect(geometry.height).toBe(6);
-          expect(geometry.filled).toBeCloseTo(48 * Math.min(1, entry.active / entry.limit), 1);
-          await expect(meter).toHaveCSS("background-color", await meter.evaluate(node => {
-            const sample = document.createElement("span"); sample.style.color = "var(--line)";
-            node.append(sample); const color = getComputedStyle(sample).color; sample.remove(); return color;
-          }));
+          expect(geometry.filled).toBeCloseTo(geometry.width * Math.min(1, entry.active / entry.limit), 1);
           expect(geometry.background).not.toBe(geometry.fill);
-          await expect(meter.locator(":scope > span")).toHaveCSS("background-color", await occupancy.evaluate(node => getComputedStyle(node).color));
-          await expectTextUncut(occupancy);
+          await expectTextUncut(quota);
         }
-        const unknown = page.getByRole("button", { name: "codex / openai / gpt-5-mini", exact: true })
-          .getByLabel(locale === "zh-CN" ? "占用未知" : "In use: unknown", { exact: true });
-        await expect(unknown).toHaveText("—");
-        await expect(unknown.locator('[data-slot="model-occupancy-meter"]')).toHaveCount(0);
+        const unreported = page.getByRole("button", { name: "local / codex / openai / gpt-5-mini", exact: true }).locator("..");
+        await expect(unreported.getByRole("meter")).toHaveCount(0);
         await expectNoSidewaysScroll(page);
       }
       await page.locator('[data-slot="buddy-header"] a[href="#buddies/harness"]').click();

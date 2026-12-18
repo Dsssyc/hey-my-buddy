@@ -59,7 +59,7 @@ def _state(connection, buddy_id, facts, now):
 
 def _quota_recovery(connection, buddy, now):
     """Provider cooling ends at its recorded deadline."""
-    from .quota_routing import cooling
+    from .cooling import cooling
     state = cooling(connection, buddy, now=now)
     return (True, state["coolingUntil"]) if state is not None else (False, None)
 

@@ -16,7 +16,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-from hey_my_buddy.blackboard.tasks.workspace import _git_command
+from hey_my_buddy.workspace import _git_command
 
 FIXTURE = Path(__file__).resolve().parents[3] / "fixtures/upgrade-floor"
 FIXTURE_ROOT_TOKEN = "__hmb_fixture_root_6e21f754c8724c12a88250e88a0dd503__"
@@ -828,3 +828,57 @@ def load_helper_reject_case(fixture: dict, case: str) -> None:
     else:
         replace = _helper_rebinder(fixture, _helper_stock_bindings(fixture, provenance))
         _apply_helper_sql(fixture['state'], sql, replace)
+
+
+def add_schema45_node_stock(connection):
+    """Derive remote schema-45 stock from its migrated local node and health row."""
+    local, = connection.execute("SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()
+    remote = "00000000-0000-4000-8000-000000000046"
+    connection.execute(
+        "INSERT INTO execution_nodes(node_id,alias,platform,arch,trust_state,relay_route,ledger_id,created_at,updated_at)"
+        " SELECT ?,'Workshop',platform,arch,'revoked',?,?,created_at,updated_at FROM execution_nodes WHERE node_id=?",
+        (remote, f"hmb-node-{remote}", remote, local),
+    )
+    candidate = {"path": "/fixture/tool", "source": "path", "status": "ready", "reason": None}
+    record = {"executable": candidate["path"], "command": [candidate["path"]], "manualPath": candidate["path"],
+              "fingerprint": {"realPath": candidate["path"]}, "scanFingerprint": "scan",
+              "locationFingerprint": "location", "nodeCandidates": [candidate], "candidates": [candidate],
+              "lastProbe": {"status": "unknown", "candidates": [candidate]}, "version": "1.2.3"}
+    connection.execute(
+        "UPDATE harness_health SET manual_path=?,record_json=? WHERE node_id=? AND harness='codex'",
+        (candidate["path"], _json(record), local),
+    )
+    connection.execute(
+        "INSERT INTO harness_health(node_id,harness,status,revision,manual_path,record_json,checked_at,expires_at,scan_after)"
+        " SELECT ?,harness,status,revision,manual_path,record_json,checked_at,expires_at,scan_after"
+        " FROM harness_health WHERE node_id=? AND harness='codex'",
+        (remote, local),
+    )
+    return local, remote
+
+
+def add_schema46_cooling_stock(connection):
+    """Give a migrated local group an active cooldown and a remote member.
+
+    The local service comes from the floor's catalog writers. The new member
+    derives from that service, as a schema-46 discovery on the remote node
+    would assign the same quota group to the same harness, provider and model.
+    """
+    local, remote = [row[0] for row in connection.execute(
+        "SELECT node_id FROM execution_nodes ORDER BY is_local DESC",
+    )]
+    service = connection.execute(
+        "SELECT harness,provider,model,quota_group_id FROM model_services WHERE node_id=? ORDER BY rowid LIMIT 1",
+        (local,),
+    ).fetchone()
+    connection.execute(
+        "INSERT INTO model_services(node_id,harness,provider,model,quota_group_id) VALUES(?,?,?,?,?)",
+        (remote, *service),
+    )
+    rejected = "2026-12-01T12:00:00.000Z"
+    deadline = "2026-12-01T12:30:00.000Z"
+    connection.execute(
+        "UPDATE quota_groups SET consecutive_rejections=1,cooling_until=?,last_rejected_at=?,updated_at=?"
+        " WHERE group_id=?", (deadline, rejected, rejected, service[3]),
+    )
+    return (local, remote), tuple(service[:3]), (1, deadline, rejected, rejected)

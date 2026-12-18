@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from blackboard.service.fixtures.daemon_with_catalog import service
 from hey_my_buddy.blackboard.service.daemon import Daemon
-from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
+from hey_my_buddy.blackboard.service.execution_scheduler import NodeScheduler
 from hey_my_buddy.console import reads
 
 
@@ -25,7 +25,7 @@ def main():
     condition = threading.Condition(threading.Lock())
     daemon.store.db._connection_lock = condition
     wait, close = condition.wait, daemon.store.db.close
-    start, maintenance_view = ExecutionScheduler.start, reads._maintenance_view
+    start, maintenance_view = NodeScheduler.start, reads._maintenance_view
 
     def start_scheduler(scheduler):
         start(scheduler)
@@ -83,7 +83,7 @@ def main():
 
     controller = threading.Thread(target=stop_during_read)
     with patch.object(Daemon, "service", service), \
-         patch.object(ExecutionScheduler, "start", start_scheduler), \
+         patch.object(NodeScheduler, "start", start_scheduler), \
          patch.object(reads, "_maintenance_view", blocked_view), \
          patch.object(condition, "wait", waiting), \
          patch.object(daemon.store.db, "close", close_database):

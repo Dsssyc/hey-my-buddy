@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 from hey_my_buddy import private_dirs
 from hey_my_buddy.blackboard.tasks import workflow as workflow_module
-from hey_my_buddy.blackboard.tasks import workspace as workspace_module
+from hey_my_buddy import workspace as workspace_module
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
 
@@ -29,7 +29,7 @@ class CleanupLifecycleTests(LifecycleTestCase):
         if os.name == "nt":
             self.skipTest("POSIX process cwd observation")
         import psutil
-        from hey_my_buddy.blackboard.tasks import checkout_processes
+        from hey_my_buddy import checkout_processes
         board = self.board()
         for age, removed in ((-60, True), (60, False)):
             with self.subTest(age=age):

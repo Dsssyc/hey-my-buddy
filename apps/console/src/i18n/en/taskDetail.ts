@@ -1,6 +1,7 @@
 import type zh from "../zh/taskDetail";
 
 export default {
+  "header.executionTarget": "Execution target",
   queueReason: {
     "unknown": "Waiting for admission",
     "awaiting-execution": "Waiting for execution capacity",

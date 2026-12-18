@@ -30,12 +30,11 @@ from . import projects
 from typing import Any, Sequence
 
 from ...errors import BoardError
+from ...protocol.schemas import BUDDY_MODEL_FIELDS
+from ..store.db import execution_target_view, local_node_id
 
 #: Task kinds derived from durable relations, never from a label.
 MICRO_TASK_KINDS = ("micro-task", "decision", "execution")
-
-#: The four fields of a complete resolved buddy.
-BUDDY_FIELDS = ("harness", "provider", "model", "effort")
 
 #: Server-side task history filters. ``all`` adds no predicate.
 HISTORY_FILTERS = ("all", "active", "host", "review")
@@ -147,6 +146,10 @@ SELECT
     r.run_id AS micro_task_run_id,
     r.state AS run_state,
     r.buddy_json AS run_buddy_json,
+    n.node_id AS target_node_id,
+    COALESCE(n.alias, n.node_name) AS target_node_alias,
+    n.is_local AS target_is_local,
+    dr.node_id AS router_node_id,
     r.delegation_authority AS run_delegation_authority,
     lead.lead_run_id AS lead_run_id,
     lead.lead_turn_id AS lead_turn_id,
@@ -215,6 +218,7 @@ SELECT
     ) ELSE 0 END AS review_ready
 FROM tasks t
 LEFT JOIN workflow_runs r ON r.run_id = t.task_id
+LEFT JOIN execution_nodes n ON n.node_id = r.target_node_id
 LEFT JOIN workflow_lead_tasks lead ON lead.owned_run_id = t.task_id
 LEFT JOIN router_dispatches dr ON dr.task_id = t.task_id
 LEFT JOIN workflow_routes dr_route ON dr_route.decision_id = dr.decision_id
@@ -240,28 +244,25 @@ def replace_sql_once(sql: str, fragment: str, replacement: str) -> str:
     return sql.replace(fragment, replacement)
 
 
-def _complete_buddy(value: Any) -> dict | None:
-    """The four-field buddy, or ``None`` when it is not complete."""
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            return None
-    if not isinstance(value, dict):
-        return None
-    buddy = {field: value.get(field) for field in BUDDY_FIELDS}
-    if any(not isinstance(item, str) or not item for item in buddy.values()):
-        return None
-    return buddy
+def buddy_identity(value: dict, node_id: str) -> dict:
+    """Read a frozen identity, using its binding for historical four-field records."""
+    return {"nodeId": value.get("nodeId", node_id), **{key: value[key] for key in BUDDY_MODEL_FIELDS}}
 
 
-def buddy_view(connection, identity: dict | None) -> dict | None:
-    """Project an identity with its current user setting, never into a record."""
+def buddy_view(connection, identity: dict | None, *, node_id=None) -> dict | None:
+    """Project a frozen identity with the current node and buddy aliases."""
     if identity is None:
         return None
-    row = connection.execute("SELECT alias FROM buddies WHERE harness=? AND provider=? AND model=? AND effort=?",
-                             tuple(identity[key] for key in BUDDY_FIELDS)).fetchone()
-    return {**{key: identity[key] for key in BUDDY_FIELDS}, "alias": row["alias"] if row else None}
+    if node_id is None and "nodeId" not in identity:
+        # Historical Router actors ran on the local execution node.
+        node_id = local_node_id(connection)
+    frozen = buddy_identity(identity, node_id)
+    node_alias, alias = connection.execute(
+        "SELECT COALESCE(n.alias, n.node_name),b.alias FROM execution_nodes n LEFT JOIN buddies b ON b.node_id=n.node_id"
+        " AND b.harness=? AND b.provider=? AND b.model=? AND b.effort=? WHERE n.node_id=?",
+        (*(frozen[key] for key in BUDDY_MODEL_FIELDS), frozen["nodeId"]),
+    ).fetchone()
+    return {**frozen, "nodeAlias": node_alias, "alias": alias}
 
 
 def metadata_from_row(connection: sqlite3.Connection, row: sqlite3.Row) -> dict:
@@ -277,9 +278,9 @@ def metadata_from_row(connection: sqlite3.Connection, row: sqlite3.Row) -> dict:
     identifier = row["project_id"] if isinstance(row["project_id"], str) and row["project_id"] else None
     parent_run = row["delegated_parent_run_id"] if isinstance(row["delegated_parent_run_id"], str) else None
     root_run = row["root_run_id"] if isinstance(row["root_run_id"], str) else None
-    buddy = _complete_buddy(row["run_buddy_json"] if micro_task else row["spec_json"])
-    if row["router_harness"] is not None:
-        buddy = {field: row[f"router_{field}"] for field in BUDDY_FIELDS}
+    buddy = json.loads(row["run_buddy_json"]) if row["run_buddy_json"] is not None else None
+    if row["router_node_id"] is not None:
+        buddy = {"nodeId": row["router_node_id"], **{key: row[f"router_{key}"] for key in BUDDY_MODEL_FIELDS}}
     route_title = row["route_run_title"]
     route_task = row["route_run_task"]
     if route_title is None and route_task:
@@ -300,7 +301,10 @@ def metadata_from_row(connection: sqlite3.Connection, row: sqlite3.Row) -> dict:
         "parentRunId": parent_run,
         "rootRunId": root_run,
         "project": project,
-        "buddy": buddy_view(connection, buddy),
+        "buddy": buddy_view(connection, buddy, node_id=row["target_node_id"]),
+        **({"executionTarget": execution_target_view({
+            "node_id": row["target_node_id"], "alias": row["target_node_alias"], "is_local": row["target_is_local"],
+        })} if micro_task else {}),
         "routingTask": routing_task,
         "delegationAuthority": bool(row["run_delegation_authority"]),
         "rootLeadRunId": row["root_lead_run_id"],

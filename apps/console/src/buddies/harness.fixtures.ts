@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "../node-fixtures";
 import { modelFacts } from "./model-fixtures";
 import { render, screen } from "@testing-library/react";
 import { createElement } from "react";
@@ -16,7 +17,7 @@ import type { Buddy, Snapshot } from "../types";
 
 export const CHECKED_AT = "2026-09-28T09:30:00.000Z";
 const CODEX_EXECUTABLE = "/Users/fixture/.nvm/versions/node/v24/bin/codex";
-const sonnet = { harness: "claude", provider: "anthropic", model: "claude-sonnet-5" };
+const sonnet = { nodeId: "node-local", harness: "claude", provider: "anthropic", model: "claude-sonnet-5" };
 const mediumId = "claude:anthropic:claude-sonnet-5:medium";
 
 export function harness(entry: Partial<HarnessHealth> & Pick<HarnessHealth, "harness" | "status">): HarnessHealth {
@@ -48,17 +49,15 @@ export function harnesses(): HarnessHealth[] {
 type HarnessSnapshot = Snapshot & { harnesses: HarnessHealth[] };
 
 export function snapshot(rows: HarnessHealth[] = harnesses(), enabled = true): HarnessSnapshot {
-  const buddy: Buddy = { effortRank: null, buddyId: mediumId, alias: null, ...sonnet, effort: "medium", available: true,
+  const buddy: Buddy = { nodeAlias: "local", isLocal: true, effortRank: null, buddyId: mediumId, alias: null, ...sonnet, effort: "medium", available: true,
     enabled, capabilities: ["execution:claude", "decision"], contextWindow: 200_000, description: "", source: "catalog:fixture" };
   return {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [mediumId], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review", modelResponseWaitSeconds: 60, profileBuddyId: null },
     buddies: [buddy],
     preferences: [], ...modelFacts([buddy]), decisions: [],
-
-    modelServiceConcurrency: [{ ...sonnet, limit: 2, active: 0 }],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
     harnesses: rows,

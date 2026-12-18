@@ -1,6 +1,6 @@
 """Deterministic in-process workspace double for micro-task workflow tests.
 
-It implements exactly the ``hey_my_buddy.blackboard.tasks.workspace`` interface from the productivity
+It implements exactly the ``hey_my_buddy.workspace`` interface from the productivity
 contract with observable calls and injectable failures, so the workflow
 coordinator's transaction, idempotency and exclusion logic can run without Git.
 """
@@ -115,7 +115,7 @@ class MockWorkspace:
     # -- interface ----------------------------------------------------------
     @staticmethod
     def execution_selection(manifest: dict) -> dict | None:
-        from hey_my_buddy.blackboard.tasks.workspace import execution_selection
+        from hey_my_buddy.workspace import execution_selection
         return execution_selection(manifest)
 
     def shared_stash_inventory(self, repository_path) -> dict:
@@ -131,16 +131,16 @@ class MockWorkspace:
         record = self.stash_inventories.get(str(repository_path))
         if isinstance(record, dict):
             return dict(record)
-        from hey_my_buddy.blackboard.tasks.workspace import stash_observation_unknown
+        from hey_my_buddy.workspace import stash_observation_unknown
         return stash_observation_unknown(repository_path, "not-configured-in-double")
 
     def stash_observation_unknown(self, repository_path, reason) -> dict:
-        from hey_my_buddy.blackboard.tasks.workspace import stash_observation_unknown
+        from hey_my_buddy.workspace import stash_observation_unknown
         return stash_observation_unknown(repository_path, reason)
 
     @staticmethod
     def shared_stash_comparison(start, seal) -> dict:
-        from hey_my_buddy.blackboard.tasks.workspace import shared_stash_comparison
+        from hey_my_buddy.workspace import shared_stash_comparison
         return shared_stash_comparison(start, seal)
 
     def normalize_scope(self, values) -> list[str]:
@@ -255,7 +255,7 @@ class MockWorkspace:
 
     @staticmethod
     def _validate_output_record(manifest, artifact):
-        from hey_my_buddy.blackboard.tasks.workspace import _validate_output_record
+        from hey_my_buddy.workspace import _validate_output_record
         _validate_output_record(manifest, artifact)
 
     def cumulative_patch(self, manifest, artifact, original_commit):
@@ -318,7 +318,7 @@ class MockWorkspace:
 
     @staticmethod
     def _path_present(path):
-        from hey_my_buddy.blackboard.tasks.workspace import _path_present
+        from hey_my_buddy.workspace import _path_present
         return _path_present(path)
 
     def cleanup_inspect(self, state_dir, manifest, sealed=None, retained=None, allowed=None, *, resume=False,

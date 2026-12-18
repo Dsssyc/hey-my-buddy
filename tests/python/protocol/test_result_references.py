@@ -1,12 +1,13 @@
-"""Execution facts cross C-Two through one bound private receipt reference."""
+"""Result submission carries a bound file reference and the Board checks its bytes."""
 import json
 from unittest import mock
 
 from admission import admit_execution
 from support import BoardTestCase, settle_fixture_receipt
 from hey_my_buddy.errors import BoardError
-from hey_my_buddy.protocol.client import BoardClient
-from hey_my_buddy.protocol.execution import RECEIPT, execution_directory, fsync_json, receipt_reference
+from hey_my_buddy.private_dirs import attempt_root
+from hey_my_buddy.protocol.execution import RECEIPT, fsync_json, receipt_reference
+from hey_my_buddy.protocol.node_control import decode_request, encode_envelope
 from hey_my_buddy.protocol.transport import MAX_MESSAGE_BYTES
 from hey_my_buddy.paths import native_path
 
@@ -21,9 +22,9 @@ class ResultReferenceTests(BoardTestCase):
         self.nonce = "n" * 32
         self.claim = admit_execution(self.board_fixture.client(), self.nonce, task_id=task["runId"])["claim"]
         self.attempt = self.claim["attempt"]
-        self.receipt_dir = execution_directory(self.claim, self.board_fixture.directory)
+        self.receipt_dir = attempt_root(self.board_fixture.directory, 'command', self.claim['task']['taskId'],
+                                        self.attempt['attemptId'])
         native_path(self.receipt_dir).mkdir(parents=True, mode=0o700)
-        self.client = BoardClient(self.board_fixture.directory, call=self.board_fixture.call)
 
     def publish(self, report):
         receipt = {"version": 2, "taskId": self.claim["task"]["taskId"], "attemptId": self.attempt["attemptId"],
@@ -32,8 +33,9 @@ class ResultReferenceTests(BoardTestCase):
         return receipt_reference(self.receipt_dir)
 
     def submit(self, reference, *, nonce=None):
-        return self.client.submit_result(self.attempt["attemptId"], self.attempt["generation"],
-                                         self.nonce if nonce is None else nonce, reference)
+        return self.board_fixture.call('execution_result', {
+            'attemptId': self.attempt['attemptId'], 'generation': self.attempt['generation'],
+            'nonce': self.nonce if nonce is None else nonce, 'receipt': reference})
 
     def test_large_receipt_is_received_and_imported_with_a_small_wire_frame(self):
         paths = [f"src/{index:04d}-" + "a" * 2990 for index in range(3000)]
@@ -42,17 +44,17 @@ class ResultReferenceTests(BoardTestCase):
                               "diffPath": "/private/output.patch"}}}
         reference = self.publish(report)
         self.assertGreater(native_path(self.receipt_dir / RECEIPT).stat().st_size, MAX_MESSAGE_BYTES)
-        with mock.patch.object(self.board_fixture.service, "execution_result",
-                               wraps=self.board_fixture.service.execution_result) as called:
+        with mock.patch.object(self.board_fixture.store, "execution_result_reference",
+                               wraps=self.board_fixture.store.execution_result_reference) as called:
             first = self.submit(reference)
             replay = self.submit(reference)
         self.assertEqual(first, {"received": True})
         self.assertEqual(replay, first)
         imported = settle_fixture_receipt(self.board_fixture, self.attempt["attemptId"])
         for call in called.call_args_list:
-            self.assertLess(len(call.args[0].encode()), 1024)
-            wire = json.loads(call.args[0])
-            self.assertEqual(set(wire) - {"token"}, {"attemptId", "generation", "nonce", "receipt"})
+            wire = call.args[0]
+            self.assertLess(len(json.dumps(wire).encode()), 1024)
+            self.assertEqual(set(wire), {"attemptId", "generation", "nonce", "receipt"})
             self.assertEqual(wire["receipt"], reference)
         with self.board_fixture.store.db.read() as connection:
             raw = connection.execute("SELECT result_json FROM attempts WHERE attempt_id=?",
@@ -99,9 +101,11 @@ class ResultReferenceTests(BoardTestCase):
             self.submit(reference)
 
     def test_inline_result_is_not_a_wire_format(self):
-        from hey_my_buddy.blackboard.service.service import call_operation
-        with self.assertRaises(BoardError) as caught:
-            call_operation(self.board_fixture.service, "execution_result", {
-                "attemptId": self.attempt["attemptId"], "generation": self.attempt["generation"],
-                "nonce": self.nonce, "status": "ok", "shutdownConfirmed": True})
-        self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
+        from hey_my_buddy.blackboard.store.db import board_id
+        with self.board_fixture.store.db.read() as connection:
+            identifier = board_id(connection)
+        material = {'boardId': identifier, 'nodeId': self.attempt['nodeId'], 'taskId': self.claim['task']['taskId'],
+                    'attemptId': self.attempt['attemptId'], 'generation': self.attempt['generation']}
+        with encode_envelope(material | {'status': 'ok', 'shutdownConfirmed': True}) as request:
+            with self.assertRaisesRegex(ValueError, 'unknown fields'):
+                decode_request('submit_result', request, board_id=identifier)

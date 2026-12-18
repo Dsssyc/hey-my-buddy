@@ -16,7 +16,7 @@ class WorkerDeletionInventoryTests(unittest.TestCase):
         self.connection = sqlite3.connect(":memory:")
         self.addCleanup(self.connection.close)
         self.connection.row_factory = sqlite3.Row
-        self.connection.execute("CREATE TABLE attempts (attempt_id TEXT, task_id TEXT, adapter TEXT, "
+        self.connection.execute("CREATE TABLE attempts (attempt_id TEXT, task_id TEXT, node_id TEXT, adapter TEXT, "
                                 "execution_state TEXT, shutdown_confirmed INTEGER, result_json TEXT, result_form TEXT)")
         self.connection.execute("CREATE TABLE workflow_turns (attempt_id TEXT, run_id TEXT, "
                                 "resume_mode TEXT, previous_session_id TEXT)")
@@ -29,7 +29,7 @@ class WorkerDeletionInventoryTests(unittest.TestCase):
     def add(self, task="selected", attempt="a1", session="owned", *, owner="harness-user-store",
             mode="initial", state="finished", stopped=1, checkpoint=True, completed=False,
             captured=True, adapter="codex", native_harness=None, binding_task=None, binding_attempt=None,
-            result_form="current-report-v2"):
+            result_form="current-report-v2", node_id="local-id"):
         result = {"nativeSession": {"harness": native_harness or adapter, "sessionId": session, "captured": captured,
                                    "storageOwner": owner, "resumeMode": mode}}
         if checkpoint:
@@ -40,8 +40,8 @@ class WorkerDeletionInventoryTests(unittest.TestCase):
                               "sessionId": session, "resumeMode": mode, "provenance": {
                                   "harness": "codex", "nativeThreadId": session, "nativeTurnStarted": True,
                                   "nativeTurnCompleted": True, "turnEnd": "completed"}}
-        self.connection.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,?)",
-                                (attempt, task, adapter, state, stopped, json.dumps({"result": result}), result_form))
+        self.connection.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,?,?)",
+                                (attempt, task, node_id, adapter, state, stopped, json.dumps({"result": result}), result_form))
 
     def test_filters_task_set_and_storage_owner_without_changing_listing(self):
         self.add()
@@ -106,7 +106,7 @@ class WorkerDeletionInventoryTests(unittest.TestCase):
         self.assertEqual(deletable, {('codex', 'owned'): ['codex-created'], ('codex', 'codex-only'): ['codex-only'],
                                      ('zcode', 'owned'): ['zcode-continuation', 'zcode-created']})
         self.assertEqual(handle(self.store, {})['harnesses'], ['antigravity', 'codex', 'zcode'])
-        references = session_references(self.connection, {('codex', 'owned'), ('zcode', 'codex-only')})
+        references = session_references(self.connection, {('local-id', 'codex', 'owned'), ('local-id', 'zcode', 'codex-only')})
         self.assertEqual({row['attemptId'] for row in references}, {'codex-created', 'zcode-reused'})
 
     def test_the_real_antigravity_declaration_keeps_its_user_store_sessions_in_their_own_namespace(self):
@@ -121,5 +121,19 @@ class WorkerDeletionInventoryTests(unittest.TestCase):
                      for row in deletable_sessions(self.store, {'selected'})}
         self.assertEqual(deletable, {('antigravity', 'agy-owned'): ['antigravity-continuation', 'antigravity-created']})
         self.assertEqual(handle(self.store, {})['harnesses'], ['antigravity', 'codex'])
-        references = session_references(self.connection, {('antigravity', 'agy-owned')})
+        references = session_references(self.connection, {('local-id', 'antigravity', 'agy-owned')})
         self.assertEqual({row['attemptId'] for row in references}, {'antigravity-created', 'antigravity-continuation'})
+
+    def test_session_reference_and_creation_bind_to_execution_node(self):
+        self.add(task="local-creator", attempt="local", session="shared")
+        self.add(task="remote-creator", attempt="remote", session="shared", node_id="remote-id")
+        self.add(task="local-creator", attempt="remote-reused", session="shared",
+                 node_id="remote-id", mode="native-session")
+        self.connection.execute(
+            "INSERT INTO attempts VALUES ('remote-pending','remote-resumed','remote-id','codex','starting',0,NULL,NULL)")
+        self.connection.execute("INSERT INTO workflow_turns VALUES ('remote-pending','remote-resumed','native-session','shared')")
+        self.assertEqual([row['attemptIds'] for row in deletable_sessions(self.store, {'local-creator'})], [['local']])
+        self.assertEqual({row['taskId'] for row in session_references(
+            self.connection, {('local-id', 'codex', 'shared')})}, {'local-creator'})
+        self.assertEqual({row['taskId'] for row in session_references(
+            self.connection, {('remote-id', 'codex', 'shared')})}, {'remote-creator', 'remote-resumed', 'local-creator'})

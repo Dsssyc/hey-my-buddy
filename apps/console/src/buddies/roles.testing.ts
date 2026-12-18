@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "../node-fixtures";
 import { modelFacts } from "./model-fixtures";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import type userEvent from "@testing-library/user-event";
@@ -20,16 +21,16 @@ export const HIGH_ID = "claude:anthropic:claude-sonnet-5:high";
 export const SOL_ID = "codex:openai:gpt-6-sol:medium";
 export const GLM_ID = "zcode:zhipu:glm-5:default";
 export const PENDING_ID = "claude:anthropic:claude-haiku-4:low";
-export const FLASH = "dsh / deepseek-official / deepseek-flash / max";
-export const MEDIUM = "claude / anthropic / claude-sonnet-5 / medium";
-export const HIGH = "claude / anthropic / claude-sonnet-5 / high";
-export const SOL = "codex / openai / gpt-6-sol / medium";
-export const GLM = "zcode / zhipu / glm-5 / default";
-export const PENDING = "claude / anthropic / claude-haiku-4 / low";
+export const FLASH = "local / dsh / deepseek-official / deepseek-flash / max";
+export const MEDIUM = "local / claude / anthropic / claude-sonnet-5 / medium";
+export const HIGH = "local / claude / anthropic / claude-sonnet-5 / high";
+export const SOL = "local / codex / openai / gpt-6-sol / medium";
+export const GLM = "local / zcode / zhipu / glm-5 / default";
+export const PENDING = "local / claude / anthropic / claude-haiku-4 / low";
 
 function buddy(buddyId: string, capabilities: string[], extra: Partial<Buddy> = {}): Buddy {
   const [harness, provider, model, effort] = buddyId.split(":");
-  return { effortRank: null, buddyId, alias: null, harness, provider, model, effort, available: true, enabled: true,
+  return { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null, buddyId, alias: null, harness, provider, model, effort, available: true, enabled: true,
     capabilities, contextWindow: null, description: "", source: "catalog:fixture", ...extra };
 }
 
@@ -73,14 +74,13 @@ const harnesses: HarnessHealth[] = ["claude", "codex", "dsh", "zcode"].map(harne
 
 export function snapshot({ routers = [], configuration = {}, routingHealth, sessionPresent = true, extra = {} }: RolesOptions = {}): Snapshot & { harnesses: HarnessHealth[] } {
   return {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: sessionPresent ? { id: "fixture-session" } : undefined as unknown as ConsoleSession,
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: sessionPresent ? { id: "fixture-session" } : undefined as unknown as ConsoleSession,
 
     configuration: configuration === null ? null
       : { explorationEvery: 5, routerBuddyIds: routers, routerRetryIntervalSeconds: 600, defaultRoutingMode: "review", modelResponseWaitSeconds: 60, profileBuddyId: null, profileUnavailableReason: { code: "profile-not-configured", params: {} }, ...configuration },
     buddies: buddies(),
     ...modelFacts(buddies()), preferences: [],
  decisions: [],
-    modelServiceConcurrency: [],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
     routingHealth,

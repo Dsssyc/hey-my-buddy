@@ -27,11 +27,9 @@ class DaemonAdmissionTests(BoardTestCase):
 
     def test_scheduling_issues_share_the_service_issue_event_and_health_view(self):
         board = self.board()
-        from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
-        scheduler = ExecutionScheduler(Mock(store=board.store), live_registry=board.live_registry)
-        scheduler._scheduler_issue('admission', OSError('temporarily unavailable'))
+        board.store.record_service_issue('admission', OSError('temporarily unavailable'))
         head = board.store.head()
-        scheduler._scheduler_issue('admission', OSError('temporarily unavailable'))
+        board.store.record_service_issue('admission', OSError('temporarily unavailable'))
         self.assertEqual(board.store.head(), head)
         self.assertEqual(board.call('health', {})['serviceIssues'][0]['stage'], 'admission')
         with board.store.db.read() as connection:
@@ -46,7 +44,7 @@ class DaemonAdmissionTests(BoardTestCase):
         self.assertIsNone(daemon.scheduler)
 
     def test_construction_does_not_start_an_execution(self):
-        with patch("hey_my_buddy.blackboard.service.execution_scheduler.launch_execution") as launch:
+        with patch("hey_my_buddy.blackboard.service.daemon.configure_local_node") as launch:
             daemon = Daemon(self.directory / "state")
         launch.assert_not_called()
         self.assertFalse(hasattr(daemon, "_sweeper"))
@@ -207,9 +205,9 @@ class DaemonAdmissionTests(BoardTestCase):
              patch.object(daemon.store, 'recover_executions') as recover:
             daemon._maintain()
         self.assertEqual(reclaimed, [0, 60])
-        self.assertGreaterEqual(recover.call_count, 1)
+        recover.assert_not_called()
 
-    def test_reclamation_exception_keeps_maintenance_and_execution_recovery_alive(self):
+    def test_reclamation_exception_keeps_maintenance_alive(self):
         for failure in (BoardError('STORAGE_UNSAFE', 'fixture storage root'), OSError('fixture I/O'),
                         RuntimeError('fixture unexpected failure')):
             with self.subTest(failure=type(failure).__name__):
@@ -227,33 +225,11 @@ class DaemonAdmissionTests(BoardTestCase):
                      patch.object(daemon, '_reclaim_storage', side_effect=failure), \
                      patch.object(daemon.store, 'recover_executions') as recover:
                     daemon._maintain()
-                self.assertEqual(recover.call_count, 1)
+                recover.assert_not_called()
                 issues = daemon.store.service_issues()
                 self.assertEqual(issues[0]['stage'], 'storage-reclamation')
                 self.assertEqual(issues[0]['message'], str(failure))
 
-    def test_busy_reclamation_bookkeeping_does_not_stop_execution_recovery(self):
-        import sqlite3
-        for operation in ('record_service_issue', 'clear_service_issue'):
-            with self.subTest(operation=operation):
-                daemon = Daemon(self.directory / operation)
-                self.addCleanup(daemon.store.db.close)
-                daemon.store.initialize()
-                clock = [0]
-                daemon.stopping = Mock()
-                daemon.stopping.is_set.side_effect = lambda: clock[0] >= 20
-                def wait(seconds):
-                    clock[0] += seconds
-                    return False
-                daemon.stopping.wait.side_effect = wait
-                reclaim = RuntimeError('reclamation failed') if operation == 'record_service_issue' else None
-                with patch('hey_my_buddy.blackboard.service.daemon.time.monotonic', side_effect=lambda: clock[0]), \
-                     patch.object(daemon, '_reclaim_storage', side_effect=reclaim), \
-                     patch.object(daemon.store, operation, side_effect=sqlite3.OperationalError('database is locked')), \
-                     patch.object(daemon.store, 'recover_executions') as recover:
-                    daemon._maintain()
-                self.assertEqual(recover.call_count, 1)
-                self.assertIn('Storage reclamation bookkeeping: OperationalError: database is locked', daemon.store.persistence_error)
 
     def test_clearing_an_absent_service_issue_does_not_open_a_writer(self):
         daemon = Daemon(self.directory / 'empty-service-issues')

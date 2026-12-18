@@ -1,5 +1,6 @@
 """Disposable samples use only private synthetic boards, never daily state."""
 from contextlib import closing
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -11,12 +12,14 @@ import time
 import zlib
 from unittest.mock import patch
 
+from blackboard.quota_support import seed_model_service
 from blackboard.tasks.test_workflow import WorkflowTestCase
 from blackboard.store.upgrade_fixture import load_fixture
 from console.test_console import Browser
 from support import (InProcessBoard, write_catalog_fixture, _child_environment, wait_for, enable_fixture_buddy,
-                     native_exists, native_is_file, native_read_bytes, native_write_bytes)
+                     stop_private_service, native_exists, native_is_file, native_read_bytes, native_write_bytes)
 from private_acl import assert_private_path
+from hey_my_buddy.blackboard.catalog.catalog import new_buddy_id
 from hey_my_buddy.blackboard.store.db import DB_FILE, SCHEMA_VERSION, SECRET_KEY, Database
 from hey_my_buddy.blackboard.store.upgrade import UPGRADE_FLOOR_SCHEMA, upgrade_state
 from hey_my_buddy import private_dirs
@@ -30,7 +33,7 @@ TOOL = Path(__file__).resolve().parents[3] / 'tools/export_board_sample.py'
 export_sample = runpy.run_path(str(TOOL))['export_sample']
 
 #: The catalog tables the sample must carry whole, mirroring the tool's own list.
-CATALOG_TABLES = ('model_services', 'buddies', 'catalog_current', 'evaluation_catalog',
+CATALOG_TABLES = ('execution_nodes', 'quota_groups', 'concurrency_groups', 'cooling_groups', 'model_service_cooling', 'model_services', 'buddies', 'catalog_current', 'evaluation_catalog',
                   'catalog_observations', 'catalog_pending', 'model_service_concurrency',
                   'harness_health')
 
@@ -91,6 +94,26 @@ class ExportBoardSampleTests(WorkflowTestCase):
         attempt_id = claim['claim']['attempt']['attemptId']
         board.store.complete_execution_cleanup(attempt_id)
         return run, attempt_id
+
+    def record_infrastructure_failure(self, connection, attempt, failed_attempt, now):
+        """Add a failed turn to a retained synthetic run using its frozen buddy."""
+        connection.execute(
+            "INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,"
+            "model_harness,model_provider,model_model,model_id,result_json,result_form,"
+            "shutdown_confirmed,finished_at,created_at,updated_at) "
+            "SELECT (SELECT node_id FROM execution_nodes WHERE is_local=1),?,task_id,2,'nonce','finished',adapter,"
+            "model_harness,model_provider,model_model,model_id,?,'archived-report-v1',1,?,?,? "
+            "FROM attempts WHERE attempt_id=?",
+            (failed_attempt, '{"terminationReason":"harness-error","result":{"code":"harness-unavailable"}}',
+             now, now, now, attempt),
+        )
+        connection.execute(
+            "INSERT INTO workflow_turns(turn_id,run_id,attempt_id,generation,turn_index,resume_mode,input_json,"
+            "access,expected_seconds,state,created_at,updated_at) "
+            "SELECT ?,run_id,?,2,2,'reconstructed-new-session',input_json,"
+            "access,expected_seconds,'failed',?,? FROM workflow_turns WHERE attempt_id=?",
+            (failed_attempt + '-turn', failed_attempt, now, now, attempt),
+        )
 
     def test_record_patch_locations_use_the_reference_across_platforms(self):
         from hey_my_buddy.protocol.workspace_manifest import artifact_manifest
@@ -175,7 +198,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
         replacement = {'harness': 'codex', 'provider': 'openai', 'model': 'fixture', 'effort': 'low'}
         enable_fixture_buddy(board.store, replacement)
         board.call('workflow_continue', {'runId': run['runId'], 'artifactId': artifact,
-            'input': 'Inspect again with the selected buddy', 'buddy': ' / '.join(replacement.values()),
+            'input': 'Inspect again with the selected buddy', 'buddy': 'local / ' + ' / '.join(replacement.values()),
             'note': 'A second native harness is authorized'})
         second = self.claim(board, run_id=run['runId'], claim_request_id='second-harness')
         self.finish_turn(board, second, seal=False)
@@ -316,9 +339,9 @@ class ExportBoardSampleTests(WorkflowTestCase):
                     "INSERT INTO tasks(task_id,request_id,spec_json,input_fingerprint,fingerprint_version,adapter,cwd,state,revision,created_at,updated_at,accepted_at) VALUES(?,?,json_set('{}','$.expectedSeconds',10),'hash',1,'dsh','fixture','completed',1,?,?,?)",
                     (identifier, identifier, time, time, time))
                 connection.execute(
-                    'INSERT INTO workflow_runs(run_id,execution_workspace_json,standalone_project_id,'
+                    'INSERT INTO workflow_runs(target_node_id,run_id,execution_workspace_json,standalone_project_id,'
                     'project_kind,checkout,state,created_at,updated_at) '
-                    "VALUES(?,'{}','sample-project','folder','none','accepted',?,?)", (identifier, time, time))
+                    "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,'{}','sample-project','folder','none','accepted',?,?)", (identifier, time, time))
         database.close()
         before = files(source)
         result = subprocess.run([sys.executable, str(TOOL), str(self.directory / 'sample'), '--source', str(source)],
@@ -336,34 +359,40 @@ class ExportBoardSampleTests(WorkflowTestCase):
         board = self.source_board()
         self.accepted(board, 'catalog-sample')
         with board.store.db.write() as connection:
+            seed_model_service(connection, 'dsh', 'fixture', 'sample-model', limit=3)
             connection.execute(
-                "INSERT INTO model_services(harness,provider,model,description,context_window,"
-                "input_modalities_json,concurrency_limit,source_sequence) "
-                "VALUES('dsh','fixture','sample-model','Fixture model',200000,'[\"text\",\"image\"]',3,17)")
+                "UPDATE model_services SET description='Fixture model',context_window=200000,"
+                "input_modalities_json='[\"text\",\"image\"]',source_sequence=17 "
+                "WHERE (node_id,harness,provider,model)=("
+                "(SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','sample-model')")
+            seed_model_service(connection, 'dsh', 'fixture', 'vanishing-model')
             connection.execute(
-                "INSERT INTO model_services(harness,provider,model,description,pending_since,source_sequence) "
-                "VALUES('dsh','fixture','vanishing-model','Pending model','2026-11-01T00:00:00.000Z',16)")
+                "UPDATE model_services SET description='Pending model',pending_since='2026-11-01T00:00:00.000Z',"
+                "source_sequence=16 WHERE (node_id,harness,provider,model)=("
+                "(SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','vanishing-model')")
+            seed_model_service(connection, 'dsh', 'fixture', 'absent-model')
             connection.execute(
-                "INSERT INTO model_services(harness,provider,model,description,unavailable_code,"
-                "unavailable_params_json,unavailable_content,confirmed_absent_at,source_sequence) "
-                "VALUES('dsh','fixture','absent-model','Absent model','catalog.native-unavailable',"
-                "'{}','Native diagnostic','2026-11-01T00:00:00.000Z',15)")
+                "UPDATE model_services SET description='Absent model',unavailable_code='catalog.native-unavailable',"
+                "unavailable_params_json='{}',unavailable_content='Native diagnostic',"
+                "confirmed_absent_at='2026-11-01T00:00:00.000Z',source_sequence=15 "
+                "WHERE (node_id,harness,provider,model)=("
+                "(SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','fixture','absent-model')")
             connection.execute(
-                "INSERT INTO catalog_current(harness,sequence,status,reason,"
-                "updated_at,read_at,account_status) VALUES('dsh',17,'complete',"
+                "INSERT INTO catalog_current(node_id,harness,sequence,status,reason,"
+                "updated_at,read_at,account_status) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh',17,'complete',"
                 "NULL,'2026-11-01T00:00:00.000Z','2026-11-01T00:00:00.000Z','confirmed')")
             connection.execute(
-                "INSERT INTO buddies(buddy_id,alias,harness,provider,model,effort,effort_rank,enabled) "
-                "VALUES('dsh:fixture:sample-model:max','Sample alias','dsh','fixture','sample-model','max',0,1)")
+                "INSERT INTO buddies(node_id,buddy_id,alias,harness,provider,model,effort,effort_rank,enabled) "
+                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh:fixture:sample-model:max','Sample alias','dsh','fixture','sample-model','max',0,1)")
             connection.execute(
-                "INSERT INTO buddies(buddy_id,harness,provider,model,effort,effort_rank,retired,enabled) "
-                "VALUES('dsh:fixture:sample-model:low','dsh','fixture','sample-model','low',1,1,0)")
+                "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort,effort_rank,retired,enabled) "
+                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh:fixture:sample-model:low','dsh','fixture','sample-model','low',1,1,0)")
             connection.execute(
-                "INSERT INTO buddies(buddy_id,harness,provider,model,effort) "
-                "VALUES('dsh:fixture:vanishing-model:max','dsh','fixture','vanishing-model','max')")
+                "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort) "
+                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh:fixture:vanishing-model:max','dsh','fixture','vanishing-model','max')")
             connection.execute(
-                "INSERT INTO buddies(buddy_id,harness,provider,model,effort) "
-                "VALUES('dsh:fixture:absent-model:max','dsh','fixture','absent-model','max')")
+                "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort) "
+                "VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh:fixture:absent-model:max','dsh','fixture','absent-model','max')")
             # The in-process board seeds one ready row per harness; this row is
             # rewritten so the comparison also proves health rows travel whole.
             connection.execute(
@@ -373,11 +402,11 @@ class ExportBoardSampleTests(WorkflowTestCase):
         board.store.db.close()
         before = files(board.directory)
         output = export_sample(board.directory, self.directory / 'catalog-sample')
-        inserted = {'model_services', 'buddies', 'catalog_current', 'harness_health'}
+        inserted = {'execution_nodes', 'concurrency_groups', 'model_services', 'buddies', 'catalog_current', 'harness_health'}
         with closing(sqlite3.connect((board.directory / DB_FILE).as_uri() + '?mode=ro', uri=True)) as source, \
                 closing(sqlite3.connect(output / DB_FILE)) as sample:
             self.assertEqual({table for table in CATALOG_TABLES if source.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()}, inserted)
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()}, inserted | {'cooling_groups', 'model_service_cooling'})
             self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
             for table in CATALOG_TABLES:
                 exists = source.execute(
@@ -421,9 +450,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
             # so the append-only history of a service must travel whole.
             for harness, provider, model in (('zcode', 'fixture', 'untouched-model'),
                                              ('claude', 'fixture', 'remapped-model')):
-                connection.execute(
-                    'INSERT INTO model_services(harness,provider,model,description) VALUES(?,?,?,?)',
-                    (harness, provider, model, 'Fixture service no attempt used'))
+                seed_model_service(connection, harness, provider, model)
                 ensure_model_service(connection, harness, provider, model, '2026-11-01T00:00:00.000Z')
             append_correspondence(connection, ('claude', 'fixture', 'remapped-model'),
                                   create_model(connection, 'Remapped by its user'),
@@ -453,6 +480,140 @@ class ExportBoardSampleTests(WorkflowTestCase):
                 self.assertIsNotNone(current_model(sample, *service))
         self.assert_source_unchanged(before, files(board.directory))
 
+    def test_schema44_export_keeps_its_source_schema(self):
+        fixture = load_fixture(self.directory / "schema44")
+        with closing(sqlite3.connect(fixture["state"] / DB_FILE)) as origin, origin:
+            origin.row_factory = sqlite3.Row
+            from hey_my_buddy.blackboard.store.upgrade import STEPS
+            for version in range(UPGRADE_FLOOR_SCHEMA, 44):
+                STEPS[version](origin)
+            origin.execute("UPDATE attempts SET execution_state='finished',shutdown_confirmed=1,cleanup_pending=0,"
+                           " connection_reason=NULL,probe_unknown=0,waiting_reason=NULL")
+            origin.execute("UPDATE tasks SET state='completed',active_attempt_id=NULL")
+        output = export_sample(fixture["state"], self.directory / "sample44")
+        with closing(sqlite3.connect(output / DB_FILE)) as sample:
+            self.assertEqual(dict(sample.execute("SELECT key,value FROM meta"))["schema_version"], "44")
+            self.assertEqual(sample.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_schema47_exports_keep_node_bindings_and_recount_failures(self):
+        from hey_my_buddy.protocol.local_node import configure_local_node
+
+        board = self.source_board()
+        run, attempt = self.accepted(board, 'node-sample', kind='none')
+        run_id = run['runId']
+        now = '2026-12-01T00:00:00.000Z'
+        with board.store.db.write() as connection:
+            self.record_infrastructure_failure(connection, attempt, 'sample-failure', now)
+        board.store.db.close()
+        with closing(sqlite3.connect(board.directory / DB_FILE)) as source, source:
+            source.row_factory = sqlite3.Row
+            source.execute('BEGIN IMMEDIATE')
+            source.execute(
+                "INSERT INTO execution_nodes(node_id,node_name,alias,platform,arch,relay_route,ledger_id,created_at,updated_at) "
+                "VALUES('sample-remote','Remote','Lab','win32','AMD64','private-route','private-ledger',?,?)", (now, now))
+            source.execute("UPDATE execution_nodes SET ledger_id='private-local-ledger' WHERE is_local=1")
+            service = tuple(source.execute(
+                'SELECT model_harness,model_provider,model_model,model_id FROM attempts WHERE attempt_id=?',
+                (attempt,)).fetchone())
+            source.executemany(
+                "INSERT INTO model_correspondences(correspondence_id,node_id,harness,provider,model,"
+                "model_id,created_at,source) VALUES(?,'sample-remote',?,?,?,?,?,'same-name')",
+                [('orphan-on-remote', *service, now),
+                 ('catalog-on-remote', service[0], service[1], 'remote-model', service[3], now)],
+            )
+            group_id = seed_model_service(source, *service[:2], 'remote-model', node_id='sample-remote', limit=3)
+            from hey_my_buddy.blackboard.routing.cooling import record_rejection
+            record_rejection(source, *service[:2], {}, model='remote-model', node_id='sample-remote', now=now)
+            source.execute("CREATE TABLE node_pairings(node_id TEXT PRIMARY KEY, private_key TEXT NOT NULL)")
+            source.execute("INSERT INTO node_pairings VALUES('sample-remote','synthetic-private-key')")
+            source_id = source.execute('SELECT board_id FROM board_identity').fetchone()[0]
+            source_secret = dict(source.execute('SELECT key,value FROM meta'))[SECRET_KEY]
+            nodes = list(map(tuple, source.execute(
+                'SELECT node_id,node_name,alias,is_local,platform,arch,created_at,updated_at FROM execution_nodes ORDER BY rowid')))
+            local_node = source.execute('SELECT node_id FROM execution_nodes WHERE is_local=1').fetchone()[0]
+            buddy_id = source.execute(
+                'SELECT buddy_id FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=?',
+                (local_node, *service[:3])).fetchone()[0]
+        node = configure_local_node(board.directory, source_id, local_node, 'local', 1)
+        node.client.close()
+        before = files(board.directory)
+        output47 = export_sample(board.directory, self.directory / 'sample47')
+        self.assertFalse((output47 / 'local-node').exists())
+        with closing(sqlite3.connect(output47 / DB_FILE)) as sample:
+            meta = dict(sample.execute('SELECT key,value FROM meta'))
+            self.assertEqual(meta['schema_version'], '47')
+            self.assertNotEqual(meta[SECRET_KEY], source_secret)
+            [(sample_id,)] = sample.execute('SELECT board_id FROM board_identity')
+            self.assertNotEqual(sample_id, source_id)
+            self.assertEqual(sample.execute(
+                'SELECT node_id,node_name,alias,is_local,platform,arch,created_at,updated_at FROM execution_nodes ORDER BY rowid',
+            ).fetchall(), nodes)
+            self.assertEqual(sample.execute(
+                'SELECT node_id,trust_state,relay_route,ledger_id FROM execution_nodes ORDER BY is_local DESC',
+            ).fetchall(), [(local_node, 'active', None, None), ('sample-remote', 'revoked', None, None)])
+            self.assertEqual(sample.execute(
+                'SELECT concurrency_group_id FROM model_services WHERE node_id=? AND model=?',
+                ('sample-remote', 'remote-model'),
+            ).fetchall(), [(group_id,)])
+            self.assertEqual(sample.execute(
+                'SELECT g.concurrency_limit,c.consecutive_rejections,c.last_rejected_at'
+                ' FROM model_service_cooling c JOIN model_services m USING(node_id,harness,provider,model)'
+                ' JOIN concurrency_groups g ON m.concurrency_group_id=g.group_id WHERE c.model=?', ('remote-model',),
+            ).fetchall(), [(3, 1, now)])
+            self.assertEqual(dict(sample.execute('SELECT run_id,target_node_id FROM workflow_runs')),
+                             {run_id: local_node})
+            self.assertEqual(dict(sample.execute('SELECT attempt_id,node_id FROM attempts')),
+                             {attempt: local_node, 'sample-failure': local_node})
+            self.assertEqual(sample.execute(
+                'SELECT buddy_id,node_id,count,last_at FROM buddy_infrastructure_failures').fetchall(),
+                [(buddy_id, local_node, 1, now)])
+            self.assertEqual(sample.execute(
+                "SELECT correspondence_id FROM model_correspondences WHERE node_id='sample-remote'").fetchall(),
+                [('catalog-on-remote',)])
+            self.assertEqual(sample.execute('SELECT * FROM node_pairings').fetchall(), [])
+            self.assertEqual(sample.execute('SELECT * FROM agent_credentials').fetchall(), [])
+            self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
+        self.assert_source_unchanged(before, files(board.directory))
+
+    def test_schema46_recounts_failed_turns_for_removed_buddies_on_both_nodes(self):
+        board = self.source_board()
+        model = 'm' * 96
+        _, local_attempt = self.accepted(board, 'local-delivery', kind='none', model=model)
+        remote_run, remote_attempt = self.accepted(board, 'remote-delivery', kind='none', model=model)
+        now = '2026-12-01T00:00:00.000Z'
+        with board.store.db.write() as connection:
+            self.record_infrastructure_failure(connection, local_attempt, 'local-failure', now)
+            self.record_infrastructure_failure(connection, remote_attempt, 'remote-failure', now)
+        board.store.db.close()
+
+        remote_node = '00000000-0000-4000-8000-000000000001'
+        with closing(sqlite3.connect(board.directory / DB_FILE)) as source:
+            source.row_factory = sqlite3.Row
+            source.execute('BEGIN IMMEDIATE')
+            source.execute('PRAGMA foreign_keys=ON')
+            with source:
+                source.execute(
+                    "INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at) "
+                    "VALUES(?,'Remote','win32','AMD64',?,?)", (remote_node, now, now))
+                source.execute('UPDATE workflow_runs SET target_node_id=? WHERE run_id=?',
+                               (remote_node, remote_run['runId']))
+                source.execute('UPDATE attempts SET node_id=? WHERE task_id=?',
+                               (remote_node, remote_run['runId']))
+                source.execute('DELETE FROM buddies WHERE model=?', (model,))
+                local_node, = source.execute("SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()
+
+        output = export_sample(board.directory, self.directory / 'removed-buddy-sample')
+        local_buddy, remote_buddy = (
+            new_buddy_id((node_id, 'dsh', 'deepseek-official', model, 'off')) for node_id in (local_node, remote_node))
+        with closing(sqlite3.connect(output / DB_FILE)) as sample:
+            self.assertFalse(sample.execute('SELECT 1 FROM buddies WHERE model=?', (model,)).fetchone())
+            self.assertCountEqual(sample.execute(
+                'SELECT node_id,buddy_id,count,last_at FROM buddy_infrastructure_failures').fetchall(), [
+                    (local_node, local_buddy, 1, now),
+                    (remote_node, remote_buddy, 1, now),
+                ])
+            self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
+
     def test_source_schema_without_a_catalog_table_exports_the_rest(self):
         # The floor schema predates model_services: a table the source never
         # had is simply absent, and every catalog table it does have still
@@ -476,10 +637,10 @@ class ExportBoardSampleTests(WorkflowTestCase):
         output = export_sample(source, self.directory / 'sample')
         with closing(sqlite3.connect((source / DB_FILE).as_uri() + '?mode=ro', uri=True)) as origin, \
                 closing(sqlite3.connect(output / DB_FILE)) as sample:
-            self.assertIsNone(sample.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_services'").fetchone())
             for table in CATALOG_TABLES:
-                if table == 'model_services':
+                if table in ('model_services', 'execution_nodes', 'quota_groups', 'concurrency_groups', 'cooling_groups', 'model_service_cooling'):
+                    self.assertIsNone(sample.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
                     continue
                 if table == 'buddies':
                     self.assert_buddies_travel_disabled(origin, sample)
@@ -934,66 +1095,72 @@ class ExportBoardSampleTests(WorkflowTestCase):
         with (self.directory / 'writer-daemon.log').open('wb') as log:
             process = subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=log, start_new_session=True)
-            self.children = getattr(self, 'children', [])
-            self.children.append(process)
+
+        def stop_writer():
             try:
-                self.assertTrue(wait_for(lambda: (control / 'ready').exists()
-                                         and _read_endpoint(board.directory) is not None, 15),
-                                'Private writing service did not start')
-                endpoint = _read_endpoint(board.directory)
-                _request(endpoint, 'health', {}, state_dir=board.directory)
-                namespace = export_sample.__globals__
-                original_rows = namespace['_rows']
-                original_select = namespace['_select']
-                original_create_schema = namespace['_create_schema']
-                readers = []
-
-                def wait_commit(version):
-                    (control / f'write-{version}').touch()
-                    self.assertTrue(wait_for(lambda: (control / f'committed-{version}').exists()
-                                             or (control / 'error').exists(), 10),
-                                    'Service writer was blocked by the exporter')
-                    self.assertFalse((control / 'error').exists(),
-                                     (control / 'error').read_text() if (control / 'error').exists() else '')
-
-                def interleave_rows(connection, table, column, values):
-                    rows = original_rows(connection, table, column, values)
-                    if table == 'tasks':
-                        # The task row is already read, but the events query has
-                        # not run. Commit across that gap to expose torn reads.
-                        wait_commit(1)
-                    return rows
-
-                def capture_reader(reader, source_schema, excluded):
-                    readers.append(reader)
-                    return original_select(reader, source_schema, excluded)
-
-                def create_destination(connection, version, definitions):
-                    self.assertEqual(len(readers), 1)
-                    with self.assertRaises(sqlite3.ProgrammingError):
-                        readers[0].execute('SELECT 1')
-                    wait_commit(2)
-                    original_create_schema(connection, version, definitions)
-
-                with patch.dict(namespace, {'_rows': interleave_rows, '_select': capture_reader,
-                                            '_create_schema': create_destination}):
-                    output = export_sample(board.directory, self.directory / 'sample')
-                with closing(sqlite3.connect(output / DB_FILE)) as connection:
-                    self.assertEqual(connection.execute('SELECT acceptance_note FROM tasks').fetchone()[0],
-                                     'fixture-version-0')
-                    self.assertEqual(connection.execute('SELECT title FROM workflow_runs').fetchone()[0],
-                                     'fixture-version-0')
-                    self.assertEqual(connection.execute(
-                        "SELECT COUNT(*) FROM events WHERE kind='fixture.concurrent_write'").fetchone()[0], 0)
-                    self.assertEqual(connection.execute('PRAGMA foreign_key_check').fetchall(), [])
-                    self.assertEqual(connection.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
-                with closing(sqlite3.connect((board.directory / DB_FILE).as_uri() + '?mode=ro', uri=True)) as connection:
-                    self.assertEqual(connection.execute('SELECT acceptance_note FROM tasks').fetchone()[0],
-                                     'fixture-version-2')
-                    self.assertEqual(connection.execute(
-                        "SELECT COUNT(*) FROM events WHERE kind='fixture.concurrent_write'").fetchone()[0], 2)
-                self.assertEqual(_request(endpoint, 'task_get', {'runId': run['runId']},
-                                          state_dir=board.directory)['task']['runId'], run['runId'])
+                stop_private_service(board.directory, timeout=20)
             finally:
-                process.terminate()
-                process.wait(timeout=20)
+                try:
+                    process.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                    process.wait(timeout=10)
+
+        self.addCleanup(stop_writer)
+        self.assertTrue(wait_for(lambda: (control / 'ready').exists()
+                                 and _read_endpoint(board.directory) is not None, 15),
+                        'Private writing service did not start')
+        endpoint = _read_endpoint(board.directory)
+        _request(endpoint, 'health', {}, state_dir=board.directory)
+        namespace = export_sample.__globals__
+        original_rows = namespace['_rows']
+        original_select = namespace['_select']
+        original_create_schema = namespace['_create_schema']
+        readers = []
+
+        def wait_commit(version):
+            (control / f'write-{version}').touch()
+            self.assertTrue(wait_for(lambda: (control / f'committed-{version}').exists()
+                                     or (control / 'error').exists(), 10),
+                            'Service writer was blocked by the exporter')
+            self.assertFalse((control / 'error').exists(),
+                             (control / 'error').read_text() if (control / 'error').exists() else '')
+
+        def interleave_rows(connection, table, column, values):
+            rows = original_rows(connection, table, column, values)
+            if table == 'tasks':
+                # The task row is already read, but the events query has
+                # not run. Commit across that gap to expose torn reads.
+                wait_commit(1)
+            return rows
+
+        def capture_reader(reader, source_schema, excluded):
+            readers.append(reader)
+            return original_select(reader, source_schema, excluded)
+
+        def create_destination(connection, version, definitions):
+            self.assertEqual(len(readers), 1)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                readers[0].execute('SELECT 1')
+            wait_commit(2)
+            original_create_schema(connection, version, definitions)
+
+        with patch.dict(namespace, {'_rows': interleave_rows, '_select': capture_reader,
+                                    '_create_schema': create_destination}):
+            output = export_sample(board.directory, self.directory / 'sample')
+        with closing(sqlite3.connect(output / DB_FILE)) as connection:
+            self.assertEqual(connection.execute('SELECT acceptance_note FROM tasks').fetchone()[0],
+                             'fixture-version-0')
+            self.assertEqual(connection.execute('SELECT title FROM workflow_runs').fetchone()[0],
+                             'fixture-version-0')
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM events WHERE kind='fixture.concurrent_write'").fetchone()[0], 0)
+            self.assertEqual(connection.execute('PRAGMA foreign_key_check').fetchall(), [])
+            self.assertEqual(connection.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+        with closing(sqlite3.connect((board.directory / DB_FILE).as_uri() + '?mode=ro', uri=True)) as connection:
+            self.assertEqual(connection.execute('SELECT acceptance_note FROM tasks').fetchone()[0],
+                             'fixture-version-2')
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM events WHERE kind='fixture.concurrent_write'").fetchone()[0], 2)
+        self.assertEqual(_request(endpoint, 'task_get', {'runId': run['runId']},
+                                  state_dir=board.directory)['task']['runId'], run['runId'])

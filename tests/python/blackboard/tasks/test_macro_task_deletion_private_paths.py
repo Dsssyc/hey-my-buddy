@@ -6,7 +6,8 @@ import unittest
 
 from blackboard.tasks import test_workspace as fixtures
 from hey_my_buddy import private_dirs
-from hey_my_buddy.blackboard.tasks import macro_task_deletion_workspace as deletion, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import macro_task_deletion_workspace as deletion
 from hey_my_buddy.paths import native_path
 
 

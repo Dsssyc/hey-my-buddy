@@ -9,7 +9,7 @@ import {
   preferenceChanges,
   buddySettings,
 } from "./draft";
-import { concurrencyLimit, modelResponseWaitSeconds, modelServiceKey, retryIntervalSeconds, validExplorationEvery } from "./console-data";
+import { modelResponseWaitSeconds, modelServiceKey, retryIntervalSeconds, validExplorationEvery } from "./console-data";
 import { effortText } from "./buddy-name";
 
 /** The two capabilities have distinct authority and cannot stand in for each other. */
@@ -128,9 +128,7 @@ function pinRefusal(buddy: Buddy | undefined): ReactNode {
  * Changes that cannot be published at all. Only a *new* enable, a mode that
  * *transitions into* pin or a changed
  * Router needs a currently legal model; changing the note of an existing pin,
- * a disable and every other edit stay independent of current availability. A
- * model service's concurrency limit is equally independent of availability — it only
- * has to be a positive safe integer.
+ * a disable and every other edit stay independent of current availability.
  */
 export function blockingIssues(baseline: Draft, draft: Draft): PolicyIssue[] {
   const buddies = new Map(draft.buddies.map((p) => [p.buddyId, p]));
@@ -138,17 +136,6 @@ export function blockingIssues(baseline: Draft, draft: Draft): PolicyIssue[] {
     baseline.preferences.map((p) => [p.buddyId, p.mode]),
   );
   const issues: PolicyIssue[] = [];
-  for (const entry of draft.modelServiceConcurrency) {
-    if (concurrencyLimit(entry.limit) !== null) continue;
-    const member = draft.buddies.find((buddy) => modelServiceKey(buddy) === modelServiceKey(entry));
-    const subject = entry.model;
-    issues.push({
-      buddyId: member?.buddyId ?? `${entry.harness}/${entry.provider}/${entry.model}`,
-      modelService: modelServiceKey(entry),
-      label: subject,
-      message: i18n.t("console:concurrencyLimitMustBePositiveInteger", { v0: subject }),
-    });
-  }
   for (const setting of buddySettings(baseline, draft)) {
     if (setting.enabled !== true) continue;
     const buddy = buddies.get(setting.buddyId);
@@ -175,7 +162,7 @@ export function blockingIssues(baseline: Draft, draft: Draft): PolicyIssue[] {
       });
     }
   }
-  // The interval is checked like the concurrency field: an invalid draft value
+  // An invalid interval draft value
   // blocks saving so a save can never publish an earlier valid prefix.
   if (draft.configuration && retryIntervalSeconds(draft.configuration.routerRetryIntervalSeconds) === null) {
     issues.push({
@@ -204,7 +191,7 @@ export function blockingIssues(baseline: Draft, draft: Draft): PolicyIssue[] {
     for (const target of draft.configuration.routerBuddyIds) {
       const buddy = buddies.get(target);
       const refusal = !buddy ? i18n.t("console:noLongerInTheCurrentCatalog")
-        : [buddy.harness, buddy.provider, buddy.model, buddy.effort].some(value => !value?.trim())
+        : [buddy.nodeAlias, buddy.harness, buddy.provider, buddy.model, buddy.effort].some(value => !value?.trim())
           ? i18n.t("console:incompleteBuddyIdentity") : null;
       if (refusal) issues.push({ buddyId: target, label: labelOf(buddy, target),
         message: sentence("console:cannotSaveTheRouterList", { v0: nameOf(buddy, target), v1: refusal }) });

@@ -278,7 +278,9 @@ class TrackedDocumentationTests(unittest.TestCase):
         listed = _git("ls-files", "-z")
         if listed is None:
             raise unittest.SkipTest("not a Git checkout")
-        cls.texts = tracked_texts(ROOT, [name for name in listed.split("\0") if name])
+        # Generated assets can be replaced in the working tree before the change is staged.
+        deleted = set(_git("ls-files", "--deleted", "-z").split("\0"))
+        cls.texts = tracked_texts(ROOT, [name for name in listed.split("\0") if name not in deleted])
 
     def test_tracked_text_uses_glossary_terms(self):
         violations = terminology_violations(self.texts)

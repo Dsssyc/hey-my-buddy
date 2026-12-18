@@ -5,7 +5,8 @@ import subprocess
 from pathlib import Path
 from unittest import mock
 
-from hey_my_buddy.blackboard.tasks import projects, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import projects
 from hey_my_buddy.blackboard.tasks import macro_task_deletion
 from support import BoardTestCase, macro_summaries
 from blackboard.tasks.test_workflow import WorkflowTestCase

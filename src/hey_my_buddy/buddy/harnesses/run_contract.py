@@ -31,6 +31,7 @@ from ...protocol import usage as usage_protocol
 from ...protocol.input_failure import normalize_input_failure
 from ...protocol.harness_names import HARNESS_NAMES
 from ...protocol.run_identity import RunIdentity
+from ...protocol.remote_redaction import RemotePathRedactor
 from ...protocol.internal_models import (
     AbsolutePath,
     Count,
@@ -53,7 +54,7 @@ from ...protocol.internal_models import (
 )
 
 from pydantic import (
-    AfterValidator, BeforeValidator, Field, field_serializer, field_validator, model_serializer, model_validator,
+    AfterValidator, BeforeValidator, Field, PrivateAttr, field_serializer, field_validator, model_serializer, model_validator,
 )
 
 #: The only internal format version. It never changes a public board contract.
@@ -264,6 +265,8 @@ class RunRequest(InternalModel):
     """One harness run request: values only, no role authority of any kind."""
 
     format_version: FormatVersion = FORMAT_VERSION
+
+    _redactor: RemotePathRedactor | None = PrivateAttr(default=None)
 
     identity: RunIdentity
     harness: HarnessName

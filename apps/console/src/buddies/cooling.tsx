@@ -5,22 +5,22 @@ import { Hint } from "@/components/hint";
 import { formatCoolingTime } from "../i18n/format";
 import type { ProviderCooling } from "../types";
 
-export function activeCooling(providers: ProviderCooling[], now = Date.now()): ProviderCooling[] {
-  return providers.filter(record => record.coolingUntil !== null && Date.parse(record.coolingUntil) > now);
+export function activeCooling<T extends { coolingUntil: string | null }>(records: readonly T[], now = Date.now()): T[] {
+  return records.filter(record => record.coolingUntil !== null && Date.parse(record.coolingUntil) > now);
 }
 
 /** Wake at the next deadline, including when a retained record arrives after mount. */
-function useCooling(providers: ProviderCooling[]) {
+export function useCooling<T extends { coolingUntil: string | null }>(records: readonly T[]): T[] {
   const [now, setNow] = useState(Date.now);
-  const deadlines = providers.map(record => record.coolingUntil).join(",");
+  const deadlines = records.map(record => record.coolingUntil).join(",");
   useEffect(() => {
     const current = Date.now();
-    const next = Math.min(...activeCooling(providers, current).map(record => Date.parse(record.coolingUntil!)));
+    const next = Math.min(...activeCooling(records, current).map(record => Date.parse(record.coolingUntil!)));
     if (!Number.isFinite(next)) return;
     const timer = window.setTimeout(() => setNow(Date.now()), Math.max(1, next - current));
     return () => window.clearTimeout(timer);
   }, [deadlines, now]);
-  return activeCooling(providers);
+  return activeCooling(records);
 }
 
 type Gate = { canWrite: boolean; refusal: string; busy: boolean };

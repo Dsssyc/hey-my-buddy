@@ -19,11 +19,15 @@ from ... import private_dirs
 from ...errors import BoardError
 from ...paths import native_path
 from ...protocol import schemas
+from ...protocol.harness_names import HARNESS_NAMES
+from ...protocol.node_control import MAX_CONTROL_BYTES, MAX_FACT_ITEMS
 from ...protocol.reasons import reason
 from . import micro_task, projects, storage, worker_sessions
 from .workspace_bindings import MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE
 from .macro_task_deletion_progress import collect_skipped
+from .macro_task_deletion_workspace import board_repository_paths, cleanup_node_workspace, remote_allocation
 from ..service.harness_health import read_health
+from ..store.db import local_node_id
 from ...json_codec import canonical_json
 
 
@@ -142,7 +146,11 @@ def _collect(connection, target, state_dir, *, read_evidence=True):
         ' WHERE run_id IN (SELECT value FROM json_each(?))'
         ' UNION SELECT workspace_id,workspace_manifest_sha256 FROM workflow_continuations'
         ' WHERE run_id IN (SELECT value FROM json_each(?)) AND workspace_id IS NOT NULL)'
-        ' SELECT DISTINCT o.*,COALESCE(m.project_id,r.standalone_project_id) AS project_id'
+        ' SELECT DISTINCT o.*,r.target_node_id AS node_id,COALESCE(m.project_id,r.standalone_project_id) AS project_id,'
+        ' EXISTS (SELECT 1 FROM workflow_turns wt JOIN attempts a USING(attempt_id)'
+        ' WHERE wt.workspace_id=o.workspace_id AND a.node_id=r.target_node_id'
+        " AND NOT EXISTS (SELECT 1 FROM attempt_dispatches d WHERE d.attempt_id=a.attempt_id"
+        " AND d.dispatch_state='preparing-input')) AS admitted_on_node"
         ' FROM manifest_owners o JOIN refs ON refs.workspace_id=o.workspace_id'
         ' AND refs.digest=o.manifest_sha256'
         ' JOIN workflow_runs r ON r.run_id=o.owner_run_id'
@@ -198,7 +206,9 @@ def _blockers(store, connection, scope):
 def _storage_in_use(store, connection, scope):
     """Match only the allocations, ref namespaces and native sessions we remove."""
     workspace_ids = {m['workspace_id'] for m in scope.manifests}
+    local = local_node_id(connection)
     checkouts = {m['checkout_root'] for m in scope.manifests if m['workspace_kind'] == 'worktree'
+                 and not remote_allocation(local, m)
                  and m['checkout_root'] == str(store.directory.resolve() / 'workspaces' /
                                                 m['workspace_id'] / 'checkout')}
     holders = {}
@@ -235,7 +245,7 @@ def _storage_in_use(store, connection, scope):
             "SELECT holder_task_id,workspace_id,checkout_root FROM workspace_reservations WHERE state='held'"):
         if row['workspace_id'] in workspace_ids or row['checkout_root'] in checkouts:
             retain('checkout',row['holder_task_id'])
-    session_keys = {(row['harness'], row['sessionId']) for row in scope.sessions}
+    session_keys = {(row['nodeId'], row['harness'], row['sessionId']) for row in scope.sessions}
     for row in worker_sessions.session_references(connection, session_keys):
         retain('native-session',row['taskId'])
     return [{'objectKind':kind,'holderRunIds':sorted(ids)} for kind,ids in sorted(holders.items())]
@@ -245,13 +255,13 @@ def _unavailable_harnesses(connection, scope):
     """A session in a harness user store needs that harness for its deletion."""
     involved = {}
     for session in scope.sessions:
-        involved.setdefault(session['harness'], set()).add(session['taskId'])
+        involved.setdefault((session['nodeId'], session['harness']), set()).add(session['taskId'])
     unavailable = []
-    for harness in sorted(involved):
-        health = read_health(connection, harness)
+    for node_id, harness in sorted(involved):
+        health = read_health(connection, harness, node_id=node_id)
         if health['status'] != 'ready':
             unavailable.append({'harness': harness, 'reason': health['reason'],
-                                'microTaskIds': sorted(involved[harness])})
+                                'microTaskIds': sorted(involved[node_id, harness])})
     return unavailable
 
 
@@ -263,7 +273,13 @@ def _require_unused_storage(store, connection, scope, target):
 
 
 def _busy(connection, scope):
-    return any(row['state'] == 'applying' for row in _rows(connection, 'workspace_cleanup_plans', 'run_id', scope.runs))
+    if any(row['state'] == 'applying' for row in _rows(connection, 'workspace_cleanup_plans', 'run_id', scope.runs)):
+        return True
+    return connection.execute(
+        "SELECT 1 FROM attempt_dispatches d JOIN attempts a USING(attempt_id)"
+        " WHERE a.shutdown_confirmed=1 AND a.cleanup_pending=1"
+        " AND a.attempt_id IN (SELECT value FROM json_each(?)) LIMIT 1", (_ids(scope.attempts),),
+    ).fetchone() is not None
 
 
 def _summary(row, scope, *, duplicate):
@@ -275,9 +291,10 @@ def _scope_summary(store, scope, connection):
     """Project retained identities and current refs, without reading native stores or Git sizes."""
     from .macro_task_deletion_workspace import _expected_refs, _refs, _repository_current
 
-    checkouts = len({m['checkout_root'] for m in scope.manifests
-                     if m['workspace_kind'] == 'worktree' and m['checkout_root'] ==
-                     str(store.directory.resolve() / 'workspaces' / m['workspace_id'] / 'checkout')})
+    local = local_node_id(connection)
+    checkouts = len({(m['node_id'], m['checkout_root']) for m in scope.manifests
+                     if m['workspace_kind'] == 'worktree' and (remote_allocation(local, m) or
+                     m['checkout_root'] == str(store.directory.resolve() / 'workspaces' / m['workspace_id'] / 'checkout'))})
     manifests = {}
     refs = {}
     refs_known = True
@@ -298,9 +315,10 @@ def _scope_summary(store, scope, connection):
         project_paths = {}
         for identifier, manifest in manifests.items():
             project_id = manifest['project_id']
+            remote = remote_allocation(local, manifest)
             if project_id not in project_paths:
-                project_paths[project_id] = projects.known_repository_paths(connection, project_id)
-            repository = _repository_current(manifest, candidates=project_paths[project_id])
+                project_paths[project_id] = board_repository_paths(connection, project_id)
+            repository = _repository_current(manifest, candidates=project_paths[project_id], remote=remote)
             if repository is None:
                 refs_known = False
                 break
@@ -310,7 +328,7 @@ def _scope_summary(store, scope, connection):
                 break
             refs.update(((manifest['project_id'], ref), commit) for ref, commit in actual.items())
 
-    sessions = {(session['harness'], session['sessionId']) for session in scope.sessions}
+    sessions = {(session['nodeId'], session['harness'], session['sessionId']) for session in scope.sessions}
     # Artifacts bind Git snapshots, whose objects may be shared with the user's
     # repository. A patch or checkout path alone is not a complete owned-byte
     # inventory. Native session receipts likewise contain no byte inventory.
@@ -325,7 +343,7 @@ def preview(store, target: str) -> dict:
         deletion = _record(connection, target)
         scope = _collect(connection, target, store.directory)
         if deletion is None and _busy(connection, scope):
-            raise BoardError('MACRO_TASK_BUSY', 'A workspace cleanup is applying', macroTaskId=target)
+            raise BoardError('MACRO_TASK_BUSY', 'Cleanup is in progress for this macro task', macroTaskId=target)
         if deletion is None:
             scope.sessions = worker_sessions.deletable_sessions(store,scope.tasks,connection=connection)
             shared = _storage_in_use(store,connection,scope)
@@ -353,19 +371,82 @@ def preview(store, target: str) -> dict:
 
 def _delete_sessions(store, scope):
     from ...buddy.harnesses.registry import adapter
+    with store.db.read() as connection:
+        local = local_node_id(connection)
     grouped = {}
     for session in scope.sessions:
-        grouped.setdefault(session['harness'], set()).add(session['sessionId'])
-    for harness, ids in grouped.items():
-        adapter(harness).delete_sessions(sorted(ids), state_dir=store.directory)
+        node_id, harness = session['nodeId'], session['harness']
+        grouped.setdefault(node_id, {}).setdefault(harness, set()).add(session['sessionId'])
+    attempts = {}
+    for row in scope.attempt_rows:
+        node_id = row['node_id']
+        if node_id != local:
+            attempts.setdefault(node_id, []).append(row)
+    for node_id in sorted(grouped.keys() | attempts.keys()):
+        by_harness = grouped.get(node_id, {})
+        if store.node_pool is not None:
+            node = store.node_pool.get(node_id)
+        elif node_id == local:
+            node = store.local_node
+        else:
+            raise BoardError("C4_UNAVAILABLE", "Native session deletion requires its execution node", nodeId=node_id)
+        if node is None:
+            for harness, ids in by_harness.items():
+                adapter(harness).delete_sessions(sorted(ids), state_dir=store.directory)
+            continue
+        sessions = [{"harness": harness, "sessionId": session_id}
+                    for harness, identifiers in sorted(by_harness.items()) for session_id in sorted(identifiers)]
+        for batch in _session_batches(sessions):
+            reply = node.call("delete_sessions", sessions=batch)
+            if sorted((item['harness'], item['sessionId']) for item in reply['deleted']) != [
+                    (item['harness'], item['sessionId']) for item in batch]:
+                raise BoardError("NODE_SESSION_DELETE_UNCONFIRMED", "Execution node did not confirm deletion of every owned session",
+                                 nodeId=node_id)
+        if node_id != local:
+            rows = attempts.get(node_id, ())
+            roots = {(row['task_id'], row['model_harness'] or row['adapter']) for row in rows}
+            material = {
+                'privateRoots': [{'harness': harness, 'taskId': task_id}
+                                 for task_id, harness in sorted(roots) if harness in HARNESS_NAMES],
+                'sessionRecords': [{'group': row['session_group_id'], 'attemptId': row['attempt_id']}
+                                   for row in rows if row['session_group_id'] is not None],
+                'attemptTasks': sorted({row['task_id'] for row in rows}),
+            }
+            for offset in range(0, max(map(len, material.values())), MAX_FACT_ITEMS):
+                node.call("delete_sessions", sessions=[], **{
+                    field: items[offset:offset + MAX_FACT_ITEMS] for field, items in material.items()})
+    return []
+
+
+def _session_batches(sessions):
+    batch = []
+    size = 0
+    for session in sessions:
+        item_size = len(canonical_json(session).encode()) + 1
+        if len(batch) == MAX_FACT_ITEMS or size + item_size > MAX_CONTROL_BYTES // 2:
+            yield batch
+            batch, size = [], 0
+        batch.append(session)
+        size += item_size
+    if batch:
+        yield batch
+
+
+def _delete_remote_workspaces(store, scope):
+    with store.db.read() as connection:
+        local = local_node_id(connection)
+    allocations = {(m['node_id'], m['workspace_id']) for m in scope.manifests
+                   if remote_allocation(local, m) and m['admitted_on_node']}
+    for node_id, workspace_id in sorted(allocations):
+        cleanup_node_workspace(store, node_id, workspace_id)
     return []
 
 
 def _delete_workspaces(store, scope):
     from .macro_task_deletion_workspace import delete_workspaces
     with store.db.read() as connection:
-        project_paths = {identifier: projects.known_repository_paths(connection, identifier)
-                         for identifier in {m['project_id'] for m in scope.manifests}}
+        project_paths = {project: board_repository_paths(connection, project)
+                         for project in {m['project_id'] for m in scope.manifests}}
     return delete_workspaces(store, scope.manifests, scope.artifacts,
                              project_paths=project_paths,
                              owned_runs=scope.runs)
@@ -534,7 +615,7 @@ def _delete_rows(store, connection, scope, deletion):
         remove(table,*conditions)
     for table in ('messages','artifacts','resource_claims','attempt_activity','attempt_reminders'):
         remove(table,('task_id',t),('attempt_id',a))
-    for table in ('attempt_process_identities','attempt_interruptions','attempt_shutdown_evidence','execution_issues'):
+    for table in ('attempt_process_identities','attempt_interruptions','attempt_shutdown_evidence','execution_issues','attempt_dispatches'):
         remove(table,('attempt_id',a))
     connection.execute("DELETE FROM events WHERE task_id IN (SELECT value FROM json_each(?))"
                        " OR attempt_id IN (SELECT value FROM json_each(?)) OR seq IN (SELECT value FROM json_each(?))"
@@ -586,13 +667,15 @@ def delete(store, target: str, micro_task_count: int) -> dict:
         # opening their short write transaction. No restore can cross this fence.
         with store.db.read() as connection:
             initial_scope = _collect(connection,target,store.directory)
-        from . import workspace
+            local = local_node_id(connection)
+        from ... import workspace
         with ExitStack() as locks:
-            for identifier in sorted({m['workspace_id'] for m in initial_scope.manifests}):
+            allocations = {m['workspace_id']: remote_allocation(local, m) for m in initial_scope.manifests}
+            for identifier, portable in sorted(allocations.items()):
                 directory = workspace.allocation_lock_directory(store.directory,identifier)
                 if directory is not None:
                     try:
-                        locks.enter_context(workspace._lock(directory,create=False))
+                        locks.enter_context(workspace._lock(directory, create=False, recover_checkout=not portable))
                     except BoardError as error:
                         if error.code == 'WORKSPACE_BUSY':
                             with store.db.read() as connection:
@@ -608,7 +691,7 @@ def delete(store, target: str, micro_task_count: int) -> dict:
                     if len(scope.runs) != micro_task_count:
                         raise BoardError('REVISION_CONFLICT','The micro task count changed',microTaskCount=len(scope.runs))
                     if _busy(connection,scope):
-                        raise BoardError('MACRO_TASK_BUSY','A workspace cleanup is applying',macroTaskId=target)
+                        raise BoardError('MACRO_TASK_BUSY','Cleanup is in progress for this macro task',macroTaskId=target)
                     blockers = _blockers(store,connection,scope)
                     if blockers:
                         raise BoardError('MACRO_TASK_NOT_SETTLED','The macro task is not settled',macroTaskId=target,
@@ -624,9 +707,27 @@ def delete(store, target: str, micro_task_count: int) -> dict:
                     deletion = _record(connection,target)
                 else:
                     _require_unused_storage(store, connection, scope, target)
-        for phase,operation in (('native-session',_delete_sessions),('workspace',_delete_workspaces),
-                                ('private-root',_delete_private_roots),
-                                ('session-records',_delete_session_records)):
+    # The durable deletion fence protects ownership across the off-lock RPCs.
+    node_phases = []
+    if store.node_pool is not None or store.local_node is not None or any(
+            session['nodeId'] != local for session in scope.sessions):
+        node_phases.append(('native-session', _delete_sessions))
+    if any(remote_allocation(local, manifest) for manifest in scope.manifests):
+        node_phases.append(('workspace', _delete_remote_workspaces))
+    for phase, operation in node_phases:
+        try:
+            operation(store, scope)
+        except (BoardError, OSError) as error:
+            return {**_summary(deletion, scope, duplicate=duplicate), 'failures': [_physical_failure(error, phase)]}
+    with storage.locked(store):
+        with store.db.read() as connection:
+            if _record(connection, target) is None:
+                return {**_summary(deletion, scope, duplicate=True), 'state': 'deleted', 'deletedAt': None}
+        local_phases = [('workspace', _delete_workspaces), ('private-root', _delete_private_roots),
+                        ('session-records', _delete_session_records)]
+        if ('native-session', _delete_sessions) not in node_phases:
+            local_phases.insert(0, ('native-session', _delete_sessions))
+        for phase, operation in local_phases:
             try:
                 skipped = operation(store,scope)
             except (BoardError,OSError) as error:

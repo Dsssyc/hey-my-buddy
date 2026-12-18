@@ -1,3 +1,4 @@
+from support import FIXTURE_NODE_ID
 """Private publication/failover matrix; native event fixtures, no model or CLI.
 
 The real worker_result/release transactions retain immutable receipts and own
@@ -22,6 +23,7 @@ from hey_my_buddy.buddy.harnesses.run_contract import RunResult, RunEnd, ResultB
 from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.tool_evidence import ToolEventEvidence, normalize_tool_event
+from blackboard.quota_support import seed_model_service
 from blackboard.routing.fixtures.router_tool_receipt import claim_tool_receipt
 from blackboard.routing.test_router_dispatch import RouterDispatchTestCase, A, B, C, T0, NONCE
 import blackboard.routing.test_router_dispatch as dispatch_fixtures
@@ -490,7 +492,7 @@ class FailoverTests(RouterDispatchTestCase):
 
     def test_next_dispatch_has_no_whole_input_ceiling(self):
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(harness,provider,model) VALUES('dsh','fixture',?)", ("b" * 80,))
+            seed_model_service(db, 'dsh', 'fixture', "b" * 80)
             db.execute("UPDATE buddies SET model=? WHERE buddy_id=?", ("b" * 80, B))
             ensure_model_service(db, "dsh", "fixture", "b" * 80, self.board_.store.now())
         request, first = self.start(three=True)
@@ -656,10 +658,10 @@ class FailoverTests(RouterDispatchTestCase):
         self.assertEqual(len(self.tasks()), 1)
 
     def test_provider_cooling_added_after_dispatch_blocks_final_adoption(self):
-        from hey_my_buddy.blackboard.routing import quota_routing
+        from hey_my_buddy.blackboard.routing import cooling
         request, first = self.start()
         with self.board_.store.db.write() as db:
-            quota_routing.record_rejection(db, "dsh", "fixture", {
+            cooling.record_rejection(db, "dsh", "fixture", {
                 "code": "quota-exceeded", "nativeCode": "fixture-denied",
                 "source": "synthetic/final-adoption", "observedAt": T0,
                 "resetsAt": None, "rejectionPhase": "before-model"}, now=T0)
@@ -673,7 +675,7 @@ class FailoverTests(RouterDispatchTestCase):
             current = db.execute("SELECT task_id,attempt_id,generation,output_json,selected_json"
                                  " FROM decision_requests WHERE decision_id=?", (request["decisionId"],)).fetchone()
             self.assertEqual(tuple(current), (None, None, None, '{"code":"all-candidates-cooling"}', None))
-            self.assertIsNotNone(quota_routing.cooling(db, {"harness": "dsh", "provider": "fixture"}, now=T0))
+            self.assertIsNotNone(cooling.cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture", "model": "alpha"}, now=T0))
 
 
     def test_reroute_with_no_available_router_records_its_preflight_walk(self):
@@ -697,7 +699,7 @@ class FailoverTests(RouterDispatchTestCase):
     def busy_attempt(self, db, number, *, provider="busy", model="busy", buddy_id=None):
         task_id, attempt_id = f"busy-{number}", f"busy-attempt-{number}"
         db.execute("INSERT INTO tasks(task_id,request_id,spec_json,input_fingerprint,fingerprint_version,adapter,cwd,state,revision,created_at,updated_at) VALUES(?,?,json_set('{}','$.expectedSeconds',60),'digest',1,'dsh','/work','running',1,?,?)", (task_id, task_id, T0, T0))
-        db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,model_harness,model_provider,model_model,started_at,created_at,updated_at) VALUES(?,?,1,'verifier','executing','dsh','dsh',?,?,?,?,?)", (attempt_id, task_id, provider, model, T0, T0, T0))
+        db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,model_harness,model_provider,model_model,started_at,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,1,'verifier','executing','dsh','dsh',?,?,?,?,?)", (attempt_id, task_id, provider, model, T0, T0, T0))
         if buddy_id:
             db.execute("INSERT INTO evaluation_decisions(decision_id,status,created_at) VALUES(?,'running',?)", (task_id, T0))
             db.execute("INSERT INTO decision_requests(decision_id,request_id,input_fingerprint,requested_json,updated_at) VALUES(?,?,'busy','{}',?)", (task_id, task_id, T0))
@@ -838,7 +840,7 @@ for name, kwargs in (("list", {"ids": [B, A]}), ("mode", {"mode": "review"}),
     install_unfenced_edit_case(name, lambda self, request, claim, output, kwargs=kwargs: self.set_settings(**kwargs))
 def replace_model_identity(self, request, claim, output):
     with self.board_.store.db.write() as db:
-        db.execute("INSERT OR IGNORE INTO model_services(harness,provider,model) VALUES('dsh','fixture','replacement')")
+        seed_model_service(db, 'dsh', 'fixture', 'replacement')
         db.execute("UPDATE buddies SET model='replacement' WHERE buddy_id=?", (A,))
         ensure_model_service(db, 'dsh', 'fixture', 'replacement', self.board_.store.now())
 

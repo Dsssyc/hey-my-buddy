@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it } from "vitest";
 import { BuddyNamesProvider } from "./components/AliasTag";
 import { snapshot } from "./buddies/roles.testing";
-import { buddyQuad } from "./buddies/roles";
+import { completeBuddyName } from "./buddy-name";
 import { buddyLabel } from "./macro-task-display";
 import { modelEffort } from "./task-detail/names";
 import { makeDraft } from "./draft";
@@ -20,7 +20,7 @@ afterEach(() => { cleanup(); setLanguageChoice("browser"); });
 
 it("keeps each name's original form independent of its alias", () => {
   const plain = { ...buddy, alias: null };
-  expect(buddyQuad(buddy)).toBe(buddyQuad(plain));
+  expect(completeBuddyName(buddy)).toBe(completeBuddyName(plain));
   expect(buddyLabel(buddy)).toBe(buddyLabel(plain));
   expect(modelEffort(buddy)).toBe(modelEffort(plain));
   expect(buddyLabel(buddy)).toBe(`${buddy.model} · ${buddy.effort}`);
@@ -32,7 +32,7 @@ for (const language of ["zh", "en"] as const) it(`renders buddy values in progra
   const { container } = render(<BuddyNamesProvider buddies={[buddy]}><ReasonMessage reason={{ code: "alias.conflict", params: { conflictingBuddy: buddy } }} /></BuddyNamesProvider>);
   expect(container.textContent).not.toMatch(/[\[\]]/);
   expect(container.querySelector('[data-slot=alias-tag]')?.textContent).toBe(buddy.alias);
-  expect(container.textContent).toContain(buddyQuad(buddy));
+  expect(container.textContent).toContain(completeBuddyName(buddy));
   expect(container.textContent).toContain(language === "zh" ? "这个别名已被" : "This alias is already used by");
 });
 
@@ -68,7 +68,7 @@ it("keeps visible readout names stable while accessibility text can carry bracke
   expect(spanReadout(span, nowMs).replaceAll(` [${buddy.alias}]`, "")).toBe(plain);
   const { container } = render(<BuddyNamesProvider buddies={[buddy]}><SpanReadout span={span} nowMs={nowMs} /></BuddyNamesProvider>);
   expect(container.textContent).not.toMatch(/[\[\]]/);
-  expect(container.textContent).toContain(buddyQuad(buddy));
+  expect(container.textContent).toContain(completeBuddyName(buddy));
   expect(container.textContent?.split(buddy.model)).toHaveLength(2);
   expect(spanReadout(span, nowMs).split(buddy.model)).toHaveLength(2);
   expect(spanReadout(span, nowMs).split(`[${buddy.alias}]`)).toHaveLength(2);
@@ -78,7 +78,7 @@ it("keeps visible readout names stable while accessibility text can carry bracke
 it("retains the recorded id form of a reason's buddyId parameter", () => {
   const { container } = render(<BuddyNamesProvider buddies={[buddy]}><ReasonMessage reason={{ code: "router-skip-window", params: { buddyId: buddy.buddyId, retryAt: at("11:00") } }} /></BuddyNamesProvider>);
   expect(container.textContent).toContain(buddy.buddyId);
-  expect(container.textContent).not.toContain(buddyQuad(buddy));
+  expect(container.textContent).not.toContain(completeBuddyName(buddy));
   expect(container.textContent).not.toMatch(/[\[\]]/);
   expect(container.querySelector('[data-slot=alias-tag]')?.textContent).toBe(buddy.alias);
 });

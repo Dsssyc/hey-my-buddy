@@ -53,7 +53,7 @@ class ProjectRelocationWorkflowTests(LifecycleTestCase):
         self.assertEqual(continued["state"], "executing")
         self.assertTrue(checkout.exists())
         self.assertEqual(original_manifest["manifestSha256"], manifest["manifestSha256"])
-        with patch("hey_my_buddy.blackboard.tasks.workspace.locate_repository",
+        with patch("hey_my_buddy.workspace.locate_repository",
                    side_effect=AssertionError("receipt replay performed Git relocation")):
             replay = board.call("workflow_continue", request)
         self.assertTrue(replay["alreadyResponded"])
@@ -121,7 +121,8 @@ class ProjectRelocationWorkflowTests(LifecycleTestCase):
         self.assertFalse(checkout.exists())
 
     def test_macro_deletion_uses_the_projects_new_sealed_location(self):
-        from hey_my_buddy.blackboard.tasks import macro_task_deletion as deletion, workspace
+        from hey_my_buddy import workspace
+        from hey_my_buddy.blackboard.tasks import macro_task_deletion as deletion
         board = self.board()
         self.register(board)
         owner = self.submit_at(board, title="moved-macro-owner", task="Original project task",
@@ -190,7 +191,7 @@ class ProjectRelocationWorkflowTests(LifecycleTestCase):
         self.assertTrue(checkout.exists())
 
     def test_accept_existing_source_after_repository_moves_to_target_path(self):
-        from hey_my_buddy.blackboard.tasks import workspace
+        from hey_my_buddy import workspace
         board = self.board()
         self.register(board)
         submitted = self.submit_at(board, title="relocate-existing-source",

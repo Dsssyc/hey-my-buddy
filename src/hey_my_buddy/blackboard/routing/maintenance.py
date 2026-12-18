@@ -127,7 +127,7 @@ class Maintenance:
         run_id = "maint-" + str(uuid.uuid4())
         self.store.db.after_rollback(connection, lambda: self._discard_inputs(run_id))
         reference = files.publish(self.store.directory, run_id, packet)
-        identity = {key: buddy[key] for key in schemas.BUDDY_FIELDS}
+        identity = router._identity(buddy)
         document = {"kind": "maintain", "maintenanceRunId": run_id, "buddyId": buddy_id,
                     "buddy": identity, "routingMode": "fast", "modelResponseWaitSeconds": current["model_response_wait_seconds"],
                     "snapshot": {"namespace": "maintenance", "owner": run_id, "reference": reference},

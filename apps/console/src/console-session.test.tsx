@@ -1,3 +1,5 @@
+import { nodeSnapshotFields } from "./node-fixtures";
+import { LOCAL_TARGET } from "./task-detail/task-detail.fixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,12 +26,12 @@ function catalog(): Buddy[] {
     { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", effort: "max", enabled: true },
     { harness: "zcode", provider: "bigmodel-api", model: "GLM-5.3", effort: "high", enabled: false },
   ];
-  return entries.map(p => ({ ...p, effortRank: null, buddyId: [p.harness, p.provider, p.model, p.effort].join(":"),
+  return entries.map(p => ({ ...p, nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null, buddyId: [p.harness, p.provider, p.model, p.effort].join(":"),
     alias: null, available: true, capabilities: [], contextWindow: null,
     source: "catalog:fixture", description: "" }));
 }
 const flashOff = "dsh:deepseek-official:deepseek-flash:off";
-const FLASH = "dsh / deepseek-official / deepseek-flash";
+const FLASH = "local / dsh / deepseek-official / deepseek-flash";
 
 async function selectFlashOff(user: ReturnType<typeof userEvent.setup>) {
   await selectModel(user, FLASH, "DSH");
@@ -40,7 +42,7 @@ function microTask(runId: string, task: string, extra: Partial<Task> = {}): Task
   return { runId, task, state: "queued", owner: "worker:fixture", cwd: `/worktrees/${runId}`,
     revision: 1, createdAt: "2026-09-24T10:00:00Z", updatedAt: "2026-09-24T10:00:00Z", acceptedAt: null, reviewRejectedAt: null, reviewRejectionNote: null,
     workflow: { checkout: "worktree", projectKind: "git", state: "executing", awaitingHost: false, revision: 1 },
-    lineage: { kind: "micro-task", parentRunId: null, rootRunId: runId, rootLeadRunId: null, routingTask: null,
+    lineage: { kind: "micro-task", executionTarget: LOCAL_TARGET, parentRunId: null, rootRunId: runId, rootLeadRunId: null, routingTask: null,
       project: { kind: "git" as const, id: "fixture-project", label: "fixture-project", path: "/source/fixture-project" },
       buddy: { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", effort: "off" } },
     ...extra };
@@ -49,7 +51,7 @@ function microTask(runId: string, task: string, extra: Partial<Task> = {}): Task
 /** The compact collaboration record of a micro task, as `workflow_get` sends it. */
 type Workflow = Record<string, unknown>;
 function workflow(task: Task, overrides: Workflow = {}): Workflow {
-  return { checkout: "worktree", project: { kind: "git" }, runId: task.runId, revision: 1, state: "awaiting-host", buddy: null, delegationAuthority: false,
+  return { executionTarget: LOCAL_TARGET, checkout: "worktree", project: { kind: "git" }, runId: task.runId, revision: 1, state: "awaiting-host", buddy: null, delegationAuthority: false,
     routing: null, turns: [], currentTurn: null, requests: [], counts: { turns: 0, openRequests: 1 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [],
     finalArtifactId: null, hostConclusion: null, shutdown: null, workspace: { path: task.cwd },
     activeRequest: { requestId: `request-${task.runId}`, state: "open", createdAt: "2026-09-25T10:00:00Z", decidedAt: null, routing: false,
@@ -70,16 +72,15 @@ function fixture(options: {
 } = {}) {
   const buddies = catalog();
   let state: Snapshot = {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: session(),
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: session(),
 
     configuration: { explorationEvery: 5, routerBuddyIds: [flashOff], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies,
     unavailableBuddyCount: 1,
 
-    models: [{ modelId: "deepseek-flash", displayName: "deepseek-flash", names: [{ harness: "dsh", provider: "deepseek-official", model: "deepseek-flash" }], profile: null, latestProfileRun: null }],
-    modelCorrespondences: [{ harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", correspondenceId: "flash-map", modelId: "deepseek-flash", createdAt: "2026-11-01T00:00:00Z", source: "same-name", evidenceUrl: null, evidenceDate: null, canUndo: false }],
+    models: [{ modelId: "deepseek-flash", displayName: "deepseek-flash", names: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash" }], profile: null, latestProfileRun: null }],
+    modelCorrespondences: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", correspondenceId: "flash-map", modelId: "deepseek-flash", createdAt: "2026-11-01T00:00:00Z", source: "same-name", evidenceUrl: null, evidenceDate: null, canUndo: false }],
     preferences: [{ buddyId: flashOff, mode: "prefer", note: "原人工意见" }], decisions: [],
-    modelServiceConcurrency: [{ harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 1 }],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
   };
@@ -111,7 +112,7 @@ function fixture(options: {
     }
     if (operation === "message_list") return { messages: [], cursor: 0 };
     if (operation === "buddy_list") {
-      return { buddies: [], models: [], modelCorrespondences: [], preferences: [], modelServiceConcurrency: [], nextCursor: null };
+      return { buddies: [], models: [], modelCorrespondences: [], preferences: [], nextCursor: null };
     }
     if (operation === "selection_get") {
       return { decision: { decisionId: String(params.decisionId), status: "completed",
@@ -180,9 +181,8 @@ function envelope(consoleSession: unknown, include = true) {
   return {
     configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600,
       defaultRoutingMode: "fast", modelResponseWaitSeconds: 60, profileBuddyId: null },
-
-    buddies: [], models: [], modelCorrespondences: [], preferences: [], modelServiceConcurrency: [], tasks: { pendingCount: 0 },
-    csrfToken: "csrf", runtimeIdentity: "runtime-one", eventCursor: 0,
+    buddies: [], models: [], modelCorrespondences: [], preferences: [], tasks: { pendingCount: 0 },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "runtime-one", eventCursor: 0,
     ...(include ? { consoleSession } : {}),
   };
 }

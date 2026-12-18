@@ -49,8 +49,9 @@ class InquiryBridge:
                  error_factory, event_metadata, attention_path: str | None = None,
                  live: CTwoLiveEndpoint | None = None,
                  delivery_mode: str = "cooperative-checkpoint",
-                 checkpoint_tool: str | None = "hey_my_buddy_checkpoint"):
+                 checkpoint_tool: str | None = "hey_my_buddy_checkpoint", redactor=None):
         self.error_factory = error_factory
+        self.redactor = redactor
         self.event_metadata = event_metadata
         self.delivery_mode = delivery_mode
         self.checkpoint_tool = checkpoint_tool
@@ -298,6 +299,20 @@ class InquiryBridge:
                     self._journal({**self._identity_fields(), "inquiryId": inquiry_id, "state": "delivered",
                                    "deliveredAt": _now(), "via": "tool:hey_my_buddy_checkpoint", "toolCallId": tool_call_id})
 
+    def _answer_record(self, answer: str, tool_call_id: str) -> dict:
+        binding = {}
+        if self.redactor is not None:
+            from ...protocol.schemas import MAX_ANSWER_BYTES
+            from ...text import truncate_utf8
+
+            binding["sourceSha256"] = hashlib.sha256(answer.encode()).hexdigest()
+            answer = self.redactor.redact_text(answer)
+            display = truncate_utf8(answer, MAX_ANSWER_BYTES)
+        else:
+            display = answer
+        return {**binding, "text": display, "bytes": len(display.encode()), "truncated": display != answer,
+                "via": "tool:hey_my_buddy_answer_inquiry", "toolCallId": tool_call_id, "at": _now()}
+
     def record_answer(self, receipt: dict, tool_call_id: str) -> None:
         """Record one correlated answer after verified root tool evidence.
 
@@ -320,8 +335,10 @@ class InquiryBridge:
                 raise self.error_factory("invalid-inquiry-evidence",
                                   "an answer receipt referenced an inquiry this attempt never committed")
             if entry.get("state") == "answered":
-                recorded = (entry.get("answer") or {}).get("text")
-                if recorded == answer:
+                recorded = entry["answer"]
+                same = (recorded["sourceSha256"] == hashlib.sha256(answer.encode()).hexdigest()
+                        if "sourceSha256" in recorded else recorded["text"] == answer)
+                if same:
                     return  # an identical binding replay changes nothing
                 raise self.error_factory("conflicting-inquiry-answer",
                                   "a different answer was already recorded for this inquiry")
@@ -330,9 +347,7 @@ class InquiryBridge:
                 # expected: keep the terminal state and drop the late answer.
                 return
             self._journal({**self._identity_fields(), "inquiryId": inquiry_id, "state": "answered",
-                           "answer": {"text": answer, "bytes": len(answer.encode()), "truncated": False,
-                                      "via": "tool:hey_my_buddy_answer_inquiry", "toolCallId": tool_call_id,
-                                      "at": _now()}})
+                           "answer": self._answer_record(answer, tool_call_id)})
 
     def answer_native(self, inquiry_id: str, answer: str, tool_call_id: str) -> str | None:
         """Apply an already validated root client-tool call under the state lock."""
@@ -345,9 +360,7 @@ class InquiryBridge:
             if entry.get("state") != "delivered":
                 return "the inquiry must be delivered and still unanswered"
             if not self._journal({**self._identity_fields(), "inquiryId": inquiry_id, "state": "answered",
-                                  "answer": {"text": answer, "bytes": len(answer.encode()), "truncated": False,
-                                             "via": "tool:hey_my_buddy_answer_inquiry",
-                                             "toolCallId": tool_call_id, "at": _now()}}):
+                                  "answer": self._answer_record(answer, tool_call_id)}):
                 return "the answer could not be recorded durably"
             return None
 
@@ -377,7 +390,7 @@ class InquiryBridge:
             activity = list(self.activity)
             last_event = dict(self.last_event) if self.last_event else None
             attention = ({"requests": len(self.attention), "last": self.attention[-1]} if self.attention else None)
-        return {
+        view = {
             "ready": self.active,
             "observedAt": _now(),
             "sessionId": self.session_id,
@@ -399,6 +412,8 @@ class InquiryBridge:
             "deliveryMode": self.delivery_mode,
             "error": self.error,
         }
+
+        return self.redactor.redact_value(view) if self.redactor is not None else view
 
     def report(self) -> dict:
         with self.lock:

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from hey_my_buddy.errors import BoardError
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 
 
 class PublicationBoundaryTests(unittest.TestCase):

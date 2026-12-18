@@ -8,6 +8,13 @@ import { expandDetailTimeline, contrastOf, expectNoSidewaysScroll, expectTextUnc
 // of buddy, an answered inquiry and one that could not be delivered), a2 (waiting for its Host), a3 (running,
 // silent for 19 minutes, with an inquiry delivered and not answered). Macro task B holds b2 (failed, concluded).
 const A = "macro-11111111-1111-4111-8111-111111111111";
+
+test("omits the execution target label for a local task", async ({ page }) => {
+  await open(page, `#tasks/${A}/preview-run-a1/2`);
+  const header = page.locator('[data-slot="detail-header"]');
+  await expect(header).toBeVisible();
+  await expect(header.locator('[data-slot="execution-target"]')).toHaveCount(0);
+});
 const B = "macro-22222222-2222-4222-8222-222222222222";
 
 const languages = [
@@ -282,7 +289,7 @@ for (const { locale, refresh, turn, delegate, acceptance, running, stuck, overdu
         await open(page, `#tasks/${A}/preview-run-a1/2`);
         const band = pane(page).locator("[data-slot=detail-band]");
         await expect(band).toContainText("Router");
-        await expect(band).toContainText("dsh / deepseek-official / deepseek-flash / max");
+        await expect(band).toContainText("local / dsh / deepseek-official / deepseek-flash / max");
         await expect(band).toContainText(mode);
         await expect(pane(page)).toContainText("deepseek-flash");
         await expandDetailTimeline(page);
@@ -530,7 +537,8 @@ for (const locale of ["zh-CN", "en-US"]) test.describe(`queued micro task detail
       const task = await response.json();
       task.state = "queued";
       task.queueReason = queueReason;
-      task.lineage = { ...task.lineage, buddy: { harness: "codex", provider: "openai", model: "gpt-6.1-sol", effort: "high" } };
+      const { nodeId, alias: nodeAlias } = task.lineage.executionTarget;
+      task.lineage.buddy = { nodeId, nodeAlias, harness: "codex", provider: "openai", model: "gpt-6.1-sol", effort: "high" };
       await route.fulfill({ response, json: task });
     });
     await open(page, `#tasks/${B}/preview-run-b5`);
@@ -540,7 +548,7 @@ for (const locale of ["zh-CN", "en-US"]) test.describe(`queued micro task detail
     queueReason = "model-capacity";
     await page.reload();
     await expect(reason).toContainText(locale === "zh-CN" ? "所选模型服务的并发名额已满" : "The selected model service is at capacity");
-    await expect(reason).toContainText("codex / openai / gpt-6.1-sol");
+    await expect(reason).toContainText("local / codex / openai / gpt-6.1-sol");
     await expectNoSidewaysScroll(page);
   });
 });

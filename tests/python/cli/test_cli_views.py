@@ -7,8 +7,8 @@ from hey_my_buddy.cli import cli_views
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.requests import parse_output
 
-IDENTITY = {"harness": "zcode", "provider": "bigmodel-api-2", "model": "GLM-5.3", "effort": "max"}
-QUAD = "zcode / bigmodel-api-2 / GLM-5.3 / max"
+IDENTITY = {"nodeAlias": "local", "nodeId": "node-fixture", "harness": "zcode", "provider": "bigmodel-api-2", "model": "GLM-5.3", "effort": "max"}
+COMPLETE_NAME = "local / zcode / bigmodel-api-2 / GLM-5.3 / max"
 
 
 class ViewTests(unittest.TestCase):
@@ -27,12 +27,12 @@ class ViewTests(unittest.TestCase):
                     "routing": {"selectedBuddy": IDENTITY, "constraints": {"harness": "zcode"}}}
         for mode in ("brief", "full"):
             rendered = cli_views.render("get", response, mode)
-            self.assertEqual(rendered["buddy"], QUAD)
-            self.assertEqual(rendered["currentTurn"]["buddy"], QUAD)
+            self.assertEqual(rendered["buddy"], COMPLETE_NAME)
+            self.assertEqual(rendered["currentTurn"]["buddy"], COMPLETE_NAME)
             routing = rendered["routing"]
-            self.assertEqual(routing["selectedBuddy"], QUAD)
+            self.assertEqual(routing["selectedBuddy"], COMPLETE_NAME)
             self.assertEqual(routing["constraints"], {"harness": "zcode"})
-        self.assertEqual(cli_views.render("submit", {"buddy": IDENTITY}, "full")["buddy"], QUAD)
+        self.assertEqual(cli_views.render("submit", {"buddy": IDENTITY}, "full")["buddy"], COMPLETE_NAME)
 
     def test_alias_names_share_one_formatter_in_all_host_views(self):
         identity = {**IDENTITY, "alias": "助手"}
@@ -41,11 +41,11 @@ class ViewTests(unittest.TestCase):
                     "routingHistory": [{"selectedBuddy": identity}]}
         for mode in ("brief", "full"):
             rendered = cli_views.render("get", response, mode)
-            self.assertEqual(rendered["buddy"], QUAD + " [助手]")
-            self.assertEqual(rendered["currentTurn"]["buddy"], QUAD + " [助手]")
-            self.assertEqual(rendered["routing"]["selectedBuddy"], QUAD + " [助手]")
-            self.assertEqual(rendered["routingHistory"][0]["selectedBuddy"], QUAD + " [助手]")
-        self.assertEqual(cli_views.render("submit", {"buddy": {**IDENTITY, "alias": None}})["buddy"], QUAD)
+            self.assertEqual(rendered["buddy"], COMPLETE_NAME + " [助手]")
+            self.assertEqual(rendered["currentTurn"]["buddy"], COMPLETE_NAME + " [助手]")
+            self.assertEqual(rendered["routing"]["selectedBuddy"], COMPLETE_NAME + " [助手]")
+            self.assertEqual(rendered["routingHistory"][0]["selectedBuddy"], COMPLETE_NAME + " [助手]")
+        self.assertEqual(cli_views.render("submit", {"buddy": {**IDENTITY, "alias": None}})["buddy"], COMPLETE_NAME)
 
     def test_get_brief_keeps_response_ids_and_drops_repeated_input(self):
         response = {"runId": "run-1", "state": "delivered", "actions": ["accept"],

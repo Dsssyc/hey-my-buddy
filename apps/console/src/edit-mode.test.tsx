@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +14,7 @@ function catalog(): Buddy[] {
     { model: "deepseek-flash", effort: "high", enabled: false },
     { model: "deepseek-v4-pro", effort: "max", enabled: true },
   ];
-  return entries.map(({ model, effort, enabled }) => ({ effortRank: null,
+  return entries.map(({ model, effort, enabled }) => ({ nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null,
     buddyId: `dsh:deepseek-official:${model}:${effort}`,
     alias: null,
     harness: "dsh", provider: "deepseek-official", model, effort,
@@ -22,7 +23,7 @@ function catalog(): Buddy[] {
   }));
 }
 const flashOff = "dsh:deepseek-official:deepseek-flash:off";
-const FLASH = "dsh / deepseek-official / deepseek-flash";
+const FLASH = "local / dsh / deepseek-official / deepseek-flash";
 /** A buddy that only a completed program discovery can add. */
 const discovered = "dsh:deepseek-official:deepseek-v5:medium";
 
@@ -31,19 +32,14 @@ type Script = { publish?: ("network" | "forbidden")[] };
 function fixture(script: Script = {}, options: { discoveryNote?: string } = {}) {
   const buddies = catalog();
   let state: Snapshot = {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [flashOff], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies,
 
-    models: ["deepseek-flash", "deepseek-v4-pro"].map(model => ({ modelId: model, displayName: model, names: [{ harness: "dsh", provider: "deepseek-official", model }], profile: null, latestProfileRun: null })),
-    modelCorrespondences: ["deepseek-flash", "deepseek-v4-pro"].map(model => ({ harness: "dsh", provider: "deepseek-official", model, correspondenceId: model, modelId: model, createdAt: "2026-11-01T00:00:00Z", source: "same-name" as const, evidenceUrl: null, evidenceDate: null, canUndo: false })),
+    models: ["deepseek-flash", "deepseek-v4-pro"].map(model => ({ modelId: model, displayName: model, names: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model }], profile: null, latestProfileRun: null })),
+    modelCorrespondences: ["deepseek-flash", "deepseek-v4-pro"].map(model => ({ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model, correspondenceId: model, modelId: model, createdAt: "2026-11-01T00:00:00Z", source: "same-name" as const, evidenceUrl: null, evidenceDate: null, canUndo: false })),
     preferences: [{ buddyId: flashOff, mode: "prefer", note: "原备注" }], decisions: [],
-
-    modelServiceConcurrency: [
-      { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 1 },
-      { harness: "dsh", provider: "deepseek-official", model: "deepseek-v4-pro", limit: 5, active: 3 },
-    ],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
   };
@@ -73,9 +69,9 @@ function fixture(script: Script = {}, options: { discoveryNote?: string } = {}) 
       // A discovery can coincide with another settings publication.
       state = { ...state,
         ...(options.discoveryNote ? { preferences: [{ buddyId: flashOff, mode: "prefer" as const, note: options.discoveryNote }] } : {}),
-        models: [...state.models, { modelId: "deepseek-v5", displayName: "deepseek-v5", names: [{ harness: "dsh", provider: "deepseek-official", model: "deepseek-v5" }], profile: null, latestProfileRun: null }],
-        modelCorrespondences: [...state.modelCorrespondences, { harness: "dsh", provider: "deepseek-official", model: "deepseek-v5", correspondenceId: "deepseek-v5", modelId: "deepseek-v5", createdAt: "2026-11-01T00:00:00Z", source: "same-name", evidenceUrl: null, evidenceDate: null, canUndo: false }],
-        buddies: [...state.buddies, { effortRank: null, buddyId: discovered, alias: null, harness: "dsh",
+        models: [...state.models, { modelId: "deepseek-v5", displayName: "deepseek-v5", names: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-v5" }], profile: null, latestProfileRun: null }],
+        modelCorrespondences: [...state.modelCorrespondences, { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-v5", correspondenceId: "deepseek-v5", modelId: "deepseek-v5", createdAt: "2026-11-01T00:00:00Z", source: "same-name", evidenceUrl: null, evidenceDate: null, canUndo: false }],
+        buddies: [...state.buddies, { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null, buddyId: discovered, alias: null, harness: "dsh",
           provider: "deepseek-official", model: "deepseek-v5", effort: "medium", available: true, enabled: false,
           capabilities: [], contextWindow: null, source: "catalog:refresh", description: "" }] };
       return { discovered: true };
@@ -259,10 +255,10 @@ describe("direct editing and the save bar", () => {
     expect(f.published).toHaveLength(0);
     // The new model is listed, marked 新 and starts disabled.
     await listed(2, 4);
-    const added = modelRow("dsh / deepseek-official / deepseek-v5");
+    const added = modelRow("local / dsh / deepseek-official / deepseek-v5");
     expect(within(added).getByText("新")).toBeTruthy();
     expect(within(added).queryByText("medium")).toBeNull();
-    await selectModel(user, "dsh / deepseek-official / deepseek-v5", "DSH");
+    await selectModel(user, "local / dsh / deepseek-official / deepseek-v5", "DSH");
     expect(levelSwitch("medium").getAttribute("aria-checked")).toBe("false");
     expect(saveBar()).toBeNull();
   });

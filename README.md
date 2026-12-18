@@ -69,7 +69,7 @@ To install from a checkout of this repository instead, build the wheel and insta
 
 ```sh
 uv build --wheel --out-dir dist
-uvx --from "$PWD/dist/hey_my_buddy-0.79.2-py3-none-any.whl" hey-my-buddy install
+uvx --from "$PWD/dist/hey_my_buddy-0.83.2-py3-none-any.whl" hey-my-buddy install
 ```
 
 <details>
@@ -110,6 +110,7 @@ In the console, enable the buddies you want to work with and set how many may ru
 - **0.x.** While the version is 0.x the contract can change between middle versions; such an upgrade converts your board in one explicit, backed-up step.
 - **Platforms.** macOS, Linux and Windows 11 (x64 and ARM64).
 - **Harnesses.** Workers run in the CLI of DeepSeek Harness, ZCode, Codex, Claude Code or Antigravity. What each supports, and how far it is verified on each platform, is in [harnesses](docs/reference/harnesses.md).
+- **Execution nodes.** Use `executionTarget` to target an explicit paired node. Cross-node concurrency groups and optional cooling groups are supported in both the backend and the console. Local macOS ARM64 to Windows 11 x64 cross-machine `worktree` delegation, restarts, incremental empty-pack continuations and offline acceptance are verified with fixtures ([Phase 2 acceptance](docs/acceptance/adr038/phase2.md)); WAN-only bridge relay paths, laptop network roaming and live non-fixture remote model turns remain unverified. See [execution node operations](docs/reference/operations.md#execution-nodes-and-networking).
 - **Accounts and terms.** hey-my-buddy works with your own harness accounts and plans. What it does with them, where your task text goes and which terms apply are in [accounts and terms](docs/terms.md).
 
 ## Documentation

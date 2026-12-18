@@ -28,13 +28,27 @@ class SurfaceTests(unittest.TestCase):
             "accept", "conclude", "cancel", "console",
         })
         self.assertEqual(set(cli.METHODS), set(HOST_REQUESTS) | set(OPERATIONS_REQUESTS) | set(ROLE_REQUESTS))
-        self.assertEqual(set(transport.METHOD_MAP), set(cli.METHODS) - {"await", "install", "paths"})
+        self.assertEqual(set(transport.METHOD_MAP), set(cli.METHODS) - {"await", "install", "paths", "node-init", "node-run", "node-rotate-key"})
         for retired in ("decide", "takeover", "reclaim", "goal-amend", "scope-amend",
                         "workspace-resolve", "status", "result", "events", "wait", "watch",
                         "execution-retry", "execution-acknowledge", "wait-capacity"):
             with self.subTest(retired=retired):
                 self.assertNotIn(retired, cli.METHODS)
                 self.assertNotIn(retired, transport.METHOD_MAP)
+
+    def test_node_initialization_and_rotation_do_not_start_the_board(self):
+        from uuid import uuid4
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(cli, "_call_service") as call:
+            board_id = str(uuid4())
+            params = {"stateDir": str(Path(root).resolve() / "node"), "boardId": board_id}
+            status, first = invoke("node-init", params | {"nodeName": "laptop"})
+            self.assertEqual(status, 0, first)
+            status, rotated = invoke("node-rotate-key", params)
+            self.assertEqual(status, 0, rotated)
+            self.assertEqual(first["nodeId"], rotated["nodeId"])
+            self.assertRegex(rotated["token"], r"^[0-9a-f]{64}$")
+            self.assertNotEqual(first["token"], rotated["token"])
+            call.assert_not_called()
 
     def test_private_observation_routes_do_not_become_cli_methods(self):
         self.assertEqual(transport.INTERNAL_METHOD_MAP["task_observe"], "task_observe")
@@ -83,6 +97,24 @@ class CreationRequestTests(unittest.TestCase):
         self.assertEqual(calls, [("create", {"cwd": str(self.root), "title": "Analysis", "goal": "Compare outputs"})])
         self.assertEqual(result["actions"], ["amend", "submit", "get"])
 
+    def test_cooling_clear_cli_accepts_exact_service_and_group_selectors(self):
+        group = {"requestId": "clear-group", "groupId": "group-id"}
+        service = {"requestId": "clear-model", "harness": "antigravity", "provider": "google",
+                   "nodeId": "node-id", "model": "Claude / Sonnet"}
+        self.assertEqual(transport.METHOD_MAP["cooling-clear"], "cooling_clear")
+        self.assertNotIn("quota-redetect", cli.METHODS)
+        with mock.patch.object(cli, "_call_service", return_value={"cleared": True}) as call:
+            for payload in (group, service):
+                status, reply = invoke("cooling-clear", payload)
+                self.assertEqual(status, 0, reply)
+                self.assertEqual(call.call_args.args[:2], ("cooling-clear", payload))
+            call.reset_mock()
+            for payload in (group | {"model": service["model"]}, {"requestId": "no-provider", "harness": "dsh"}):
+                status, reply = invoke("cooling-clear", payload)
+                self.assertEqual(status, 1, reply)
+                self.assertEqual(reply["error"]["code"], "INVALID_ARGUMENT")
+            call.assert_not_called()
+
     def test_relocate_sends_only_the_validated_cwd(self):
         response = {"project": {"id": "project", "kind": "git", "path": str(self.root), "label": self.root.name}}
         with mock.patch.object(cli, "_call_service", return_value=response) as service:
@@ -110,7 +142,7 @@ class CreationRequestTests(unittest.TestCase):
             calls.append((method, dict(params)))
             return {"runId": "child", "status": "queued", "actions": ["await"]}
         packet = {"cwd": str(self.root), "title": "Child", "task": "Do the work",
-                  "buddy": "dsh / provider / model / off", "checkout": "existing", "access": "read",
+                  "buddy": "local / dsh / provider / model / off", "checkout": "existing", "access": "read",
                   "inputs": [], "expectedSeconds": 300}
         document = {"token": "private", "stateDir": str(self.root), "taskId": "lead-run"}
         with mock.patch.object(cli, "_call_service", side_effect=service):
@@ -119,8 +151,8 @@ class CreationRequestTests(unittest.TestCase):
         self.assertEqual(calls, [("submit", {**packet, "credential": "private"})])
 
     def test_get_prints_each_buddy_identity_as_one_copyable_name(self):
-        identity = {"harness": "dsh", "provider": "deepseek-official", "model": "deepseek-flash", "effort": "off"}
-        name = "dsh / deepseek-official / deepseek-flash / off"
+        identity = {"nodeAlias": "local", "harness": "dsh", "provider": "deepseek-official", "model": "deepseek-flash", "effort": "off"}
+        name = "local / dsh / deepseek-official / deepseek-flash / off"
         response = {"runId": "run-1", "state": "executing", "buddy": identity,
                     "microTask": {"task": "t"}, "currentTurn": {"buddy": identity}}
         for output in ("brief", "full"):

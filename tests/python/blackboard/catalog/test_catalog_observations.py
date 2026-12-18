@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from unittest.mock import patch
+from support import catalog_buddy_id
 from support import BoardTestCase, FakeClock
 from hey_my_buddy.blackboard.catalog import catalog as catalog_rules, catalog_store, buddy_state
 
@@ -210,7 +211,7 @@ class CatalogObservationTests(BoardTestCase):
         self.record(payload)
         with self.e.db.write() as db:
             db.execute("UPDATE buddies SET alias='Straße模型甲' WHERE model='alpha'")
-        queries = ('模', 'STRASSE', '型甲', 'ALPHA', 'dsh / fixture / alpha / max',
+        queries = ('模', 'STRASSE', '型甲', 'ALPHA', 'local / dsh / fixture / alpha / max',
                    'fixture alpha', 'max')
         for query in queries:
             with self.subTest(query=query):
@@ -314,7 +315,7 @@ class CatalogObservationTests(BoardTestCase):
         existing = catalog(harness='claude', models=('claude-fixture',))
         existing['providers'][0]['provider'] = 'anthropic'
         self.record(existing)
-        buddy_id = 'claude:anthropic:claude-fixture:max'
+        buddy_id = catalog_buddy_id('claude:anthropic:claude-fixture:max')
         with self.e.db.write() as db:
             db.execute('UPDATE buddies SET enabled=1 WHERE buddy_id=?', (buddy_id,))
             db.execute("INSERT INTO evaluation_preferences VALUES(?,'prefer','keep this buddy')", (buddy_id,))
@@ -338,7 +339,7 @@ class CatalogObservationTests(BoardTestCase):
 
     def test_a_ba_restores_identity_and_preserves_human_intent(self):
         first = self.record(catalog())
-        buddy_id = 'dsh:fixture:alpha:max'
+        buddy_id = catalog_buddy_id('dsh:fixture:alpha:max')
         with self.e.db.write() as db:
             db.execute('UPDATE buddies SET enabled=1 WHERE buddy_id=?', (buddy_id,))
             db.execute("INSERT INTO evaluation_preferences VALUES(?,'prefer','my reason')", (buddy_id,))
@@ -390,7 +391,7 @@ class CatalogObservationTests(BoardTestCase):
             self.assertIsNone(catalog_store.current(db).lookup('dsh', 'fixture', 'old'))
 
     def test_retired_buddy_history_is_paginated_and_new_buddies_disabled(self):
-        self.record(catalog(models=('a', 'b', 'c')))
+        self.record(catalog(models=('a', 'b', 'needle')))
         self.record(catalog(models=('c',)))
         self.clock.advance(3601)
         self.record(catalog(models=('c',)))
@@ -409,24 +410,26 @@ class CatalogObservationTests(BoardTestCase):
         self.assertNotIn('quotaExhausted', before)
         self.assertNotIn('quotaRetry', before)
         with self.e.db.write() as db:
-            db.execute('INSERT INTO provider_cooling(harness,provider,consecutive_rejections,cooling_until,last_rejected_at) '
-                       'VALUES(?,?,?,?,?)', ('dsh', 'fixture', 3, '2026-01-01T00:30:00.000Z', self.clock.value))
-        with patch('hey_my_buddy.blackboard.routing.quota_routing.utc_now', self.clock):
+            db.execute("INSERT INTO model_service_cooling SELECT node_id,harness,provider,model,3,?,?,?"
+                       " FROM model_services",
+                       ('2026-01-01T00:30:00.000Z', self.clock.value, self.clock.value))
+        with patch('hey_my_buddy.blackboard.routing.cooling.utc_now', self.clock):
             active = catalog_store.buddies(self.e, {'includeUnavailable': True})['buddies'][0]
-            self.assertEqual(active['providerCooling'], {'provider': 'fixture',
+            self.assertEqual(active['providerCooling'], {'scope': 'service', 'provider': 'fixture', 'groupId': None, 'groupName': None,
+                             'model': before['model'],
                              'coolingUntil': '2026-01-01T00:30:00.000Z', 'consecutiveRejections': 3})
             self.clock.advance(1800)
             expired = catalog_store.buddies(self.e, {'includeUnavailable': True})['buddies'][0]
             self.assertIsNone(expired['providerCooling'])
         with self.e.db.read() as db:
-            self.assertEqual(db.execute('SELECT consecutive_rejections FROM provider_cooling').fetchone()[0], 3)
+            self.assertEqual(db.execute('SELECT consecutive_rejections FROM model_service_cooling').fetchone()[0], 3)
 
     def test_history_search_filters_before_paging_and_treats_wildcards_literally(self):
-        self.record(catalog(models=('a', 'b', 'c')))
+        self.record(catalog(models=('a', 'b', 'needle')))
         self.record(catalog(models=()))
         self.clock.advance(3601)
         self.record(catalog(models=()))
-        page = catalog_store.buddies(self.e, {'limit': 1, 'includeUnavailable': True, 'query': 'fixture c', 'harness': 'dsh'})
-        self.assertEqual([p['model'] for p in page['buddies']], ['c'])
+        page = catalog_store.buddies(self.e, {'limit': 1, 'includeUnavailable': True, 'query': 'fixture needle', 'harness': 'dsh'})
+        self.assertEqual([p['model'] for p in page['buddies']], ['needle'])
         self.assertIsNone(page['nextCursor'])
         self.assertEqual(catalog_store.buddies(self.e, {'includeUnavailable': True, 'query': '%'})['buddies'], [])

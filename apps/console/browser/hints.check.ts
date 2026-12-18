@@ -104,7 +104,7 @@ test.describe("necessary hover hints and visible consequences", () => {
     await expect(page.getByRole("tooltip")).toContainText("无需操作");
     await expect(page.getByRole("tooltip")).toContainText("2026");
     await page.mouse.move(0, 0);
-    await page.getByRole("button", { name: "codex / openai / gpt-5-codex", exact: true }).click();
+    await page.getByRole("button", { name: "local / codex / openai / gpt-5-codex", exact: true }).click();
     const drawer = page.locator('[data-slot="model-drawer"]');
     await quiet(page, [drawer.getByRole("radio", { name: "优先", exact: true }),
       drawer.getByRole("radio", { name: "固定", exact: true }), drawer.getByRole("radio", { name: "排除", exact: true })]);

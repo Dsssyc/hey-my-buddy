@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from hey_my_buddy.console.console_sessions import MAX_ENTRIES, MAX_SESSIONS, ENTRY_SECONDS
 from hey_my_buddy.errors import BoardError
+from hey_my_buddy.protocol.local_node import attach_local_node, node_running
 from console.test_console import Browser, ConsoleTestCase, http_call
 from support import BoardClient, _child_environment, wait_for
 from private_acl import assert_private_path
@@ -173,11 +174,23 @@ class ConsoleSessionTests(ConsoleTestCase):
     def test_real_daemon_port_collision_reaches_the_cli_as_actionable_error(self):
         import socket
         with socket.socket() as reserved:
-            reserved.bind(('127.0.0.1',0));reserved.listen(1)
-            code,result=self.cli('health',env={'HMB_CONSOLE_PORT':str(reserved.getsockname()[1])})
-        self.assertNotEqual(code,0)
-        self.assertEqual(result['error']['code'],'CONSOLE_PORT_IN_USE')
-        self.assertIn('HMB_CONSOLE_PORT',result['error']['message'])
+            reserved.bind(('127.0.0.1', 0))
+            reserved.listen(1)
+            environment = {'HMB_CONSOLE_PORT': str(reserved.getsockname()[1])}
+            code, result = self.cli('health', env=environment)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(result['error']['code'], 'CONSOLE_PORT_IN_USE')
+            self.assertIn('HMB_CONSOLE_PORT', result['error']['message'])
+            self.assertFalse(node_running(self.directory))
+
+            node = attach_local_node(self.directory)
+            self.addCleanup(node.client.close)
+            node.ensure()
+            identity = node.call('node_info')['runtimeIdentity']
+            code, result = self.cli('health', env=environment)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(result['error']['code'], 'CONSOLE_PORT_IN_USE')
+            self.assertEqual(node.call('node_info')['runtimeIdentity'], identity)
 
     def test_launch_capacity_is_bounded_and_recovers_after_expiry(self):
         board, now = self.timed_board()

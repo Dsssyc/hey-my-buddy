@@ -1,0 +1,227 @@
+"""Dispatch, reverse input, and result fences without a shared node filesystem."""
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import sys
+import tarfile
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+import uuid
+
+import c_two as cc
+from c_two.error import AdmissionDenied
+
+from hey_my_buddy.blackboard.service.daemon import _BoardInput
+from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
+from hey_my_buddy.blackboard.store.db import board_id
+from hey_my_buddy.errors import BoardError
+from hey_my_buddy.json_codec import canonical_json
+from hey_my_buddy.protocol.execution import RECEIPT
+from hey_my_buddy.protocol.node_control import (
+    BOARD_ID_METADATA, INPUT_BINDING_METADATA, NODE_ID_METADATA,
+    BoardInput, decode_chunk, encode_envelope,
+)
+from support import BoardTestCase
+
+
+LEDGER_ID = '00000000-0000-4000-8000-000000000038'
+
+
+class NodeReconciliationTests(BoardTestCase):
+    def setUp(self):
+        super().setUp()
+        self.board_fixture = self.board()
+        self.store = self.board_fixture.store
+        task = self.board_fixture.submit_execution(
+            requestId='node-reconciliation', task='test', adapter='command',
+            cwd=str(self.workdir()), argv=[sys.executable, '-c', 'pass'], expectedSeconds=30,
+        )['task']
+        self.task_id = task['runId']
+        claim = self.store.admit_execution(task_id=self.task_id)['claim']['attempt']
+        self.attempt_id = claim['attemptId']
+        self.node_id = claim['nodeId']
+        with self.store.db.read() as connection:
+            identity = board_id(connection)
+        self.store.bind_node_ledger(self.node_id, LEDGER_ID)
+        self.client = Mock()
+        node = SimpleNamespace(is_local=True, board_id=identity, node_id=self.node_id, client=self.client,
+                               binding={'boardId': identity, 'nodeId': self.node_id})
+        self.scheduler = ExecutionScheduler(self.board_fixture.service, node,
+                                            live_registry=self.board_fixture.live_registry)
+        self.binding = self.scheduler._binding(self.row())
+
+    def row(self):
+        return self.store.dispatch_snapshots(self.node_id)[0]
+
+    def lose_dispatch_reply(self):
+        self.client.dispatch_attempt.side_effect = BoardError('ACK_LOST', 'Response was lost')
+        with self.assertRaisesRegex(BoardError, 'Response was lost'):
+            self.scheduler._observe(self.row())
+        self.first_dispatch = self.client.dispatch_attempt.call_args.args[0]
+        self.assertEqual(self.row()['dispatch_state'], 'inflight-unknown')
+        self.client.dispatch_attempt.reset_mock()
+        self.client.dispatch_attempt.side_effect = None
+        self.client.dispatch_attempt.return_value = {'status': 'accepted'}
+
+    def test_unknown_after_lost_ack_requires_the_original_ledger_before_retry_or_cancel(self):
+        self.lose_dispatch_reply()
+        for cancellation in (False, True):
+            if cancellation:
+                self.store.task_cancel({'runId': self.task_id, 'note': 'cancel after lost reply'})
+            for ledger_fields in ({}, {'ledgerId': str(uuid.uuid4())}):
+                with self.subTest(cancellation=cancellation, ledger=ledger_fields):
+                    self.client.query_attempt.return_value = self.binding | {
+                        'status': 'unknown', 'stopped': False, **ledger_fields}
+                    with self.assertRaises(BoardError) as refused:
+                        self.scheduler._observe(self.row())
+                    self.assertEqual(refused.exception.code, 'NODE_LEDGER_MISMATCH')
+                    self.assertEqual(self.row()['dispatch_state'], 'inflight-unknown')
+                    self.assertEqual(self.row()['shutdown_confirmed'], 0)
+                    self.client.call.assert_not_called()
+                    self.client.dispatch_attempt.assert_not_called()
+        self.client.query_attempt.return_value['ledgerId'] = LEDGER_ID
+        self.client.call.return_value = {
+            'ledgerId': LEDGER_ID, 'accepted': True, 'status': 'tombstoned', 'stopped': True,
+            'stopReason': 'tombstoned', 'tombstoned': True,
+        }
+        self.scheduler._observe(self.row())
+        self.assertEqual(self.client.call.call_args.args[0], 'cancel_attempt')
+        self.assertEqual(self.client.call.call_args.args[1]['ledgerId'], LEDGER_ID)
+        self.assertEqual(self.store.task_get({'runId': self.task_id})['task']['state'], 'cancelled')
+
+    def test_unknown_after_lost_ack_replays_the_same_request_on_the_original_ledger(self):
+        self.lose_dispatch_reply()
+        self.client.query_attempt.return_value = self.binding | {
+            'ledgerId': LEDGER_ID, 'status': 'unknown', 'stopped': False}
+        self.scheduler._observe(self.row())
+        self.assertEqual(self.client.dispatch_attempt.call_args.args[0], self.first_dispatch)
+        self.assertEqual(self.row()['dispatch_state'], 'accepted')
+
+    def wire_archive(self):
+        # Both paths describe a different machine. Only manifest member
+        # identity and checked bytes are available to the Blackboard.
+        artifact = r'X:\node-only\generated.bin'
+        log = '/node-only/stdout.log'
+        report = {'status': 'ok', 'result': {}, 'shutdownConfirmed': True,
+                  'artifacts': [{'kind': 'file', 'location': artifact}], 'logPaths': {'stdout': log}}
+        receipt = canonical_json({**{key: self.binding[key] for key in ('taskId', 'attemptId', 'generation')},
+                                  'version': 2, 'createdAt': self.store.now(), 'report': report}).encode()
+        files = [
+            {'path': RECEIPT, 'entry': 'receipt', 'sha256': sha256(receipt).hexdigest()},
+            {'path': 'generated.bin', 'entry': 'artifacts/1', 'source': artifact, 'sha256': sha256(b'artifact').hexdigest()},
+            {'path': 'stdout.log', 'entry': 'artifacts/2', 'source': log, 'sha256': sha256(b'log').hexdigest()},
+        ]
+        manifest = {'version': 2, 'attempt': self.binding, 'archiveKind': 'normal',
+                    'requestSha256': self.row()['request_sha256'], 'files': files}
+        stream = BytesIO()
+        with tarfile.open(fileobj=stream, mode='w') as archive:
+            for entry, raw in zip(('manifest.json', 'receipt', 'artifacts/1', 'artifacts/2'),
+                                  (canonical_json(manifest).encode(), receipt, b'artifact', b'log'), strict=True):
+                member = tarfile.TarInfo(entry)
+                member.size = len(raw)
+                archive.addfile(member, BytesIO(raw))
+        payload = stream.getvalue()
+        self.client.pull_archive.side_effect = lambda fact, destination, timeout: destination.write_bytes(payload)
+        self.client.call.return_value = {'accepted': True, 'ledgerId': LEDGER_ID}
+        self.scheduler._update(self.attempt_id, 'accepted')
+        return self.binding | {'ledgerId': LEDGER_ID, 'status': 'archived', 'archiveKind': 'normal',
+                               'requestSha256': manifest['requestSha256'], 'receiptSha256': files[0]['sha256'],
+                               'archiveSha256': sha256(payload).hexdigest(), 'archiveBytes': len(payload)}, receipt
+
+    def test_archived_alive_remains_finalizing_and_sends_cancel_then_projects_local_paths(self):
+        archive, receipt = self.wire_archive()
+        self.store.task_cancel({'runId': self.task_id, 'note': 'stop the archived holder'})
+        self.client.query_attempt.return_value = archive | {'stopped': False}
+        self.scheduler._observe(self.row())
+        self.assertEqual(self.row()['execution_state'], 'finalizing')
+        self.assertEqual(self.row()['shutdown_confirmed'], 0)
+        self.assertEqual([item.args[0] for item in self.client.call.call_args_list], ['cancel_attempt'])
+        self.client.query_attempt.return_value = archive | {'stopped': True, 'stopReason': 'job-empty'}
+        self.scheduler._observe(self.row())
+        self.assertEqual([item.args[0] for item in self.client.call.call_args_list], ['cancel_attempt', 'cleanup_archive'])
+        with self.store.db.read() as connection:
+            attempt = self.store._attempt_row(connection, self.attempt_id)
+            result = json.loads(attempt['result_json'])
+            self.assertEqual(attempt['shutdown_confirmed'], 1)
+        retained = self.directory / 'attempts' / self.task_id / self.attempt_id / 'node-result'
+        self.assertEqual((retained / RECEIPT).read_bytes(), receipt)
+        self.assertEqual(result['logPaths'], {'stdout': str(retained / 'stdout.log')})
+        artifact, = result['artifacts']
+        self.assertEqual(artifact['location'], str(retained / 'generated.bin'))
+        self.assertEqual(artifact['contentHash'], sha256(b'artifact').hexdigest())
+
+    def test_final_write_rechecks_dispatch_digests_after_prechecking_the_report(self):
+        archive, _ = self.wire_archive()
+        self.client.query_attempt.return_value = archive | {'stopped': False}
+        self.scheduler._observe(self.row())
+        self.client.query_attempt.return_value = archive | {'stopped': True, 'stopReason': 'identity-absent'}
+        original = self.store.workflow.precheck_result
+        for field in ('request_sha256', 'receipt_sha256', 'archive_sha256'):
+            with self.subTest(field=field):
+                before = self.row()[field]
+
+                def replace_during_precheck(report):
+                    with self.store.db.write() as connection:
+                        connection.execute(f'UPDATE attempt_dispatches SET {field}=? WHERE attempt_id=?',
+                                           ('0' * 64, self.attempt_id))
+                    return original(report)
+
+                with patch.object(self.store.workflow, 'precheck_result', side_effect=replace_during_precheck):
+                    with self.assertRaises(BoardError) as refused:
+                        self.scheduler._observe(self.row())
+                self.assertEqual(refused.exception.code, 'NODE_ARCHIVE_BINDING')
+                self.assertEqual(self.row()['execution_state'], 'finalizing')
+                self.assertEqual(self.row()['shutdown_confirmed'], 0)
+                self.client.call.assert_not_called()
+                with self.store.db.write() as connection:
+                    connection.execute(f'UPDATE attempt_dispatches SET {field}=? WHERE attempt_id=?',
+                                       (before, self.attempt_id))
+        self.client.query_attempt.return_value['stopReason'] = 'unknown'
+        with self.assertRaises(BoardError) as refused:
+            self.scheduler._observe(self.row())
+        self.assertEqual(refused.exception.code, 'NODE_STOP_BINDING')
+        self.client.call.assert_not_called()
+        self.client.query_attempt.return_value['stopReason'] = 'identity-absent'
+        self.scheduler._observe(self.row())
+        self.assertEqual(self.client.call.call_args.args[0], 'cleanup_archive')
+
+    def test_board_input_pre_dispatch_binds_node_attempt_digest_and_size(self):
+        self.scheduler._update(self.attempt_id, 'inflight-unknown')
+        reference = json.loads(self.row()['input_ref_json'])['executionInput']
+        input_fact = self.binding | reference
+        auth = 'a' * 64
+        resource = _BoardInput(self.store, self.binding['boardId'], {self.node_id: auth})
+        root = self.directory / 'input-test-ipc'
+        root.mkdir()
+        runtime = cc.Runtime(inherit_env=False)
+        self.addCleanup(runtime.shutdown, timeout=5)
+        runtime.set_local_endpoint(root=None if os.name == 'nt' else str(root))
+        runtime.set_server(admission_hook=resource.admit)
+        registration = runtime.register(BoardInput, resource, name=BoardInput.__name__)
+        raw = self.enterContext(runtime.connect(BoardInput, name=BoardInput.__name__, address=runtime.server_address()))
+        for changed in ({}, {'generation': 2}, {'sizeBytes': reference['sizeBytes'] + 1},
+                        {'sha256': '0' * 64}, {'path': 'forbidden'}, {'nodeId': str(uuid.uuid4())}):
+            with self.subTest(changed=changed):
+                fact = input_fact | changed
+                metadata = {BOARD_ID_METADATA: fact['boardId'], NODE_ID_METADATA: fact['nodeId'],
+                            INPUT_BINDING_METADATA: canonical_json(fact), 'token': auth}
+                if changed:
+                    with cc.with_call_options(raw, metadata=metadata) as client, encode_envelope(fact) as request:
+                        with self.assertRaises(AdmissionDenied) as denied:
+                            with client.pull_input(request) as stream:
+                                next(stream)
+                    self.assertEqual(denied.exception.transport_phase, 'pre_dispatch')
+                else:
+                    with cc.with_call_options(raw, metadata=metadata) as client, encode_envelope(fact) as request:
+                        with client.pull_input(request) as stream:
+                            data = bytearray()
+                            for seq, chunk in enumerate(stream):
+                                with chunk:
+                                    actual, block = decode_chunk(chunk)
+                                    self.assertEqual(actual, seq)
+                                    data.extend(block)
+                    self.assertEqual(len(data), reference['sizeBytes'])
+                    self.assertEqual(sha256(data).hexdigest(), reference['sha256'])
+        self.assertEqual(registration.active_subscribers, 0)

@@ -22,7 +22,7 @@ from hey_my_buddy.buddy.runtime.receipts import deliver_receipt
 from hey_my_buddy.buddy.harnesses.base import AdapterOutcome
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
-from hey_my_buddy.protocol.execution import read_execution_receipt, receipt_reference
+from hey_my_buddy.protocol.execution import fsync_json, read_execution_receipt, receipt_reference
 from hey_my_buddy.protocol.input_limit import PromptParts
 from hey_my_buddy.protocol.transport import local_rpc_error
 from private_acl import assert_private_path
@@ -502,18 +502,27 @@ class ExecutionDeliveryTests(unittest.TestCase):
         self.assertGreater(control.requests, 1)
         self.assertEqual(control.cancel_view["stopInitiator"], "service")
 
+    def node_startup(self, *, root=None, client=None):
+        from hey_my_buddy.buddy.node import sink_client
+
+        directory = self.execution.directory
+        binding = {'boardId': 'fixture', 'nodeId': 'local', 'taskId': 'task-1', 'attemptId': 'attempt-1', 'generation': 1}
+        startup = directory / 'execution-input.json'
+        fsync_json(startup, {'claim': CLAIM, 'stateDir': str(self.state), 'binding': binding, 'sessionRecordPath': None})
+        if root is not None:
+            fsync_json(directory.parent / 'spawn.marker', {'attempt': binding, 'processIdentity': root})
+        sink = mock.Mock(binding=binding, directory=directory, job_name=root['jobName'] if root else None)
+        self.enterContext(mock.patch.dict(os.environ, {'HMB_NODE_EXECUTION': str(directory / 'credential.json')}))
+        self.enterContext(mock.patch.object(sink_client.ExecutionSinkClient, 'from_environment', return_value=sink))
+        if client is not None:
+            client.directory = directory
+            self.enterContext(mock.patch.object(sink_client, 'NodeExecutionClient', return_value=client))
+        return startup
+
     def test_deferred_signal_is_replayed_after_private_startup_is_read(self):
-        from hey_my_buddy.protocol.execution import fsync_json
-        startup = self.execution.directory / "execution-start.json"
-        fsync_json(startup, {"claim": CLAIM, "stateDir": str(self.state), "nonce": "n" * 64, "sessionRecordPath": None})
-        # A Windows main reads the published root from the marker before it can
-        # replay the deferred stop; POSIX never reads it.
-        evidence = self.state / "attempts/task-1/attempt-1"
-        evidence.mkdir(parents=True, exist_ok=True)
-        fsync_json(evidence / "spawn.marker",
-                   {"taskId": "task-1", "attemptId": "attempt-1", "generation": 1,
-                    "processIdentity": {"pid": 301, "startedAt": 1339247086400000000,
-                                        "jobName": "Local\\HeyMyBuddy-00000000-0000-4000-8000-0000000000de"}})
+        root = {"pid": 301, "startedAt": 1339247086400000000,
+                "jobName": "Local\\HeyMyBuddy-00000000-0000-4000-8000-0000000000de"} if os.name == 'nt' else None
+        startup = self.node_startup(root=root)
         seen = []
 
         def run(execution):
@@ -544,14 +553,11 @@ class ExecutionDeliveryTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "POSIX reports its own identity without a marker")
     def test_main_reports_identity_without_a_parent_marker(self):
-        from hey_my_buddy.protocol.execution import fsync_json
-        startup = self.execution.directory / "execution-start.json"
-        fsync_json(startup, {"claim": CLAIM, "stateDir": str(self.state), "nonce": "n" * 64,
-                             "jobName": None, "sessionRecordPath": None})
-        self.assertFalse((self.state / "attempts/task-1/attempt-1/spawn.marker").exists())
         identity = {"bootId": "linux:00000000-0000-4000-8000-000000000001",
                     "pid": 301, "startedAt": 105, "jobName": None}
         client = mock.Mock()
+        startup = self.node_startup(client=client)
+        self.assertFalse((startup.parent.parent / 'spawn.marker').exists())
 
         def execute(_execution):
             client.progress.assert_called_once()
@@ -560,7 +566,6 @@ class ExecutionDeliveryTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["execution", "--startup", str(startup)]), \
              mock.patch.object(entry.execution_protocol, "self_process_identity",
                                return_value=identity), \
-             mock.patch.object(entry, "BoardClient", return_value=client), \
              mock.patch.object(entry.Execution, "execute", execute), \
              mock.patch.object(entry, "deliver_receipt", return_value=True), \
              mock.patch.object(entry._ExecutionLive, "start"), \
@@ -569,21 +574,14 @@ class ExecutionDeliveryTests(unittest.TestCase):
              mock.patch("hey_my_buddy.protocol.process_identity.install_native_process_journal"):
             self.assertEqual(entry.main(), 0)
         client.progress.assert_called_once_with(
-            "attempt-1", 1, "n" * 64, process_identity=identity, phase="executing", data=None)
+            "attempt-1", 1, "", process_identity=identity, phase="executing", data=None)
 
     def test_main_reports_the_marker_root_and_carries_its_own_windows_identity(self):
-        from hey_my_buddy.protocol.execution import fsync_json
         job_name = "Local\\HeyMyBuddy-00000000-0000-4000-8000-0000000000dd"
         root = {"pid": 301, "startedAt": 1339247086400000000, "jobName": job_name}
         own = {"pid": 402, "startedAt": 815, "jobName": job_name}
-        startup = self.execution.directory / "execution-start.json"
-        fsync_json(startup, {"claim": CLAIM, "stateDir": str(self.state), "nonce": "n" * 64,
-                             "jobName": job_name, "sessionRecordPath": None})
-        evidence = self.state / "attempts/task-1/attempt-1"
-        evidence.mkdir(parents=True, exist_ok=True)
-        fsync_json(evidence / "spawn.marker",
-                   {"taskId": "task-1", "attemptId": "attempt-1", "generation": 1, "processIdentity": root})
         client = mock.Mock()
+        startup = self.node_startup(root=root, client=client)
         started = []
         reported = []
 
@@ -595,7 +593,6 @@ class ExecutionDeliveryTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["execution", "--startup", str(startup)]), \
              mock.patch.object(entry, "os", windows_os), \
              mock.patch.object(entry.execution_protocol, "self_process_identity", return_value=own), \
-             mock.patch.object(entry, "BoardClient", return_value=client), \
              mock.patch.object(entry.Execution, "execute", execute), \
              mock.patch.object(entry, "deliver_receipt", return_value=True), \
              mock.patch.object(entry._ExecutionLive, "start", side_effect=lambda identity: started.append(identity)), \

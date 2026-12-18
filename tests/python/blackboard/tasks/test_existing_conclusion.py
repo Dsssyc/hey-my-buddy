@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from blackboard.tasks.workspace_lifecycle_case import LifecycleTestCase, git
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.errors import BoardError
 
 

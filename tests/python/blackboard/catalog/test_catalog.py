@@ -14,7 +14,7 @@ from hey_my_buddy.protocol.capabilities import require_permission
 from hey_my_buddy.protocol.capabilities import PERMISSION_LEVELS
 from hey_my_buddy.protocol import schemas
 from hey_my_buddy.errors import BoardError
-from support import BoardTestCase, FakeClock, FIXTURE_CATALOG
+from support import BoardTestCase, FakeClock, FIXTURE_CATALOG, InProcessBoard
 
 
 class CatalogTests(unittest.TestCase):
@@ -213,7 +213,6 @@ class CatalogTests(unittest.TestCase):
                             if item['harness'] == 'zcode'))
         zcode = [item for item in proposals if item["harness"] == "zcode"]
         self.assertEqual({item["effort"] for item in zcode if item["model"] == "deepseek-flash"}, {"low", "high"})
-        self.assertTrue(all(item["buddyId"].startswith("zcode:") for item in zcode))
         self.assertTrue(all(not item["enabled"] for item in proposals))
         unavailable = next(item for item in zcode if item["model"] == "basic")
         self.assertFalse(unavailable["available"])
@@ -267,16 +266,17 @@ class CatalogTests(unittest.TestCase):
                 {"id": "claude-haiku-4-5-20251001", "efforts": ["default"]},
             ],
         }]}
-        buddies = catalog.CatalogView(catalog.canonical_payload(payload)).proposed_buddies()
-        self.assertEqual([p["model"] for p in buddies], [m["id"] for m in payload["providers"][0]["models"]])
+        board = InProcessBoard(self.directory / "board")
+        self.addCleanup(board.close)
+        reading = catalog.canonical_payload(payload)
+        reading["discoveries"] = [{"harness": "claude", "status": "complete", "accountStatus": "confirmed"}]
+        buddies = board.evaluation.record_catalog(reading)["buddies"]
+        self.assertCountEqual([p["model"] for p in buddies], [m["id"] for m in payload["providers"][0]["models"]])
         self.assertEqual(len({p["buddyId"] for p in buddies}), 3)
         for buddy in buddies:
-            # These IDs must survive card/preference/evidence publication, whose
-            # identifier contract is deliberately narrower than native model IDs.
             schemas.required_string(buddy, "buddyId", max_length=128, pattern=schemas.IDENTIFIER_PATTERN)
-        self.assertEqual(buddies, catalog.CatalogView(catalog.canonical_payload(payload)).proposed_buddies())
-        self.assertEqual(buddies[2]["effort"], "default")
-        self.assertEqual(buddies[2]["buddyId"], "claude:anthropic:claude-haiku-4-5-20251001:default")
+        self.assertEqual(buddies, board.evaluation.record_catalog(reading)["buddies"])
+        self.assertEqual(next(item["effort"] for item in buddies if item["model"].startswith("claude-haiku")), "default")
 
     def test_duplicate_harness_provider_is_rejected_instead_of_shadowed(self):
         payload = self.payload()

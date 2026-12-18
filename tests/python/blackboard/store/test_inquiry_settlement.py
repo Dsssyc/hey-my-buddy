@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from admission import admit_execution
-from support import BoardTestCase, settle_fixture_receipt
+from support import BoardTestCase, prove_node_stop, settle_fixture_receipt
 from hey_my_buddy.blackboard.tasks import interruption
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.protocol import process_identity as processes
@@ -78,15 +78,7 @@ class InquirySettlementTests(BoardTestCase):
         self.journal_facts(board, task, attempt)
         actor = {"attemptId": attempt["attemptId"], "generation": attempt["generation"], "nonce": "n" * 32}
         board.call("execution_progress", {**actor, "processIdentity": IDENTITY})
-        with board.store.db.read() as connection:
-            stored = board.store._attempt_row(connection, attempt["attemptId"])
-            directory = interruption._directory(board.store, stored)
-        journal = processes.native_process_journal_path(directory, IDENTITY)
-        native_path(Path(journal).parent).mkdir(parents=True, exist_ok=True)
-        processes.NativeProcessJournal(Path(journal), {"taskId": task["runId"],
-            "attemptId": attempt["attemptId"], "generation": attempt["generation"]})
-        with patch.object(processes, "inspect_process_identity", return_value="identity-absent"):
-            self.assertEqual(len(board.store.recover_executions()), 1)
+        self.assertEqual(len(prove_node_stop(board, attempt["attemptId"])), 1)
         self.assertEqual(client.get(runId=task["runId"])["attemptState"], "finished")
         self.assert_settled_once(board, client, task, attempt)
         self.assert_imported(client, task)
@@ -102,9 +94,9 @@ class InquirySettlementTests(BoardTestCase):
         self.assertEqual(client.get(runId=task["runId"])["attemptState"], "finished")
         self.assert_settled_once(board, client, task, attempt)
         self.assert_imported(client, task)
-        board.store.recover_executions(attempt["attemptId"], stopped_evidence={"kind": "process-reaped"})
+        prove_node_stop(board, attempt["attemptId"])
         head = board.store.head()
-        board.store.recover_executions(attempt["attemptId"], stopped_evidence={"kind": "process-reaped"})
+        prove_node_stop(board, attempt["attemptId"])
         self.assertEqual(board.store.head(), head)
 
     def test_confirmed_result_from_uncertain_state_settles_question(self):

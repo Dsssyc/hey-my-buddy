@@ -15,7 +15,8 @@ def is_retryable(error: BoardError, *, pre_dispatch_only: bool = False) -> bool:
     """Recognize an unavailable or fenced service, withdrawn route or transient IPC failure."""
     if pre_dispatch_only and error.details.get("transport_phase") == "dispatch_uncertain":
         return False
-    return error.code == "UPGRADE_IN_PROGRESS" or is_transient_ipc_error(error, pre_dispatch_only=pre_dispatch_only)
+    return error.code in ("UPGRADE_IN_PROGRESS", "NODE_SINK_UNAVAILABLE") or is_transient_ipc_error(
+        error, pre_dispatch_only=pre_dispatch_only)
 
 
 def receipt_directory(state: Path, private_adapter: str, task_id: str, attempt_id: str) -> Path:

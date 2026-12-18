@@ -222,25 +222,29 @@ def accumulate_cell(connection, run_id, node_id, task_type):
             _add_defect(connection, kind, (node_id, task_type))
 
 
-def accumulate_infrastructure(connection, buddy, receipt, finished_at, *, new_round=True):
+def accumulate_infrastructure(connection, buddy, receipt, finished_at, *, node_id, new_round=True):
     if round_classification(receipt) != "infrastructure":
         return
+    from ..catalog.catalog import discovered_buddy_id
+
+    identity = (node_id, *key(buddy, IDENTITY))
+    buddy_id = discovered_buddy_id(connection, identity)
     previous = connection.execute(
-        "SELECT last_at FROM buddy_infrastructure_failures WHERE harness=? AND provider=? AND model=? AND effort=?",
-        key(buddy, IDENTITY)).fetchone()
+        "SELECT last_at FROM buddy_infrastructure_failures WHERE buddy_id=?",
+        (buddy_id,)).fetchone()
     latest = (finished_at if previous is None or time(finished_at) > time(previous["last_at"])
               else previous["last_at"])
     if not new_round:
         # A later stop proof settles this same turn again and advances its
         # finished_at. It refreshes the latest time, not the number of rounds.
         connection.execute(
-            "UPDATE buddy_infrastructure_failures SET last_at=? WHERE harness=? AND provider=? AND model=? AND effort=?",
-            (latest, *key(buddy, IDENTITY)))
+            "UPDATE buddy_infrastructure_failures SET last_at=? WHERE buddy_id=?",
+            (latest, buddy_id))
         return
     connection.execute(
-        "INSERT INTO buddy_infrastructure_failures(harness,provider,model,effort,count,last_at) VALUES(?,?,?,?,1,?)"
-        " ON CONFLICT(harness,provider,model,effort) DO UPDATE SET count=count+1,last_at=excluded.last_at",
-        (*key(buddy, IDENTITY), latest))
+        "INSERT INTO buddy_infrastructure_failures(buddy_id,node_id,harness,provider,model,effort,count,last_at) VALUES(?,?,?,?,?,?,1,?)"
+        " ON CONFLICT(buddy_id) DO UPDATE SET count=count+1,last_at=excluded.last_at",
+        (buddy_id, *identity, latest))
 
 def backfill(connection):
     for row in connection.execute("SELECT run_id FROM workflow_runs WHERE state IN ('accepted','concluded')").fetchall():

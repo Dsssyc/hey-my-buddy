@@ -152,7 +152,8 @@ class UpgradeStatisticsTests(unittest.TestCase):
             with closing(sqlite3.connect(fixture["state"] / "board.sqlite3")) as connection:
                 connection.row_factory = sqlite3.Row
                 buddies = _buddies(connection)
-                actual = evidence.domain_statistics(connection, buddies)
+                local = connection.execute("SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()[0]
+                actual = evidence.domain_statistics(connection, [{**buddy, "node_id": local} for buddy in buddies])
                 expected = oracle["buddies"]
                 expected_by_kind = {
                     tuple(row[field] for field in ("harness", "model", "effort")): expected[row["buddy_id"]]

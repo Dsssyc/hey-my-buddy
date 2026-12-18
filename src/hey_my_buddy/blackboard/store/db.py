@@ -10,12 +10,17 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import platform
 import secrets
 import sqlite3
+import sys
 import threading
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
+
+from ...errors import BoardError
 
 ROUTER_SETTINGS_DDL = """CREATE TABLE router_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -26,7 +31,7 @@ ROUTER_SETTINGS_DDL = """CREATE TABLE router_settings (
 , exploration_every INTEGER DEFAULT 5 CHECK (exploration_every IS NULL OR exploration_every >= 2)
 , profile_buddy_id TEXT REFERENCES buddies(buddy_id) ON DELETE RESTRICT);"""
 
-SCHEMA_VERSION = 44
+SCHEMA_VERSION = 47
 DB_FILE = "board.sqlite3"
 SECRET_KEY = "capability_secret"
 AGENT_TOKEN_VERSION = 1
@@ -213,7 +218,8 @@ CREATE TABLE IF NOT EXISTS "tasks" (
 );
 CREATE INDEX IF NOT EXISTS tasks_state_idx ON tasks(state, created_at);
 
-CREATE TABLE IF NOT EXISTS attempts (
+CREATE TABLE attempts (
+    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
     attempt_id          TEXT PRIMARY KEY,
     task_id             TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE RESTRICT,
     generation          INTEGER NOT NULL,
@@ -279,11 +285,11 @@ CREATE TABLE IF NOT EXISTS attempts (
 -- Relational guarantee of the documented invariant: at most one effective active
 -- attempt per task. An unconfirmed (uncertain) attempt keeps its slot, so a
 -- replacement cannot be created while a survivor may still be running.
-CREATE UNIQUE INDEX IF NOT EXISTS attempts_effective_unique ON attempts(task_id)
+CREATE UNIQUE INDEX attempts_effective_unique ON attempts(task_id)
     WHERE execution_state IN ('starting','executing','finalizing','uncertain');
-CREATE INDEX IF NOT EXISTS attempts_active_idx ON attempts(execution_state);
-CREATE INDEX IF NOT EXISTS attempts_model_service_idx
-    ON attempts(model_harness, model_provider, model_model) WHERE model_model IS NOT NULL;
+CREATE INDEX attempts_active_idx ON attempts(execution_state);
+CREATE INDEX attempts_model_service_idx
+    ON attempts(node_id, model_harness, model_provider, model_model) WHERE model_model IS NOT NULL;
 """
 
 MODEL_IDENTITY_SCHEMA = """
@@ -291,7 +297,8 @@ CREATE TABLE IF NOT EXISTS models (
     model_id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS model_correspondences (
+CREATE TABLE model_correspondences (
+    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
     correspondence_id TEXT PRIMARY KEY,
     harness TEXT NOT NULL,
     provider TEXT NOT NULL,
@@ -304,13 +311,17 @@ CREATE TABLE IF NOT EXISTS model_correspondences (
     CHECK ((source='profile' AND evidence_url IS NOT NULL AND evidence_url <> '' AND evidence_date IS NOT NULL AND evidence_date <> '')
         OR (source!='profile' AND evidence_url IS NULL AND evidence_date IS NULL))
 );
-CREATE INDEX IF NOT EXISTS model_correspondences_service_idx
-    ON model_correspondences(harness, provider, model);
-CREATE TRIGGER IF NOT EXISTS model_correspondences_no_update BEFORE UPDATE ON model_correspondences
+CREATE INDEX model_correspondences_service_idx
+    ON model_correspondences(node_id, harness, provider, model);
+CREATE TRIGGER model_correspondences_no_update BEFORE UPDATE ON model_correspondences
 BEGIN SELECT RAISE(ABORT, 'model correspondence rows cannot be updated; undo deletes the latest change'); END;
-CREATE TRIGGER IF NOT EXISTS model_correspondences_delete_latest_only BEFORE DELETE ON model_correspondences
-WHEN NOT EXISTS(SELECT 1 FROM model_correspondences h WHERE h.harness=OLD.harness AND h.provider=OLD.provider AND h.model=OLD.model AND h.rowid<OLD.rowid)
-    OR EXISTS(SELECT 1 FROM model_correspondences h WHERE h.harness=OLD.harness AND h.provider=OLD.provider AND h.model=OLD.model AND h.rowid>OLD.rowid)
+CREATE TRIGGER model_correspondences_delete_latest_only BEFORE DELETE ON model_correspondences
+WHEN NOT EXISTS(SELECT 1 FROM model_correspondences h
+                WHERE h.node_id=OLD.node_id AND h.harness=OLD.harness AND h.provider=OLD.provider
+                  AND h.model=OLD.model AND h.rowid<OLD.rowid)
+    OR EXISTS(SELECT 1 FROM model_correspondences h
+                WHERE h.node_id=OLD.node_id AND h.harness=OLD.harness AND h.provider=OLD.provider
+                  AND h.model=OLD.model AND h.rowid>OLD.rowid)
 BEGIN SELECT RAISE(ABORT, 'model correspondences only delete the latest change of a service'); END;
 CREATE TABLE IF NOT EXISTS profile_runs (
     profile_run_id TEXT PRIMARY KEY,
@@ -512,8 +523,34 @@ CREATE TABLE IF NOT EXISTS decision_requests (
 );
 """
 
+CONCURRENCY_GROUPS_DDL = """
+CREATE TABLE concurrency_groups (
+    group_id TEXT PRIMARY KEY CHECK (length(trim(group_id)) > 0),
+    name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+    default_key TEXT UNIQUE,
+    concurrency_limit INTEGER CHECK (concurrency_limit >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+COOLING_GROUPS_DDL = """
+CREATE TABLE cooling_groups (
+    group_id TEXT PRIMARY KEY CHECK (length(trim(group_id)) > 0),
+    name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+    consecutive_rejections INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_rejections >= 0),
+    cooling_until TEXT,
+    last_rejected_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK ((consecutive_rejections = 0 AND cooling_until IS NULL AND last_rejected_at IS NULL)
+        OR (consecutive_rejections > 0 AND last_rejected_at IS NOT NULL))
+);
+"""
+
 MODEL_SERVICES_DDL = """
-CREATE TABLE IF NOT EXISTS model_services (
+CREATE TABLE model_services (
+    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
     harness           TEXT NOT NULL,
     provider          TEXT NOT NULL,
     model             TEXT NOT NULL,
@@ -525,28 +562,48 @@ CREATE TABLE IF NOT EXISTS model_services (
     unavailable_content TEXT,
     pending_since TEXT,
     confirmed_absent_at TEXT,
-    concurrency_limit INTEGER CHECK (concurrency_limit >= 1),
+    concurrency_group_id TEXT NOT NULL REFERENCES concurrency_groups(group_id) ON DELETE RESTRICT,
+    cooling_group_id TEXT REFERENCES cooling_groups(group_id) ON DELETE SET NULL,
     source_sequence INTEGER,
     CHECK ((unavailable_code IS NULL) = (unavailable_params_json IS NULL)),
-    PRIMARY KEY (harness, provider, model)
+    PRIMARY KEY (node_id, harness, provider, model)
+);
+"""
+
+MODEL_SERVICE_COOLING_DDL = """
+CREATE TABLE model_service_cooling (
+    node_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    consecutive_rejections INTEGER NOT NULL CHECK (consecutive_rejections > 0),
+    cooling_until TEXT,
+    last_rejected_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (node_id, harness, provider, model),
+    FOREIGN KEY (node_id, harness, provider, model)
+        REFERENCES model_services(node_id, harness, provider, model) ON DELETE CASCADE
 );
 """
 
 EVALUATION_TABLES = (
     """
-CREATE TABLE IF NOT EXISTS catalog_current (
-    harness TEXT PRIMARY KEY,
+CREATE TABLE catalog_current (
+    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
+    harness TEXT NOT NULL,
     sequence INTEGER NOT NULL,
     status TEXT NOT NULL,
     reason TEXT,
     content TEXT,
     updated_at TEXT NOT NULL,
     read_at TEXT,
-    account_status TEXT NOT NULL DEFAULT 'unknown'
+    account_status TEXT NOT NULL DEFAULT 'unknown',
+    PRIMARY KEY (node_id, harness)
 );
 """,
     """
-CREATE TABLE IF NOT EXISTS buddies (
+CREATE TABLE buddies (
+    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
     buddy_id          TEXT PRIMARY KEY,
     alias             TEXT,
     harness             TEXT NOT NULL,
@@ -556,14 +613,20 @@ CREATE TABLE IF NOT EXISTS buddies (
     effort_rank         INTEGER NOT NULL DEFAULT 0,
     retired             INTEGER NOT NULL DEFAULT 0,
     enabled             INTEGER NOT NULL DEFAULT 1,
-    FOREIGN KEY (harness,provider,model)
-        REFERENCES model_services(harness,provider,model) ON DELETE RESTRICT
+    UNIQUE (node_id, harness, provider, model, effort),
+    FOREIGN KEY (node_id, harness, provider, model)
+        REFERENCES model_services(node_id, harness, provider, model) ON DELETE RESTRICT
 );
 """,
     """
-CREATE INDEX IF NOT EXISTS buddies_harness_idx ON buddies(harness, buddy_id);
+CREATE INDEX buddies_harness_idx ON buddies(node_id, harness, buddy_id);
 """,
+    CONCURRENCY_GROUPS_DDL,
+    COOLING_GROUPS_DDL,
     MODEL_SERVICES_DDL,
+    MODEL_SERVICE_COOLING_DDL,
+    "CREATE INDEX model_services_concurrency_group_idx ON model_services(concurrency_group_id);",
+    "CREATE INDEX model_services_cooling_group_idx ON model_services(cooling_group_id) WHERE cooling_group_id IS NOT NULL;",
     """
 CREATE TABLE IF NOT EXISTS evaluation_preferences (
     buddy_id        TEXT PRIMARY KEY REFERENCES buddies(buddy_id) ON DELETE RESTRICT,
@@ -629,7 +692,8 @@ CREATE TABLE IF NOT EXISTS workflow_turns (
 #: continuation, workspace-reservation, pinned-artifact and attempt-scoped
 #: credential records.
 WORKFLOW_RUNS_DDL = """
-CREATE TABLE IF NOT EXISTS workflow_runs (
+CREATE TABLE workflow_runs (
+    target_node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
     run_id                  TEXT PRIMARY KEY REFERENCES tasks(task_id) ON DELETE RESTRICT,
     macro_task_id            TEXT REFERENCES macro_tasks(macro_task_id) ON DELETE RESTRICT,
     standalone_project_id    TEXT REFERENCES projects(project_id) ON DELETE RESTRICT,
@@ -715,10 +779,10 @@ CREATE TABLE IF NOT EXISTS work_pauses (
 );
 """,
     """
-CREATE INDEX IF NOT EXISTS workflow_runs_state_idx ON workflow_runs(state, updated_at);
-CREATE INDEX IF NOT EXISTS workflow_runs_macro_task_idx ON workflow_runs(macro_task_id, activity_seq DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS workflow_runs_activity_idx ON workflow_runs(activity_seq);
-CREATE UNIQUE INDEX IF NOT EXISTS workflow_runs_creation_key_unique ON workflow_runs(creation_key) WHERE creation_key IS NOT NULL;
+CREATE INDEX workflow_runs_state_idx ON workflow_runs(state, updated_at);
+CREATE INDEX workflow_runs_macro_task_idx ON workflow_runs(macro_task_id, activity_seq DESC, run_id DESC);
+CREATE INDEX workflow_runs_activity_idx ON workflow_runs(activity_seq);
+CREATE UNIQUE INDEX workflow_runs_creation_key_unique ON workflow_runs(creation_key) WHERE creation_key IS NOT NULL;
 """,
     # Each routing link binds one existing decision task to a run; old
     # links remain auditable and retain their real attempt/stop evidence.
@@ -1085,29 +1149,16 @@ CREATE INDEX IF NOT EXISTS workflow_suggestions_run_idx ON workflow_suggestions(
 
 WORKFLOW_SCHEMA = "\n".join(WORKFLOW_TABLES)
 
-PROVIDER_COOLING_DDL = """
-CREATE TABLE IF NOT EXISTS provider_cooling (
+HARNESS_SCHEMA = """
+CREATE TABLE harness_account_reads (
+    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
     harness TEXT NOT NULL,
-    provider TEXT NOT NULL,
-    consecutive_rejections INTEGER NOT NULL
-        CHECK (typeof(consecutive_rejections)='integer' AND consecutive_rejections>0),
-    cooling_until TEXT CHECK (cooling_until IS NULL OR
-        (cooling_until GLOB '????-??-??T??:??:??.???Z' AND
-         strftime('%Y-%m-%dT%H:%M:%fZ', cooling_until) IS cooling_until)),
-    last_rejected_at TEXT NOT NULL CHECK (
-        last_rejected_at GLOB '????-??-??T??:??:??.???Z' AND
-        strftime('%Y-%m-%dT%H:%M:%fZ', last_rejected_at) IS last_rejected_at),
-    PRIMARY KEY (harness, provider)
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (node_id, harness)
 );
-"""
-
-HARNESS_SCHEMA = PROVIDER_COOLING_DDL + """
-CREATE TABLE IF NOT EXISTS harness_account_reads (
-    harness TEXT PRIMARY KEY,
-    checked_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS harness_health (
-    harness TEXT PRIMARY KEY,
+CREATE TABLE harness_health (
+    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
+    harness TEXT NOT NULL,
     manual_path TEXT,
     revision INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'unknown'
@@ -1115,7 +1166,8 @@ CREATE TABLE IF NOT EXISTS harness_health (
     record_json TEXT NOT NULL DEFAULT '{}',
     checked_at TEXT,
     expires_at TEXT,
-    scan_after TEXT
+    scan_after TEXT,
+    PRIMARY KEY (node_id, harness)
 );
 """
 
@@ -1154,7 +1206,8 @@ CREATE TABLE IF NOT EXISTS router_requests (
 """
 
 ROUTER_DISPATCHES_DDL = """
-CREATE TABLE IF NOT EXISTS router_dispatches (
+CREATE TABLE router_dispatches (
+    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
     task_id      TEXT NOT NULL PRIMARY KEY REFERENCES tasks(task_id) ON DELETE RESTRICT,
     decision_id  TEXT NOT NULL,
     round        INTEGER NOT NULL CHECK (round >= 1),
@@ -1194,7 +1247,7 @@ CREATE TABLE IF NOT EXISTS router_buddies (
 );
 {ROUTER_REQUESTS_DDL}
 {ROUTER_DISPATCHES_DDL}
-CREATE UNIQUE INDEX IF NOT EXISTS attempts_router_binding_unique ON attempts(attempt_id, task_id, generation);
+CREATE UNIQUE INDEX attempts_router_binding_unique ON attempts(attempt_id, task_id, generation);
 CREATE TABLE IF NOT EXISTS router_claims (
     attempt_id TEXT NOT NULL PRIMARY KEY,
     task_id    TEXT NOT NULL REFERENCES router_dispatches(task_id) ON DELETE RESTRICT,
@@ -1202,7 +1255,7 @@ CREATE TABLE IF NOT EXISTS router_claims (
     FOREIGN KEY (attempt_id, task_id, generation) REFERENCES attempts(attempt_id, task_id, generation) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED,
     UNIQUE (task_id, generation)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS attempts_router_outcome_binding_unique ON attempts(attempt_id, task_id);
+CREATE UNIQUE INDEX attempts_router_outcome_binding_unique ON attempts(attempt_id, task_id);
 {ROUTER_OUTCOMES_DDL}
 CREATE INDEX IF NOT EXISTS router_outcomes_buddy_idx ON router_outcomes(buddy_id, event_seq);
 CREATE INDEX IF NOT EXISTS router_outcomes_task_idx ON router_outcomes(task_id, event_seq);
@@ -1334,14 +1387,16 @@ CREATE TABLE IF NOT EXISTS kind_cell_statistics_buckets (
     FOREIGN KEY (harness, model_id, effort, domain_node_id, task_type)
         REFERENCES kind_cell_statistics(harness, model_id, effort, domain_node_id, task_type) ON DELETE RESTRICT
 );
-CREATE TABLE IF NOT EXISTS buddy_infrastructure_failures (
+CREATE TABLE buddy_infrastructure_failures (
+    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
+    buddy_id TEXT PRIMARY KEY,
     harness TEXT NOT NULL,
     provider TEXT NOT NULL,
     model TEXT NOT NULL,
     effort TEXT NOT NULL,
     count INTEGER NOT NULL CHECK (typeof(count)='integer' AND count > 0),
     last_at TEXT NOT NULL,
-    PRIMARY KEY (harness, provider, model, effort)
+    UNIQUE (node_id, harness, provider, model, effort)
 );
 """
 FIX_SCHEMA = """
@@ -1392,7 +1447,52 @@ CREATE TABLE IF NOT EXISTS issue_deliveries (
     PRIMARY KEY (task_id, occurrence_seq)
 );
 """
-SCHEMA = "\n".join((MODEL_IDENTITY_SCHEMA, CORE_SCHEMA, ATTEMPT_PROCESS_IDENTITIES_DDL, ATTEMPT_RECEIVED_RECEIPTS_DDL, CORE_SCHEMA_TAIL,
+EXECUTION_NODE_SCHEMA = """
+CREATE TABLE board_identity (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    board_id TEXT NOT NULL CHECK (length(trim(board_id)) > 0),
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE execution_nodes (
+    node_id TEXT PRIMARY KEY CHECK (length(trim(node_id)) > 0),
+    node_name TEXT NOT NULL CHECK (length(trim(node_name)) > 0),
+    alias TEXT CHECK (alias IS NULL OR length(trim(alias)) > 0),
+    is_local INTEGER NOT NULL DEFAULT 0 CHECK (is_local IN (0, 1)),
+    platform TEXT NOT NULL CHECK (length(trim(platform)) > 0),
+    arch TEXT NOT NULL CHECK (length(trim(arch)) > 0),
+    trust_state TEXT NOT NULL DEFAULT 'active' CHECK (trust_state IN ('active','revoked')),
+    relay_route TEXT CHECK ((is_local=1 AND relay_route IS NULL) OR is_local=0),
+    ledger_id TEXT CHECK (ledger_id IS NULL OR length(trim(ledger_id)) > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_display_name_unique ON execution_nodes(COALESCE(alias, node_name));
+CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_local_unique ON execution_nodes(is_local) WHERE is_local = 1;
+CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_relay_route_unique ON execution_nodes(relay_route) WHERE relay_route IS NOT NULL;
+"""
+
+ATTEMPT_DISPATCH_SCHEMA = """
+CREATE TABLE attempt_dispatches (
+    attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id) ON DELETE RESTRICT,
+    request_sha256 TEXT CHECK (length(request_sha256) = 64),
+    input_ref_json TEXT CHECK (input_ref_json IS NULL OR (json_valid(input_ref_json) AND json_type(input_ref_json) = 'object')),
+    current_call_id TEXT,
+    dispatch_state TEXT NOT NULL
+        CHECK (dispatch_state IN ('preparing-input','pending-unstarted','inflight-unknown','busy-backoff','accepted')),
+    retry_after TEXT,
+    receipt_sha256 TEXT CHECK (receipt_sha256 IS NULL OR length(receipt_sha256) = 64),
+    archive_sha256 TEXT CHECK (archive_sha256 IS NULL OR length(archive_sha256) = 64),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK ((dispatch_state = 'busy-backoff') = (retry_after IS NOT NULL)),
+    CHECK ((request_sha256 IS NULL) = (input_ref_json IS NULL)),
+    CHECK ((dispatch_state = 'preparing-input') = (request_sha256 IS NULL AND input_ref_json IS NULL))
+);
+CREATE INDEX attempt_dispatches_state_idx ON attempt_dispatches(dispatch_state, retry_after);
+"""
+
+SCHEMA = "\n".join((EXECUTION_NODE_SCHEMA, MODEL_IDENTITY_SCHEMA, CORE_SCHEMA, ATTEMPT_DISPATCH_SCHEMA, ATTEMPT_PROCESS_IDENTITIES_DDL, ATTEMPT_RECEIVED_RECEIPTS_DDL, CORE_SCHEMA_TAIL,
                     EVENTS_ROUTER_CLAIMED_INDEX_DDL, MESSAGES_DDL, ALLOCATION_REVOCATIONS_DDL, MACRO_TASK_DELETIONS_DDL, EVALUATION_SCHEMA, WORKFLOW_SCHEMA, HARNESS_SCHEMA,
                     HOST_CONCLUSION_TABLE, HOST_CONCLUSION_INDEX + ";", ROUTER_SCHEMA, DOMAIN_EVALUATION_SCHEMA, STATISTICS_SCHEMA,
                     REMINDER_SCHEMA, FIX_SCHEMA))
@@ -1403,6 +1503,76 @@ def utc_now() -> str:
     from datetime import datetime, timezone
 
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def board_id(connection: sqlite3.Connection) -> str:
+    return connection.execute("SELECT board_id FROM board_identity WHERE id=1").fetchone()[0]
+
+
+def local_node(connection: sqlite3.Connection) -> sqlite3.Row:
+    return connection.execute("SELECT * FROM execution_nodes WHERE is_local=1").fetchone()
+
+
+def local_node_id(connection: sqlite3.Connection) -> str:
+    return connection.execute("SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()[0]
+
+
+def execution_target_view(node) -> dict:
+    return {"nodeId": node["node_id"], "alias": node["alias"] or node["node_name"], "isLocal": bool(node["is_local"])}
+
+
+def execution_target(connection, node_id: str) -> dict:
+    return execution_target_view(connection.execute(
+        "SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone())
+
+
+def node_by_alias(connection, alias: str):
+    return next((row for row in connection.execute(
+        "SELECT *, COALESCE(alias, node_name) AS node_alias FROM execution_nodes")
+        if row["node_alias"].casefold() == alias.casefold()), None)
+
+
+def execution_node_view(node) -> dict:
+    return {**execution_target_view(node), "nodeName": node["node_name"], "userAlias": node["alias"],
+            "platform": node["platform"], "arch": node["arch"], "trustState": node["trust_state"],
+            "relayRoute": node["relay_route"], "createdAt": node["created_at"], "updatedAt": node["updated_at"]}
+
+
+def ordered_execution_nodes(connection):
+    return connection.execute(
+        "SELECT * FROM execution_nodes ORDER BY is_local DESC, COALESCE(alias, node_name) COLLATE NOCASE, node_id")
+
+
+def resolve_execution_target(connection: sqlite3.Connection, raw_target: str) -> sqlite3.Row:
+    if not isinstance(raw_target, str) or not raw_target.strip() or raw_target.strip().casefold() == "any":
+        raise BoardError("INVALID_ARGUMENT", "executionTarget must name one execution node")
+    target = raw_target.strip()
+    if target.casefold() == "local":
+        return local_node(connection)
+    row = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (target,)).fetchone()
+    if row is None:
+        row = node_by_alias(connection, target)
+    if row is None:
+        raise BoardError("INVALID_ARGUMENT", "Unknown executionTarget", executionTarget=target)
+    return row
+
+
+def require_same_execution_target(connection, run, target_node_id: str) -> None:
+    if run["target_node_id"] != target_node_id:
+        target = execution_target(connection, run["target_node_id"])
+        raise BoardError("CONFLICT", f"The existing micro task targets {target['alias']}",
+                         runId=run["run_id"], executionTarget=target)
+
+
+def initialize_execution_identity(connection: sqlite3.Connection) -> None:
+    now = utc_now()
+    connection.execute("INSERT INTO board_identity(id, board_id, created_at) VALUES(1, ?, ?)",
+                       (str(uuid.uuid4()), now))
+    connection.execute(
+        "INSERT INTO execution_nodes(node_id, node_name, is_local, platform, arch, created_at, updated_at) "
+        "VALUES(?, 'local', 1, ?, ?, ?, ?)",
+        (str(uuid.uuid4()), sys.platform, platform.machine() or "unknown", now, now),
+    )
 
 
 def initialize_defaults(connection: sqlite3.Connection) -> None:
@@ -1592,19 +1762,19 @@ class Database:
                 os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
             with self.connect() as connection:
                 if fresh:
-                    connection.executescript(SCHEMA)
-                    connection.execute("BEGIN IMMEDIATE")
                     try:
+                        connection.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
                         connection.execute(
                             "INSERT INTO meta(key, value) VALUES('schema_version', ?)", (str(SCHEMA_VERSION),)
                         )
                         connection.execute(
                             "INSERT INTO meta(key, value) VALUES(?, ?)", (SECRET_KEY, secrets.token_hex(32))
                         )
+                        initialize_execution_identity(connection)
                         initialize_defaults(connection)
                         connection.execute("COMMIT")
                     except BaseException:
-                        connection.execute("ROLLBACK")
+                        connection.rollback()
                         raise
                 integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
                 if integrity != "ok":
@@ -1635,7 +1805,8 @@ class Database:
     def nonce_verifier(self, nonce: str) -> str:
         return hmac.new(self.secret, f"nonce:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
 
-
+    def execution_nonce(self, attempt_id: str, generation: int) -> str:
+        return hmac.new(self.secret, f"node-execution:{attempt_id}:{generation}".encode(), hashlib.sha256).hexdigest()
 
     def agent_token(self, run_id: str, attempt_id: str, generation: int) -> str:
         """Derive the attempt-scoped credential handed to a DSH child."""

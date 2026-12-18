@@ -1,10 +1,6 @@
 
 /** Text shared by data reads and snapshot labels across pages. */
 export default {
-  concurrencyNotice: {
-    title: "并发会话须知",
-    body: "并发会话越多，同时消耗的额度与请求越多。部分订阅面向个人日常使用，超出其条款或建议的并发可能导致限流、暂停乃至影响账户。调高前请查阅所用 harness 与订阅的条款。",
-  },
   error: {
     codes: {
       REVISION_CONFLICT: "记录已更新；请刷新核对后重试。", CONFLICT: "记录冲突；请刷新核对后重试。", FORBIDDEN: "无操作权限；请重新打开控制台。",

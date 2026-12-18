@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
+from support import FIXTURE_NODE_ID
 from hey_my_buddy.blackboard.tasks import worker_sessions
 from hey_my_buddy.paths import native_path
 
@@ -55,7 +56,7 @@ class WorkerSessionTests(unittest.TestCase):
         self.assertEqual(worker_sessions.handle(store, {})['count'], 0)
 
     def test_codex_list_uses_board_only_and_never_guesses_other_sessions(self):
-        row = {'adapter': 'codex', 'task_id': 'micro-task-1', 'attempt_id': 'attempt-1',
+        row = {'node_id': FIXTURE_NODE_ID, 'adapter': 'codex', 'task_id': 'micro-task-1', 'attempt_id': 'attempt-1',
                'cwd': '/fixture/work', 'execution_state': 'finished', 'shutdown_confirmed': 1,
                'result_json': json.dumps({'result': {
                    'nativeSession': {'harness': 'codex', 'sessionId': 'thread-1', 'captured': True,
@@ -93,7 +94,7 @@ class WorkerSessionTests(unittest.TestCase):
             receipt = execution.receipt(claim, outcome.to_report(), execution.directory)['report']
             self.assertNotIn('workerId', json.dumps(receipt))
             self.assertNotIn('nonce', json.dumps(receipt))
-            row = {'adapter': 'codex', 'task_id': 'micro-task-1', 'attempt_id': 'attempt-1',
+            row = {'node_id': FIXTURE_NODE_ID, 'adapter': 'codex', 'task_id': 'micro-task-1', 'attempt_id': 'attempt-1',
                    'cwd': str(fixture.cwd), 'execution_state': 'finished', 'shutdown_confirmed': 1,
                    'result_json': json.dumps(receipt)}
             result = worker_sessions.handle(FakeStore(self.state, [row]), {})

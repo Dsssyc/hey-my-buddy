@@ -1,10 +1,10 @@
 import type { Reason } from "../reason";
 import type { InputFailure } from "./input-failure";
 import type { MacroTaskTimeline, TimelineRow } from "../macro-task-types";
-import type { Actor, ActivityPhase, BlockingTask, ProviderRejection, RoutingMode, Task, TokenUsage } from "../types";
+import type { Actor, ActivityPhase, BlockingTask, ExecutionTarget, ProviderRejection, RoutingMode, Task, TokenUsage } from "../types";
 
-/** One buddy as the board records it: harness, provider, model and reasoning effort. */
-export type Buddy = { harness: string; provider: string; model: string; effort: string };
+/** One buddy as the board records it, including any projected node and buddy aliases. */
+export type Buddy = { nodeId?: string; nodeAlias?: string; alias?: string | null; harness: string; provider: string; model: string; effort: string };
 
 /** One execution of a micro task, as the compact collaboration record indexes it. */
 export type Turn = {
@@ -122,6 +122,7 @@ export type Routing = {
 
 /** The compact collaboration record of a micro task (`workflow_get {runId}`). */
 export type Workflow = {
+  executionTarget: ExecutionTarget;
   runId: string;
   taskRevision: number;
   blockingTask?: BlockingTask;
@@ -208,7 +209,7 @@ export type Basis = {
   /** How many candidates were legal; null when it was not recorded. */
   candidateCount: number | null;
   excluded: { buddy: Partial<Buddy>; note: string | null }[];
-  overloadedModelServices: { harness: string; provider: string; model: string; nativeCode: string; turnId: string }[];
+  overloadedModelServices: { nodeId?: string; harness: string; provider: string; model: string; nativeCode: string; turnId: string }[];
   cooling: { buddy: Partial<Buddy>; coolingUntil: string | null }[];
   /** The preferences the program applied when it chose the only candidate. */
   preferences: { buddyId: string; mode: "prefer" | "pin" | "exclude"; note: string | null }[];

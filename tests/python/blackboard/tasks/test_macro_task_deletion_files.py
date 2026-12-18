@@ -66,9 +66,9 @@ class DeletionFileRetryTests(workflow_fixtures.WorkflowTestCase):
     def bind_session(self, board, run_id, group):
         with board.store.db.write() as connection:
             connection.execute(
-                "INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                "INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
                 "adapter,shutdown_confirmed,session_group_id,created_at,updated_at)"
-                " VALUES('attempt',?,1,'fixture','finished','codex',1,?,?,?)",
+                " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'attempt',?,1,'fixture','finished','codex',1,?,?,?)",
                 (run_id, group, board.store.now(), board.store.now()),
             )
         return private_dirs.session_record_path(board.directory, group, "attempt")

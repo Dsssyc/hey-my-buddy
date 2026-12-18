@@ -15,7 +15,7 @@ function Parameter({ value, name, code }: { value: unknown; name: string; code: 
   }
   if (value && typeof value === "object" && "model" in value) {
     const row = value as Record<string, unknown>;
-    const buddy = Object.fromEntries(["harness", "provider", "model", "effort", "alias"].map(key => [key, row[key] == null ? null : String(row[key])])) as BuddyIdentity;
+    const buddy = Object.fromEntries(["nodeId", "nodeAlias", "harness", "provider", "model", "effort", "alias"].map(key => [key, row[key] == null ? null : String(row[key])])) as BuddyIdentity;
     return <BuddyIdentityName buddy={buddy} />;
   }
   if (name === "buddyId" && typeof value === "string") {

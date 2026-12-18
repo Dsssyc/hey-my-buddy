@@ -21,7 +21,7 @@ class WorkflowValidationTests(WorkflowTestCase):
 
     def packet(self):
         return {"cwd": str(self.workdir()), "macroTaskId": "standalone",
-                "title": "Validate admission", "task": "Review fixture", "buddy": " / ".join(BUDDY.values()),
+                "title": "Validate admission", "task": "Review fixture", "buddy": "local / " + " / ".join(BUDDY.values()),
                 "checkout": "existing", "access": "read", "inputs": [], "expectedSeconds": 600}
 
     def call(self, service, operation, params):

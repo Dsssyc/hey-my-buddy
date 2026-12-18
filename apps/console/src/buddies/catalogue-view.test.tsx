@@ -1,3 +1,4 @@
+import { concurrencyGroup, localNode, nodeSnapshotFields, remoteNode } from "../node-fixtures";
 import { modelFacts } from "./model-fixtures";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -16,13 +17,13 @@ import {
  * while it reads unavailable buddies or when a read or a discovery fails.
  */
 
-const sonnet = { harness: "claude", provider: "anthropic", model: "claude-sonnet-5" };
-const sol = { harness: "codex", provider: "openai", model: "gpt-6-sol" };
-const SONNET = "claude / anthropic / claude-sonnet-5";
-const SOL = "codex / openai / gpt-6-sol";
+const sonnet = { nodeId: "node-local", harness: "claude", provider: "anthropic", model: "claude-sonnet-5" };
+const sol = { nodeId: "node-local", harness: "codex", provider: "openai", model: "gpt-6-sol" };
+const SONNET = "local / claude / anthropic / claude-sonnet-5";
+const SOL = "local / codex / openai / gpt-6-sol";
 
 function buddy(modelService: typeof sonnet, effort: string, extra: Partial<Buddy> = {}): Buddy {
-  return { effortRank: null,
+  return { nodeAlias: "local", isLocal: true, effortRank: null,
     buddyId: `${modelService.harness}:${modelService.provider}:${modelService.model}:${effort}`, alias: null, ...modelService, effort,
     available: true, enabled: false, capabilities: [], contextWindow: null, description: "", source: "catalog:fixture", ...extra,
   };
@@ -30,12 +31,11 @@ function buddy(modelService: typeof sonnet, effort: string, extra: Partial<Buddy
 
 function snapshot(extra: Partial<Snapshot> = {}): Snapshot & { harnesses: HarnessHealth[] } {
   const state: Snapshot & { harnesses: HarnessHealth[] } = {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review", modelResponseWaitSeconds: 60, profileBuddyId: null },
     buddies: [buddy(sonnet, "medium", { enabled: true }), buddy(sonnet, "high"), buddy(sol, "medium"), buddy(sol, "low")],
     preferences: [], models: [], modelCorrespondences: [], decisions: [],
- modelServiceConcurrency: [{ ...sonnet, limit: 2, active: 0 }],
     tasks: { pendingCount: 0 }, capabilities: {},
     harnesses: [
       { harness: "claude", status: "ready", revision: 1, manualPath: null, permissionsVerifiedVersion: null },
@@ -72,7 +72,7 @@ function open(f: ReturnType<typeof fixture>) {
 
 /** One page of retained rows, as `buddy_list` returns it. */
 function page(buddies: Buddy[], _state: Snapshot) {
-  return { buddies, preferences: [], ...modelFacts(buddies), modelServiceConcurrency: [], nextCursor: null };
+  return { buddies, preferences: [], ...modelFacts(buddies), nextCursor: null };
 }
 
 afterEach(() => {
@@ -84,7 +84,7 @@ afterEach(() => {
 
 describe("an empty catalogue", () => {
   it("says that there are no models yet and how to find some, and opens no drawer", async () => {
-    const f = fixture(snapshot({ buddies: [], modelServiceConcurrency: [] }));
+    const f = fixture(snapshot({ buddies: [] }));
     open(f);
     await listed(0, 0);
     expect(screen.getByText("暂无模型")).toBeTruthy();
@@ -169,17 +169,23 @@ describe("the selected model", () => {
     await user.click(modelButton(SOL));
     expect(document.querySelector("[data-slot=model-drawer]")).toBeNull();
   });
-
-  it("writes an unknown occupancy as unknown in the model row and drawer, never as 0", async () => {
-    const f = fixture();
+  it("links the catalog row and drawer to the owning concurrency group and supports in-place group controls", async () => {
+    const group = concurrencyGroup("subscription", { name: "Shared subscription", active: 1,
+      members: [{ ...sonnet, nodeAlias: "local", enabledEffortCount: 1 }, { ...sol, nodeAlias: "local", enabledEffortCount: 0 }] });
     const user = userEvent.setup();
-    open(f);
+    open(fixture(snapshot({ concurrencyGroups: [group] })));
     await listed(1, 4);
-    expect(within(modelRow(SONNET)).getByLabelText("占用 0 / 2").textContent).toBe("0 / 2");
-    await selectModel(user, SOL, "Codex");
-    // The board reported no entry for this model: the limit is the default, the occupancy unknown.
-    expect(within(modelRow(SOL)).getByLabelText("占用未知").textContent).toBe("—");
-    expect(within(pane()).getByLabelText("占用未知", { selector: "span[id]" })).toBeTruthy();
+    const row = within(modelRow(SONNET));
+    expect(row.getByRole("meter").getAttribute("aria-valuetext")).toBe("占用 1 / 2");
+    expect(row.getByRole("link", { name: group.name }).getAttribute("href")).toBe("#buddies/limits/concurrency/subscription");
+    await selectModel(user, SONNET, "Claude Code");
+    const drawer = within(pane());
+    expect(drawer.getByText("2 个服务 · 共享")).toBeTruthy();
+    expect(drawer.queryByRole("spinbutton")).toBeNull();
+    await user.click(drawer.getByRole("button", { name: "切换并发组" }));
+    await user.click(await screen.findByRole("link", { name: "在并发与冷却中管理" }));
+    const panel = await screen.findByRole("region", { name: group.name });
+    await waitFor(() => expect(panel).toBe(document.activeElement));
   });
 });
 
@@ -241,14 +247,13 @@ describe("a session that cannot write", () => {
     await user.click(lock);
     expect(levelSwitch("medium").getAttribute("aria-checked")).toBe("true");
     expect(within(levelPreference("medium")).getAllByRole("radio").every(radio => radio.getAttribute("aria-disabled") === "true")).toBe(true);
-    expect(within(pane()).getByRole("spinbutton", { name: "并发上限" })).toHaveProperty("readOnly", true);
     expect(screen.queryByRole("region", { name: "未保存的修改" })).toBeNull();
     expect(f.command).not.toHaveBeenCalled();
   });
 });
 
 describe("what the view says about its own reads", () => {
-  const retired = buddy({ harness: "claude", provider: "anthropic", model: "claude-old" }, "high", { available: false, unavailableReason: { code: "catalog.native-unavailable", params: {} } });
+  const retired = buddy({ nodeId: "node-local", harness: "claude", provider: "anthropic", model: "claude-old" }, "high", { available: false, unavailableReason: { code: "catalog.native-unavailable", params: {} } });
 
   it("says that it is reading unavailable buddies, and shows them when the read ends", async () => {
     const state = snapshot({ unavailableBuddyCount: 1 });
@@ -290,7 +295,7 @@ describe("what the view says about its own reads", () => {
 
   it("says where the list of unavailable buddies was cut", async () => {
     const state = snapshot({ unavailableBuddyCount: 700 });
-    const many = Array.from({ length: 600 }, (_, index) => buddy({ harness: "claude", provider: "anthropic", model: "claude-old" }, `e${index}`,
+    const many = Array.from({ length: 600 }, (_, index) => buddy({ nodeId: "node-local", harness: "claude", provider: "anthropic", model: "claude-old" }, `e${index}`,
       { available: false, unavailableReason: { code: "catalog.native-unavailable", params: {} } }));
     const f = fixture(state, { buddy_list: () => ({ ...page(many, state), nextCursor: "more" }) });
     const user = userEvent.setup();
@@ -352,7 +357,7 @@ describe("the inline model drawer", () => {
     expect(effortCell("high").getAttribute("aria-pressed")).toBe("true");
     expect(levelSwitch("high").getAttribute("aria-checked")).toBe("false");
     expect(within(pane()).queryByRole("group", { name: "medium" })).toBeNull();
-    expect(within(pane()).queryByText("claude / anthropic / claude-sonnet-5 /", { exact: false })).toBeNull();
+    expect(within(pane()).queryByText("local / claude / anthropic / claude-sonnet-5 /", { exact: false })).toBeNull();
     expect(within(level("high")).getByText("计入评价")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "未保存的修改" })).toBeNull();
     expect(f.command).not.toHaveBeenCalled();
@@ -467,7 +472,7 @@ describe("model-keyed evaluation links", () => {
       expect(within(detail).queryByText(text)).toBeNull();
     }
     await user.click(screen.getByRole("link", { name: "模型" }));
-    await selectModel(user, "codex / partner / gpt-6-sol", "Codex");
+    await selectModel(user, "local / codex / partner / gpt-6-sol", "Codex");
     expect(pane().querySelector("[data-slot=buddy-samples]")!.textContent).toBe("4 次");
     expect(pane().querySelector("[data-slot=buddy-infrastructure-failures]")).toBeNull();
     const partnerLink = within(pane()).getByRole("link", { name: "4 次" });
@@ -492,4 +497,41 @@ describe("model-keyed evaluation links", () => {
     await user.click(screen.getByRole("link", { name: "评价" }));
     expect(within(document.querySelector<HTMLElement>("[data-slot=evaluation-detail]")!).queryByText("Previous evaluation")).toBeNull();
   });
+});
+
+it("scopes catalog rows and retained-history reads to the chosen execution node, and auto-reveals unconfigured nodes", async () => {
+  const state = snapshot({ executionNodes: [localNode, remoteNode], unavailableBuddyCount: 1,
+    buddies: [buddy(sonnet, "medium", { enabled: true }), buddy(sol, "medium", {
+      buddyId: "remote-sol", enabled: false, nodeId: remoteNode.nodeId, nodeAlias: remoteNode.alias, isLocal: false,
+    })],
+  });
+  const f = fixture(state, { buddy_list: () => page([], state) });
+  const user = userEvent.setup();
+  open(f);
+  const trigger = await screen.findByRole("button", { name: "执行节点范围: local" });
+  expect(screen.getByRole("button", { name: SONNET })).toBeTruthy();
+  const remoteName = "Windows lab / codex / openai / gpt-6-sol";
+  expect(screen.queryByRole("button", { name: remoteName })).toBeNull();
+  // Enable "Enabled only" on local, then switch to an unconfigured remote node.
+  await user.click(screen.getByRole("checkbox", { name: "仅显示已启用" }));
+  expect(screen.getByRole("checkbox", { name: "仅显示已启用" }).getAttribute("data-state")).toBe("checked");
+
+  await user.click(trigger);
+  const remoteOption = screen.getByRole("option", { name: new RegExp(remoteNode.alias) });
+  await user.click(remoteOption);
+  expect(screen.getByRole("button", { name: `执行节点范围: ${remoteNode.alias}` })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: SONNET })).toBeNull();
+  // Auto-disables Enabled only for the unconfigured node, shows notice, and unfolds its ready harness.
+  expect(screen.getByRole("checkbox", { name: "仅显示已启用" }).getAttribute("data-state")).toBe("unchecked");
+  expect(document.querySelector('[data-slot="node-unconfigured-notice"]')?.textContent).toContain(remoteNode.alias);
+  expect(screen.getByRole("button", { name: remoteName })).toBeTruthy();
+
+  await user.click(screen.getByRole("checkbox", { name: "显示不可用" }));
+  await waitFor(() => expect(f.command).toHaveBeenCalledWith("buddy_list", expect.objectContaining({ nodeId: remoteNode.nodeId }), "csrf"));
+
+  // Switching back to the configured local node restores the saved Enabled only preference.
+  await user.click(screen.getByRole("button", { name: `执行节点范围: ${remoteNode.alias}` }));
+  await user.click(screen.getByRole("option", { name: /\blocal\b/ }));
+  expect(screen.getByRole("checkbox", { name: "仅显示已启用" }).getAttribute("data-state")).toBe("checked");
+  expect(screen.getByRole("button", { name: SONNET })).toBeTruthy();
 });

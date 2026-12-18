@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { reasonText } from "./i18n/reason";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,12 +14,12 @@ const flashOff = "dsh:deepseek-official:deepseek-flash:off";
 const flashHigh = "dsh:deepseek-official:deepseek-flash:high";
 const retiredMax = "dsh:deepseek-official:retired-model:max";
 const retiredLow = "dsh:deepseek-official:retired-model:low";
-const retiredModelService = { harness: "dsh", provider: "deepseek-official", model: "retired-model" };
-const FLASH = "dsh / deepseek-official / deepseek-flash";
-const RETIRED = "dsh / deepseek-official / retired-model";
+const retiredModelService = { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "retired-model" };
+const FLASH = "local / dsh / deepseek-official / deepseek-flash";
+const RETIRED = "local / dsh / deepseek-official / retired-model";
 
 function catalog(): Buddy[] {
-  const base = { effortRank: null,
+  const base = { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null,
     harness: "dsh", provider: "deepseek-official", capabilities: ["execution:dsh", "decision"],
     contextWindow: null, source: "catalog:fixture", description: "",
   };
@@ -43,8 +44,8 @@ function fixture(options: {
 } = {}) {
   let buddies = catalog().map(buddy => ({ ...buddy, removal: options.removal?.[buddy.buddyId] }));
   const decisionId = options.staleDecision ? retiredMax : flashOff;
-  const models = ["deepseek-flash", "retired-model"].map(model => ({ modelId: model, displayName: model, names: [{ harness: "dsh", provider: "deepseek-official", model }], profile: null, latestProfileRun: null }));
-  const correspondences = ["deepseek-flash", "retired-model"].map(model => ({ harness: "dsh", provider: "deepseek-official", model, correspondenceId: model, modelId: model, createdAt: "2026-11-01T00:00:00Z", source: "same-name" as const, evidenceUrl: null, evidenceDate: null, canUndo: false }));
+  const models = ["deepseek-flash", "retired-model"].map(model => ({ modelId: model, displayName: model, names: [{ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model }], profile: null, latestProfileRun: null }));
+  const correspondences = ["deepseek-flash", "retired-model"].map(model => ({ nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model, correspondenceId: model, modelId: model, createdAt: "2026-11-01T00:00:00Z", source: "same-name" as const, evidenceUrl: null, evidenceDate: null, canUndo: false }));
   const preferences: Preference[] = options.stalePin
     ? [{ buddyId: retiredMax, mode: "pin" as const, note: "以前固定" }]
     : [];
@@ -62,14 +63,12 @@ function fixture(options: {
 
       models, modelCorrespondences: correspondences.filter(row => [...slice].some(buddy => buddy.model === row.model)),
       preferences: preferences.filter(p => ids.has(p.buddyId)),
-
-      modelServiceConcurrency: [],
       nextCursor: ordered.length > slice.length ? slice[slice.length - 1].buddyId : null,
     };
   };
   const live = buddies.filter(p => p.available || p.buddyId === decisionId);
   let state: Snapshot = {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [decisionId], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies: live,
@@ -81,8 +80,6 @@ function fixture(options: {
     models, modelCorrespondences: correspondences.filter(row => live.some(buddy => buddy.model === row.model)),
     preferences: preferences.filter(p => live.some(x => x.buddyId === p.buddyId)),
      decisions: [],
-
-    modelServiceConcurrency: [],
     tasks: { pendingCount: 0 },
     capabilities: { selection: true },
   };
@@ -507,7 +504,7 @@ describe("the two filters as browser habits", () => {
     const state = f.snapshot();
     state.unavailableBuddyCount = 0;
     f.command.mockImplementation(async () => ({ buddies: state.buddies, preferences: [], models: state.models,
-      modelCorrespondences: state.modelCorrespondences, modelServiceConcurrency: [], nextCursor: null }));
+      modelCorrespondences: state.modelCorrespondences, nextCursor: null }));
     window.location.hash = "#buddies";
     const view = render(<App suppliedApi={f.api} />);
     await listed(1, 2);

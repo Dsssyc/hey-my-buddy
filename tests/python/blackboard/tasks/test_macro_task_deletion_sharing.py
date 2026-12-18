@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 from blackboard.tasks import workspace_lifecycle_case as lifecycle_fixtures
 from blackboard.tasks.test_workflow_real import BUDDY, RealWorkspaceTestCase
-from hey_my_buddy.blackboard.tasks import macro_task_deletion as deletion, projects, workspace, workflow
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import macro_task_deletion as deletion, projects, workflow
 from hey_my_buddy.blackboard.store.store import BoardStore
 from hey_my_buddy import private_dirs
 from hey_my_buddy.buddy.harnesses import registry as harness_registry
@@ -37,7 +38,7 @@ class DeletionSharingTests(RealWorkspaceTestCase):
         task = 'Private shared-object fixture'
         run = board.call('workflow_submit',{
             'cwd': cwd, 'title': request_id, 'task': task, 'macroTaskId': created['macroTaskId'],
-            'buddy': ' / '.join(BUDDY.values()), 'checkout': kind, 'access': 'write',
+            'buddy': 'local / ' + ' / '.join(BUDDY.values()), 'checkout': kind, 'access': 'write',
             'inputs': [], 'writeScope': write_scope or ['.'], 'expectedSeconds': 1800,
         })
         return {**board.call('workflow_get', {'runId': run['runId']}), **run}
@@ -187,9 +188,9 @@ class DeletionSharingTests(RealWorkspaceTestCase):
                                          'taskId': run['runId'], 'attemptId': attempt_id}}}
                 with board.store.db.write() as connection:
                     connection.execute(
-                        "INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,"
+                        "INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
                         "adapter,shutdown_confirmed,result_json,result_form,session_group_id,created_at,updated_at)"
-                        " VALUES(?,?,1,'fixture','finished','codex',1,?,'archived-report-v1',?,?,?)",
+                        " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,1,'fixture','finished','codex',1,?,'archived-report-v1',?,?,?)",
                         (attempt_id, run['runId'], json.dumps(receipt), run['macroTaskId'], board.store.now(), board.store.now()))
 
                 def delete_native(ids, *, state_dir):

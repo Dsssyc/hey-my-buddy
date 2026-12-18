@@ -1,5 +1,5 @@
 import type { ModelServiceGroup } from "./console-data";
-import { effortText } from "./buddy-name";
+import { completeBuddyName, effortText } from "./buddy-name";
 import type { Reason } from "./reason";
 import type { Buddy } from "./types";
 
@@ -24,9 +24,14 @@ export function harnessName(harness: string): string {
  */
 export function modelServiceSearchText(buddy: Buddy): string {
   return [
-    buddy.alias, buddy.model, buddy.effort, `${buddy.harness} / ${buddy.provider} / ${buddy.model} / ${buddy.effort}`,
+    buddy.alias, buddy.nodeAlias, buddy.model, buddy.effort, completeBuddyName(buddy),
     buddy.provider, buddy.harness, harnessName(buddy.harness), effortText(buddy.effort),
   ].join(" ").toLowerCase();
+}
+
+export function matchesModelService(buddy: Buddy, query: string): boolean {
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/\s*\/\s*/g, "/");
+  return normalize(modelServiceSearchText(buddy)).includes(normalize(query));
 }
 
 type HarnessGroup = {

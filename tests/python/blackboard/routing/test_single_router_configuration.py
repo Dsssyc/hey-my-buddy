@@ -3,9 +3,10 @@ import uuid
 from unittest.mock import patch
 from hey_my_buddy.console.reads import console_snapshot_projection
 from hey_my_buddy.errors import BoardError
+from support import catalog_buddy_id
 from support import BoardTestCase
 
-BUDDY = 'dsh:deepseek-official:deepseek-flash:off'
+BUDDY = catalog_buddy_id('dsh:deepseek-official:deepseek-flash:off')
 
 
 class SingleRouterConfigurationTests(BoardTestCase):

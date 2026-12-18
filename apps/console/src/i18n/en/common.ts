@@ -1,10 +1,6 @@
 import type zh from "../zh/common";
 
 export default {
-  concurrencyNotice: {
-    title: "Concurrent sessions",
-    body: "More concurrent sessions use more quota and requests at once. Some subscriptions are meant for one person's ordinary use; exceeding their terms or suggested concurrency can lead to rate limits, suspension or account action. Check the terms of the harnesses and subscriptions in use before raising the limit.",
-  },
   error: {
     codes: {
       REVISION_CONFLICT: "The record was updated; refresh, check it and try again.", CONFLICT: "The records conflict; refresh, check them and try again.",

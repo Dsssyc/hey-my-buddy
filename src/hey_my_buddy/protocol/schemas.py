@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,10 @@ MAX_RESOURCES = 32
 MAX_CAPABILITIES = 32
 
 CODING_HARNESSES = HARNESS_NAMES
-BUDDY_FIELDS = ("harness", "provider", "model", "effort")
+BUDDY_MODEL_FIELDS = ("harness", "provider", "model", "effort")
+BUDDY_IDENTITY_FIELDS = ("nodeId", *BUDDY_MODEL_FIELDS)
+BUDDY_NAME_FIELDS = ("nodeAlias", *BUDDY_MODEL_FIELDS)
+_UUID_SHAPE = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.IGNORECASE)
 INQUIRY_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -302,18 +306,35 @@ def normalize_access(intent: dict) -> tuple[str, str | None]:
 
 def buddy_name(identity: dict) -> str:
     """The single Host-facing writing of a buddy and its current alias."""
-    name = " / ".join(identity[key] for key in BUDDY_FIELDS)
+    name = " / ".join(identity[key] for key in BUDDY_NAME_FIELDS)
     return f"{name} [{identity['alias']}]" if identity.get("alias") is not None else name
 
 
 def buddy_constraints(spec: dict) -> dict:
-    return {key: spec[key] for key in BUDDY_FIELDS if key in spec}
+    return {key: spec[key] for key in BUDDY_MODEL_FIELDS if key in spec}
 
 
 def normalize_buddy(value: Any) -> dict:
     value = require_object(value, "buddy")
-    reject_unknown(value, set(BUDDY_FIELDS), "buddy")
-    result = {key: required_string(value, key, max_length=256) for key in BUDDY_FIELDS}
+    reject_unknown(value, set(BUDDY_IDENTITY_FIELDS), "buddy")
+    result = {key: required_string(value, key, max_length=256) for key in BUDDY_IDENTITY_FIELDS}
     if result["harness"] not in CODING_HARNESSES:
         raise BoardError("INVALID_ARGUMENT", "buddy requires a coding harness: dsh, zcode, codex or claude")
     return result
+
+
+
+def normalize_optional_node_alias(value: Any, *, is_local: bool) -> str | None:
+    if value is None or isinstance(value, str) and not value.strip():
+        return None
+    return normalize_node_alias(value, is_local=is_local)
+
+
+def normalize_node_alias(value: Any, *, is_local: bool) -> str:
+    alias = value.strip() if isinstance(value, str) else ""
+    if (not alias or len(alias) > 64 or any(mark in alias for mark in (" / ", "[", "]"))
+            or any(unicodedata.category(char) == "Cc" for char in value)):
+        raise BoardError("INVALID_ARGUMENT", "alias must be a valid execution node alias")
+    if alias.casefold() == "any" or _UUID_SHAPE.fullmatch(alias) or (not is_local and alias.casefold() == "local"):
+        raise BoardError("INVALID_ARGUMENT", "The execution node alias is reserved", alias=alias)
+    return alias

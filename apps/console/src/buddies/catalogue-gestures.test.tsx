@@ -99,7 +99,7 @@ describe("what opens and closes", () => {
     const section = harnessSection("Claude Code");
     expect(section.getAttribute("data-state")).toBe("open");
     expect(document.querySelector("[data-slot=harness-details]")).toBeTruthy();
-    await user.click(modelButton("claude / anthropic / claude-sonnet-5"));
+    await user.click(modelButton("local / claude / anthropic / claude-sonnet-5"));
     const drawer = section.querySelector<HTMLElement>("[data-slot=model-drawer]")!;
     expect(drawer.closest("[data-slot=collapsible-content]")!.getAttribute("data-state")).toBe("open");
     // Every one moves on the 200ms height Radix measures, and not at all for a reader who asks for less motion.
@@ -120,7 +120,7 @@ describe("what opens and closes", () => {
   it("opens a model's drawer from its row, keeps one open at a time and keeps the effort chosen on each", async () => {
     const user = userEvent.setup();
     await openHarness(fixture({ harnesses: [harness({ harness: "claude", status: "ready" })] }), "#buddies/models");
-    const identity = "claude / anthropic / claude-sonnet-5";
+    const identity = "local / claude / anthropic / claude-sonnet-5";
     await selectModel(user, identity, "Claude Code");
     await user.click(effortCell("medium"));
     const row = modelButton(identity);

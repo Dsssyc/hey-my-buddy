@@ -15,6 +15,7 @@ from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.owned_process import WorkingDirectoryRejected
 from hey_my_buddy.blackboard.routing.router_boundary_data import _candidate_problem, _continuation_context, router_trials, routing_boundary
+from blackboard.quota_support import seed_model_service
 from support import FakeClock, seed_buddy
 from blackboard.routing.test_router_dispatch import RouterDispatchTestCase, A, B, C, T0, NONCE
 import blackboard.routing.test_router_failover_integration as failover
@@ -247,12 +248,12 @@ class BoundaryReadingTests(RouterDispatchTestCase):
         self.assertEqual(boundary["routerTrials"][0]["outcome"], "answered")
 
     def test_provider_cooling_deadline_is_a_known_retry_time_without_a_new_fuse(self):
-        from hey_my_buddy.blackboard.routing.quota_routing import record_rejection
+        from hey_my_buddy.blackboard.routing.cooling import record_rejection
         self.add_buddy(C, model="charlie")
         self.add_buddy("dsh:fixture:delta:max", model="delta")
         with self.board_.store.db.write() as db:
-            db.executemany("INSERT OR IGNORE INTO model_services(harness,provider,model) VALUES('dsh','workers',?)",
-                           [(model,) for model in ('charlie', 'delta')])
+            for model in ("charlie", "delta"):
+                seed_model_service(db, "dsh", "workers", model)
             db.execute("UPDATE buddies SET provider='workers' WHERE model IN ('charlie','delta')")
             for model in ("charlie", "delta"):
                 ensure_model_service(db, "dsh", "workers", model, self.board_.store.now())
@@ -260,7 +261,7 @@ class BoundaryReadingTests(RouterDispatchTestCase):
                 "nativeCode": "fixture-denied", "source": "synthetic/router",
                 "observedAt": T0, "resetsAt": "2026-01-01T00:20:00.000Z",
                 "rejectionPhase": "before-model"}, now=T0)
-        with patch("hey_my_buddy.blackboard.routing.quota_routing.utc_now", return_value=T0):
+        with patch("hey_my_buddy.blackboard.routing.cooling.utc_now", return_value=T0):
             request = self.request()
         boundary = self.boundary(request["decisionId"])
         self.assertEqual(boundary["retryAt"], "2026-01-01T00:20:00.000Z")
@@ -269,9 +270,9 @@ class BoundaryReadingTests(RouterDispatchTestCase):
         self.assertEqual(self.tasks(), [])
 
     def test_queued_dispatch_preflight_failure_keeps_its_own_outcome_and_recovery(self):
-        from hey_my_buddy.blackboard.routing.quota_routing import record_rejection
+        from hey_my_buddy.blackboard.routing.cooling import record_rejection
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(harness,provider,model) VALUES('dsh','other-router','bravo')")
+            seed_model_service(db, 'dsh', 'other-router', 'bravo')
             db.execute("UPDATE buddies SET provider='other-router' WHERE buddy_id=?", (B,))
             ensure_model_service(db, "dsh", "other-router", "bravo", self.board_.store.now())
         request = self.request()
@@ -280,7 +281,7 @@ class BoundaryReadingTests(RouterDispatchTestCase):
                 "nativeCode": "fixture-denied", "source": "synthetic/router",
                 "observedAt": T0, "resetsAt": "2026-01-01T00:20:00.000Z",
                 "rejectionPhase": "before-model"}, now=T0)
-        with patch("hey_my_buddy.blackboard.routing.quota_routing.utc_now", return_value=T0):
+        with patch("hey_my_buddy.blackboard.routing.cooling.utc_now", return_value=T0):
             first = self.claim("preflight", task_id=request["runId"])
         self.assertIsNone(first["claim"])
         second = self.next_claim(request)
@@ -373,8 +374,8 @@ class BoundaryReadingTests(RouterDispatchTestCase):
         request = self.request()
         frozen = self.boundary(request["decisionId"])
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(harness,provider,model) VALUES('dsh','fixture','later-model')")
-            db.execute("UPDATE buddies SET model='later-model'")
+            seed_model_service(db, 'dsh', 'fixture', 'later-model')
+            db.execute("UPDATE buddies SET model='later-model' WHERE model='alpha'")
             ensure_model_service(db, "dsh", "fixture", "later-model", self.board_.store.now())
             db.execute("UPDATE evaluation_preferences SET note='later preference'")
         current = self.boundary(request["decisionId"])
@@ -383,9 +384,8 @@ class BoundaryReadingTests(RouterDispatchTestCase):
                           for item in current["candidates"]],
                          [{key: value for key, value in item.items() if key != "problem"}
                           for item in frozen["candidates"]])
-        self.assertTrue(all(item["problem"] == {"code": "router-out-of-bounds",
-                                                     "bound": "identity-changed"}
-                            for item in current["candidates"]))
+        self.assertEqual({item["buddyId"]: item["problem"] for item in current["candidates"]},
+                         {A: {"code": "router-out-of-bounds", "bound": "identity-changed"}, B: None})
         self.assertNotIn("later-model", canonical_json(current["facts"]))
 
     def test_skip_is_not_an_execution_or_new_failure_and_retry_time_does_not_roll(self):
@@ -554,7 +554,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
         self.assertEqual(boundary["decisionId"], view["routing"]["decisionId"])
         self.assertEqual(boundary["actions"], ["continue", "cancel"])
         self.assertEqual([item["buddyId"] for item in boundary["candidates"]], [A, B])
-        params = self.choice_params(view, "dsh / fixture / bravo / max")
+        params = self.choice_params(view, "local / dsh / fixture / bravo / max")
         continued = self.board_.call("workflow_continue", params)
         self.assertEqual(continued["runId"], view["runId"])
         self.assertEqual(continued["requestId"], params["requestId"])
@@ -562,11 +562,11 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
         replay = self.board_.call("workflow_continue", params)
         self.assertTrue(replay["alreadyResponded"])
         with self.assertRaises(BoardError) as changed:
-            self.board_.call("workflow_continue", {**params, "buddy": "dsh / fixture / alpha / max"})
+            self.board_.call("workflow_continue", {**params, "buddy": "local / dsh / fixture / alpha / max"})
         self.assertEqual(changed.exception.code, "CONFLICT")
 
     def test_zero_candidates_keep_the_request_and_allow_an_explicit_buddy(self):
-        from hey_my_buddy.blackboard.routing.quota_routing import record_rejection
+        from hey_my_buddy.blackboard.routing.cooling import record_rejection
         for mode in ("disabled", "cooling"):
             with self.subTest(mode=mode):
                 with self.board_.store.db.write() as db:
@@ -592,7 +592,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
                 if mode == "disabled":
                     with self.board_.store.db.write() as db:
                         db.execute("UPDATE buddies SET enabled=1")
-                    continued = self.board_.call("workflow_continue", self.choice_params(view, "dsh / fixture / bravo / max"))
+                    continued = self.board_.call("workflow_continue", self.choice_params(view, "local / dsh / fixture / bravo / max"))
                     self.assertEqual(continued["runId"], view["runId"])
                     self.assertEqual(self.board_.call("workflow_get", {"runId": view["runId"]})["buddy"]["model"], "bravo")
 
@@ -611,7 +611,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
         original = view["routing"]["routingBoundary"]
         self.assertEqual(self.board_.call("workflow_get", {"runId": view["runId"]})["routing"]["routingBoundary"],
                          original)
-        params = self.choice_params(view, "dsh / fixture / alpha / max", note="Host kept alpha")
+        params = self.choice_params(view, "local / dsh / fixture / alpha / max", note="Host kept alpha")
         self.board_.call("workflow_continue", params)
         with self.board_.store.db.read() as db:
             request = db.execute("SELECT response_kind,response_id FROM workflow_requests WHERE request_id=?",
@@ -653,7 +653,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
         view = self.routed()
         original = view["routing"]["routingBoundary"]
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(harness,provider,model) VALUES('dsh','fixture','changed-model')")
+            seed_model_service(db, 'dsh', 'fixture', 'changed-model')
             db.execute("UPDATE buddies SET model='changed-model' WHERE buddy_id=?", (B,))
             ensure_model_service(db, "dsh", "fixture", "changed-model", self.board_.store.now())
         latest = self.board_.call("workflow_get", {"runId": view["runId"]})["routing"]["routingBoundary"]
@@ -661,7 +661,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
         chosen = next(item for item in latest["candidates"] if item["buddyId"] == B)
         self.assertEqual(chosen["model"], "bravo")
         self.assertEqual(chosen["problem"], {"code": "router-out-of-bounds", "bound": "identity-changed"})
-        continued = self.board_.call("workflow_continue", self.choice_params(view, "dsh / fixture / changed-model / max"))
+        continued = self.board_.call("workflow_continue", self.choice_params(view, "local / dsh / fixture / changed-model / max"))
         self.assertEqual(continued["state"], "executing")
         selected = self.board_.call("workflow_get", {"runId": view["runId"]})
         self.assertEqual(selected["buddy"]["model"], "changed-model")
@@ -678,7 +678,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
         self.assertEqual(boundary["continuationProblem"], "workspace-cleanup-started")
         self.assertEqual(boundary["actions"], ["get", "cancel"])
         with self.assertRaises(BoardError) as raised:
-            self.board_.call("workflow_continue", self.choice_params(view, "dsh / fixture / alpha / max"))
+            self.board_.call("workflow_continue", self.choice_params(view, "local / dsh / fixture / alpha / max"))
         self.assertEqual(raised.exception.code, "CONFLICT")
 
     def test_missing_workspace_ownership_blocks_continue_without_preparation(self):
@@ -692,17 +692,17 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
         self.assertEqual(boundary["actions"], ["get", "cancel"])
         self.assertEqual(boundary["candidates"], original["candidates"])
         with self.assertRaises(BoardError) as raised:
-            self.board_.call("workflow_continue", self.choice_params(view, "dsh / fixture / alpha / max"))
+            self.board_.call("workflow_continue", self.choice_params(view, "local / dsh / fixture / alpha / max"))
         self.assertEqual(raised.exception.code, "PREPARATION_CONFLICT")
         self.assertEqual(len(self.workspace.prepare_calls), before)
 
     def test_named_choice_is_not_locked_to_one_buddy_for_later_turns(self):
         view = self.routed()
-        self.board_.call("workflow_continue", self.choice_params(view, "dsh / fixture / alpha / max"))
+        self.board_.call("workflow_continue", self.choice_params(view, "local / dsh / fixture / alpha / max"))
         first = self.claim(self.board_, run_id=view["runId"], claim_request_id="first")
         self.finish_turn(self.board_, first)
         delivered = self.board_.call("workflow_get", {"runId": view["runId"]})
-        changed = self.continue_run(self.board_, delivered, buddy="dsh / fixture / bravo / max",
+        changed = self.continue_run(self.board_, delivered, buddy="local / dsh / fixture / bravo / max",
                                     note="Host selected bravo for the next turn")
         self.assertEqual(changed["state"], "executing")
         self.assertEqual(self.board_.call("workflow_get", {"runId": view["runId"]})["buddy"]["model"], "bravo")
@@ -773,7 +773,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
                 self.assertEqual(host["reason"], {"code": code, "params": params})
                 self.assertEqual(host["reason"], current["activeRequest"]["reason"])
     def test_candidate_gates_use_one_code_with_precise_bound_facts(self):
-        from hey_my_buddy.blackboard.routing.quota_routing import record_rejection
+        from hey_my_buddy.blackboard.routing.cooling import record_rejection
         view = self.routed()
         candidate = view["routing"]["routingBoundary"]["candidates"][1]
         cases = (
@@ -792,7 +792,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
                 with self.subTest(bound=bound):
                     db.execute("SAVEPOINT candidate_gate")
                     if bound == "identity-changed":
-                        db.execute("INSERT OR IGNORE INTO model_services(harness,provider,model) VALUES('dsh','fixture','changed')")
+                        seed_model_service(db, 'dsh', 'fixture', 'changed')
                     if statement:
                         db.execute(statement, values)
                     if bound == "identity-changed":
@@ -885,7 +885,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
         self.assertEqual(health["consecutiveFailures"], 0)
         self.assertEqual(health["currentRouterBuddyId"], A)
 
-        params = self.choice_params(current, "dsh / fixture / bravo / max")
+        params = self.choice_params(current, "local / dsh / fixture / bravo / max")
         continued = self.board_.call("workflow_continue", params)
         self.assertEqual(continued["runId"], view["runId"])
         self.assertEqual(continued["requestId"], params["requestId"])

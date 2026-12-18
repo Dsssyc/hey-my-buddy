@@ -11,6 +11,8 @@ import json
 import unittest
 from unittest.mock import patch
 
+from blackboard.quota_support import seed_model_service
+from support import FIXTURE_NODE_ID
 from support import BoardTestCase, FakeClock, seed_buddy
 from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
 from hey_my_buddy.console.reads import console_snapshot_projection
@@ -75,7 +77,7 @@ class CurrentRouterTestCase(BoardTestCase):
 
     def add_attempt(self, attempt_id, task_id, *, at=T0, state="finished", receipt=None):
         with self.board_.store.db.write() as db:
-            db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,connection_reason,result_json,result_form,shutdown_confirmed,started_at,created_at,updated_at) VALUES(?,?,1,'nonce',?,'decision',?,?,?,?,?,?,?)", (attempt_id, task_id, state, 'execution-connection-unknown' if state == 'uncertain' and receipt is None else None, canonical_json(receipt) if receipt is not None else None, 'archived-report-v1' if receipt is not None else None, 1 if state == 'finished' else 0, at, at, at))
+            db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,connection_reason,result_json,result_form,shutdown_confirmed,started_at,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,1,'nonce',?,'decision',?,?,?,?,?,?,?)", (attempt_id, task_id, state, 'execution-connection-unknown' if state == 'uncertain' and receipt is None else None, canonical_json(receipt) if receipt is not None else None, 'archived-report-v1' if receipt is not None else None, 1 if state == 'finished' else 0, at, at, at))
 
     def add_routing_record(self, *, decision, request, kind, buddy_id=None, code=None, at=T0,
                            attempt_state=None, receipt=None, output=None, called=None, candidates=3):
@@ -142,8 +144,8 @@ class ResolutionTests(CurrentRouterTestCase):
         self.assertIsNone(resolution.problem)
         self.assertEqual(resolution.facts, {
             "routerBuddyIds": [A, B],
-            "routerIdentities": [{"harness": "dsh", "provider": "fixture", "model": "alpha", "effort": "max"},
-                                 {"harness": "dsh", "provider": "fixture", "model": "bravo", "effort": "max"}],
+            "routerIdentities": [{"nodeId": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture", "model": "alpha", "effort": "max"},
+                                 {"nodeId": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture", "model": "bravo", "effort": "max"}],
             "routingMode": "fast", "modelResponseWaitSeconds": 90, "routerRetryIntervalSeconds": 45,
         })
         self.assertEqual(resolution.inspections[-1]["selected"], True)
@@ -182,7 +184,7 @@ class ResolutionTests(CurrentRouterTestCase):
     def test_cooling_provider_is_skipped_until_its_deadline(self):
         self.add_buddy(A, model="alpha")
         self.add_buddy(B, provider="other")
-        from hey_my_buddy.blackboard.routing.quota_routing import record_rejection
+        from hey_my_buddy.blackboard.routing.cooling import record_rejection
         with self.board_.store.db.write() as db:
             record_rejection(db, "dsh", "fixture", {"code": "quota-exceeded",
                 "nativeCode": "fixture-denied", "source": "synthetic/test",
@@ -354,7 +356,7 @@ class FrozenContinuationTests(CurrentRouterTestCase):
     def test_frozen_identity_drift_keeps_the_original_actor(self):
         facts = self.prepare()
         with self.board_.store.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO model_services(harness,provider,model) VALUES('dsh','fixture','replaced')")
+            seed_model_service(db, 'dsh', 'fixture', 'replaced')
             db.execute("UPDATE buddies SET model='replaced' WHERE buddy_id=?", (B,))
             ensure_model_service(db, "dsh", "fixture", "replaced", self.board_.store.now())
         with self.board_.store.db.read() as db:
@@ -414,7 +416,7 @@ class OutcomeFactTests(CurrentRouterTestCase):
     def test_task_and_attempt_bind_onto_the_event(self):
         self.add_task("task-1", state="queued")
         with self.board_.store.db.write() as db:
-            db.execute("INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,created_at,updated_at) VALUES('att-1','task-1',1,'nonce','executing','decision',?,?)", (T0, T0))
+            db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'att-1','task-1',1,'nonce','executing','decision',?,?)", (T0, T0))
         result = self.record(A, request="route-1", task="task-1", attempt="att-1", now=T0)
         with self.board_.store.db.read() as db:
             row = db.execute("SELECT task_id,attempt_id,payload_json FROM events WHERE seq=?",

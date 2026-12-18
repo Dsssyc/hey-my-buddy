@@ -134,9 +134,9 @@ class UpgradeTests(BoardTestCase):
     def test_detach_uses_only_the_old_services_restart_fields(self):
         state = self.directory / 'state'
         state.mkdir()
+        (state / 'control.json').touch()
         target = self.directory / 'runtimes' / ('a' * 32)
-        with mock.patch.object(upgrade, 'command', return_value={}) as command, \
-             mock.patch.object(upgrade, 'ensure_idle'):
+        with mock.patch.object(upgrade, 'command', return_value={}) as command:
             upgrade.detach(state, target, require_idle=True)
         command.assert_called_once_with(state, target, 'restart', {'drainSeconds': 0})
 
@@ -207,6 +207,8 @@ class UpgradeTests(BoardTestCase):
                   'runtimeContentId': target.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION,
                   'contractVersion': CONTRACT_VERSION}
         remove = upgrade.shutil.rmtree
+        node = mock.Mock()
+        node.call.return_value = {'runtime': 'runtime:' + target.name}
 
         def refuse_previous(path, *args, **kwargs):
             if path.name.startswith('.hey-my-buddy-upgrade-previous-'):
@@ -219,6 +221,7 @@ class UpgradeTests(BoardTestCase):
              mock.patch.object(upgrade.runtime, 'materialize', return_value={'runtimeDir': str(target)}), \
              mock.patch.object(upgrade, 'probe', return_value=health), \
              mock.patch.object(upgrade, 'detach'), \
+             mock.patch.object(upgrade, 'attach_local_node', return_value=node), \
              mock.patch.object(upgrade, 'start', return_value=health) as start, \
              mock.patch.object(upgrade, 'retain_runtimes', return_value={'complete': True}), \
              mock.patch('hey_my_buddy.install.skill_install._link_harnesses', return_value={'status': 'already-linked'}), \

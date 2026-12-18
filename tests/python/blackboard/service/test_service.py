@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from support import catalog_buddy_id
 from support import BoardTestCase, FakeClock
 from hey_my_buddy.blackboard.catalog import catalog, catalog_store
 from hey_my_buddy.errors import BoardError
@@ -91,7 +92,7 @@ class CatalogRefreshServiceTests(BoardTestCase):
                 row, buddies, _ = self.catalog_state()
                 self.assertEqual(row["status"], "complete")
                 self.assertIsNone(row["reason"])
-                self.assertEqual([p["buddy_id"] for p in buddies], ["dsh:fixture:alpha:max"])
+                self.assertEqual([p["buddy_id"] for p in buddies], [catalog_buddy_id("dsh:fixture:alpha:max")])
 
     def test_complete_refresh_updates_catalog_and_confirms_model_absence(self):
         self.refresh_catalog("confirmed", models=("alpha", "beta"))
@@ -106,7 +107,7 @@ class CatalogRefreshServiceTests(BoardTestCase):
         self.assertIsNone(row["reason"])
         self.assertEqual(read_at, self.clock.value)
         self.assertEqual({p["buddy_id"] for p in buddies},
-                         {"dsh:fixture:alpha:max", "dsh:fixture:beta:max", "dsh:fixture:gamma:max"})
+                         {catalog_buddy_id("dsh:fixture:alpha:max"), catalog_buddy_id("dsh:fixture:beta:max"), catalog_buddy_id("dsh:fixture:gamma:max")})
         with self.board.store.db.read() as db:
             from hey_my_buddy.blackboard.catalog import buddy_state
             buddies = {p["model"]: p for p in buddy_state.rows(db)}
@@ -141,7 +142,7 @@ class CatalogRefreshServiceTests(BoardTestCase):
             hook("dsh")
         finally:
             self.service.harnesses.refresh = refresh
-        self.assertEqual(calls, [("dsh", {"force": True, "catalog_scan_claimed": True})],
+        self.assertEqual(calls, [("dsh", {"force": True, "catalog_scan_claimed": True, "node_id": None})],
                          "A reread hook uses the claimed scan window")
 
 

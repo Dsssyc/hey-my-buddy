@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { dateString, integer, routerHealthIdentitySchema, safeCount } from "./types";
+import { dateString, executionTargetSchema, integer, routerHealthIdentitySchema, safeCount } from "./types";
 import type { Reason } from "./reason";
 import type { Actor } from "./types";
 import type { RoutingMode } from "./types";
@@ -44,6 +44,8 @@ export const macroTaskPageSchema = z.object({
 });
 export type MacroTaskPage = z.infer<typeof macroTaskPageSchema>;
 export type TimelineBuddy = {
+  nodeId?: string;
+  nodeAlias?: string;
   harness: string | null; provider: string | null; model: string | null; effort: string | null; alias?: string | null;
 };
 const timelineRemindersSchema = z.looseObject({
@@ -51,7 +53,7 @@ const timelineRemindersSchema = z.looseObject({
 });
 const timelineInquirySchema = z.looseObject({ inquiryId: z.string().min(1), createdAt: dateString, state: z.string().min(1) });
 const timelineRowSchema = z.looseObject({
-  delegationAuthority: z.boolean(), title: z.string().nullable(), taskSummary: z.string().nullable(),
+  executionTarget: executionTargetSchema.optional(), delegationAuthority: z.boolean(), title: z.string().nullable(), taskSummary: z.string().nullable(),
   fixes: z.string().min(1).optional(), fixesTitle: z.string().nullable().optional(),
   fixesTitleSource: z.enum(["title", "task", "none"]).optional(), fixedBy: z.array(z.string().min(1)).min(1).optional(),
 }).refine(row => (Object.hasOwn(row, "fixes")

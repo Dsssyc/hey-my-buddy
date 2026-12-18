@@ -25,8 +25,8 @@ class SessionContentTests(ConsoleTestCase, WorkflowTestCase):
         now = board.store.now()
         group_id = run.get('macroTaskId') or 'run:' + task_id
         with board.store.db.write() as connection:
-            connection.execute('INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,'
-                               'execution_state,adapter,created_at,updated_at,session_group_id) VALUES(?,?,?,?,?,?,?,?,?)',
+            connection.execute('INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,'
+                               'execution_state,adapter,created_at,updated_at,session_group_id) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?,?)',
                                (attempt_id, task_id, 1, 'fixture', 'executing', harness, now, now, group_id))
         path = private_dirs.session_record_path(board.directory, group_id, attempt_id)
         events = [self.event(attempt_id, f'消息 {i}') for i in range(count)]
@@ -340,8 +340,8 @@ class SessionContentTests(ConsoleTestCase, WorkflowTestCase):
             connection.execute(f"INSERT INTO tasks({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
                                tuple(row.values()))
             now = board.store.now()
-            connection.execute('INSERT INTO attempts(attempt_id,task_id,generation,nonce_verifier,'
-                               'execution_state,adapter,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',
+            connection.execute('INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,'
+                               'execution_state,adapter,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,?,?,?,?)',
                                (plain_attempt, plain_task, 1, 'fixture', 'executing', 'codex', now, now))
         route = f'/api/tasks/{plain_task}/attempts/{plain_attempt}/session'
         self.get(browser, route, status=404, code='SESSION_NOT_RECORDED')

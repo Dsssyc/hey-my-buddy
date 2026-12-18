@@ -354,8 +354,7 @@ class ProfileTests(unittest.TestCase):
         self.assertFalse(missing.exists())
         self.assertFalse((self.state / "ipc").exists())
 
-    @unittest.skipUnless(os.name == "nt", "Native Windows user-scoped pipe domain")
-    def test_windows_state_paths_do_not_change_the_active_native_domain(self):
+    def test_state_paths_resolve_without_reconfiguring_the_active_native_domain(self):
         import c_two as cc
         from c_two import crm
 
@@ -371,16 +370,21 @@ class ProfileTests(unittest.TestCase):
         cc.register(ProfileProbe, Echo(), name="hey-my-buddy-profile-probe")
         context = cc.endpoint.local_endpoint_context()
         other = self.state / "other"
-        rpc_config.configure_client(other, create=False)
-        self.assertIsNone(context.root)
+        if os.name == "nt":
+            self.assertIsNone(rpc_config.ipc_root(other))
+            rpc_config.configure_client(other, create=False)
+            self.assertIsNone(context.root)
+        else:
+            self.assertEqual(Path(rpc_config.ipc_root(other)), other / "ipc")
+            self.assertEqual(Path(context.root), self.state / "ipc")
         self.assertEqual(cc.endpoint.local_endpoint_context().namespace_id, context.namespace_id)
         with cc.connect(ProfileProbe, name="hey-my-buddy-profile-probe", address=cc.server_address()) as probe:
             self.assertEqual(probe.echo("same-user"), "same-user")
-        self.assertFalse(other.exists())
+        self.assertEqual(other.exists(), os.name != "nt")
         self.assertTrue(cc.shutdown()["completed"])
         rpc_config.configure_client(other, create=False)
-        self.assertEqual(cc.endpoint.local_endpoint_context().namespace_id, context.namespace_id)
-        self.assertFalse(other.exists())
+        self.assertEqual(cc.endpoint.local_endpoint_context().namespace_id == context.namespace_id, os.name == "nt")
+        self.assertEqual(other.exists(), os.name != "nt")
 
     @unittest.skipIf(os.name == "nt", "Only Unix roots select distinct native endpoint domains")
     def test_active_root_is_fenced_and_complete_shutdown_allows_new_root(self):
@@ -503,41 +507,32 @@ class IsolatedTransportTests(unittest.TestCase):
         self.assertTrue(reply["ok"], reply)
         self.assertEqual(reply["sha256"], hashlib.sha256(b"private-root").hexdigest())
 
-    @unittest.skipIf(os.name == "nt", "Windows scopes pipes to the user, not the state root")
-    def test_different_private_root_cannot_connect(self):
+    def test_different_state_roots_share_a_domain_only_on_windows(self):
+        import c_two as cc
+
         server = self.probe()
         other = self.work / "other"
         other.mkdir(mode=private_dirs.directory_mode())
         script = other / "client.py"
         script.write_text(PROBE_CLIENT, encoding="utf-8", newline="\n")
-        completed = subprocess.run([sys.executable, str(script), server.address, "echo", "unreachable"],
-                                   env=private_environment(other), capture_output=True, text=True, timeout=30, encoding="utf-8")
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertFalse(json.loads(completed.stdout.strip().splitlines()[-1])["ok"])
-        self.assertTrue(server.call("echo", "still-here")["ok"])
-
-    @unittest.skipUnless(os.name == "nt", "Native Windows user-scoped pipe domain")
-    def test_windows_different_state_roots_share_the_same_user_pipe_domain(self):
-        import c_two as cc
-        server = self.probe()
-        endpoint = json.loads(server.endpoint_path.read_text(encoding="utf-8"))
-        other = self.work / "other"
-        other.mkdir()
-        script = other / "client.py"
-        script.write_text(PROBE_CLIENT, encoding="utf-8", newline="\n")
-        completed = subprocess.run([sys.executable, str(script), server.address, "echo", "same-user"],
+        completed = subprocess.run([sys.executable, str(script), server.address, "echo", "other-root"],
                                    env=private_environment(other), capture_output=True, text=True,
                                    timeout=30, encoding="utf-8")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         reply = json.loads(completed.stdout.strip().splitlines()[-1])
-        self.assertTrue(reply["ok"], reply)
-        self.assertEqual(reply["sha256"], hashlib.sha256(b"same-user").hexdigest())
-        rpc_config.configure_client(other)
-        self.addCleanup(shutdown_private_rpc)
-        self.assertIsNone(endpoint["root"])
-        self.assertEqual(endpoint["namespace"], cc.endpoint.local_endpoint_context().namespace_id)
-        self.assertFalse((self.work / "ipc").exists())
-        self.assertFalse((other / "ipc").exists())
+        if os.name == "nt":
+            self.assertTrue(reply["ok"], reply)
+            self.assertEqual(reply["sha256"], hashlib.sha256(b"other-root").hexdigest())
+            endpoint = json.loads(server.endpoint_path.read_text(encoding="utf-8"))
+            rpc_config.configure_client(other)
+            self.addCleanup(shutdown_private_rpc)
+            self.assertIsNone(endpoint["root"])
+            self.assertEqual(endpoint["namespace"], cc.endpoint.local_endpoint_context().namespace_id)
+            self.assertFalse((self.work / "ipc").exists())
+            self.assertFalse((other / "ipc").exists())
+        else:
+            self.assertFalse(reply["ok"], reply)
+        self.assertTrue(server.call("echo", "still-here")["ok"])
 
 
 class DaemonFixtureCleanupTests(unittest.TestCase):

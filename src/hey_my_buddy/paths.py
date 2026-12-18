@@ -38,3 +38,7 @@ def resolved_path(path: Path) -> Path:
     """Resolve through the file API, returning the ordinary evidence spelling."""
     resolved = native_path(path).resolve()
     return Path(windows_path(resolved, extended=False)) if os.name == 'nt' else resolved
+
+
+def windows_platform(platform: str) -> bool:
+    return platform.lower() in ("windows", "win32")

@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 
 from hey_my_buddy import paths
 from hey_my_buddy.blackboard.store import store
-from hey_my_buddy.blackboard.tasks import projects, workflow, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import projects, workflow
 from hey_my_buddy.errors import BoardError
 
 

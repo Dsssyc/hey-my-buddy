@@ -20,6 +20,7 @@ from ..paths import native_path, resolved_path
 from . import runtime
 from .launcher import write_active_runtime
 from ..protocol.contracts import CONTRACT_VERSION
+from ..protocol.local_node import attach_local_node, node_owner_lock, node_root, node_running
 from ..protocol.service_process import independent_service_popen
 from ..blackboard.store.db import SCHEMA_VERSION, utc_now
 from ..blackboard.store.upgrade import supported_schema, upgrade_state
@@ -29,6 +30,7 @@ from ..errors import BoardError
 # A private C-Two 0.7.5 restart with one frozen execution released ownership
 # in 5.5 seconds. Allow the seven-second observer join plus bounded client close.
 OWNER_LOCK_TIMEOUT_SECONDS = 15
+FIRST_NODE_SCHEMA = 45
 
 
 def write_journal(path: Path, value: dict) -> None:
@@ -183,20 +185,74 @@ def probe(state: Path, target: Path) -> dict | None:
     return None
 
 
-def detach(state: Path, target: Path, *, require_idle: bool) -> None:
+def _detach_node(state: Path, target: Path, *, require_idle: bool) -> None:
+    if not node_running(state):
+        return
+    # Address the node with the runtime that registered its named contract.
+    script = ("import sys; from pathlib import Path; "
+              "from hey_my_buddy.protocol.local_node import stop_local_node; "
+              "stop_local_node(Path(sys.argv[1]), require_idle=sys.argv[2]=='1')")
     try:
-        command(state, target, 'restart', {'drainSeconds': 0})
-    except (BoardError, subprocess.SubprocessError):
-        # A lost restart reply is not a stop receipt. The ownership locks below
-        # must still be acquired before inspecting or restoring any state.
-        pass
+        result = subprocess.run([str(runtime.runtime_python(target)), '-c', script, str(state),
+                                 '1' if require_idle else '0'], env=_environment(state, target), cwd=target,
+                                stdin=subprocess.DEVNULL, capture_output=True, encoding='utf-8',
+                                timeout=OWNER_LOCK_TIMEOUT_SECONDS + 8)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BoardError('UPGRADE_NODE_STOP_FAILED', 'Execution Node shutdown could not be confirmed') from error
+    if result.returncode or node_running(state):
+        raise BoardError('UPGRADE_NODE_STOP_FAILED', 'Execution Node shutdown could not be confirmed',
+                         reason=result.stderr.strip().splitlines()[-1:] or ['Node ownership lock is held'])
+
+
+def detach(state: Path, target: Path, *, require_idle: bool) -> None:
+    if (state / 'control.json').exists():
+        try:
+            command(state, target, 'restart', {'drainSeconds': 0})
+        except (BoardError, OSError, subprocess.SubprocessError):
+            # A lost restart reply is not a stop receipt. The ownership locks
+            # below also cover the window before the endpoint is published.
+            pass
     # The old daemon must release both ownership locks before cutover proceeds.
     with file_lock(state / 'control-daemon.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS), \
          file_lock(state / 'board-owner.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS):
-        # Reject work admitted in the small window before an old-version daemon
-        # detached. The caller then restores that runtime without touching work.
-        if require_idle:
-            ensure_idle(state)
+        _detach_node(state, target, require_idle=require_idle)
+
+
+@contextmanager
+def stopped_owners(state):
+    """Fence both independent owners throughout destructive offline work."""
+    with ExitStack() as locks:
+        for name in ('control-daemon.lock', 'board-owner.lock'):
+            locks.enter_context(file_lock(state / name, timeout=OWNER_LOCK_TIMEOUT_SECONDS))
+        if node_root(state).exists():
+            locks.enter_context(file_lock(node_root(state) / 'node-start.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS))
+            locks.enter_context(file_lock(node_owner_lock(state), timeout=OWNER_LOCK_TIMEOUT_SECONDS))
+        yield
+
+
+def _rename_local_node_config_field(state, old_field, new_field):
+    from ..protocol.c4_relay import read_private_json, write_private_json
+
+    path = node_root(state) / 'node-config.json'
+    try:
+        config = read_private_json(path)
+    except FileNotFoundError:
+        return
+    if old_field in config:
+        config[new_field] = config.pop(old_field)
+        write_private_json(path, config)
+
+
+def _restore_node_state(state, schema):
+    root = node_root(state)
+    if schema < FIRST_NODE_SCHEMA and root.exists():
+        # The restored board predates the identity used to create this node.
+        # Keep the ownership fences held by the caller throughout the restore.
+        keep = frozenset({node_owner_lock(state), root / 'node-start.lock'})
+        private_dirs.remove_tree(root, keep=keep)
+        private_files.sync_directory(root)
+    elif schema == 45:
+        _rename_local_node_config_field(state, 'nodeName', 'nodeAlias')
 
 
 def _rebuild_ipc_root(state: Path) -> None:
@@ -386,6 +442,14 @@ def verify_started(state: Path, target: Path, health: dict, before: dict, *, con
     settings = before.get('runtimeSettings', {})
     if any(health.get(key) != value for key, value in settings.items()):
         raise BoardError('UPGRADE_VERIFY_FAILED', 'Configured runtime capacity changed')
+    if health.get('contractVersion') == CONTRACT_VERSION:
+        node = attach_local_node(state)
+        try:
+            info = node.call('node_info')
+        finally:
+            node.client.close()
+        if info.get('runtime') != 'runtime:' + target.name:
+            raise BoardError('UPGRADE_VERIFY_FAILED', 'Replacement Execution Node runtime identity did not match')
     if contract_changed:
         actual = idle_snapshot(state, event_head=before.get('eventHead'))
         expected_tables = set(before['tables'])
@@ -594,10 +658,10 @@ def upgrade(state: Path, *, skill_source: Path | None = None, skill_target: Path
             detached = False
             try:
                 # A same-contract installation preserves live work.
-                detach(state, previous, require_idle=False)
+                detach(state, previous, require_idle=contract_changed)
                 detached = True
                 preparation.close()
-                with file_lock(state / 'control-daemon.lock'), file_lock(state / 'board-owner.lock'):
+                with stopped_owners(state):
                     if contract_changed:
                         before = idle_snapshot(state)
                         before['runtimeSettings'] = previous_settings
@@ -609,6 +673,8 @@ def upgrade(state: Path, *, skill_source: Path | None = None, skill_target: Path
                     expected = {**before, 'runtimeSettings': target_settings}
                     if contract_changed and before['schema'] < SCHEMA_VERSION:
                         migration = upgrade_state(state)
+                        if migration['sourceSchema'] == 45:
+                            _rename_local_node_config_field(state, 'nodeAlias', 'nodeName')
                         expected = {**idle_snapshot(state), 'runtimeSettings': target_settings}
                         journal['schemaUpgrade'] = migration
                     journal.update(phase='prepared', expected=expected)
@@ -640,14 +706,13 @@ def upgrade(state: Path, *, skill_source: Path | None = None, skill_target: Path
                             error = failure.payload() if isinstance(failure, BoardError) and failure.code == 'UPGRADE_NOT_IDLE' else {'code':'UPGRADE_NOT_SWITCHED','message':'Upgrade could not detach; the previous service remains available'}
                             error.setdefault('details', {})['reason'] = reason
                             return {'upgraded':False, 'error':error}
-                    endpoint_now = _read_json(state / 'control.json') if (state / 'control.json').exists() else None
-                    if active == target and detached and endpoint_now and endpoint_now.get('runtimeIdentity') == 'runtime:' + active.name:
+                    if active == target and detached:
                         detach(state, active, require_idle=contract_changed)
                     if backed_up is not None:
-                        with file_lock(state / 'control-daemon.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS), \
-                             file_lock(state / 'board-owner.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS):
+                        with stopped_owners(state):
                             ensure_idle(state)
                             restore(state, Path(backed_up['path']))
+                            _restore_node_state(state, before['schema'])
                             _rebuild_ipc_root(state)
                     # A race admitted work before the old daemon detached: preserve it
                     # and restart the previous runtime without restoring an older DB.
@@ -727,9 +792,7 @@ def recover(state: Path, root: Path) -> dict:
         if target_health is not None:
             raise BoardError('UPGRADE_RECOVERY_REQUIRED', 'Unexpected target owner before a recorded cutover')
         if previous_health is None:
-            with file_lock(state / 'control-daemon.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS), \
-                 file_lock(state / 'board-owner.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS):
-                pass
+            detach(state, previous, require_idle=False)
             # No backup/cutover happened: preserve old workers and any work that
             # raced the old-version preflight rather than attempting to retire it.
             previous_health = start(state, previous)
@@ -747,8 +810,9 @@ def recover(state: Path, root: Path) -> dict:
         detach(state, target, require_idle=contract_changed)
     elif previous_health is not None:
         detach(state, previous, require_idle=contract_changed)
-    with file_lock(state / 'control-daemon.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS), \
-         file_lock(state / 'board-owner.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS):
+    else:
+        detach(state, target, require_idle=contract_changed)
+    with stopped_owners(state):
         if contract_changed:
             ensure_idle(state)
             saved = journal.get('backup')
@@ -758,6 +822,7 @@ def recover(state: Path, root: Path) -> dict:
                     raise BoardError('UPGRADE_RECOVERY_REQUIRED', 'Journal backup path does not match this installation')
                 restore(state, current)
             before = idle_snapshot(state)
+            _restore_node_state(state, before['schema'])
             _rebuild_ipc_root(state)
         else:
             before = journal['before']

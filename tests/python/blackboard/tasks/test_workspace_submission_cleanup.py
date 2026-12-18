@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from blackboard.tasks import test_workflow as workflow_tests
 from blackboard.tasks import test_workflow_preparation as preparation_tests
-from hey_my_buddy.blackboard.tasks import allocation_revocations, projects, storage, workflow as workflow_module, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import allocation_revocations, projects, storage, workflow as workflow_module
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
 from support import enable_fixture_buddy
@@ -73,7 +74,7 @@ class SubmissionCleanupTests(workflow_tests.WorkflowTestCase):
         self._submission_request_ids[request] = self.creation_request_id(request, macro_task_id=macro_task_id)
         return board.store.workflow.submit({
             'cwd': str(self.repo), 'macroTaskId': macro_task_id, 'title': request,
-            'task': 'do the thing', 'buddy': ' / '.join(workflow_tests.BUDDY.values()),
+            'task': 'do the thing', 'buddy': 'local / ' + ' / '.join(workflow_tests.BUDDY.values()),
             'checkout': choice['kind'], 'access': choice.get('access', 'write'),
             'inputs': [], 'writeScope': ['.'], 'expectedSeconds': 1800, **options,
         })
@@ -108,7 +109,8 @@ class SubmissionCleanupTests(workflow_tests.WorkflowTestCase):
             private_dirs.attempt_root(board.directory, failed_harness, run_id, failed_id))
         native_path(failed_root / 'agent-credential.json').write_text('credential fixture', encoding="utf-8", newline="\n")
         self.finish_turn(board, first, runner_status='failed', exit_code=1)
-        board.store.recover_executions(failed_id, stopped_evidence={'kind': 'creator-reaped', 'exitCode': 1})
+        private_dirs.cleanup_attempt_credentials(board.directory, failed_harness, run_id, failed_id)
+        board.store.complete_execution_cleanup(failed_id)
         self.assertFalse((failed_root / 'agent-credential.json').exists())
         failed_view = board.call('workflow_get', {'runId': run_id})
         self.continue_run(board, failed_view)

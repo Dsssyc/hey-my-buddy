@@ -1,3 +1,4 @@
+import { completeBuddyName } from "../buddy-name";
 import { describe, expect, it } from "vitest";
 import { makeDraft, routerListEqual } from "../draft";
 import zh from "../i18n/zh/buddies";
@@ -7,7 +8,7 @@ import {
   FLASH, FLASH_ID, GLM_ID, HIGH, HIGH_ID, MEDIUM, MEDIUM_ID, PENDING_ID, SOL_ID, health, buddies, snapshot,
 } from "./roles.testing";
 import {
-  addRouter, buddyQuad, currentRouterId, healthSummary, moveRouter, recordCounts, removeRouter, routerCandidates, routerLines, routerNote, routerRefusalOf,
+  addRouter, currentRouterId, healthSummary, moveRouter, recordCounts, removeRouter, routerCandidates, routerLines, routerNote, routerRefusalOf,
 } from "./roles";
 
 function entry(buddyId: string, extra: Partial<RouterHealthEntry> = {}): RouterHealthEntry {
@@ -101,7 +102,7 @@ describe("where each buddy of the list stands", () => {
 
 describe("the buddies that can be added", () => {
   const quads = (list: string[], mode: RoutingMode, query: string) =>
-    routerCandidates(buddies(), list, mode, query).map(({ buddy }) => buddyQuad(buddy));
+    routerCandidates(buddies(), list, mode, query).map(({ buddy }) => completeBuddyName(buddy));
 
   it("leaves out the buddies already in the list", () => {
     expect(quads([MEDIUM_ID, FLASH_ID], "review", "")).not.toContain(MEDIUM);
@@ -132,7 +133,7 @@ describe("the buddies that can be added", () => {
     expect(by[PENDING_ID]).toBeNull();
   });
 
-  it("filters by any part of the four parts, without regard to case and around the slashes", () => {
+  it("filters by any part of the five parts, without regard to case and around the slashes", () => {
     expect(quads([], "review", "SONNET")).toEqual([MEDIUM, HIGH]);
     expect(quads([], "review", "deepseek-official / deepseek")).toEqual([FLASH]);
     expect(quads([], "review", "  max ")).toEqual([FLASH]);

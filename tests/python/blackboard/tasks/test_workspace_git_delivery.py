@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from blackboard.tasks import test_workspace_review as review_fixture
 from blackboard.tasks.workspace_lifecycle_case import LifecycleTestCase, git
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.routing.statistics import samples_for_run
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path

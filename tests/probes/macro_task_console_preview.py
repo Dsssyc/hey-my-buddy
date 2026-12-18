@@ -20,7 +20,8 @@ Safety boundary:
   unavailable reason without probing or starting anything. Operations the
   0.15.1 browser allowlist removed (decide/continue/acknowledge/takeover/
   per-run cancel/retry and friends) answer ``METHOD_NOT_FOUND`` exactly like
-  the real console; settings writes are refused here with ``FORBIDDEN``.
+  the real console. A user policy publication applies to the case's in-memory
+  catalogue and node record. Its command receipt and edits are case-local.
   ``macro_task_pause``, ``macro_task_resume`` and ``macro_task_end`` return
   service-shaped replies with instance-local command receipts and project their
   synthetic effects through subsequent reads. The deletion preview and confirmed
@@ -102,6 +103,8 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -110,10 +113,12 @@ from socketserver import TCPServer
 from typing import Any
 
 from hey_my_buddy.blackboard.tasks.macro_tasks import LIST_FIRST_LIMIT, LIST_GROUP_LIMIT
+from hey_my_buddy.errors import BoardError
+from hey_my_buddy.protocol import schemas
 
 PREVIEW_HEADER = "X-Hey-My-Buddy-Preview"
 PREVIEW_VALUE = "synthetic-fixture-data"
-SCENARIOS = ("normal", "truncated", "error", "readme", "domains")
+SCENARIOS = ("normal", "truncated", "error", "readme", "domains", "nodes")
 SYNTHETIC_CSRF = "synthetic-preview-csrf-not-a-credential"
 SYNTHETIC_SESSION_ID = "synthetic-preview-session-not-a-credential"
 
@@ -251,7 +256,10 @@ ALLOWED_OPERATIONS = (
     "selection_get", "selection_list", "buddy_list", "workflow_get", "message_list", "user_policy_publish",
     "model_catalog_refresh", "macro_task_pause", "macro_task_resume", "macro_task_end",
     "capabilities", "reminder_settings_set",
-    "macro_task_deletion_preview", "macro_task_delete", "quota_redetect", "profile_start",
+    "macro_task_deletion_preview", "macro_task_delete", "cooling_clear", "profile_start",
+    "concurrency_group_create", "concurrency_group_update", "concurrency_group_assign", "concurrency_group_delete",
+    "cooling_group_create", "cooling_group_update", "cooling_group_assign", "cooling_group_delete",
+    "node_network", "node_list", "node_rename", "node_pair", "node_stop", "node_revoke", "harness_set",
 )
 #: Operations the 0.15.1 read-only repair removed from the browser surface.
 REMOVED_OPERATIONS = (
@@ -266,7 +274,7 @@ PREVIEW_READ_OPERATIONS = ("workflow_get", "message_list", "selection_get", "sel
 STATUS_BY_CODE = {"INVALID_ARGUMENT": 400, "METHOD_NOT_FOUND": 404, "NOT_FOUND": 404, "FORBIDDEN": 403,
                   "UNSUPPORTED": 501, "SERVICE_UNAVAILABLE": 503,
                   "INTERNAL_ERROR": 500, "MESSAGE_TOO_LARGE": 413,
-                  "REVISION_CONFLICT": 409, "CONFLICT": 409, "MACRO_TASK_NOT_SETTLED": 409,
+                  "REVISION_CONFLICT": 409, "CONFLICT": 409, "ALIAS_CONFLICT": 409, "MACRO_TASK_NOT_SETTLED": 409,
                   "SESSION_NOT_INTEGRATED": 501, "SESSION_NOT_RECORDED": 404,
                   "SESSION_DELETED": 410, "SESSION_INVALID_RECORD": 422, "SESSION_UNREADABLE": 500}
 
@@ -333,6 +341,68 @@ def error_envelope(code: str, message: str, **details: Any) -> dict:
 def instant(hour: int, minute: int, second: int = 0) -> str:
     return (FIXTURE_DAY + timedelta(hours=hour, minutes=minute, seconds=second)
             ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+EXECUTION_NODE_ID = "00000000-0000-4000-8000-000000000045"
+REMOTE_NODE_ID = "00000000-0000-4000-8000-000000000046"
+REVOKED_NODE_ID = "00000000-0000-4000-8000-000000000047"
+PREVIEW_BOARD_ID = "00000000-0000-4000-8000-000000000048"
+LOCAL_NODE = {"nodeId": EXECUTION_NODE_ID, "nodeName": "local", "userAlias": None, "alias": "local", "isLocal": True,
+              "platform": "synthetic", "arch": "synthetic", "trustState": "active", "relayRoute": None,
+              "createdAt": instant(0, 0), "updatedAt": instant(0, 0)}
+REMOTE_NODE = {**LOCAL_NODE, "nodeId": REMOTE_NODE_ID, "nodeName": "Windows lab", "alias": "Windows lab", "isLocal": False,
+               "platform": "Windows", "arch": "AMD64", "relayRoute": f"hmb-node-{REMOTE_NODE_ID}"}
+REVOKED_NODE = {**REMOTE_NODE, "nodeId": REVOKED_NODE_ID, "nodeName": "Retired runner", "alias": "Retired runner", "trustState": "revoked",
+                "relayRoute": f"hmb-node-{REVOKED_NODE_ID}"}
+SERVICE_FIELDS = ("nodeId", "harness", "provider", "model")
+
+
+def execution_target(state: PreviewState | None = None, run_id: str | None = None) -> dict:
+    node = execution_node(state, run_id)
+    return {key: node[key] for key in ("nodeId", "alias", "isLocal")}
+
+
+def execution_node(state: PreviewState | None = None, run_id: str | None = None) -> dict:
+    node_id = REMOTE_NODE_ID if state is not None and state.multinode and run_id == "preview-run-a1" else EXECUTION_NODE_ID
+    return next(node for node in execution_nodes(state) if node["nodeId"] == node_id)
+
+
+def execution_nodes(state: PreviewState | None = None) -> list[dict]:
+    if state is None or state.policy_db is None:
+        return [LOCAL_NODE.copy()] if state is None or not state.multinode else [node.copy() for node in (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE)]
+    from hey_my_buddy.blackboard.store.db import execution_node_view, ordered_execution_nodes
+    return [execution_node_view(row) for row in ordered_execution_nodes(state.policy_db)]
+
+
+def node_network(state: PreviewState | None = None) -> dict:
+    configured = state is not None and state.multinode
+    return {"configured": configured, "state": "online" if configured else "offline", "boardId": PREVIEW_BOARD_ID,
+            "relayId": f"hmb-board-{PREVIEW_BOARD_ID}" if configured else None,
+            "bridgeUrl": "https://bridge.synthetic.invalid" if configured else None}
+
+
+def buddy_view(identity: dict | None, state: PreviewState | None = None, run_id: str | None = None) -> dict | None:
+    if identity is None:
+        return None
+    node = execution_node(state, run_id)
+    alias = None
+    if state is not None and state.policy_db is not None:
+        fields = (identity["harness"], identity["provider"], identity["model"], identity["effort"])
+        row = state.policy_db.execute(
+            "SELECT alias FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=? AND effort=?",
+            (node["nodeId"], *fields),
+        ).fetchone()
+        alias = row["alias"] if row is not None else None
+    return {**identity, "nodeId": node["nodeId"], "nodeAlias": node["alias"], "alias": alias}
+
+
+def routing_view(record: dict, state: PreviewState | None) -> dict:
+    return {
+        **record,
+        **{key: buddy_view(record[key], state) for key in ("routerBuddy", "selectedBuddy") if key in record},
+        **({"routerIdentities": [buddy_view(identity, state) for identity in record["routerIdentities"]]}
+           if "routerIdentities" in record else {}),
+    }
 
 
 def long_title(text: str, limit: int = 200) -> str:
@@ -1542,12 +1612,16 @@ FIXTURES = build_runs()
 class PreviewState:
     """One synthetic case's volatile control state, never a connection to a board."""
 
-    def __init__(self):
+    def __init__(self, *, multinode=False):
+        self.multinode = multinode
         self.deleted: dict[str, dict] = {}
         self.removed_runs: set[str] = set()
-        self.cleared_providers: set[tuple[str, str]] = set()
-        self.clear_receipts: dict[str, dict] = {}
+        self.quota_receipts: dict[tuple[str, str], tuple[dict, dict]] = {}
+        self.node_changes = 0
+        self.harness_paths: dict[tuple[str, str], str | None] = {}
         self.work_control_receipts: dict[str, tuple[str, dict, dict]] = {}
+        self.policy_receipts: dict[str, tuple[bytes, dict]] = {}
+        self.policy_db: sqlite3.Connection | None = None
         self.paused_groups: set[str] = set()
         self.ended_runs: set[str] = set()
         self.delivered_runs: set[str] = set()
@@ -1557,7 +1631,8 @@ class PreviewState:
 
     @property
     def cursor(self) -> int:
-        return FIXTURES["head"] + len(self.deleted) + len(self.work_control_receipts)
+        return (FIXTURES["head"] + len(self.deleted) + len(self.work_control_receipts) + len(self.policy_receipts)
+                + len(self.quota_receipts) + self.node_changes)
 
 
 def projected_run(entry: dict, state: PreviewState | None) -> dict:
@@ -2036,7 +2111,7 @@ def attempt_view(entry: dict, item: dict) -> dict:
     }
 
 
-def task_view(entry: dict) -> dict:
+def task_view(entry: dict, state: PreviewState | None = None) -> dict:
     selected = entry["attempts"][-1] if entry["attempts"] else None
     receipt = selected["result"] if selected is not None and entry["resultAvailable"] else None
     adapter = entry["adapter"] or (entry["buddy"] or {}).get("harness", "dsh")
@@ -2050,6 +2125,9 @@ def task_view(entry: dict) -> dict:
         spec["macroTaskId"] = entry["group"]
     if entry["adapter"] == "decision" and entry.get("decisionId"):
         spec["decision"] = {"decisionId": entry["decisionId"], "kind": "select"}
+    lineage = {**entry["lineage"], "buddy": buddy_view(entry["buddy"], state, entry["runId"])}
+    if entry["kind"] == "micro-task":
+        lineage["executionTarget"] = execution_target(state, entry["runId"])
     view: dict[str, Any] = {
         "runId": entry["runId"], "requestId": entry["requestId"],
         "owner": None if entry["kind"] == "micro-task" else "synthetic-worker-1", "adapter": adapter, "cwd": entry["cwd"], "task": entry["task"],
@@ -2066,7 +2144,7 @@ def task_view(entry: dict) -> dict:
         "cancellation": entry["cancellation"],
         "stopInitiator": selected["stopInitiator"] if selected else None,
         "graceDeadline": selected["graceDeadline"] if selected else None,
-        "activity": entry["activity"], "lineage": entry["lineage"], "artifacts": entry["artifacts"],
+        "activity": entry["activity"], "lineage": lineage, "artifacts": entry["artifacts"],
         "artifactCount": len(entry["artifacts"]), "inquiries": {},
         # ADR-018: the selected attempt's per-attempt usage, also inside
         # `selectedAttempt`; null when no usage was recorded (never 0).
@@ -2111,7 +2189,7 @@ def workflow_extension(entry: dict) -> dict:
     return extension
 
 
-def turn_view(entry: dict, item: dict) -> dict:
+def turn_view(entry: dict, item: dict, state: PreviewState | None = None) -> dict:
     """One turn as the board lists it: no turn carries its result here."""
     return {
         "turnId": item["turnId"], "turnIndex": item["turnIndex"], "attemptId": item["attemptId"],
@@ -2122,7 +2200,7 @@ def turn_view(entry: dict, item: dict) -> dict:
         "sessionId": None, "state": item["turnState"] or ("returned" if item["state"] == "finished" else "open"),
         "disposition": item["disposition"], "createdAt": item["startedAt"],
         "updatedAt": item["finishedAt"] or item["startedAt"],
-        "buddy": item["buddy"],
+        "buddy": buddy_view(item["buddy"], state),
         "routing": ({"decisionId": entry["routing"]["decisionId"], "buddyRevision": 2}
                     if entry["routing"] and entry["routing"]["decisionId"]
                     and item["turnIndex"] == len(entry["attempts"])
@@ -2135,9 +2213,9 @@ def turn_view(entry: dict, item: dict) -> dict:
     }
 
 
-def turn_views(entry: dict) -> list[dict]:
+def turn_views(entry: dict, state: PreviewState | None = None) -> list[dict]:
     """Turn index, newest first, like ``workflow.compact``."""
-    return [turn_view(entry, item) for item in reversed(entry["attempts"])]
+    return [turn_view(entry, item, state) for item in reversed(entry["attempts"])]
 
 
 def turn_summary(item: dict) -> str:
@@ -2172,9 +2250,9 @@ PREVIEW_RESOLUTIONS = {
 }
 
 
-def workflow_view(entry: dict) -> dict:
+def workflow_view(entry: dict, state: PreviewState | None = None) -> dict:
     """The micro task view consumed by ``TaskDetails``/``WorkflowPanel``."""
-    turns = turn_views(entry)
+    turns = turn_views(entry, state)
     owned = [{"runId": child["runId"], "leadTurnId": child["leadOwner"][1],
               "createdAt": child["createdAt"], "state": child["state"]}
              for child in FIXTURES["runs"].values()
@@ -2204,13 +2282,14 @@ def workflow_view(entry: dict) -> dict:
         "microTask": {"task": entry["task"],
                  "harness": entry["adapter"] or (entry["buddy"] or {}).get("harness", "dsh"),
                  "cwd": entry["cwd"], "fingerprint": digest(f"{entry['runId']}-micro-task")},
-        "buddy": entry["buddy"],
+        "buddy": buddy_view(entry["buddy"], state, entry["runId"]),
+        "executionTarget": execution_target(state, entry["runId"]),
         "providerCooling": ({"provider": "deepseek-official", "coolingUntil": COOLING_UNTIL,
                              "consecutiveRejections": 2}
                             if entry["buddy"] and entry["buddy"]["harness"] == "dsh"
                             and entry["buddy"]["provider"] == "deepseek-official" else None),
         "buddyRevision": 2 if entry["buddy"] else None,
-        "routing": routing, "turns": turns,
+        "routing": routing_view(routing, state), "turns": turns,
         "currentTurn": ({**turns[0], "summary": turn_summary(entry["attempts"][-1]),
                          "remaining": []} if turns else None),
         "activeRequest": entry["activeRequest"],
@@ -2244,7 +2323,7 @@ def workflow_view(entry: dict) -> dict:
                            if entry["resultAvailable"] and entry["attempts"]
                            and entry["state"] != "cancelled"
                            and entry["attempts"][-1]["disposition"] == "completed" else None),
-        "task": task_view(entry),
+        "task": task_view(entry, state),
     }
 
 
@@ -2260,10 +2339,9 @@ def task_first_line(task_text: str) -> str | None:
 PREVIEW_FIXES = {"preview-run-a2": "preview-run-a1", "preview-run-a3": "preview-run-a1"}
 
 
-def timeline_row(entry: dict) -> dict:
+def timeline_row(entry: dict, state: PreviewState | None = None) -> dict:
     attempts = entry["attempts"]
     confirmed = sum(1 for item in attempts if item["state"] == "finished" and item["shutdownConfirmed"])
-    buddy = entry["buddy"]
     row = {
         "runId": entry["runId"], "rootRunId": entry["rootRunId"],
         "rootLeadRunId": entry["lineage"]["rootLeadRunId"],
@@ -2275,8 +2353,8 @@ def timeline_row(entry: dict) -> dict:
         "conclusionStatus": entry["hostConclusion"]["executionStatus"] if entry["hostConclusion"] else None,
         "category": entry["category"], "shutdownConfirmed": len(attempts) == confirmed,
         "kind": entry["kind"],
-        "buddy": ({key: buddy.get(key) for key in ("harness", "provider", "model", "effort")}
-                          if buddy else None),
+        "buddy": buddy_view(entry["buddy"], state, entry["runId"]),
+        "executionTarget": execution_target(state, entry["runId"]),
         "acceptedAt": entry["acceptedAt"],
         "reviewRejectedAt": None, "reviewRejectionNote": None,
     }
@@ -2329,7 +2407,7 @@ def macro_task_summary(group: str, matching: set[str], state: PreviewState | Non
     }
 
 
-def span_views(entry: dict) -> list[dict]:
+def span_views(entry: dict, state: PreviewState | None = None) -> list[dict]:
     attempts = {item["attemptId"]: item for item in entry["attempts"]}
     selected = entry["attempts"][-1] if entry["attempts"] else None
     views = []
@@ -2343,7 +2421,8 @@ def span_views(entry: dict) -> list[dict]:
         views.append({
             **{key: value for key, value in item.items() if key != "summary"}, "runId": entry["runId"],
             # Match execution reads from attempts, which do not record effort.
-            "buddy": {**item["buddy"], "effort": None} if execution and item["buddy"] else item["buddy"],
+            "buddy": buddy_view({**item["buddy"], "effort": None} if execution and item["buddy"] else item["buddy"], state),
+            **({"routing": routing_view(item["routing"], state)} if "routing" in item else {}),
             "expectedSeconds": attempt["expectedSeconds"]
             if attempt is not None else None,
             "reminders": attempt_view(entry, attempt)["reminders"] if current else None,
@@ -2528,7 +2607,7 @@ def macro_task_timeline(params: dict, scenario: str, state: PreviewState | None 
                       key=lambda entry: (entry["createdAt"], entry["runId"]))
     row_cap, span_cap, event_cap = CAPS[scenario]
     shown = selected[:min(limit, row_cap)]
-    spans = sorted((item for entry in shown for item in span_views(entry)),
+    spans = sorted((item for entry in shown for item in span_views(entry, state)),
                    key=lambda item: (item["startAt"] or "", item["runId"], item["spanId"]))
     markers = marker_views([entry["runId"] for entry in shown])
     span_total, marker_total = len(spans), len(markers)
@@ -2539,7 +2618,7 @@ def macro_task_timeline(params: dict, scenario: str, state: PreviewState | None 
         "macroTask": {**macro_task_summary(group, matching, state),
                       "goal": MACRO_TASKS[group]["goal"] if group.startswith("macro-") else None},
         "observedAt": OBSERVED_AT,
-        "cursor": state.cursor if state is not None else FIXTURES["head"], "rows": [timeline_row(entry) for entry in shown],
+        "cursor": state.cursor if state is not None else FIXTURES["head"], "rows": [timeline_row(entry, state) for entry in shown],
         "spans": spans, "events": markers,
         "totals": {"rows": len(selected), "spans": span_total, "events": marker_total,
                    "allRows": len(entries)},
@@ -2549,19 +2628,24 @@ def macro_task_timeline(params: dict, scenario: str, state: PreviewState | None 
 
 
 
-def buddy_views() -> list[dict]:
+def buddy_views(state: PreviewState | None = None) -> list[dict]:
     # All buddy claims here are synthetic, including decision support. They
     # provide UI choices without asserting native verification of real models.
     views = []
+    target = execution_target(state)
+    settings = ({row["buddy_id"]: row for row in state.policy_db.execute("SELECT buddy_id,alias,enabled FROM buddies")}
+                if state is not None and state.policy_db is not None else {})
     for harness, provider, model, efforts, enabled in CATALOG:
         for effort_rank, effort in enumerate(efforts):
             available = harness != LOGGED_OUT_HARNESS
             pending = (harness, provider, model) == PENDING_MODEL
-            view = {"buddyId": f"{harness}:{provider}:{model}:{effort}",
-                    "alias": None,
+            buddy_id = f"{harness}:{provider}:{model}:{effort}"
+            saved = settings.get(buddy_id)
+            view = {"buddyId": buddy_id, "nodeId": target["nodeId"], "nodeAlias": target["alias"],
+                    "isLocal": target["isLocal"], "alias": saved["alias"] if saved is not None else None,
                     "harness": harness, "provider": provider, "model": model,
                     "effort": effort, "effortRank": effort_rank,
-                    "available": available, "enabled": effort in enabled,
+                    "available": available, "enabled": bool(saved["enabled"]) if saved is not None else effort in enabled,
                     "capabilities": [f"execution:{harness}", "routing:fast"],
                     "contextWindow": 200000, "description": "synthetic preview model catalog entry",
                     "source": "synthetic-preview", "catalogState": "ready", "catalogReason": None,
@@ -2576,9 +2660,32 @@ def buddy_views() -> list[dict]:
             if pending:
                 view["pendingSince"] = "2026-09-26T03:00:00Z"
             views.append(view)
+    if state is not None and state.multinode:
+        remote = next(node for node in execution_nodes(state) if node["nodeId"] == REMOTE_NODE_ID)
+        views.extend(remote_buddies(views, remote, settings))
+    if state is not None and state.policy_db is not None:
+        from hey_my_buddy.blackboard.routing.cooling import cooling
+        for buddy in views:
+            buddy["providerCooling"] = cooling(state.policy_db, buddy, now=_cooling_clock.isoformat())
     # The four buddies the runs use come first, as the snapshot always listed them.
     used = [f"{cfg['harness']}:{cfg['provider']}:{cfg['model']}:{cfg['effort']}" for cfg in CONFIGS]
     return sorted(views, key=lambda view: used.index(view["buddyId"]) if view["buddyId"] in used else len(used))
+
+
+def remote_buddies(local_buddies, remote, settings):
+    """A second host offering the same Codex model service and its effort variants."""
+    views = []
+    for buddy in local_buddies:
+        if buddy["model"] != "gpt-5-codex":
+            continue
+        remote_id = f'windows:{buddy["buddyId"]}'
+        saved = settings.get(remote_id)
+        views.append({
+            **buddy, "buddyId": remote_id, "nodeId": remote["nodeId"], "nodeAlias": remote["alias"],
+            "isLocal": False, "available": remote["trustState"] == "active", "alias": saved["alias"] if saved else None,
+            "enabled": bool(saved["enabled"]) if saved else buddy["effort"] == "high",
+        })
+    return views
 
 
 def model_views() -> dict:
@@ -2586,7 +2693,7 @@ def model_views() -> dict:
     names: dict[str, list[dict]] = {name: [] for name in MODEL_IDS}
     correspondences = []
     for harness, provider, name, _efforts, _enabled in CATALOG:
-        service = {"harness": harness, "provider": provider, "model": name}
+        service = {"nodeId": EXECUTION_NODE_ID, "harness": harness, "provider": provider, "model": name}
         names[name].append(service)
         source = ("profile" if name == "gpt-5-mini"
                   else "user" if harness == "zcode" else "same-name")
@@ -2648,8 +2755,20 @@ def model_views() -> dict:
     return {"models": models, "modelCorrespondences": correspondences}
 
 
-def policy_views() -> dict:
+def policy_views(state: PreviewState | None = None) -> dict:
     """Synthetic buddy preferences and model identities."""
+    if state is not None and state.policy_db is not None:
+        from hey_my_buddy.blackboard.evaluation import user_policy
+
+        seeded = {row["modelId"]: row for row in model_views()["models"]}
+        views = user_policy.policy_view(state.policy_db, [row["buddyId"] for row in buddy_views(state)])
+        # Preserve the authored profile and session examples on the seeded model IDs.
+        for model in views["models"]:
+            original = seeded.get(model["modelId"])
+            if original:
+                model["profile"] = original["profile"]
+                model["latestProfileRun"] = original["latestProfileRun"]
+        return views
     def buddy_id(cfg: dict) -> str:
         return f"{cfg['harness']}:{cfg['provider']}:{cfg['model']}:{cfg['effort']}"
 
@@ -2662,12 +2781,30 @@ def policy_views() -> dict:
     }
 
 
-def concurrency_rows() -> list[dict]:
-    return [{"harness": harness, "provider": provider, "model": model,
-             "limit": 1 if model == "deepseek-v4-pro" else 2,
-             "active": 1 if (harness, model) in (("claude", CFG_CLAUDE["model"]), ("codex", CFG_CODEX["model"])) else 0}
-            for harness, provider, model, _efforts, _enabled in CATALOG
-            if model != "gpt-5-mini"]
+def concurrency_and_cooling_views(state: PreviewState | None = None) -> dict:
+    from hey_my_buddy.blackboard.evaluation.user_policy import (
+        concurrency_group_views,
+        cooling_group_views,
+        standalone_cooling_views,
+    )
+
+    def project(connection):
+        active = {}
+        for row in connection.execute(
+            "SELECT concurrency_group_id,COUNT(*) FROM model_services"
+            " WHERE model IN ('gpt-5-codex','claude-opus-5-5') GROUP BY concurrency_group_id"
+        ):
+            active[row[0]] = row[1]
+        return {
+            "concurrencyGroups": concurrency_group_views(connection, active),
+            "coolingGroups": cooling_group_views(connection),
+            "standaloneCooling": standalone_cooling_views(connection),
+        }
+
+    if state is not None and state.policy_db is not None:
+        return project(state.policy_db)
+    with closing(fixture_evaluation_db(preview_domains())) as connection:
+        return project(connection)
 
 
 def harness_account(harness: str, status: str, *, account_type: str | None = None,
@@ -2677,7 +2814,7 @@ def harness_account(harness: str, status: str, *, account_type: str | None = Non
             "reason": reason}
 
 
-def harness_rows(state: PreviewState | None = None) -> list[dict]:
+def harness_rows(state: PreviewState | None = None, node_id: str = EXECUTION_NODE_ID) -> list[dict]:
     """Four synthetic harnesses with active, expired, and cleared provider rows."""
     rows = [
         {"harness": "dsh", "status": "ready", "revision": 3, "manualPath": None,
@@ -2715,11 +2852,22 @@ def harness_rows(state: PreviewState | None = None) -> list[dict]:
          "source": "synthetic-preview", "checkedAt": instant(9, 55),
          "reason": reason("harness.login-required", operation="execution"), "providers": []},
     ]
+    if node_id != EXECUTION_NODE_ID:
+        rows = [{"harness": "codex", "status": "ready", "revision": 1, "permissionsVerifiedVersion": None,
+                 "version": "0.159.0", "source": "synthetic-preview", "providers": []}]
+    for row in rows:
+        row["nodeId"] = node_id
     if state is not None:
+        if state.policy_db is not None:
+            from hey_my_buddy.blackboard.routing.cooling import providers
+            for row in rows:
+                row["providers"] = providers(state.policy_db, row["harness"], node_id=node_id)
         for row in rows:
-            for provider in row["providers"]:
-                if (row["harness"], provider["provider"]) in state.cleared_providers:
-                    provider["coolingUntil"] = None
+            key = (node_id, row["harness"])
+            if key in state.harness_paths:
+                row["manualPath"] = state.harness_paths[key]
+                if row["manualPath"]:
+                    row["executable"] = row["manualPath"]
     return rows
 
 
@@ -2743,40 +2891,65 @@ def runtime_version_report() -> dict:
     return {"running": {"mode": "runtime", **facts}, "installed": dict(facts)}
 
 
-def router_records(buddies: list[dict]) -> list[dict]:
-    """The Router list with one record each: one serving, one waiting to be tried again, one that cannot serve."""
-    def record(buddy_id: str, index: int, **facts) -> dict:
-        buddy = next(item for item in buddies if item["buddyId"] == buddy_id)
-        return {"buddyId": buddy_id, "index": index,
-                "identity": {key: buddy[key] for key in ("harness", "provider", "model", "effort")},
-                "eligible": True, "code": None, "inSkipWindow": False, "skipUntil": None, "retryAt": None,
-                "retryInProgress": False, "answeredCount": 0, "noAnswerCount": 0, "consecutiveNoAnswers": 0,
-                "lastAnsweredAt": None, "lastNoAnswerAt": None, "lastError": None, **facts}
-    return [
-        record(buddies[0]["buddyId"], 0, answeredCount=3, noAnswerCount=1, lastAnsweredAt=instant(6, 5),
-               lastNoAnswerAt=instant(4, 12), lastError={"code": "router-out-of-bounds", "at": instant(4, 12), "phase": "answer"}),
-        record("codex:openai:gpt-5-mini:high", 1, inSkipWindow=True, skipUntil=instant(8, 46), retryAt=instant(8, 46),
-               answeredCount=1, noAnswerCount=2, consecutiveNoAnswers=2, lastAnsweredAt=instant(3, 2),
-               lastNoAnswerAt=instant(8, 36), lastError={"code": "router-no-answer", "at": instant(8, 36), "phase": "start"}),
-        record("claude:anthropic:claude-opus-5-5:high", 2, eligible=False, code="harness-unavailable"),
-    ]
+PREVIEW_ROUTER_IDS = ("dsh:deepseek-official:deepseek-flash:max", "codex:openai:gpt-5-mini:high",
+                      "claude:anthropic:claude-opus-5-5:high")
 
 
-def kind_evaluation_views(domains: list[dict]) -> list[dict]:
-    """Read invented evidence through the service's current SQLite projection.
+def preview_configuration(state: PreviewState | None = None) -> dict:
+    if state is not None and state.policy_db is not None:
+        from hey_my_buddy.blackboard.routing.router import configuration
 
-    This in-memory board uses the product schema and statistics writer. Only the
-    input facts are synthetic; no evaluation response shape is maintained here.
-    """
+        return {**configuration(state.policy_db), "profileUnavailableReason": PROFILE_UNAVAILABLE_REASON}
+    return {"routerBuddyIds": list(PREVIEW_ROUTER_IDS), "routerRetryIntervalSeconds": 600,
+            "explorationEvery": 5, "defaultRoutingMode": "fast", "modelResponseWaitSeconds": 60,
+            "maintenanceBuddyId": PREVIEW_ROUTER_IDS[0], "maintenanceIntervalSeconds": 3600,
+            "profileBuddyId": "dsh:deepseek-partner:deepseek-flash:max",
+            "profileUnavailableReason": PROFILE_UNAVAILABLE_REASON}
+
+
+def router_records(buddies: list[dict], ordered: list[str]) -> list[dict]:
+    """Synthetic Router observations, in the published order."""
+    first, waiting, _unavailable = PREVIEW_ROUTER_IDS
+    facts = {
+        first: {"answeredCount": 3, "noAnswerCount": 1, "lastAnsweredAt": instant(6, 5),
+                "lastNoAnswerAt": instant(4, 12),
+                "lastError": {"code": "router-out-of-bounds", "at": instant(4, 12), "phase": "answer"}},
+        waiting: {"inSkipWindow": True, "skipUntil": instant(8, 46), "retryAt": instant(8, 46),
+                  "answeredCount": 1, "noAnswerCount": 2, "consecutiveNoAnswers": 2,
+                  "lastAnsweredAt": instant(3, 2), "lastNoAnswerAt": instant(8, 36),
+                  "lastError": {"code": "router-no-answer", "at": instant(8, 36), "phase": "start"}},
+    }
+    by_id = {buddy["buddyId"]: buddy for buddy in buddies}
+    rows = []
+    for index, buddy_id in enumerate(ordered):
+        buddy = by_id[buddy_id]
+        eligible = buddy["available"] and buddy["enabled"]
+        rows.append({"buddyId": buddy_id, "index": index,
+                     "identity": {key: buddy[key] for key in (*SERVICE_FIELDS, "nodeAlias", "effort")},
+                     "eligible": eligible, "code": (None if eligible else
+                                                    "harness-unavailable" if not buddy["available"] else "buddy-disabled"),
+                     "inSkipWindow": False, "skipUntil": None, "retryAt": None,
+                     "retryInProgress": False, "answeredCount": 0, "noAnswerCount": 0, "consecutiveNoAnswers": 0,
+                     "lastAnsweredAt": None, "lastNoAnswerAt": None, "lastError": None, **facts.get(buddy_id, {})})
+    return rows
+
+
+def fixture_evaluation_db(domains: list[dict], *, multinode=False) -> sqlite3.Connection:
+    """Load invented catalogue, policy and evaluation facts into a private in-memory database."""
     from hey_my_buddy.blackboard.store.db import SCHEMA
     from hey_my_buddy.blackboard.routing.statistics import _add_sample
-    from hey_my_buddy.console.reads import _kind_evaluations
+    from hey_my_buddy.blackboard.routing import router
 
-    connection = sqlite3.connect(":memory:")
+    connection = sqlite3.connect(":memory:", check_same_thread=False)
     connection.row_factory = sqlite3.Row
     try:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.executescript(SCHEMA)
+        node_id = EXECUTION_NODE_ID
+        nodes = (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE) if multinode else (LOCAL_NODE,)
+        connection.executemany(
+            "INSERT INTO execution_nodes(node_id,node_name,alias,is_local,platform,arch,trust_state,relay_route,created_at,updated_at)"
+            " VALUES(:nodeId,:nodeName,:userAlias,:isLocal,:platform,:arch,:trustState,:relayRoute,:createdAt,:updatedAt)", nodes)
         facts = model_views()
         connection.executemany("INSERT INTO models(model_id,display_name) VALUES(?,?)",
                                [(row["modelId"], row["displayName"]) for row in facts["models"]])
@@ -2785,22 +2958,76 @@ def kind_evaluation_views(domains: list[dict]) -> list[dict]:
         previous_model_id = "synthetic-previous-codex"
         connection.execute("INSERT INTO models(model_id,display_name) VALUES(?,?)",
                            (previous_model_id, "Earlier Codex"))
-        connection.execute("INSERT INTO model_correspondences VALUES(?,?,?,?,?,?,?,?,?)",
-                           ("synthetic-earlier-codex", "codex", "openai", "gpt-5-codex",
+        connection.execute("INSERT INTO model_correspondences VALUES(?,?,?,?,?,?,?,?,?,?)",
+                           (node_id, "synthetic-earlier-codex", "codex", "openai", "gpt-5-codex",
                             previous_model_id, instant(0, 0), "user", None, None))
+        # A user or profile correspondence was written over the same-name reading.
         connection.executemany(
-            "INSERT INTO model_correspondences VALUES(?,?,?,?,?,?,?,?,?)",
-            [(row["correspondenceId"], row["harness"], row["provider"], row["model"], row["modelId"],
+            "INSERT INTO model_correspondences VALUES(?,?,?,?,?,?,?,'same-name',NULL,NULL)",
+            [(node_id, f'{row["correspondenceId"]}-initial', row["harness"], row["provider"],
+              row["model"], row["modelId"], instant(0, 0))
+             for row in facts["modelCorrespondences"] if row["canUndo"]])
+        connection.executemany(
+            "INSERT INTO model_correspondences VALUES(?,?,?,?,?,?,?,?,?,?)",
+            [(node_id, row["correspondenceId"], row["harness"], row["provider"], row["model"], row["modelId"],
               row["createdAt"], row["source"], row["evidenceUrl"], row["evidenceDate"])
              for row in facts["modelCorrespondences"]])
-        services = {(row["harness"], row["provider"], row["model"]) for row in buddy_views()}
+        if multinode:
+            connection.execute(
+                "INSERT INTO model_correspondences VALUES(?,?,?,?,?,?,?,'same-name',NULL,NULL)",
+                (REMOTE_NODE_ID, "synthetic-windows-codex", "codex", "openai", "gpt-5-codex",
+                 MODEL_IDS["gpt-5-codex"], instant(0, 0)))
+        buddies = buddy_views()
+        if multinode:
+            buddies.extend(remote_buddies(buddies, REMOTE_NODE, {}))
+        services = {tuple(row[key] for key in SERVICE_FIELDS) for row in buddies}
+        deepseek_cooling_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "synthetic-preview:cooling:deepseek-official"))
+        connection.execute(
+            "INSERT INTO cooling_groups(group_id,name,consecutive_rejections,cooling_until,last_rejected_at,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?)",
+            (deepseek_cooling_id, "DeepSeek Official Pool", 2, COOLING_UNTIL, OBSERVED_AT, instant(0, 0), instant(0, 0)),
+        )
+        for node, harness, provider, model in sorted(services):
+            default_key = json.dumps((harness, provider, model), separators=(",", ":"))
+            name = " / ".join((harness, provider, model))
+            if (harness, model) == ("codex", "gpt-5-codex"):
+                name = "Codex subscription"
+            elif (harness, model) == ("dsh", "deepseek-flash"):
+                name = "DeepSeek Flash" if provider == "deepseek-official" else name
+            group_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"synthetic-preview:{default_key}"))
+            connection.execute(
+                "INSERT INTO concurrency_groups(group_id,name,default_key,concurrency_limit,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?) ON CONFLICT(group_id) DO NOTHING",
+                (group_id, name, default_key, 1 if model == "deepseek-v4-pro" else None,
+                 instant(0, 0), instant(0, 0)),
+            )
+            cooling_group_id = deepseek_cooling_id if (harness, provider) == ("dsh", "deepseek-official") else None
+            connection.execute(
+                "INSERT INTO model_services(node_id,harness,provider,model,concurrency_group_id,cooling_group_id) VALUES(?,?,?,?,?,?)",
+                (node, harness, provider, model, group_id, cooling_group_id),
+            )
+            if cooling_group_id is None and (harness == "zcode" or provider == "deepseek-partner"):
+                connection.execute(
+                    "INSERT INTO model_service_cooling(node_id,harness,provider,model,consecutive_rejections,cooling_until,last_rejected_at,updated_at)"
+                    " VALUES(?,?,?,?,?,?,?,?)",
+                    (node, harness, provider, model, 1,
+                     "2020-01-01T00:00:00.000Z" if harness == "zcode" else None,
+                     OBSERVED_AT, instant(0, 0)),
+                )
         connection.executemany(
-            "INSERT INTO model_services(harness,provider,model) VALUES(?,?,?)",
-            sorted(services))
+            "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort,enabled)"
+            " VALUES(:nodeId,:buddyId,:harness,:provider,:model,:effort,:enabled)", buddies)
         connection.executemany(
-            "INSERT INTO buddies(buddy_id,harness,provider,model,effort) VALUES(?,?,?,?,?)",
-            [(row["buddyId"], row["harness"], row["provider"], row["model"], row["effort"])
-             for row in buddy_views()])
+            "INSERT INTO harness_health(node_id,harness,status,record_json) VALUES(?,?,?,?)",
+            [(node_id, row["harness"], row["status"], json.dumps({"reason": row.get("reason")}))
+             for row in harness_rows()])
+        connection.executemany(
+            "INSERT INTO evaluation_preferences(buddy_id,mode,note) VALUES(:buddyId,:mode,:note)",
+            policy_views()["preferences"])
+        configuration = preview_configuration()
+        del configuration["profileUnavailableReason"]
+        router.initialize_configuration(connection)
+        router._write_settings(connection, configuration)
         now = instant(8, 0)
         project = PROJECTS["alpha"]
         connection.execute("INSERT INTO projects VALUES(?,?,?)", (project["id"], "git", project["path"]))
@@ -2813,9 +3040,9 @@ def kind_evaluation_views(domains: list[dict]) -> list[dict]:
                 "adapter,cwd,state,revision,created_at,updated_at) VALUES(?,?,?,'synthetic',1,'command',?,'completed',1,?,?)",
                 (task_id, task_id, json.dumps({"expectedSeconds": 60}), project["path"], now, now))
         connection.execute(
-            "INSERT INTO workflow_runs(run_id,macro_task_id,project_kind,checkout,title,execution_workspace_json,"
-            "state,created_at,updated_at) VALUES('preview-run-a1',?,'git','none','合成预览任务 A1','{}','accepted',?,?)",
-            (MACRO_A, now, now))
+            "INSERT INTO workflow_runs(target_node_id,run_id,macro_task_id,project_kind,checkout,title,execution_workspace_json,"
+            "state,created_at,updated_at) VALUES(?,'preview-run-a1',?,'git','none','合成预览任务 A1','{}','accepted',?,?)",
+            (node_id, MACRO_A, now, now))
         maintenance_id = "preview-maintenance-1"
         connection.execute(
             "INSERT INTO maintenance_runs VALUES(?,'manual',?,'preview-run-maintenance-1','completed',NULL,NULL,?,?)",
@@ -2845,12 +3072,24 @@ def kind_evaluation_views(domains: list[dict]) -> list[dict]:
                            "durations": [720], "usage": (3000, 400, 500)}
         _add_sample(connection, previous_kind, previous_sample, None)
         _add_sample(connection, previous_kind, previous_sample, ("preview-domain-ui", "change"))
-        connection.execute("INSERT INTO buddy_infrastructure_failures VALUES('dsh','deepseek-official',"
-                           "'deepseek-flash','max',1,?)", (instant(8, 36),))
-        return _kind_evaluations(connection)
-    finally:
+        connection.execute("INSERT INTO buddy_infrastructure_failures"
+                           " (node_id,buddy_id,harness,provider,model,effort,count,last_at)"
+                           " VALUES(?,'dsh:deepseek-official:deepseek-flash:max','dsh','deepseek-official',"
+                           "'deepseek-flash','max',1,?)", (node_id, instant(8, 36)))
+        connection.commit()
+        return connection
+    except BaseException:
         connection.close()
+        raise
 
+
+def kind_evaluation_views(domains: list[dict], state: PreviewState | None = None) -> list[dict]:
+    from hey_my_buddy.console.reads import _kind_evaluations
+
+    if state is not None and state.policy_db is not None:
+        return _kind_evaluations(state.policy_db)
+    with closing(fixture_evaluation_db(domains)) as connection:
+        return _kind_evaluations(connection)
 
 
 def large_domain_tree() -> list[dict]:
@@ -2883,8 +3122,8 @@ def large_domain_tree() -> list[dict]:
                 add(f"{child_id}-{grandchild + 1}", f"Sela {grandchild + 1}", child_id, 1)
     return nodes
 
-def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | None = None) -> dict:
-    domains = [
+def preview_domains() -> list[dict]:
+    return [
         {"nodeId": "preview-domain-ui", "name": "界面工程", "definition": "构建和调整用户界面。",
          "parentId": None, "mergedIntoId": None, "directCount": 3},
         {"nodeId": "preview-domain-routing", "name": "路由判断", "definition": "核对选择依据和路由结果。",
@@ -2903,34 +3142,45 @@ def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | No
         {"nodeId": "preview-domain-old-ui", "name": "前端界面", "definition": "此前的界面分类。", "parentId": None, "mergedIntoId": "preview-domain-console", "directCount": 3},
         {"nodeId": "preview-domain-old-console", "name": "旧控制台界面", "definition": "曾使用的界面分类。", "parentId": None, "mergedIntoId": "preview-domain-old-ui", "directCount": 2},
     ]
-    evaluations = kind_evaluation_views(domains)
+
+
+def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | None = None) -> dict:
+    if scenario == "nodes" and state is None:
+        state = PreviewState(multinode=True)
+        with closing(preview_policy_db(state)):
+            return console_snapshot(scenario, assets_ready, state)
+    if state is not None and state.multinode:
+        preview_policy_db(state)
+    nodes = execution_nodes(state)
+    harnesses = harness_rows(state)
+    domains = preview_domains()
+    evaluations = kind_evaluation_views(domains, state)
     if scenario == "domains":
         domains = large_domain_tree()
-    buddies = buddy_views()
-    routers = router_records(buddies)
+    buddies = buddy_views(state)
+    configuration = preview_configuration(state)
+    routers = router_records(buddies, configuration["routerBuddyIds"])
+    current_router = next((row["buddyId"] for row in routers if row["eligible"] and not row["inSkipWindow"]), None)
     return {
+        "executionNodes": nodes,
+        "nodeNetwork": node_network(state),
+        "harnessesByNode": {node["nodeId"]: harnesses if node["isLocal"] else harness_rows(state, node["nodeId"])
+                            for node in nodes if node["trustState"] == "active"},
         "csrfToken": SYNTHETIC_CSRF,
         "runtimeIdentity": "synthetic-preview-runtime",
         "eventCursor": state.cursor if state is not None else FIXTURES["head"],
         "consoleAccess": {"requireLogin": False, "revision": 0, "sessions": []},
         "reminderSettings": {"silenceSeconds": 900, "revision": 1, "updatedAt": instant(0, 0)},
         "consoleSession": {"id": SYNTHETIC_SESSION_ID},
-        "configuration": {"routerBuddyIds": [entry["buddyId"] for entry in routers],
-                          "routerRetryIntervalSeconds": 600, "explorationEvery": 5,
-                          "defaultRoutingMode": "fast", "modelResponseWaitSeconds": 60,
-                          "maintenanceBuddyId": "dsh:deepseek-official:deepseek-flash:max",
-                          "maintenanceIntervalSeconds": 3600,
-                          "profileBuddyId": "dsh:deepseek-partner:deepseek-flash:max",
-                          "profileUnavailableReason": PROFILE_UNAVAILABLE_REASON,
-                          },
+        "configuration": configuration,
         "buddies": buddies,
-        "modelServiceConcurrency": concurrency_rows(),
-        "harnesses": harness_rows(state),
+        **concurrency_and_cooling_views(state),
+        "harnesses": harnesses,
         "unavailableBuddyCount": sum(1 for buddy in buddies if not buddy["available"]),
-        **policy_views(), "decisions": [],
+        **policy_views(state), "decisions": [],
         "maintenance": {"pendingCount": 3, "runs": [{
             "maintenanceRunId": "preview-maintenance-1", "triggerType": "manual",
-            "buddy": {"harness": "dsh", "provider": "deepseek-official", "model": "deepseek-flash", "effort": "max"},
+            "buddy": buddy_view(CFG_FLASH, state),
             "buddyId": "dsh:deepseek-official:deepseek-flash:max",
             "taskId": "preview-run-maintenance-1", "state": "completed", "reason": None,
             "startedAt": instant(6, 30), "finishedAt": instant(6, 32),
@@ -2943,7 +3193,7 @@ def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | No
                                                    "inputBasis": "includes-cached"}}]},
         }, {
             "maintenanceRunId": "preview-maintenance-0", "triggerType": "interval",
-            "buddy": {"harness": "dsh", "provider": "deepseek-official", "model": "deepseek-flash", "effort": "max"},
+            "buddy": buddy_view(CFG_FLASH, state),
             "buddyId": "dsh:deepseek-official:deepseek-flash:max", "taskId": "preview-run-maintenance-0",
             "state": "failed", "reason": reason("maintenance-answer-invalid", errors=["summary-citation-outside-batch"]),
             "startedAt": instant(5, 30), "finishedAt": instant(5, 32),
@@ -2956,7 +3206,7 @@ def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | No
                           "consecutiveFailures": 0, "abstentionCount": 1, "cancelledCount": 1,
                           "notRespondingCount": 0, "boundsRejectedCount": 1, "inputChangedCount": 0,
                           "lastSuccessAt": instant(6, 5), "lastSuccessDecisionId": ROUTING_A1["decisionId"],
-                          "available": True, "reason": None, "currentRouterBuddyId": routers[0]["buddyId"],
+                          "available": True, "reason": None, "currentRouterBuddyId": current_router,
                           "routers": routers,
                           "recentFailures": [{"decisionId": ROUTING_A2["decisionId"], "runId": "preview-run-a2", "macroTaskId": MACRO_A,
                                               "title": "合成预览任务 A2",
@@ -2969,9 +3219,9 @@ def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | No
     }
 
 
-def decision_view(router: dict) -> dict:
+def decision_view(router: dict, state: PreviewState | None = None) -> dict:
     """One compact decision record from this exact internal router row."""
-    routing = router["routing"]
+    routing = routing_view(router["routing"], state)
     return {"decisionId": router["decisionId"], "requestId": router["requestId"],
             "status": routing["status"], "task": router["task"], "runId": router["runId"],
             "buddyId": None, "selectedBuddy": routing["selectedBuddy"],
@@ -3003,7 +3253,7 @@ def selection_get(params: dict, state: PreviewState | None = None) -> dict:
                    and (state is None or item["runId"] not in state.removed_runs)), None)
     if router is None:
         raise PreviewError("NOT_FOUND", "Unknown decisionId")
-    view = decision_view(router)
+    view = decision_view(router, state)
     if params.get("includeAudit"):
         routing = router["routing"]
         view.update({"attemptId": None, "generation": 1,
@@ -3013,12 +3263,12 @@ def selection_get(params: dict, state: PreviewState | None = None) -> dict:
     return {"decision": view}
 
 
-def audit_view(entry: dict) -> dict:
+def audit_view(entry: dict, state: PreviewState | None = None) -> dict:
     """What only the audit read carries: each turn's full result, the Host's continuation inputs, every request."""
     return {
         "hostConclusions": [entry["hostConclusion"]] if entry["hostConclusion"] else [],
         "hostConclusionsTruncated": False,
-        "turns": [{**turn_view(entry, item), "summary": turn_summary(item), "remaining": []}
+        "turns": [{**turn_view(entry, item, state), "summary": turn_summary(item), "remaining": []}
                   for item in entry["attempts"]],
         "requests": [{**record, "attempted": record.get("attempted"), "turnId": None, "attemptId": None,
                       "resolution": PREVIEW_RESOLUTIONS.get(record["requestId"]), "payload": {}}
@@ -3056,13 +3306,13 @@ def workflow_get(params: dict, state: PreviewState | None = None) -> dict:
         raise PreviewError("INVALID_ARGUMENT", "includeAudit must be a boolean")
     entry = fixture_run(run_id, state)
     if entry["kind"] == "decision":
-        view = {"runId": run_id, "task": task_view(entry)}
+        view = {"runId": run_id, "task": task_view(entry, state)}
         if params.get("routingHistory") is not None:
             view["routingHistory"] = {"entries": [], "nextCursor": None, "total": 0}
         return view
-    view = workflow_view(projected_run(entry, state))
+    view = workflow_view(projected_run(entry, state), state)
     if params.get("includeAudit"):
-        view["audit"] = audit_view(entry)
+        view["audit"] = audit_view(entry, state)
     history = params.get("routingHistory")
     if history is not None:
         if not isinstance(history, dict):
@@ -3072,7 +3322,7 @@ def workflow_get(params: dict, state: PreviewState | None = None) -> dict:
                          key=lambda router: (router["createdAt"], router["decisionId"]), reverse=True)
         entries = []
         for router in records:
-            routing = router["routing"]
+            routing = routing_view(router["routing"], state)
             entries.append({"status": routing["status"], "decisionId": routing["decisionId"],
                      "taskId": routing["taskId"],
                      "selectedBuddy": routing["selectedBuddy"], "reason": routing["reason"], "note": routing["note"],
@@ -3082,7 +3332,7 @@ def workflow_get(params: dict, state: PreviewState | None = None) -> dict:
                      "source": "model-selection",
                      "current": routing["decisionId"] == entry["routing"]["decisionId"]})
         if entry["routing"] and entry["routing"]["source"] == "no-candidate":
-            entries.append({**entry["routing"], "createdAt": entry["createdAt"], "current": True})
+            entries.append({**routing_view(entry["routing"], state), "createdAt": entry["createdAt"], "current": True})
         view["routingHistory"] = {"entries": entries, "nextCursor": None, "total": len(entries)}
     return view
 
@@ -3133,6 +3383,111 @@ def work_control_reply(operation: str, params: dict, state: PreviewState | None)
     return reply
 
 
+def preview_policy_db(state):
+    if state.policy_db is None:
+        state.policy_db = fixture_evaluation_db(preview_domains(), multinode=state.multinode)
+    return state.policy_db
+
+
+def preview_group_command(operation, params, state):
+    from hey_my_buddy.blackboard.evaluation import user_policy
+    from hey_my_buddy.blackboard.routing.cooling import clear_cooling
+    from hey_my_buddy.protocol.requests import dump_request, parse_request
+
+    params = dump_request(parse_request(operation, params, audience="service"))
+    key = operation, params.pop("requestId")
+    previous = state.quota_receipts.get(key)
+    if previous is not None:
+        request, reply = previous
+        if request != params:
+            raise BoardError("CONFLICT", "requestId already belongs to a different group change")
+        return {**reply, "duplicate": True}
+    connection = preview_policy_db(state)
+    with connection:
+        if operation == "cooling_clear":
+            reply = clear_cooling(connection, params.get("harness"), params.get("provider"),
+                                  model=params.get("model"), group_id=params.get("groupId"),
+                                  node_id=params.get("nodeId"))
+        else:
+            reply = getattr(user_policy, operation)(connection, params)
+    state.quota_receipts[key] = (params, reply)
+    return {**reply, "duplicate": False}
+
+
+def preview_node_command(operation, params, state):
+    from hey_my_buddy.blackboard.evaluation.user_policy import _rename_nodes
+    from hey_my_buddy.protocol.requests import dump_request, parse_request
+
+    if operation == "node_pair" and "token" in params:
+        params = {key: value for key, value in params.items() if key != "token"} | {"nodeToken": params["token"]}
+    params = dump_request(parse_request(operation, params, audience="service"))
+    if operation == "node_network":
+        if params.get("action", "status") != "status":
+            raise BoardError("FORBIDDEN", "Changing Board networking requires local service authority")
+        return node_network(state)
+    if operation == "node_list":
+        return {"nodes": execution_nodes(state), "network": node_network(state)}
+    node_id = params["nodeId"]
+    connection = preview_policy_db(state)
+    previous = next((node for node in execution_nodes(state) if node["nodeId"] == node_id), None)
+    if operation != "node_pair" and previous is None:
+        raise BoardError("NOT_FOUND", "Unknown execution node")
+    if operation != "node_rename" and node_id == EXECUTION_NODE_ID:
+        raise BoardError("FORBIDDEN", "This action is for remote execution nodes")
+    if operation == "node_stop":
+        if previous["trustState"] != "active":
+            raise BoardError("NODE_REVOKED", "Execution node is not trusted")
+        active = int(node_id == REMOTE_NODE_ID)
+        return {"nodeId": node_id, "accepted": not (params.get("requireIdle") and active),
+                "stopped": False, "activeCount": active}
+    now = instant(0, state.node_changes % 60)
+    with connection:
+        if operation == "node_pair":
+            if not state.multinode:
+                raise BoardError("C4_UNAVAILABLE", "Board networking is unconfigured")
+            name = schemas.normalize_node_alias(params["nodeName"], is_local=False)
+            connection.execute(
+                "INSERT INTO execution_nodes(node_id,node_name,platform,arch,relay_route,created_at,updated_at)"
+                " VALUES(?,?,'Windows','AMD64',?,?,?) ON CONFLICT(node_id) DO UPDATE"
+                " SET node_name=excluded.node_name,trust_state='active',relay_route=excluded.relay_route,"
+                " updated_at=excluded.updated_at",
+                (node_id, name, params["relayRoute"], now, now))
+        if operation in ("node_pair", "node_rename") and "nodeAlias" in params:
+            _rename_nodes(connection, [{"nodeId": node_id, "alias": params["nodeAlias"]}], now)
+        elif operation == "node_revoke":
+            connection.execute("UPDATE execution_nodes SET trust_state='revoked',updated_at=? WHERE node_id=?", (now, node_id))
+    state.node_changes += 1
+    return next(node for node in execution_nodes(state) if node["nodeId"] == node_id)
+
+
+def publish_preview_policy(params: dict, state: PreviewState) -> dict:
+    from hey_my_buddy.blackboard.evaluation import user_policy
+
+    schemas.reject_unknown(params, {"commandId", *user_policy.PATCH_FIELDS}, "user_policy.publish")
+    command_id = schemas.required_string(params, "commandId", max_length=128)
+    patch = encode_json({key: value for key, value in params.items() if key != "commandId"})
+    previous = state.policy_receipts.get(command_id)
+    if previous is not None:
+        stored, result = previous
+        if stored != patch:
+            raise BoardError("CONFLICT", "commandId already belongs to a different publication")
+        return {**result, "duplicate": True}
+
+    connection = state.policy_db or fixture_evaluation_db(preview_domains(), multinode=state.multinode)
+    now = (datetime.fromisoformat(OBSERVED_AT) + timedelta(seconds=len(state.policy_receipts) + 1))
+    try:
+        with connection:
+            published = user_policy.publish(None, connection, now=now.isoformat().replace("+00:00", "Z"), params=params)
+    except BaseException:
+        if state.policy_db is None:
+            connection.close()
+        raise
+    result = {"published": True, "counts": published["counts"], "duplicate": False}
+    state.policy_db = connection
+    state.policy_receipts[command_id] = (patch, result)
+    return result
+
+
 def command_result(scenario: str, operation: str, params: Any, state: PreviewState | None = None) -> dict:
     """Serve synthetic facts, replies and deletion; never invoke product operations."""
     if not isinstance(params, dict):
@@ -3143,34 +3498,47 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
     if operation not in ALLOWED_OPERATIONS:
         raise PreviewError("METHOD_NOT_FOUND",
                            f"Operation {operation!r} is not available through the console")
+    if operation == "user_policy_publish":
+        if state is None:
+            raise PreviewError("INVALID_ARGUMENT", "a server instance is required")
+        if scenario == "error":
+            raise PreviewError("SERVICE_UNAVAILABLE", ERROR_SCENARIO_MESSAGE)
+        try:
+            return publish_preview_policy(params, state)
+        except BoardError as error:
+            raise PreviewError(error.code, error.message, **error.details) from error
     if operation == "profile_start":
         if set(params) != {"modelId"} or not isinstance(params["modelId"], str):
             raise PreviewError("INVALID_ARGUMENT", "modelId is required")
         if params["modelId"] not in MODEL_IDS.values():
             raise PreviewError("NOT_FOUND", "Unknown modelId")
         return {"status": "unavailable", "reason": PROFILE_UNAVAILABLE_REASON}
-    if operation == "quota_redetect":
-        if set(params) != {"requestId", "harness", "provider"} or not all(
-                isinstance(params[key], str) and params[key] for key in ("requestId", "harness", "provider")):
-            raise PreviewError("INVALID_ARGUMENT", "requestId, harness and provider are required")
+    if operation.startswith(("concurrency_group_", "cooling_", "node_")) or operation == "harness_set":
         if state is None:
             raise PreviewError("INVALID_ARGUMENT", "a server instance is required")
-        previous = state.clear_receipts.get(params["requestId"])
-        if previous is not None:
-            if (previous["harness"], previous["provider"]) != (params["harness"], params["provider"]):
-                raise PreviewError("INVALID_ARGUMENT", "requestId belongs to another provider")
-            return {**previous, "duplicate": True}
-        matches = [entry for row in harness_rows(state) if row["harness"] == params["harness"]
-                   for entry in row["providers"] if entry["provider"] == params["provider"]]
-        if not matches:
-            raise PreviewError("INVALID_ARGUMENT", "Unknown harness provider")
-        cleared = matches[0]["coolingUntil"] is not None
-        if cleared:
-            state.cleared_providers.add((params["harness"], params["provider"]))
-        reply = {"harness": params["harness"], "provider": params["provider"], "cleared": cleared,
-                 "duplicate": False}
-        state.clear_receipts[params["requestId"]] = reply
-        return reply
+        if scenario == "error":
+            raise PreviewError("SERVICE_UNAVAILABLE", ERROR_SCENARIO_MESSAGE)
+        try:
+            if operation.startswith(("concurrency_group_", "cooling_")):
+                return preview_group_command(operation, params, state)
+            if operation.startswith("node_"):
+                return preview_node_command(operation, params, state)
+            from hey_my_buddy.protocol.requests import dump_request, parse_request
+            fields = dump_request(parse_request(operation, params, audience="service"))
+            node_id = fields.get("nodeId", EXECUTION_NODE_ID)
+            if node_id != EXECUTION_NODE_ID:
+                raise BoardError("REMOTE_HARNESS_PATH_FORBIDDEN",
+                                 "Executable paths can only be configured on the local execution node",
+                                 nodeId=node_id, harness=fields["harness"])
+            path_key = node_id, fields["harness"]
+            row = next((row for row in harness_rows(state, node_id) if row["harness"] == fields["harness"]), None)
+            if row is None or not any(node["nodeId"] == node_id and node["trustState"] == "active" for node in execution_nodes(state)):
+                raise BoardError("NOT_FOUND", "Unknown harness on this execution node")
+            state.harness_paths[path_key] = fields["path"]
+            state.node_changes += 1
+            return {"harness": next(row for row in harness_rows(state, node_id) if row["harness"] == fields["harness"])}
+        except BoardError as error:
+            raise PreviewError(error.code, error.message, **error.details) from error
     if operation in ("macro_task_deletion_preview", "macro_task_delete"):
         fields = {"macroTaskId"} | ({"microTaskCount", "confirm"} if operation == "macro_task_delete" else set())
         unknown = sorted(set(params) - fields)
@@ -3197,14 +3565,11 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
     # A check of the harnesses changes nothing here: it answers synthetic rows, and nothing is probed.
     checking = operation == "capabilities"
     if checking:
-        unknown = sorted(set(params) - {"refresh", "harness"})
+        unknown = sorted(set(params) - {"refresh", "harness", "nodeId"})
         if unknown:
             raise PreviewError("INVALID_ARGUMENT", f"Unknown parameter: {unknown[0]}")
     if operation not in PREVIEW_READ_OPERATIONS and not checking:
-        # Only synthetic deletion and cooldown clearing change this preview's in-memory records.
-        # Other allowed product writes retain the preview's refusal.
-        raise PreviewError("FORBIDDEN",
-                           "This synthetic preview simulates deletion only; other writes are refused")
+        raise PreviewError("FORBIDDEN", "This operation is unavailable in the synthetic preview")
     if operation == "workflow_get":
         result = workflow_get(params, state)
     elif operation == "message_list":
@@ -3212,18 +3577,20 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
     elif operation == "selection_get":
         result = selection_get(params, state)
     elif operation == "selection_list":
-        decisions = [decision_view(item) for item in FIXTURES["runs"].values()
+        decisions = [decision_view(item, state) for item in FIXTURES["runs"].values()
                      if item["kind"] == "decision" and (state is None or item["runId"] not in state.removed_runs)]
         result = {"decisions": decisions, "nextCursor": None, "total": len(decisions)}
     elif operation == "capabilities":
-        rows = [row for row in harness_rows(state) if params.get("harness") in (None, row["harness"])]
+        node_id = params.get("nodeId", EXECUTION_NODE_ID)
+        if not any(node["nodeId"] == node_id and node["trustState"] == "active" for node in execution_nodes(state)):
+            raise PreviewError("NOT_FOUND", "Unknown active execution node")
+        rows = [row for row in harness_rows(state, node_id) if params.get("harness") in (None, row["harness"])]
         if not rows:
             raise PreviewError("INVALID_ARGUMENT", "harness names no harness of the preview")
         result = {"harnesses": rows}
     elif operation == "buddy_list":
-        buddies = buddy_views()
-        result = {"buddies": buddies, **policy_views(),
-                  "modelServiceConcurrency": concurrency_rows(), "nextCursor": None}
+        buddies = [buddy for buddy in buddy_views(state) if params.get("nodeId") in (None, buddy["nodeId"])]
+        result = {"buddies": buddies, **policy_views(state), "nextCursor": None}
     if scenario == "error":
         # Validate first, then simulate the read failure: a missing or unknown
         # identifier still answers 400/404 instead of being masked by the 503.
@@ -3252,8 +3619,8 @@ def endpoint_lines(port: int) -> tuple[str, ...]:
         f"GET  {base}/api/tasks/{SESSION_DSH[0]}/attempts/{SESSION_DSH[1]}/session",
         f"GET  {base}/api/runtime-version",
         f"POST {base}/api/command  workflow_get · message_list · selection_get · selection_list · "
-        f"buddy_list · profile_start · macro_task_deletion_preview · macro_task_delete "
-        f"(profile unavailable; deletion is in-memory only; other writes: 403; removed ops: 404)",
+        f"buddy_list · user_policy_publish · profile_start · macro_task_deletion_preview · macro_task_delete "
+        f"(policy and deletion use synthetic state; profile unavailable)",
     )
 
 
@@ -3269,7 +3636,7 @@ class PreviewHTTPServer(ThreadingHTTPServer):
     def __init__(self, address, *, assets: Path, scenario: str, verbose: bool):
         self.assets = assets
         self.scenario = scenario
-        self.state = PreviewState()
+        self.state = PreviewState(multinode=scenario == "nodes")
         self.case_states: dict[str, PreviewState] = {}
         self.case_states_lock = threading.Lock()
         self.verbose = verbose
@@ -3280,7 +3647,7 @@ class PreviewHTTPServer(ThreadingHTTPServer):
             return self.state
         with self.case_states_lock:
             if case not in self.case_states:
-                self.case_states[case] = PreviewState()
+                self.case_states[case] = PreviewState(multinode=self.scenario == "nodes" or case.startswith("nodes-"))
             return self.case_states[case]
 
     def server_bind(self):
@@ -3439,7 +3806,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
                 run_id = path[len("/api/tasks/"):]
                 if not RUN_ID.match(run_id) or run_id not in FIXTURES["runs"]:
                     return self._error(404, "NOT_FOUND", "Not found")
-                return self._json(200, task_view(projected_run(fixture_run(run_id, self.state), self.state)))
+                return self._json(200, task_view(projected_run(fixture_run(run_id, self.state), self.state), self.state))
             if path.startswith("/api/"):
                 return self._error(404, "NOT_FOUND", "Not found")
             return self._asset(path)

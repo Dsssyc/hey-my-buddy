@@ -9,13 +9,14 @@ from __future__ import annotations
 import json
 import unittest
 
+from support import catalog_buddy_id
 from support import BoardTestCase, seed_buddy
 
 from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
 from hey_my_buddy.console.reads import console_snapshot_projection
 from hey_my_buddy.errors import BoardError
 
-BUDDY_ID = "dsh:deepseek-official:deepseek-flash:off"
+BUDDY_ID = catalog_buddy_id("dsh:deepseek-official:deepseek-flash:off")
 BUDDY = {
     "buddyId": BUDDY_ID,
     "label": "DeepSeek-V41-Flash · off",
@@ -30,7 +31,7 @@ BUDDY = {
     "description": "fixture buddy",
     "source": "manual",
 }
-SECOND_BUDDY_ID = "dsh:deepseek-official:deepseek-v4-pro:high"
+SECOND_BUDDY_ID = catalog_buddy_id("dsh:deepseek-official:deepseek-v4-pro:high")
 SECOND_BUDDY = {
     **BUDDY,
     "buddyId": SECOND_BUDDY_ID,
@@ -98,8 +99,8 @@ class EvaluationPublishTests(EvaluationTestCase):
         from hey_my_buddy.blackboard.catalog.accounts import view
         board = self.board()
         with board.store.db.write() as db:
-            db.execute("INSERT INTO harness_health(harness,status,record_json) VALUES('codex','login-required',?) "
-                       "ON CONFLICT(harness) DO UPDATE SET status=excluded.status,record_json=excluded.record_json",
+            db.execute("INSERT INTO harness_health(node_id,harness,status,record_json) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'codex','login-required',?) "
+                       "ON CONFLICT(node_id,harness) DO UPDATE SET status=excluded.status,record_json=excluded.record_json",
                        (json.dumps({'reason': {'code': 'harness.login-required', 'params': {'operation': 'probe'}}}),))
         with board.store.db.read() as db:
             account = view(db, 'codex')
@@ -186,7 +187,7 @@ class EvaluationPublishTests(EvaluationTestCase):
         board = self.board()
         self.seed_buddies(board, BUDDY, SECOND_BUDDY)
         self.refused_publish(board, "NOT_FOUND", request_id="w2", command_id="c2",
-                             preferenceChanges=[{"buddyId": "dsh:nope:nope:off", "mode": "prefer", "note": "unknown"}])
+                             preferenceChanges=[{"buddyId": catalog_buddy_id("dsh:nope:nope:off"), "mode": "prefer", "note": "unknown"}])
         self.publish(board, request_id="w3", command_id="c3",
                      preferenceChanges=[{"buddyId": SECOND_BUDDY_ID, "mode": "pin", "note": "user pin"}],
                      configuration={"routerBuddyIds": [SECOND_BUDDY_ID]})
@@ -210,7 +211,7 @@ class EvaluationPublishTests(EvaluationTestCase):
         self.refused_publish(board, "INVALID_ARGUMENT", request_id="w3", command_id="c3",
                              configuration={"routerBuddyIds": [BUDDY_ID], "autoMaintain": True})
         self.refused_publish(board, "NOT_FOUND", request_id="w4", command_id="c4",
-                             configuration={"routerBuddyIds": ["dsh:nope:nope:off"]})
+                             configuration={"routerBuddyIds": [catalog_buddy_id("dsh:nope:nope:off")]})
         self.assertEqual(self.snapshot(board)["configuration"]["routerBuddyIds"], [BUDDY_ID])
 
     def test_availability_is_refreshed_by_catalog_and_new_enable_requires_it(self):
@@ -220,7 +221,7 @@ class EvaluationPublishTests(EvaluationTestCase):
         self.seed_catalog(board)
         self.assertTrue(next(item for item in self.snapshot(board)["buddies"] if item["buddyId"] == BUDDY_ID)["available"])
         self.refused_publish(board, "NOT_FOUND", request_id="w2", command_id="c2",
-                             buddySettings=[{"buddyId": "dsh:nope:nope:off", "enabled": True}])
+                             buddySettings=[{"buddyId": catalog_buddy_id("dsh:nope:nope:off"), "enabled": True}])
 
     def test_pin_requires_an_available_enabled_buddy(self):
         board = self.board()
@@ -387,7 +388,7 @@ class ConsoleCoreTests(BoardTestCase):
         board = self.board()
         core = board.evaluation.console_core()
         for key in ("configuration", "buddies",
-                    "modelServiceConcurrency", "unavailableBuddyCount", "preferences", "models", "modelCorrespondences",
+                    "concurrencyGroups", "coolingGroups", "standaloneCooling", "unavailableBuddyCount", "preferences", "models", "modelCorrespondences",
                     "decisions"):
             self.assertIn(key, core)
         snapshot = board.evaluation.snapshot({})

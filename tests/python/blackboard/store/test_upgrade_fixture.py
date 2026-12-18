@@ -22,7 +22,7 @@ from hey_my_buddy.blackboard.routing import router_sequence
 from hey_my_buddy.blackboard.store.db import Corruption, Database, SCHEMA_VERSION
 from hey_my_buddy.blackboard.store import upgrade as schema_upgrade
 from hey_my_buddy.blackboard.store.upgrade import UPGRADE_FLOOR_SCHEMA, upgrade_state
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.tasks.workflow import WorkflowCoordinator
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.install import upgrade
@@ -33,6 +33,20 @@ SCHEMA_39_GENERATOR_SHA256 = '51f1b6efb15c0008cacd2f4920b203f150515fe637f33f9825
 
 
 class UpgradeFixtureTests(unittest.TestCase):
+    def test_schema45_local_node_config_round_trips_when_installation_rolls_back(self):
+        from hey_my_buddy.protocol.c4_relay import read_private_json, write_private_json
+        from hey_my_buddy.protocol.local_node import node_root
+
+        state = self.root / 'local-config'
+        path = node_root(state) / 'node-config.json'
+        original = {'nodeId': 'node', 'nodeAlias': 'Workshop', 'capacity': 4, 'boards': {'board': 'test-token'}}
+        write_private_json(path, original)
+        upgrade._rename_local_node_config_field(state, 'nodeAlias', 'nodeName')
+        expected = {key: value for key, value in original.items() if key != 'nodeAlias'} | {'nodeName': 'Workshop'}
+        self.assertEqual(read_private_json(path), expected)
+        upgrade._restore_node_state(state, 45)
+        self.assertEqual(read_private_json(path), original)
+
     def test_issue_stock_pins_openings_and_delivers_the_latest_observation_after_upgrade(self):
         fixture = load_fixture(self.root / 'issue-stock')
         load_issue_stock(fixture)
@@ -515,7 +529,7 @@ class UpgradeFixtureTests(unittest.TestCase):
             if name == 'sqlite_sequence':
                 continue
             if name in ('model_service_concurrency', 'evaluation_catalog', 'catalog_current',
-                        'catalog_pending', 'catalog_observations'):
+                        'catalog_pending', 'catalog_observations', 'provider_cooling'):
                 if name != 'catalog_current':
                     self.assertNotIn(name, after['tables'])
                 continue
@@ -707,10 +721,16 @@ class UpgradeFixtureTests(unittest.TestCase):
                                     'description', 'source', 'unavailable_code',
                                     'unavailable_params_json', 'unavailable_content'):
                         value.pop(removed)
-                    value.update(alias=None, effort_rank=0, retired=0)
+                    value.update(alias=None, effort_rank=0, retired=0, node_id=connection.execute(
+                        'SELECT node_id FROM execution_nodes WHERE is_local=1').fetchone()[0])
                     expected.append(value)
                 columns = ['rowid', *[column[1] for column in connection.execute('PRAGMA table_info(buddies)')]]
                 self.assertEqual([dict(zip(columns, row)) for row in actual], expected)
+            elif name in ('harness_health', 'harness_account_reads', 'router_dispatches'):
+                columns = ['rowid', *(row[1] for row in connection.execute(f'PRAGMA table_info("{name}")'))]
+                common = [column for column in old_columns[name] if column in columns]
+                self.assertEqual([tuple(row[columns.index(column)] for column in common) for row in actual],
+                                 [tuple(row[old_columns[name].index(column)] for column in common) for row in original])
             elif name in ('decision_requests', 'router_requests'):
                 columns = ['rowid', *(row[1] for row in connection.execute(f'PRAGMA table_info("{name}")'))]
                 self.assertEqual([tuple(row[columns.index(column)] for column in old_columns[name])
@@ -737,7 +757,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         pending = {(row['harness'], row['provider'], row['model']): row['since']
                    for row in connection.execute('SELECT * FROM catalog_pending')}
         upgrade_state(fixture['state'])
-        services = {row['model']: dict(row) for row in connection.execute('SELECT * FROM model_services')}
+        services = {row['model']: dict(row) for row in connection.execute('SELECT m.*,q.concurrency_limit FROM model_services m JOIN concurrency_groups q ON q.group_id=m.concurrency_group_id')}
         self.assertEqual(set(services), set(old))
         self.assertEqual(services['fixture-alpha']['description'], '')
         self.assertEqual(services['fixture-alpha']['concurrency_limit'], 3)
@@ -967,7 +987,8 @@ class UpgradeFixtureTests(unittest.TestCase):
                     self.assertIn(item['journal'], resources)
 
     def test_in_progress_deletion_removes_its_commands_events_and_fence(self):
-        from hey_my_buddy.blackboard.tasks import checkout_processes, macro_task_deletion
+        from hey_my_buddy import checkout_processes
+        from hey_my_buddy.blackboard.tasks import macro_task_deletion
 
         fixture, connection = self.restored()
         store = BoardStore(fixture['state'])
@@ -1022,9 +1043,13 @@ class UpgradeFixtureTests(unittest.TestCase):
 
     def test_base_contains_current_stored_forms_and_in_progress_deletion(self):
         fixture, connection = self.restored()
-        cooling = connection.execute('SELECT harness,provider,consecutive_rejections,cooling_until '
-                                     'FROM provider_cooling').fetchone()
-        self.assertEqual(tuple(cooling), ('codex', 'openai', 1, None))
+        cooling = connection.execute(
+            'SELECT m.harness,m.provider,m.model,c.consecutive_rejections,c.cooling_until'
+            ' FROM model_services m JOIN model_service_cooling c USING(node_id,harness,provider,model) ORDER BY m.model',
+        ).fetchall()
+        self.assertEqual([tuple(row) for row in cooling],
+                         [('codex', 'openai', model, 1, None)
+                          for model in ('fixture-alpha', 'fixture-beta', 'fixture-gamma')])
         self.assertEqual(connection.execute('SELECT COUNT(*) FROM macro_task_deletions').fetchone()[0], 1)
         for table in ('workflow_runs', 'agent_credentials', 'workflow_artifacts',
                       'workflow_suggestions', 'workflow_host_conclusions', 'attempt_activity',

@@ -16,7 +16,7 @@ Call the installed launcher's absolute path. The [operations guide](operations.m
 
 ## Parameter input
 
-Pass one JSON object as a positional argument, `--params-file PATH`, or `-` for stdin. These forms are mutually exclusive. File/stdin input is UTF-8, optionally with a BOM, and bounded at 8 MiB; its content is parsed directly and never executed by a shell. Omit inapplicable fields: an explicit null is rejected everywhere except the one field whose request model allows it, `harness-set`'s `path`, where null restores automatic harness detection. Help prints the schema's `anyOf`, so a field that shows `null` there is not permission to send one.
+Pass one JSON object as a positional argument, `--params-file PATH`, or `-` for stdin. These forms are mutually exclusive. File/stdin input is UTF-8, optionally with a BOM, and bounded at 8 MiB; its content is parsed directly and never executed by a shell. Omit inapplicable fields. Pass null for `harness-set`'s `path` to restore automatic harness detection, or for `nodeAlias` in `node-pair` and `node-rename` to clear the saved alias. For other fields, omit the field even when the help schema lists `null` inside `anyOf`.
 
 ```sh
 "$HMB" submit --params-file /abs/packet.json
@@ -52,14 +52,14 @@ The service derives creation identity from project and title. Repeating creation
 
 ### Submit
 
-`submit` supplies `cwd`, an existing `macroTaskId` or literal `"standalone"`, title, brief, buddy choice, checkout choice, access and expected duration explicitly. `buddy` is `"route"` or a complete recorded catalog buddy name. A Git checkout is `"worktree"` or `"existing"`, captures the current working tree and requires `inputs`, including an explicit empty array. Git `write` or `full` also requires nonempty `writeScope`; `read` forbids it. `checkout: "none"` works directly in `cwd` and forbids both path arrays. `full` requires a single-line `accessNote`; other levels forbid it. Expected duration only drives reminders and routing input.
+`submit` supplies `cwd`, an existing `macroTaskId` or literal `"standalone"`, title, brief, buddy choice, checkout choice, access and expected duration explicitly. `buddy` is `"route"` or a catalog buddy’s complete name `nodeAlias / harness / provider / model / effort` or saved buddy alias. `executionTarget` defaults to `"local"`; for remote execution, name one active paired node by alias or `nodeId`. The service binds that node before applying pins or resolving the named buddy. A Git checkout is `"worktree"` or `"existing"`, captures the current working tree and requires `inputs`, including an explicit empty array. Remote Git work uses `worktree`. Remote work with `checkout: "none"` resolves `cwd` on the selected node. Git `write` or `full` also requires nonempty `writeScope`; `read` forbids it. `checkout: "none"` works directly in `cwd` and forbids both path arrays. `full` requires a single-line `accessNote`; other levels forbid it. Expected duration only drives reminders and routing input.
 
 ```sh
 "$HMB" submit '{"cwd":"/abs/repo","macroTaskId":"<macroTaskId>","title":"Repair journal recovery","task":"Repair journal recovery in src/journal.py, run the focused checks and return the fixed output. Stop if a necessary change is outside scope.","buddy":"route","checkout":"worktree","access":"write","writeScope":["src/journal.py"],"inputs":[],"expectedSeconds":1800}'
 "$HMB" submit '{"cwd":"/abs/research","macroTaskId":"standalone","title":"Check the argument","task":"Review the supplied argument and return specific counterexamples.","buddy":"route","checkout":"none","access":"read","expectedSeconds":900}'
 ```
 
-Use `fixes` only for repair of an accepted micro task. Explicitly authorized `delegationAuthority: true` requires full access and a named buddy. The service derives submission identity from macro task (or project for standalone work), title and brief. A repeated key returns the existing run with `alreadyExists` and its actual authorization and execution selection; it does not apply new settings. Change the title to redo it.
+Use `fixes` only for repair of an accepted micro task. Explicitly authorized `delegationAuthority: true` requires full access and a named buddy. The service derives submission identity from macro task (or project for standalone work), title and brief. A repeated key for the same node returns the existing run with `alreadyExists` and its actual authorization and execution selection. A different valid execution target for that key returns `CONFLICT`. Change the title to redo it.
 
 ### Await and get
 
@@ -127,9 +127,16 @@ These top-level commands have separate `help operations` documentation. [Host op
 | Command | Purpose and combinations | Example |
 | --- | --- | --- |
 | `health` | Full service, persistence, routing and wait-capacity diagnostics; no parameters. | `"$HMB" health '{}'` |
-| `harnesses` | Read cached availability; refresh all or one named harness. | `"$HMB" harnesses '{"refresh":true,"harness":"codex"}'` |
-| `harness-set` | Select an absolute executable path; null restores automatic detection. | `"$HMB" harness-set '{"harness":"codex","path":null}'` |
-| `quota-redetect` | Clear one harness/provider cooldown with its own operation identity; no model or quota probe. | `"$HMB" quota-redetect '{"harness":"dsh","provider":"deepseek-official","requestId":"clear-1"}'` |
+| `harnesses` | Read cached availability or refresh harnesses on the selected `nodeId` (local by default). | `"$HMB" harnesses '{"refresh":true,"harness":"codex"}'` |
+| `harness-set` | Select an absolute executable path on the local execution node or pass null to restore automatic detection. | `"$HMB" harness-set '{"harness":"codex","path":null}'` |
+| `cooling-clear` | Clear a cooling group by `groupId`, or clear matching services by `harness` and `provider` with optional `model` and `nodeId`. Supply a replayable `requestId`. | `"$HMB" cooling-clear '{"harness":"dsh","provider":"deepseek-official","requestId":"clear-1"}'` |
+| `node-list` | Inspect the Board relay and its execution node directory. | `"$HMB" node-list '{}'` |
+| `node-network` | Inspect or configure the Board relay. | `"$HMB" node-network '{"action":"status"}'` |
+| `node-init`, `node-run` | Initialize a standalone execution node and run its daemon on that machine. | `"$HMB" node-run '{"stateDir":"/abs/node-state"}'` |
+| `node-pair` | Pair an execution node using the credentials from `node-init`. | `"$HMB" node-pair --params-file <pairing-file>` |
+| `node-rename`, `node-revoke` | Set or clear a node alias, or revoke remote trust by `nodeId`. | `"$HMB" node-rename '{"nodeId":"<nodeId>","nodeAlias":"Lab"}'` |
+| `node-stop` | Request a node daemon stop with optional `requireIdle` and `drainSeconds`. | `"$HMB" node-stop '{"nodeId":"<nodeId>","requireIdle":true}'` |
+| `node-rotate-key` | Generate a new token for one Board on the execution node. | `"$HMB" node-rotate-key '{"boardId":"<boardId>","stateDir":"/abs/node-state"}'` |
 | `runtime` | Inspect pinned runtime identity and source leakage, optionally at a destination. | `"$HMB" runtime '{}'` |
 | `install` | Install or upgrade this distribution locally; no parameters. | `"$HMB" install '{}'` |
 | `paths` | Read installation locations locally; no parameters. | `"$HMB" paths '{}'` |
@@ -139,6 +146,9 @@ These top-level commands have separate `help operations` documentation. [Host op
 | `restart` | Restart the service with optional drain duration and note; executions can outlive it. | `"$HMB" restart '{"note":"Restart the service after the requested repair."}'` |
 | `stop` | Stop the service with optional drain duration and note; report unknown shutdown truthfully. | `"$HMB" stop '{"drainSeconds":30,"note":"The user requested a service stop."}'` |
 | `relocate` | Record a known marked Git project's new location using only cwd; no stop or cleanup. | `"$HMB" relocate '{"cwd":"/abs/moved-repo"}'` |
+
+
+[Execution node operations](operations.md#execution-nodes-and-networking) covers pairing, the relay and the Batch 2.6 hardware verification boundary. The console API lets users manage concurrency groups and cooling groups. The CLI can clear a cooling deadline.
 
 ```sh
 "$HMB" help operations storage-apply

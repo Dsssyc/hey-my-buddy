@@ -1,5 +1,6 @@
 """L4-G2 frozen claims, publication evidence and no automatic replacement calls."""
 from __future__ import annotations
+from support import FIXTURE_NODE_ID
 from admission import admit_execution
 
 import json
@@ -11,6 +12,7 @@ from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
 from hey_my_buddy.buddy.roles.router import DecisionAdapter
 from hey_my_buddy.buddy.harnesses.dsh.adapter import DshAdapter
 from hey_my_buddy.errors import BoardError
+from blackboard.quota_support import seed_model_service
 from blackboard.routing.fixtures.selection import assert_frozen_dispatch
 from support import InProcessBoard
 from blackboard.routing.test_decision import DecisionTestCase, CATALOG_BUDDY, BUDDY_ID, SECOND_BUDDY_ID
@@ -89,8 +91,9 @@ class SingleRouterClaimTests(DecisionTestCase):
         request = self.request(board)
         frozen = self.decision(board, request['decisionId'])
         with board.store.db.write() as connection:
-            connection.execute('UPDATE buddies SET model=? WHERE buddy_id=?', ('deepseek-v4-pro', BUDDY_ID))
-            ensure_model_service(connection, 'dsh', 'deepseek-official', 'deepseek-v4-pro', board.store.now())
+            seed_model_service(connection, 'dsh', 'deepseek-official', 'identity-change', node_id=FIXTURE_NODE_ID)
+            connection.execute('UPDATE buddies SET model=? WHERE buddy_id=?', ('identity-change', BUDDY_ID))
+            ensure_model_service(connection, 'dsh', 'deepseek-official', 'identity-change', board.store.now())
         claimed = self.claim_route(board, request)['claim']
         self.assertIsNotNone(claimed)
         assert_frozen_dispatch(self, board, claimed['decisionInput'], frozen['input'])
@@ -122,7 +125,7 @@ class SingleRouterClaimTests(DecisionTestCase):
                         ('{"code":"harness.probe-failed","params":{"operation":"probe"}}',))
                     self.assert_unclaimed(board, request, 'router-harness-unavailable', frozen)
                 else:
-                    with patch('hey_my_buddy.blackboard.routing.quota_routing.cooling',
+                    with patch('hey_my_buddy.blackboard.routing.cooling.cooling',
                                return_value={'coolingUntil': '2026-01-01T00:30:00.000Z'}):
                         self.assert_unclaimed(board, request, 'router-quota-exhausted', frozen)
                 board.close()
@@ -141,7 +144,7 @@ class SingleRouterClaimTests(DecisionTestCase):
         board = self.board(max_concurrent=3)
         self.seed(board)
         with board.store.db.write() as connection:
-            connection.execute("UPDATE model_services SET concurrency_limit=1 WHERE harness=? AND provider=? AND model=?",
+            connection.execute("UPDATE concurrency_groups SET concurrency_limit=1 WHERE group_id=(SELECT concurrency_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
                                (CATALOG_BUDDY['harness'], CATALOG_BUDDY['provider'], CATALOG_BUDDY['model']))
         first = self.request(board, request_id='one')
         second = self.request(board, request_id='two')
@@ -158,14 +161,18 @@ class SingleRouterClaimTests(DecisionTestCase):
         with board.store.db.read() as connection:
             model_service = connection.execute('SELECT model_harness,model_provider,model_model,shutdown_confirmed FROM attempts').fetchone()
             self.assertEqual(tuple(model_service), ('dsh', 'deepseek-official', 'deepseek-flash', 0))
-            self.assertEqual(board.store._model_active_counts(connection), {('dsh', 'deepseek-official', 'deepseek-flash'): 1})
+            group_id = connection.execute(
+                "SELECT concurrency_group_id FROM model_services WHERE node_id=? AND (harness,provider,model)=(?,?,?)",
+                (FIXTURE_NODE_ID, *tuple(model_service)[:3]),
+            ).fetchone()[0]
+            self.assertEqual(board.store._model_active_counts(connection), {group_id: 1})
         self.assertIsNone(self.decision(board, first['decisionId'])['selectedBuddy'])
 
     def test_confirmed_stop_releases_same_router_model_service_for_next_claim(self):
         board = self.board(max_concurrent=3)
         self.seed(board)
         with board.store.db.write() as connection:
-            connection.execute("UPDATE model_services SET concurrency_limit=1 WHERE harness=? AND provider=? AND model=?",
+            connection.execute("UPDATE concurrency_groups SET concurrency_limit=1 WHERE group_id=(SELECT concurrency_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
                                ('dsh', 'deepseek-official', 'deepseek-flash'))
         first = self.request(board, request_id='one')
         second = self.request(board, request_id='two')

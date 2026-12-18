@@ -1043,7 +1043,8 @@ class ExecutionEndpointTests(unittest.TestCase):
 
     def test_model_response_removes_wait_file_and_rearms_each_session(self):
         from hey_my_buddy.buddy.runtime import execution as module
-        from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
+        from hey_my_buddy.buddy.node.supervisor import Supervisor
+        key = SimpleNamespace(fact=lambda: {"taskId": "task", "attemptId": "attempt", "generation": 1})
         binding = {"taskId": "task", "attemptId": "attempt", "generation": 1}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / module.BUDGET
@@ -1054,17 +1055,17 @@ class ExecutionEndpointTests(unittest.TestCase):
             scheduler_handle = SimpleNamespace(budget_path=path, execution_binding=binding)
             with mock.patch.object(module, 'time', SimpleNamespace(monotonic=lambda: clock[0])):
                 wait.begin()
-                self.assertEqual(ExecutionScheduler._budget_deadline(scheduler_handle), 70 + module.TIMEOUT_GRACE_SECONDS)
+                self.assertEqual(Supervisor._budget(key, path.parent, None), 70 + module.TIMEOUT_GRACE_SECONDS)
                 clock[0] = 30
                 handle.model_responded = True
                 wait.responded(handle)
                 self.assertFalse(path.exists())
-                self.assertIsNone(ExecutionScheduler._budget_deadline(scheduler_handle))
+                self.assertIsNone(Supervisor._budget(key, path.parent, None))
                 clock[0] = 10_000
                 self.assertFalse(wait.expired(handle))
                 handle.model_responded = False
                 wait.begin()
-                self.assertEqual(ExecutionScheduler._budget_deadline(scheduler_handle), 10_060 + module.TIMEOUT_GRACE_SECONDS)
+                self.assertEqual(Supervisor._budget(key, path.parent, None), 10_060 + module.TIMEOUT_GRACE_SECONDS)
                 clock[0] = 10_059
                 self.assertFalse(wait.expired(handle))
                 clock[0] = 10_060
@@ -1194,13 +1195,15 @@ class ExecutionEndpointTests(unittest.TestCase):
                 for field, value in details.items():
                     setattr(error, field, value)
                 peer = mock.Mock()
+                runtime = mock.Mock()
+                runtime.connect.side_effect = error if stage == "connection" else None
+                runtime.connect.return_value = peer
                 bounded = mock.Mock()
                 bounded.stop.side_effect = error
                 call_view = mock.MagicMock()
                 call_view.__enter__.return_value = bounded
-                with mock.patch.object(launch_protocol.rpc_config, "configure_client"), \
-                     mock.patch.object(launch_protocol.cc, "connect", return_value=peer,
-                                       side_effect=error if stage == "connection" else None), \
+                with mock.patch.object(launch_protocol.rpc_config, "ipc_root", return_value="/private/fixture/ipc"), \
+                     mock.patch.object(launch_protocol.cc, "Runtime", return_value=runtime) as factory, \
                      mock.patch.object(launch_protocol.cc.observe, "connection_observation", return_value=object()), \
                      mock.patch.object(launch_protocol.cc, "with_call_options", return_value=call_view), \
                      mock.patch.object(launch_protocol.cc, "close") as close:
@@ -1213,6 +1216,8 @@ class ExecutionEndpointTests(unittest.TestCase):
                         close.assert_called_once_with(peer)
                     else:
                         close.assert_not_called()
+                        runtime.shutdown.assert_called_once_with(timeout=5)
+                factory.assert_called_once_with(inherit_env=False)
                 self.assertEqual(caught.exception.code, "LIVE_UNAVAILABLE")
                 for field, value in details.items():
                     self.assertEqual(caught.exception.details[field], value)
@@ -1225,6 +1230,8 @@ class ExecutionEndpointTests(unittest.TestCase):
             instance_id="i" * 64, token="t" * 64, state_dir=Path("/private/fixture"))
         peer = mock.Mock()
         observation = object()
+        runtime = mock.Mock()
+        runtime.connect.return_value = peer
         bounded = mock.Mock()
         bounded.observe.return_value = canonical_json({"observed": True})
         bounded.stop.return_value = canonical_json({"accepted": True})
@@ -1232,8 +1239,8 @@ class ExecutionEndpointTests(unittest.TestCase):
         bounded.capabilities.return_value = canonical_json({"inquiryDelivery": "unsupported"})
         call_view = mock.MagicMock()
         call_view.__enter__.return_value = bounded
-        with mock.patch.object(launch_protocol.rpc_config, "configure_client"), \
-             mock.patch.object(launch_protocol.cc, "connect", return_value=peer) as connect, \
+        with mock.patch.object(launch_protocol.rpc_config, "ipc_root", return_value="/private/fixture/ipc") as root, \
+             mock.patch.object(launch_protocol.cc, "Runtime", return_value=runtime) as factory, \
              mock.patch.object(launch_protocol.cc.observe, "connection_observation", return_value=observation) as observe_connection, \
              mock.patch.object(launch_protocol.cc, "with_call_options", return_value=call_view) as options, \
              mock.patch.object(launch_protocol.cc, "close") as close:
@@ -1244,13 +1251,80 @@ class ExecutionEndpointTests(unittest.TestCase):
                 self.assertEqual(client.request({"kind": "inquiry"}, timeout_ms=500), {"status": "unavailable"})
                 self.assertEqual(client.observe(limit=1), {"observed": True})
                 self.assertEqual(client.capabilities(), {"inquiryDelivery": "unsupported"})
-                connect.assert_called_once()
+                factory.assert_called_once_with(inherit_env=False)
+                root.assert_called_once_with(Path("/private/fixture"))
+                runtime.set_local_endpoint.assert_called_once_with(root="/private/fixture/ipc")
+                runtime.set_client.assert_called_once_with(**launch_protocol.rpc_config.CLIENT_BUDGETS)
+                runtime.connect.assert_called_once_with(launch_protocol.ExecutionLive, name="fixture",
+                                                        address="private-address", timeout=mock.ANY)
                 observe_connection.assert_called_once_with(peer)
                 self.assertEqual(options.call_count, 5)
                 self.assertTrue(all(call.args == (peer,) for call in options.call_args_list))
             finally:
                 client.close()
             close.assert_called_once_with(peer)
+            runtime.shutdown.assert_called_once_with(timeout=5)
+
+    def test_one_process_connects_live_clients_to_two_state_directories(self):
+        """Two scoped client runtimes coexist without touching the global domain."""
+        import c_two as cc
+        from hey_my_buddy.protocol.execution import fsync_json
+
+        if os.name == "nt":
+            self.skipTest("POSIX local endpoint roots")
+        identity = launch_protocol.RunIdentity(task_id="task", attempt_id="attempt", generation=1,
+                                               invocation_id="execution")
+
+        class StubLive:
+            def observe(self, request_json):
+                return canonical_json({"observed": True})
+
+            def send(self, request_json):
+                return canonical_json({"status": "unavailable"})
+
+            def capabilities(self, request_json):
+                return canonical_json({})
+
+            def close(self, request_json):
+                return canonical_json({"closed": True})
+
+            def stop(self, request_json):
+                return canonical_json({"accepted": True})
+
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            servers = []
+            states = []
+            clients = []
+            for root in (one, two):
+                state = Path(root) / "board"
+                (state / "ipc").mkdir(parents=True)
+                (state / "files").mkdir(parents=True)
+                runtime = cc.Runtime(inherit_env=False)
+                servers.append(runtime)
+                runtime.set_local_endpoint(root=str(state / "ipc"))
+                runtime.register(launch_protocol.ExecutionLive, StubLive(), name="fixture")
+                credential = runtime.server_credential()
+                fsync_json(state / "files" / "execution-live.json", {
+                    "identity": identity.to_payload(), "processIdentity": self_identity_for_endpoint(),
+                    "descriptor": {"address": runtime.server_address(), "name": "fixture",
+                                   "instanceId": "a" * 64, "hostPid": os.getpid(),
+                                   "endpointCredential": credential.to_json()},
+                    "token": "b" * 64})
+                states.append(state)
+            try:
+                clients = [read_execution_endpoint(state / "files", identity, state_dir=state)
+                           for state in states]
+                for client in clients:
+                    client.connect()
+                # Held side by side, each channel answers from its own state domain.
+                for _ in range(2):
+                    for client in clients:
+                        self.assertIs(client.observe(limit=1)["observed"], True)
+            finally:
+                for client in clients:
+                    client.close()
+                for runtime in servers:
+                    self.assertTrue(runtime.shutdown(timeout=5)["completed"])
 
     def test_context_uses_validated_turn_and_service_adapter(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1313,138 +1387,9 @@ class ExecutionEndpointTests(unittest.TestCase):
                         child.kill()
                     child.wait(timeout=5)
 
-    def test_launch_persists_intent_and_private_startup_before_child_creation(self):
-        with tempfile.TemporaryDirectory() as directory:
-            state = Path(directory)
-            claim = {"task": {"taskId": "task-3", "spec": {"adapter": "command"}},
-                     "attempt": {"taskId": "task-3", "attemptId": "attempt-3", "generation": 1}}
-            handle = SimpleNamespace(pid=301, process=object(), job=object() if os.name == "nt" else None)
-            if os.name == "nt":
-                identity = {"pid": 301, "startedAt": 1339247086400000000}
-            else:
-                identity = {"bootId": "linux:00000000-0000-4000-8000-000000000001",
-                            "pid": 301, "startedAt": 105, "jobName": None}
 
-            def launched(**_kwargs):
-                evidence = state / "attempts/task-3/attempt-3"
-                self.assertTrue((evidence / "spawn.intent").exists())
-                private = launch_protocol.execution_directory(claim, state)
-                self.assertTrue((private / "execution-start.json").exists())
-                self.assertEqual(json.loads((evidence / "spawn.intent").read_text(encoding="utf-8")),
-                                 {"taskId": "task-3", "attemptId": "attempt-3", "generation": 1})
-                startup = json.loads((private / "execution-start.json").read_text(encoding="utf-8"))
-                self.assertEqual(startup["claim"], claim)
-                self.assertEqual(startup["stateDir"], str(state))
-                self.assertEqual(startup["nonce"], "n" * 64)
-                self.assertEqual(startup["sessionRecordPath"], None)
-                self.assertEqual(startup["jobName"] is not None, os.name == "nt")
-                if os.name == "nt":
-                    self.assertEqual(startup["jobName"], _kwargs["job_name"])
-                    identity["jobName"] = _kwargs["job_name"]
-                return handle
 
-            with mock.patch.object(launch_protocol, "launch_controller",
-                            side_effect=launched) as controller, \
-                 mock.patch.object(launch_protocol, "capture_process_identity", return_value=identity), \
-                 mock.patch.object(launch_protocol, "transfer_job_to_child") as transfer:
-                launched_handle = launch_protocol.launch_execution(claim, state, "n" * 64)
-            self.assertIs(launched_handle, handle)
-            self.assertEqual(handle.process_identity, identity)
-            self.assertEqual((state / "attempts/task-3/attempt-3/spawn.marker").is_file(), True)
-            job_name = controller.call_args.kwargs.get("job_name")
-            if os.name == "nt":
-                self.assertTrue(job_name.startswith("Local\\HeyMyBuddy-"))
-                transfer.assert_called_once_with(handle.process, handle.job)
-            else:
-                self.assertIsNone(job_name)
-                transfer.assert_not_called()
-            self.assertEqual(json.loads(native_path(handle.execution_directory / "execution-start.json").read_text(encoding="utf-8")),
-                             {"claim": claim, "stateDir": str(state), "nonce": "n" * 64,
-                              "jobName": job_name, "sessionRecordPath": None})
-            marker = json.loads((state / "attempts/task-3/attempt-3/spawn.marker").read_text(encoding="utf-8"))
-            self.assertEqual(marker["processIdentity"], identity)
 
-    def test_startup_write_failure_never_creates_a_child(self):
-        with tempfile.TemporaryDirectory() as directory:
-            state = Path(directory)
-            claim = {"task": {"taskId": "task-5", "spec": {"adapter": "command"}},
-                     "attempt": {"taskId": "task-5", "attemptId": "attempt-5", "generation": 1}}
-            original = launch_protocol.fsync_json
-
-            def write(path, value):
-                if path.name == "execution-start.json":
-                    raise OSError("startup write failed")
-                original(path, value)
-
-            with mock.patch.object(launch_protocol, "fsync_json", side_effect=write), \
-                 mock.patch.object(launch_protocol, "launch_controller") as spawn:
-                with self.assertRaises(OSError) as caught:
-                    launch_protocol.launch_execution(claim, state, "n" * 64)
-            spawn.assert_not_called()
-            self.assertFalse(caught.exception.spawn_created)
-            self.assertTrue((state / "attempts/task-5/attempt-5/spawn.intent").is_file())
-
-    def test_windows_launch_publishes_the_marker_before_resume_and_transfer(self):
-        with tempfile.TemporaryDirectory() as directory:
-            state = Path(directory)
-            claim = {"task": {"taskId": "task-7", "spec": {"adapter": "command"}},
-                     "attempt": {"taskId": "task-7", "attemptId": "attempt-7", "generation": 1}}
-            order = []
-            handle = mock.Mock()
-            identity = {"pid": 301, "startedAt": 1339247086400000000,
-                        "jobName": "Local\\HeyMyBuddy-00000000-0000-4000-8000-000000000007"}
-            original = launch_protocol.fsync_json
-
-            def write(path, value):
-                order.append(path.name)
-                original(path, value)
-
-            windows_os = SimpleNamespace(name="nt", environ=dict(os.environ))
-            with mock.patch.object(launch_protocol, "os", windows_os), \
-                 mock.patch.object(launch_protocol, "launch_controller", return_value=handle) as controller, \
-                 mock.patch.object(launch_protocol, "capture_process_identity", return_value=identity), \
-                 mock.patch.object(launch_protocol, "transfer_job_to_child",
-                                   side_effect=lambda *_args: order.append("transfer")) as transfer, \
-                 mock.patch.object(launch_protocol, "fsync_json", side_effect=write):
-                launched = launch_protocol.launch_execution(claim, state, "n" * 64)
-            self.assertIs(launched, handle)
-            self.assertEqual(order, ["spawn.intent", "execution-start.json", "spawn.marker", "transfer"])
-            transfer.assert_called_once_with(handle.process, handle.job)
-            job_name = controller.call_args.kwargs["job_name"]
-            self.assertTrue(job_name.startswith("Local\\HeyMyBuddy-"))
-            marker = json.loads((state / "attempts/task-7/attempt-7/spawn.marker").read_text(encoding="utf-8"))
-            self.assertEqual(marker["processIdentity"], identity)
-            startup = json.loads((launch_protocol.execution_directory(claim, state)
-                                  / "execution-start.json").read_text(encoding="utf-8"))
-            self.assertEqual(startup["jobName"], job_name)
-
-    def test_spawn_marker_is_read_once_at_its_file_boundary(self):
-        with tempfile.TemporaryDirectory() as directory:
-            state = Path(directory)
-            evidence = state / "attempts/task-9/attempt-9"
-            evidence.mkdir(parents=True)
-            binding = {"taskId": "task-9", "attemptId": "attempt-9", "generation": 1}
-            self.assertIsNone(launch_protocol.read_spawn_marker(state, binding))
-            windows = {"pid": 301, "startedAt": 1339247086400000000,
-                       "jobName": "Local\\HeyMyBuddy-00000000-0000-4000-8000-000000000009"}
-            launch_protocol.fsync_json(evidence / "spawn.marker", {**binding, "processIdentity": windows})
-            self.assertEqual(launch_protocol.read_spawn_marker(state, binding), windows)
-            for value in ({**binding, "processIdentity": windows, "extra": 1},
-                          {**binding, "processIdentity": windows, "generation": 2},
-                          {**binding, "processIdentity": {"pid": 301, "startedAt": 105, "jobName": None}}):
-                with self.subTest(value=value):
-                    launch_protocol.fsync_json(evidence / "spawn.marker", value)
-                    with self.assertRaises(BoardError):
-                        launch_protocol.read_spawn_marker(state, binding)
-            launch_protocol.fsync_json(evidence / "spawn.marker", {**binding, "processIdentity": windows})
-            material = {"claim": {"task": {"taskId": "task-9"},
-                                  "attempt": {"attemptId": "attempt-9", "generation": 1}},
-                        "stateDir": str(state)}
-            self.assertEqual(launch_protocol.execution_root_identity(material), windows)
-            (evidence / "spawn.marker").unlink()
-            with self.assertRaises(BoardError) as caught:
-                launch_protocol.execution_root_identity(material)
-            self.assertEqual(caught.exception.code, "PROCESS_IDENTITY_UNKNOWN")
 
     def test_private_endpoint_authenticates_and_accepts_stop(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1524,7 +1469,7 @@ class ExecutionEndpointTests(unittest.TestCase):
             finally:
                 execution.live.finish()
 
-    def test_closing_one_proxy_does_not_stop_shared_physical_connection(self):
+    def test_closing_one_client_never_disturbs_another_clients_connection(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
             claim = {"task": {"taskId": "task-shared", "spec": {"adapter": "command"}},
@@ -1542,10 +1487,11 @@ class ExecutionEndpointTests(unittest.TestCase):
                     clients.append(client)
                     client.connect()
                 first, second = clients
-                observation = first.connection_observation
-                self.assertEqual(observation.connection_id, second.connection_observation.connection_id)
+                # Each scoped channel owns its physical connection.
+                self.assertNotEqual(first.connection_observation.connection_id,
+                                    second.connection_observation.connection_id)
                 first.close()
-                self.assertIsNone(observation.snapshot())
+                self.assertIsNotNone(first.connection_observation.snapshot())  # the scoped channel records its close
                 self.assertEqual(second.observe(limit=1)["unavailable"], "source-unavailable")
                 self.assertFalse(execution.stop_requested())
             finally:

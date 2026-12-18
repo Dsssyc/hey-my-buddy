@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import os
 import threading
@@ -17,17 +18,24 @@ from typing import Any, Callable
 
 import re
 
+from c_two import error as rpc_error
+
 from ...install import runtime
 from ...protocol import schemas
+from ...protocol.c4_relay import offline_relay_status
 from ...protocol.harness_names import HARNESS_NAMES
 from ..tasks import macro_tasks, micro_task, workflow as workflow_module
 from ...buddy.harnesses.registry import capability_report
-from ..store.db import SCHEMA_VERSION, utc_now
+from ..store.db import SCHEMA_VERSION, board_id, local_node_id, resolve_execution_target, utc_now
 from ...errors import BoardError
 from ..store.store import BoardStore
 from .live_registry import LiveRegistry
 
 PROTOCOL_VERSION = 2
+
+CONSOLE_NODE_OPERATIONS = frozenset({
+    "node.network", "node.pair", "node.revoke", "node.stop", "node.list", "node.rename",
+})
 
 #: Operations exposed on ``BuddyControl``. Used for capability reporting and to
 #: reject a typo loudly instead of silently ignoring it.
@@ -38,7 +46,21 @@ CONTROL_OPERATIONS = (
     "accounts",
     "harness_set",
     "harness_prepare",
-    "quota_redetect",
+    "cooling_clear",
+    "concurrency_group_create",
+    "concurrency_group_update",
+    "concurrency_group_assign",
+    "concurrency_group_delete",
+    "cooling_group_create",
+    "cooling_group_update",
+    "cooling_group_assign",
+    "cooling_group_delete",
+    "node_network",
+    "node_pair",
+    "node_revoke",
+    "node_stop",
+    "node_list",
+    "node_rename",
     "service_control",
     "console",
     "reminder_settings_set",
@@ -122,10 +144,17 @@ class _BaseResource:
                 workflow_module.WorkflowCoordinator.authorize_agent_operation(
                     self.store.workflow, operation.replace(".", "_"), params, scope
                 )
+            if operation in ("harness.prepare", "execution.profile", "execution.maintenance") and "nodeId" in params:
+                if scope.get("kind") != workflow_module.SERVICE_KIND:
+                    raise BoardError("FORBIDDEN", "Execution Node callbacks require local service authority")
+                self.store.node_callback(params)
             workflow_module.set_request_scope(scope)
             try:
-                common_cli = {"health", "capabilities", "harness.set", "quota.redetect", "runtime.info", "storage.plan", "storage.apply", "project.relocate", "worker.sessions", "service.control", "console"}
-                if operation in common_cli:
+                common_cli = {"health", "capabilities", "harness.set", "cooling.clear", "runtime.info", "storage.plan", "storage.apply", "project.relocate", "worker.sessions", "service.control", "console"}
+                if (operation.startswith("node.") and scope["kind"] != workflow_module.SERVICE_KIND
+                        and not (scope["kind"] == workflow_module.CONSOLE_KIND and operation in CONSOLE_NODE_OPERATIONS)):
+                    raise BoardError("FORBIDDEN", "Node management requires local service authority")
+                if operation in common_cli or operation.startswith(("concurrency.group.", "cooling.group.", "node.")):
                     from ...protocol.requests import parse_request, dump_request
                     params = dump_request(parse_request(operation.replace(".", "_"), params, audience="service"))
                 if self.store.upgrading():
@@ -142,6 +171,7 @@ class _BaseResource:
                     health is not None
                     and getattr(self, 'automatic_discovery', False)
                     and operation not in PURE_OBSERVATION_OPERATIONS
+                    and not operation.startswith("node.")
                 )
                 with bound(health.all()) if bind_harnesses else nullcontext():
                     result = handler(params)
@@ -153,6 +183,10 @@ class _BaseResource:
         except RecursionError:
             return schemas.encode({"error": {"code": "INVALID_ARGUMENT", "message": "Request is too deeply nested"}})
         except Exception as error:
+            if operation == "node.pair":
+                # Neither exception text nor a traceback from the credential exchange is public.
+                logging.error("node.pair failed inside the service (%s)", type(error).__name__)
+                return schemas.encode({"error": {"code": "INTERNAL_ERROR", "message": "Node pairing failed inside the service"}})
             logging.exception("%s failed inside the service", operation)
             detail = f"{type(error).__name__}: {str(error)[:4000]}"
             return schemas.encode(
@@ -209,12 +243,19 @@ class BoardService(_BaseResource):
         runtime_directory: Path | None = None,
         automatic_discovery: bool = False,
         admission_lock: threading.RLock | None = None,
+        node=None,
+        nodes=None,
+        network=None,
     ):
         super().__init__(store)
         self.token = token
         self.live_registry = live_registry
         self.control = control
         self.on_stop = on_stop
+        self.network = network
+        self.nodes = nodes
+        self._node_settings_lock = threading.Lock()
+        self._local_node_stop_lock = threading.Lock()
         self.on_restart = on_restart
         self.console_factory = console_factory
         self.runtime_directory = runtime_directory
@@ -223,7 +264,7 @@ class BoardService(_BaseResource):
         from .harness_health import HarnessHealth
         self.automatic_discovery = automatic_discovery
         self._admission_lock = admission_lock or threading.RLock()
-        self.harnesses = HarnessHealth(store, catalog_refresh=self._refresh_harness_catalog)
+        self.harnesses = HarnessHealth(store, catalog_refresh=self._refresh_harness_catalog, node=nodes.local if nodes is not None else node, nodes=nodes)
         # ADR-027 rule 3: explicit-buddy validation borrows this service's
         # own bounded native refresh for its single re-read of one harness.
         from ..catalog.catalog import register_catalog_reread
@@ -236,7 +277,7 @@ class BoardService(_BaseResource):
         # present it, so a caller-controlled JSON field can never bypass Host control.
         self._console_sessions: dict[str, str] = {}
         self._console_lock = threading.Lock()
-        self.execution_scheduler = None
+        self.node = node
         self.started_at = utc_now()
 
     # -- service ------------------------------------------------------------
@@ -296,13 +337,16 @@ class BoardService(_BaseResource):
             from ...buddy.harnesses.registry import local_capabilities
             from .harness_health import HARNESSES
             from ...harness_selection import bound
-            if params.get('refresh',False):
+            selected = self._catalog_node(params.get('nodeId'))
+            node_id = selected['node_id'] if selected else None
+            remote = selected is not None and not selected['is_local']
+            if params.get('refresh', False):
                 for name in [params['harness']] if params.get('harness') else HARNESSES:
-                    self.harnesses.refresh(name, force=True)
-            elif self.automatic_discovery and not self.store.upgrading():
+                    self.harnesses.refresh(name, force=True, node_id=node_id)
+            elif not remote and self.automatic_discovery and not self.store.upgrading():
                 self.harnesses.kick()
-            records = self.harnesses.all()
-            with bound(records) if self.automatic_discovery or params.get('refresh') else nullcontext():
+            records = self.harnesses.all(node_id=node_id)
+            with bound(records) if remote or self.automatic_discovery or params.get('refresh') else nullcontext():
                 report, capabilities = capability_report(), local_capabilities()
             for record in records:
                 if self.automatic_discovery or record['revision']:
@@ -453,37 +497,67 @@ class BoardService(_BaseResource):
     def user_policy_publish(self, request_json: str) -> str:
         return self._guard("user.policy.publish", request_json, self.evaluation.user_policy_publish)
 
-    def _refresh_harness_catalog(self, name, record, catalog_scan_claimed=False):
+    def _catalog_node(self, node_id):
+        if node_id is None:
+            return None
+        record = self.store.node_record(node_id)
+        if record['trust_state'] != 'active':
+            raise BoardError('NODE_REVOKED', 'Execution node is not trusted', nodeId=node_id)
+        return record
+
+    def _refresh_harness_catalog(self, name, record, catalog_scan_claimed=False, *, node_id=None, native=None):
         from ...protocol.reasons import reason
         from ..catalog import catalog, catalog_store
         from ...buddy.harnesses.registry import adapter
         from ...harness_selection import bound
-        if self.harnesses.get(name)['revision'] != record['revision']:
+        if node_id is not None and native is None:
+            if self._catalog_node(node_id)['is_local']:
+                node_id = None
+            else:
+                self.harnesses.refresh(name, force=True, catalog_scan_claimed=catalog_scan_claimed, node_id=node_id)
+                return
+        if self.harnesses.get(name, node_id=node_id)['revision'] != record['revision']:
             return
-        observation = catalog_store.begin(self.evaluation, harnesses=[record])
         try:
-            with bound([record], environment=self.harnesses.environment()):
-                native = adapter(name).discover_models(state_dir=self.store.directory)
-                payload = catalog.discovery_payload(native, harness=name)
+            if native is None:
+                observation = catalog_store.begin(self.evaluation, harnesses=[record], node_id=node_id)
+                with bound([record], environment=self.harnesses.environment()):
+                    if self.node is None:
+                        native = adapter(name).discover_models(state_dir=self.store.directory)
+                    else:
+                        details = self.harnesses.node.discover(name, manual_path=record['manualPath'], include_catalog=True,
+                                                            search_path=self.harnesses.environment().get('PATH'))
+                        native = details.get('catalog', {})
+            else:
+                observation = None
+            payload = catalog.discovery_payload(native, harness=name)
             native_fact = (next((item for item in payload['discoveries'] if item['harness'] == name), None)
                            if 'discoveries' in native else None)
             if native_fact is None:
                 raise BoardError('CATALOG_INVALID', 'Native discovery omitted its harness observation', harness=name)
             payload['discoveries'] = [native_fact]
-            catalog_store.record(self.evaluation, payload, observation['sequence'], health_generation=(name, record['revision']))
-        except BoardError as error:
-            if error.code != 'UPGRADE_IN_PROGRESS':
+            if observation is None:
+                observation = catalog_store.begin(self.evaluation, harnesses=[record], node_id=node_id)
+            catalog_store.record(self.evaluation, payload, observation['sequence'],
+                                 health_generation=(name, record['revision']), node_id=node_id)
+        except (BoardError, rpc_error.CCBaseError) as error:
+            if node_id is None and getattr(error, 'code', None) != 'UPGRADE_IN_PROGRESS':
                 self.harnesses.invalidate(name, record['revision'],
-                                          cause=reason('catalog.discovery-failed', harness=name, errorCode=error.code))
+                                          cause=reason('catalog.discovery-failed', harness=name, errorCode=str(error.code)))
+            elif node_id is not None:
+                self.store.record_service_issue(f'harness-catalog:{node_id}:{name}', error)
+        else:
+            if node_id is not None:
+                self.store.clear_service_issue(f'harness-catalog:{node_id}:{name}')
 
-    def _reread_catalog_for_validation(self, name):
+    def _reread_catalog_for_validation(self, name, *, node_id=None):
         """One bounded re-read through the service's ordinary refresh path."""
-        self.harnesses.refresh(name, force=True, catalog_scan_claimed=True)
+        self.harnesses.refresh(name, force=True, catalog_scan_claimed=True, node_id=node_id)
 
     def harness_set(self, request_json: str) -> str:
         def handler(params):
             name = params['harness']
-            return {'harness': self.harnesses.set_path(name, params['path'])}
+            return {'harness': self.harnesses.set_path(name, params['path'], node_id=params.get('nodeId'))}
         return self._guard('harness.set', request_json, handler)
 
     def accounts(self, request_json: str) -> str:
@@ -558,40 +632,180 @@ class BoardService(_BaseResource):
             return response
         return self._guard('harness.prepare', request_json, handler)
 
-    def quota_redetect(self, request_json: str) -> str:
-        from ..routing.quota_routing import redetect
-        from ...protocol.usage import identifier
+    def cooling_clear(self, request_json: str) -> str:
+        from ..routing.cooling import clear_cooling
 
+        def handler(db, params):
+            return clear_cooling(db, params.get('harness'), params.get('provider'),
+                                 group_id=params.get('groupId'), model=params.get('model'), node_id=params.get('nodeId'))
+
+        return self._group_operation('cooling.clear', request_json, handler)
+
+    def concurrency_group_create(self, request_json: str) -> str:
+        from ..evaluation.user_policy import concurrency_group_create
+
+        return self._group_operation('concurrency.group.create', request_json,
+                                     concurrency_group_create)
+
+    def concurrency_group_update(self, request_json: str) -> str:
+        from ..evaluation.user_policy import concurrency_group_update
+
+        return self._group_operation('concurrency.group.update', request_json,
+                                     concurrency_group_update)
+
+    def concurrency_group_assign(self, request_json: str) -> str:
+        from ..evaluation.user_policy import concurrency_group_assign
+
+        return self._group_operation('concurrency.group.assign', request_json,
+                                     concurrency_group_assign)
+
+    def concurrency_group_delete(self, request_json: str) -> str:
+        from ..evaluation.user_policy import concurrency_group_delete
+
+        return self._group_operation('concurrency.group.delete', request_json,
+                                     concurrency_group_delete)
+
+    def cooling_group_create(self, request_json: str) -> str:
+        from ..evaluation.user_policy import cooling_group_create
+
+        return self._group_operation('cooling.group.create', request_json,
+                                     cooling_group_create)
+
+    def cooling_group_update(self, request_json: str) -> str:
+        from ..evaluation.user_policy import cooling_group_update
+
+        return self._group_operation('cooling.group.update', request_json,
+                                     cooling_group_update)
+
+    def cooling_group_assign(self, request_json: str) -> str:
+        from ..evaluation.user_policy import cooling_group_assign
+
+        return self._group_operation('cooling.group.assign', request_json,
+                                     cooling_group_assign)
+
+    def cooling_group_delete(self, request_json: str) -> str:
+        from ..evaluation.user_policy import cooling_group_delete
+
+        return self._group_operation('cooling.group.delete', request_json,
+                                     cooling_group_delete)
+
+    def node_network(self, request_json: str) -> str:
         def handler(params):
-            request_id = params['requestId']
-            name = params['harness']
-            from .harness_health import _name
-            _name(name)
-            provider = identifier(params['provider'])
-            if provider is None:
-                raise BoardError('INVALID_ARGUMENT', 'provider must be one identifier, not free text')
-            request = {'harness': name, 'provider': provider}
-            command_id = 'quota-redetect:' + request_id
+            if workflow_module.console_authority_from_scope():
+                if params.get("action", "status") != "status":
+                    raise BoardError("FORBIDDEN", "Changing Board networking requires local service authority")
+                return self.network_status()
+            return self._require_node_network().configure_network(params)
+        return self._guard("node.network", request_json, handler)
+
+    def network_status(self):
+        if self.network is not None:
+            return self.network.network_status()
+        with self.store.db.read() as db:
+            return offline_relay_status() | {"configured": False, "boardId": board_id(db)}
+
+    def _require_node_network(self):
+        if self.network is None:
+            raise BoardError("C4_UNAVAILABLE", "Board networking requires the Board daemon")
+        return self.network
+
+    def node_pair(self, request_json: str) -> str:
+        def handler(params):
+            node_id = params["nodeId"]
+            with self.store.db.read() as db:
+                local_id = local_node_id(db)
+                identity = board_id(db)
+            if node_id == local_id:
+                raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be paired")
+            if params.get("boardId", identity) != identity:
+                raise BoardError("INVALID_ARGUMENT", "Pairing credentials belong to another Board")
+            self._require_node_network()
+            try:
+                candidate = self.nodes.candidate(node_id, params["relayRoute"], params["token"])
+                try:
+                    info = candidate.call("node_info")
+                finally:
+                    candidate.client.close()
+            except BoardError as error:
+                raise BoardError(error.code, "Could not verify the execution node for pairing", nodeId=node_id) from None
+            if params.get("ledgerId") not in (None, info["ledgerId"]):
+                raise BoardError("NODE_LEDGER_MISMATCH", "Pairing credentials name a different dispatch ledger")
+            with self._node_settings_lock:
+                result = self.store.pair_node(params, info)
+                self.nodes.forget(node_id, current=(params["relayRoute"], params["token"]))
+                return result
+        return self._guard("node.pair", request_json, handler)
+
+    def node_revoke(self, request_json: str) -> str:
+        def handler(params):
+            with self._node_settings_lock:
+                try:
+                    return self.store.revoke_node(params["nodeId"])
+                finally:
+                    if self.nodes is not None:
+                        self.nodes.forget(params["nodeId"])
+        return self._guard("node.revoke", request_json, handler)
+
+    def node_stop(self, request_json: str) -> str:
+        def handler(params):
+            node_id = params["nodeId"]
+            fields = {"requireIdle": params.get("requireIdle", False), "drainSeconds": params.get("drainSeconds", 0)}
+            row = self.store.node_record(node_id)
+            if row["trust_state"] != "active":
+                raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=node_id)
+            if row["is_local"]:
+                if workflow_module.console_authority_from_scope():
+                    raise BoardError("FORBIDDEN", "Stopping the local execution node requires local service authority")
+                if self.node is None:
+                    raise BoardError("NODE_CONTROL_UNAVAILABLE", "Local execution node is unavailable", nodeId=node_id)
+                with self._local_node_stop_lock:
+                    with self._admission_lock:
+                        self.control["local_node_stop_requested"] = True
+                    accepted = False
+                    try:
+                        reply = self.node.call("node_stop", **fields)
+                        accepted = reply["accepted"]
+                    finally:
+                        if not accepted:
+                            self.control["local_node_stop_requested"] = False
+            else:
+                self._require_node_network()
+                reply = self.nodes.get(node_id).call("node_stop", **fields)
+            return {"nodeId": node_id, **reply}
+        return self._guard("node.stop", request_json, handler)
+
+    def node_list(self, request_json: str) -> str:
+        return self._guard("node.list", request_json,
+                           lambda _: {"nodes": self.store.list_nodes(), "network": self.network_status()})
+
+    def node_rename(self, request_json: str) -> str:
+        return self._guard("node.rename", request_json,
+                           lambda params: self.store.rename_node(params["nodeId"], params["nodeAlias"]))
+
+    def _group_operation(self, operation, request_json, mutate):
+        def handler(params):
+            if operation != 'cooling.clear':
+                from ..evaluation.user_policy import require_console
+                require_console()
+            command_id = operation.replace('.', '-') + ':' + params.pop('requestId')
             with self.store.db.write() as db:
-                previous = self.store._receipt(db, command_id, 'quota.redetect', request, 'quota-control')
+                previous = self.store._receipt(db, command_id, operation, params, 'group-control')
                 if previous is not None:
                     return {**previous, 'duplicate': True}
-                response = {**redetect(db, name, provider), 'duplicate': False}
-                self.store._append_event(db, 'harness.quota_redetect', payload=response)
-                self.store._store_receipt(db, command_id, 'quota.redetect', request, response, subject='quota-control')
+                response = {**mutate(db, params), 'duplicate': False}
+                self.store._append_event(db, operation, payload=response)
+                self.store._store_receipt(db, command_id, operation, params, response, subject='group-control')
                 head = self.store._head_of(db)
             self.store._notify(head)
             return response
-        return self._guard('quota.redetect', request_json, handler)
+        return self._guard(operation, request_json, handler)
 
-    def _touch_harnesses(self, params, *, explicit=False):
+    def _touch_harnesses(self, buddy=None):
         if not self.automatic_discovery:
             return
-        choice = params.get('buddy')
-        if isinstance(choice, str) and choice != 'route':
-            with self.store.db.read() as connection:
-                name = workflow_module.named_buddy(connection, choice)['harness']
-            if explicit and name in HARNESS_NAMES and self.harnesses.get(name)['status'] != 'ready':
+        if buddy is not None:
+            name = buddy["harness"]
+            if self.harnesses.get(name)['status'] != 'ready':
                 self.harnesses.refresh(name, force=True)
         self.harnesses.kick()
 
@@ -607,12 +821,29 @@ class BoardService(_BaseResource):
         def handler(params: dict) -> dict:
             from ..catalog import catalog, catalog_store
 
-            schemas.reject_unknown(params, set(), "model.catalog.refresh")
-            if self.automatic_discovery:
+            schemas.reject_unknown(params, {"nodeId"}, "model.catalog.refresh")
+            node_id = schemas.optional_string(params, "nodeId", max_length=36)
+            self._catalog_node(node_id)
+            if self.automatic_discovery or node_id is not None:
                 from .harness_health import HARNESSES
-                for name in HARNESSES:
-                    self.harnesses.refresh(name, force=True)
-                return catalog_store.response(self.evaluation)
+
+                def refresh(selected):
+                    for name in HARNESSES:
+                        self.harnesses.refresh(name, force=True, node_id=selected)
+
+                if node_id is not None or self.nodes is None:
+                    refresh(node_id)
+                else:
+                    remote_ids = [item for item in self.nodes.active_ids() if item != self.nodes.local.node_id]
+                    if remote_ids:
+                        with ThreadPoolExecutor(max_workers=len(remote_ids)) as executor:
+                            pending = [executor.submit(refresh, remote) for remote in remote_ids]
+                            refresh(None)
+                            for probe in pending:
+                                probe.result()
+                    else:
+                        refresh(None)
+                return catalog_store.response(self.evaluation, node_id=node_id)
             from ...harness_selection import bound
             observation = catalog_store.begin(self.evaluation)
             with bound(observation['harnesses']):
@@ -625,7 +856,7 @@ class BoardService(_BaseResource):
         from ..catalog import catalog_store
 
         def handler(params):
-            self._touch_harnesses(params)
+            self._touch_harnesses()
             return catalog_store.buddies(self.evaluation, params)
         return self._guard("buddy.list", request_json, handler)
 
@@ -644,9 +875,13 @@ class BoardService(_BaseResource):
 
     def workflow_submit(self, request_json: str) -> str:
         def handler(params):
-            normalized=self.store.workflow.normalize_submission(params)
+            normalized = self.store.workflow.normalize_submission(params)
+            with self.store.db.read() as connection:
+                target = resolve_execution_target(connection, normalized.get("executionTarget", "local"))
+                if target["trust_state"] != "active":
+                    raise BoardError("NODE_REVOKED", "Execution target is not trusted", nodeId=target["node_id"])
             return self.store.workflow.submit_normalized(normalized,
-                prepare_buddy=lambda: self._touch_harnesses(normalized,explicit=True))
+                prepare_buddy=self._touch_harnesses)
         return self._guard("workflow.submit", request_json, handler)
 
     def workflow_get(self, request_json: str) -> str:
@@ -657,7 +892,7 @@ class BoardService(_BaseResource):
         def handler(params: dict) -> dict:
             return self.store.workflow.continue_run(
                 params, console_authority=workflow_module.console_authority_from_scope(),
-                prepare_buddy=lambda normalized: self._touch_harnesses(normalized, explicit=True),
+                prepare_buddy=self._touch_harnesses,
             )
 
         return self._guard("workflow.continue", request_json, handler)
@@ -816,36 +1051,26 @@ class BoardService(_BaseResource):
 
 
     # -- executions ---------------------------------------------------------
-    def admit_execution(self, nonce: str, task_id: str | None = None) -> dict:
+    def admit_execution(self, nonce: str | None = None, task_id: str | None = None) -> dict:
+        if self.automatic_discovery and not self.control.get("local_node_stop_requested"):
+            # Refresh the queued harness before admission freezes its continuation.
+            with self.store.db.read() as db:
+                names = {row[0] for row in db.execute(
+                    "SELECT DISTINCT t.adapter FROM tasks t JOIN workflow_runs r ON r.run_id=t.task_id"
+                    " WHERE t.state='queued' AND r.target_node_id=?"
+                    " AND t.queue_reason IN ('awaiting-execution','capacity','awaiting-buddy-validation')",
+                    (local_node_id(db),))}
+            for name in sorted(names & set(HARNESS_NAMES)):
+                self.harnesses.refresh(name, preflight=True)
+        params = {"taskId": task_id} if task_id else {}
+        self.store.workflow.prepare_continuation_workspace(params)
+        self.store.workflow.prepare_dispatch(params, local_stopped=bool(self.control.get("local_node_stop_requested")))
         with self._admission_lock:
             if self.control.get("stopping") or self.control.get("restart_requested"):
                 return {"claim": None, "reason": "service-stopping"}
-            if self.automatic_discovery:
-                # Refresh the queued harness before admission freezes its continuation.
-                with self.store.db.read() as db:
-                    names = {row[0] for row in db.execute(
-                        "SELECT DISTINCT adapter FROM tasks WHERE state='queued' "
-                        "AND queue_reason IN ('awaiting-execution','capacity','awaiting-buddy-validation')")}
-                for name in sorted(names & set(HARNESS_NAMES)):
-                    self.harnesses.refresh(name, preflight=True)
-            self.store.workflow.prepare_continuation_workspace({"taskId": task_id} if task_id else {})
-            return self.store.admit_execution(nonce, task_id=task_id)
-
-    def execution_progress(self, request_json: str) -> str:
-        def handler(params: dict) -> dict:
-            verify = self.execution_scheduler.verify_identity if self.execution_scheduler is not None else None
-            response = self.store.execution_progress(params, verify_identity=verify)
-            if self.execution_scheduler is not None:
-                # A budget notification is an unchanged waitingReason hint with a
-                # new waitingReasonSeq: it advances the attempt's monotone barrier
-                # without adding a store event, and the budget observation still
-                # needs its wake on every accepted progress.
-                self.execution_scheduler.wake_attempt(params["attemptId"])
-            return response
-        return self._guard("execution.progress", request_json, handler)
-
-    def execution_result(self, request_json: str) -> str:
-        return self._guard("execution.result", request_json, self.store.execution_result_reference)
+            return self.store.admit_execution(
+                nonce, task_id=task_id, local_stopped=bool(self.control.get("local_node_stop_requested")),
+                dispatch_prepared=True)
 
     def execution_profile(self, request_json: str) -> str:
         return self._guard("execution.profile", request_json, self.store.profile.answer)

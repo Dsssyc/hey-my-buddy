@@ -135,6 +135,9 @@ def main(argv: list[str] | None = None, *, credential_document=_NO_CREDENTIAL_DO
             elif args.method == "paths":
                 from ..install.skill_install import paths
                 result = paths(wire)
+            elif args.method in ("node-init", "node-run", "node-rotate-key"):
+                from ..buddy.node.cli import NODE_LOCAL_OPERATIONS
+                result = NODE_LOCAL_OPERATIONS[args.method](wire)
             elif args.method in ("await", "conclude"):
                 from .blocking import WaitAbandoned, await_run, conclude_run
                 if args.method == "await":

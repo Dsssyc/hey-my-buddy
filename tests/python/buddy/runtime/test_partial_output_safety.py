@@ -18,16 +18,16 @@ class PartialOutputSafetyTests(unittest.TestCase):
             "projectKind": "folder", "access": "write", "integrator": {"role": "host"}}}
         context.effective_workspace = context.turn_input["executionWorkspace"]
         result = AdapterOutcome("failed", result={"modelResponded": True}, shutdown_confirmed=True)
-        with patch("hey_my_buddy.blackboard.tasks.workflow.workspace_module") as git:
+        with patch("hey_my_buddy.buddy.runtime.partial_outputs.workspace") as git:
             self.assertFalse(enrich(context, result))
-            git.assert_not_called()
+            git.seal.assert_not_called()
         self.assertNotIn("partialWorkspaceSeal", result.result)
         self.assertNotIn("partialSealError", result.result)
 
     def context(self):
         return SimpleNamespace(turn_input={"version": 4, "executionWorkspace": {
                                    "workspaceId": "ws-" + "a" * 32, "manifestSha256": "b" * 64}},
-                               effective_workspace={"path": "/private/fixture"},
+                               effective_workspace={"path": "/private/fixture"}, node_workspace=None,
                                environment={"HMB_STATE_DIR": "/private/fixture-state"},
                                task_id="run", attempt_id="attempt")
 
@@ -42,19 +42,19 @@ class PartialOutputSafetyTests(unittest.TestCase):
 
     def test_unconfirmed_stop_and_explicit_pre_model_failure_never_scan_checkout(self):
         for stopped, payload in ((False, {"modelResponded": True}), (True, {"modelResponded": False})):
-            with self.subTest(stopped=stopped, payload=payload), patch("hey_my_buddy.blackboard.tasks.workflow.workspace_module") as workspace:
+            with self.subTest(stopped=stopped, payload=payload), patch("hey_my_buddy.buddy.runtime.partial_outputs.workspace") as workspace:
                 result = AdapterOutcome("failed", result=payload, shutdown_confirmed=stopped)
                 capture(self.context(), result)
-                workspace.assert_not_called()
+                workspace.seal.assert_not_called()
                 self.assertNotIn("partialWorkspaceSeal", result.result)
 
     def test_model_responded_without_changed_paths_publishes_no_partial_output(self):
         # Model output alone does not prove that managed files changed;
         # an unchanged checkout carries no work evidence to publish.
-        module = SimpleNamespace(seal=Mock(return_value={"changedPaths": []}))
+        module = SimpleNamespace(seal=Mock(return_value={"changedPaths": [], "snapshot": {}}))
         result = AdapterOutcome("failed", result={"modelResponded": True, "code": "transport-error"},
                                 shutdown_confirmed=True)
-        with patch("hey_my_buddy.blackboard.tasks.workflow.workspace_module", return_value=module):
+        with patch("hey_my_buddy.buddy.runtime.partial_outputs.workspace", new=module):
             capture(self.context(), result)
         module.seal.assert_called_once()
         for key in ("partialWorkspaceSeal", "workspaceManifest", "partialOutput"):
@@ -64,8 +64,8 @@ class PartialOutputSafetyTests(unittest.TestCase):
         for payload in ({"modelResponded": True, "code": "transport-error"},
                         {"modelResponded": None, "code": "native-exit"}, {}):
             with self.subTest(payload=payload), patch(
-                    "hey_my_buddy.blackboard.tasks.workflow.workspace_module",
-                    return_value=SimpleNamespace(seal=Mock(return_value={"changedPaths": ["src/one.py"]}))):
+                    "hey_my_buddy.buddy.runtime.partial_outputs.workspace",
+                    new=SimpleNamespace(seal=Mock(return_value={"changedPaths": ["src/one.py"]}))):
                 result = AdapterOutcome("failed", result=dict(payload), shutdown_confirmed=True)
                 capture(self.context(), result)
                 self.assertEqual(result.result["partialWorkspaceSeal"]["changedPaths"], ["src/one.py"])
@@ -80,9 +80,9 @@ class PartialOutputSafetyTests(unittest.TestCase):
         module = SimpleNamespace(seal=Mock(return_value={"changedPaths": ["src/one.py"]}))
         result = AdapterOutcome("failed", result={"modelResponded": True}, shutdown_confirmed=True)
         with patch("hey_my_buddy.buddy.runtime.partial_outputs.turn_manifest", return_value=resolved) as read, patch(
-                "hey_my_buddy.blackboard.tasks.workflow.workspace_module", return_value=module):
+                "hey_my_buddy.buddy.runtime.partial_outputs.workspace", new=module):
             capture(context, result)
-        read.assert_called_once_with(Path(context.environment["HMB_STATE_DIR"]), context.turn_input)
+        read.assert_called_once_with(Path(context.environment["HMB_STATE_DIR"]), context.turn_input, node_workspace=None)
         module.seal.assert_called_once_with(Path(context.environment["HMB_STATE_DIR"]), resolved, "run", "attempt")
 
     def test_out_of_scope_failure_preserves_conflict_instead_of_a_partial_output(self):
@@ -90,7 +90,7 @@ class PartialOutputSafetyTests(unittest.TestCase):
         module = SimpleNamespace(seal=Mock(side_effect=error))
         result = AdapterOutcome("failed", result={"modelResponded": True, "code": "transport-error"},
                                 error="Native transport closed", shutdown_confirmed=True)
-        with patch("hey_my_buddy.blackboard.tasks.workflow.workspace_module", return_value=module):
+        with patch("hey_my_buddy.buddy.runtime.partial_outputs.workspace", new=module):
             capture(self.context(), result)
         self.assertEqual(result.result["partialSealError"], error.payload())
         self.assertEqual(result.error, "Native transport closed")
@@ -105,7 +105,7 @@ class PartialOutputSafetyTests(unittest.TestCase):
                 module = SimpleNamespace(seal=Mock(return_value={"changedPaths": ["src/one.py"]}))
                 result = AdapterOutcome("cancelled", {"modelResponded": True, "stopReason": reason},
                                         shutdown_confirmed=True)
-                with patch("hey_my_buddy.blackboard.tasks.workflow.workspace_module", return_value=module):
+                with patch("hey_my_buddy.buddy.runtime.partial_outputs.workspace", new=module):
                     capture(self.context(), result)
                 module.seal.assert_called_once()
                 self.assertEqual(result.result["partialWorkspaceSeal"]["changedPaths"], ["src/one.py"])
@@ -120,7 +120,7 @@ class PartialOutputSafetyTests(unittest.TestCase):
         error = BoardError("WORKSPACE_PATCH_FAILED", "Git could not capture the patch", path="src/one.py")
         module = SimpleNamespace(cumulative_patch=Mock(side_effect=error))
         self.assertEqual(classify_termination(result, timed_out=False, cancel_requested=False), "completed")
-        with patch("hey_my_buddy.blackboard.tasks.workflow.workspace_module", return_value=module):
+        with patch("hey_my_buddy.buddy.runtime.partial_outputs.workspace", new=module):
             workspace_cause = enrich(context, result)
         module.cumulative_patch.assert_called_once_with(context.effective_workspace, seal, "initial-commit")
         self.assertTrue(workspace_cause)
@@ -137,7 +137,7 @@ class PartialOutputSafetyTests(unittest.TestCase):
         error = BoardError("WORKSPACE_PATCH_FAILED", "Git could not capture the patch")
         module = SimpleNamespace(cumulative_patch=Mock(side_effect=error), seal=Mock(return_value=seal))
         original_reason = classify_termination(result, timed_out=False, cancel_requested=False)
-        with patch("hey_my_buddy.blackboard.tasks.workflow.workspace_module", return_value=module):
+        with patch("hey_my_buddy.buddy.runtime.partial_outputs.workspace", new=module):
             workspace_cause = enrich(context, result)
         self.assertFalse(workspace_cause)
         self.assertEqual(result.status, "failed")
@@ -155,7 +155,7 @@ class PartialOutputSafetyTests(unittest.TestCase):
                                 error="Stopped by Host", shutdown_confirmed=True)
         error = BoardError("WORKSPACE_PATCH_FAILED", "Git could not capture the patch", path="src/one.py")
         module = SimpleNamespace(cumulative_patch=Mock(side_effect=error), seal=Mock(return_value=seal))
-        with patch("hey_my_buddy.blackboard.tasks.workflow.workspace_module", return_value=module):
+        with patch("hey_my_buddy.buddy.runtime.partial_outputs.workspace", new=module):
             workspace_cause = enrich(context, result)
         self.assertFalse(workspace_cause)
         self.assertEqual(result.status, "cancelled")
@@ -168,8 +168,8 @@ class PartialOutputSafetyTests(unittest.TestCase):
         error = BoardError("WORKSPACE_SCOPE_VIOLATION", "outside declared scope", paths=["src/forbidden.py"])
         result = AdapterOutcome("failed", result={"modelResponded": True, "code": "native-exit"},
                                 error="Native runner exited", shutdown_confirmed=True)
-        with patch("hey_my_buddy.blackboard.tasks.workflow.workspace_module",
-                   return_value=SimpleNamespace(seal=Mock(side_effect=error))):
+        with patch("hey_my_buddy.buddy.runtime.partial_outputs.workspace",
+                   new=SimpleNamespace(seal=Mock(side_effect=error))):
             capture(self.context(), result)
         self.assertEqual(result.error, "Native runner exited")
         self.assertEqual(result.result["partialSealError"], error.payload())

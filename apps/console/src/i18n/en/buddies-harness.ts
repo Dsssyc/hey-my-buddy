@@ -28,6 +28,9 @@ export default {
   },
   pane: {
     location: "Location",
+    remoteEnvironment: "Remote environment",
+    discoverySource: "Discovery",
+    remoteChecks: "Checks tried",
     permissions: "Permissions",
     path: "Path",
     manual: "Manual",

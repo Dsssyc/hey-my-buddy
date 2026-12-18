@@ -1,13 +1,26 @@
 /** Directory, Router and evaluation addresses use stable identities. */
-export type BuddyView = "harness" | "models" | "router" | "evaluation";
+export type BuddyView = "harness" | "models" | "limits" | "router" | "evaluation";
+export type LimitSection = "concurrency" | "cooling";
 export type EvaluationIdentity = { harness: string; modelId: string; effort: string };
-export type BuddyLocation = { view: BuddyView; target?: string; targetKind?: "model" | "buddy";
-  evaluation?: EvaluationIdentity; profile?: boolean; profileRunId?: string };
+export type BuddyLocation = {
+  view: BuddyView;
+  limitSection?: LimitSection;
+  target?: string;
+  targetKind?: "model" | "buddy";
+  evaluation?: EvaluationIdentity;
+  profile?: boolean;
+  profileRunId?: string;
+};
 
-export function buddyHash({ view, target, targetKind, evaluation, profile, profileRunId }: BuddyLocation): string {
+export function buddyHash({ view, limitSection, target, targetKind, evaluation, profile, profileRunId }: BuddyLocation): string {
   if (view === "evaluation") return `#buddies/evaluation${evaluation ? `/${[evaluation.harness, evaluation.modelId, evaluation.effort].map(encodeURIComponent).join("/")}${profile ? "/profile" : ""}` : ""}`;
   if (view === "router") return `#buddies/router${target ? `/${encodeURIComponent(target)}${profileRunId ? `/${encodeURIComponent(profileRunId)}` : ""}` : ""}`;
   if (view === "harness") return `#buddies/harness${target ? `/${encodeURIComponent(target)}` : ""}`;
+  if (view === "limits") {
+    if (!limitSection && !target) return "#buddies/limits";
+    const section = limitSection ?? "concurrency";
+    return `#buddies/limits/${section}${target ? `/${encodeURIComponent(target)}` : ""}`;
+  }
   return `#buddies/models${target ? `/${targetKind ?? "buddy"}/${encodeURIComponent(target)}` : ""}`;
 }
 
@@ -21,6 +34,16 @@ export function buddyLocation(hash: string, defaultView: "harness" | "models" = 
       if (parts.length === 0) return { view: "harness" };
       if (parts.length !== 1 || !parts[0]) return null;
       return { view: "harness", target: decodeURIComponent(parts[0]) };
+    }
+    if (route === "limits") {
+      if (parts.length === 0) return { view: "limits" };
+      if ((parts[0] !== "concurrency" && parts[0] !== "cooling") || parts.length > 2) return null;
+      if (parts.length === 2 && !parts[1]) return null;
+      return {
+        view: "limits",
+        limitSection: parts[0],
+        ...(parts[1] ? { target: decodeURIComponent(parts[1]) } : {}),
+      };
     }
     if (route === "models") {
       if (parts.length === 0) return { view: "models" };

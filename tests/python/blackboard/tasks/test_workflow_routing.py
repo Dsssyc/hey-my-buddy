@@ -1,6 +1,6 @@
 """Durable Micro task routing with real transactions and no provider/model calls."""
 from __future__ import annotations
-
+from support import FIXTURE_NODE_ID
 import json
 from unittest.mock import patch
 
@@ -95,7 +95,7 @@ class TestWorkflowRouting(WorkflowTestCase):
         board = self.board()
         submitted = self.submit(board)
         self.assertEqual(submitted["routing"]["status"], "explicit")
-        self.assertEqual(submitted["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(submitted["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], str(SCHEMA_VERSION))
         with board.store.db.read() as connection:
@@ -144,14 +144,14 @@ class TestWorkflowRouting(WorkflowTestCase):
         self.assertNotIn("turn", claim["claim"])
         self.select(board, claim)
         selected = board.call("workflow_get", {"runId": submitted["runId"], "includeAudit": True})
-        self.assertEqual(selected["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(selected["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         with board.store.db.read() as connection:
             task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (submitted["runId"],)).fetchone()
             self.assertNotIn("adapter", json.loads(task["spec_json"]))
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM workflow_routes").fetchone()[0], 1)
         claimed = self.claim(board, run_id=submitted["runId"], claim_request_id="execute")
         self.assertEqual(claimed["claim"]["task"]["spec"]["model"], BUDDY["model"])
-        self.assertEqual(claimed["claim"]["turn"]["input"]["context"]["buddy"], BUDDY)
+        self.assertEqual(claimed["claim"]["turn"]["input"]["context"]["buddy"], {"nodeId": FIXTURE_NODE_ID, **BUDDY})
         self.assertTrue(self.routed(board)["alreadyExists"])
 
     def test_partial_buddy_constraints_and_required_capabilities_are_rejected(self):
@@ -191,7 +191,7 @@ class TestWorkflowRouting(WorkflowTestCase):
             self.continue_run(board, submitted)
         self.assertEqual(raised.exception.code, "BUDDY_REQUIRED")
         recovered = self.continue_run(board, submitted, buddy=BUDDY, note="Host selected an installed buddy after routing had no selector")
-        self.assertEqual(recovered["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(recovered["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         self.assertFalse(recovered["awaitingHost"])
         replay = self.continue_run(board, submitted, requestId=submitted["activeRequest"]["requestId"], buddy=BUDDY, note="Host selected an installed buddy after routing had no selector")
         self.assertTrue(replay["alreadyResponded"])
@@ -211,7 +211,7 @@ class TestWorkflowRouting(WorkflowTestCase):
                                    buddy="route", note="Use the now available selector")
         self.assertTrue(replay["alreadyResponded"])
         self.select(board, self.router_claim(board, continued))
-        self.assertEqual(board.call("workflow_get", {"runId": submitted["runId"]})["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(board.call("workflow_get", {"runId": submitted["runId"]})["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
 
     def test_catalog_drift_at_dispatch_is_attention_and_other_work_claims(self):
         board = self.board()
@@ -414,7 +414,7 @@ class TestWorkflowRouting(WorkflowTestCase):
         self.assertEqual(run_next(board.client()), "ran")
         selected = board.call("workflow_get", {"runId": submitted["runId"]})
         self.assertEqual(selected["routing"]["status"], "completed")
-        self.assertEqual(selected["buddy"], {**{key: SECOND_BUDDY[key] for key in BUDDY}, "alias": None})
+        self.assertEqual(selected["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **{key: SECOND_BUDDY[key] for key in BUDDY}, "alias": None})
         self.assertEqual(selected["counts"]["turns"], 0)
         decision_task = board.call("task_get", {"runId": selected["routing"]["taskId"]})["task"]
         self.assertTrue(decision_task["shutdownConfirmed"])
@@ -455,7 +455,7 @@ class TestWorkflowRouting(WorkflowTestCase):
         pass  # Admission is owned by the service.
         claimed = self.claim(board, run_id=submitted["runId"], claim_request_id="authorized-coding-turn")
         self.assertEqual(claimed["claim"]["turn"]["input"]["context"]["buddy"],
-                         {key: selected["buddy"][key] for key in BUDDY})
+                         {key: selected["buddy"][key] for key in ("nodeId", *BUDDY)})
 
     def assert_bounded_router_task(self, board, head, task):
         encoded = task.encode("utf-8")

@@ -146,7 +146,7 @@ class WorkspaceReferenceUpgradeTests(unittest.TestCase):
             load_workspace_growth_stock(fixture, stage='schema33')
 
     def test_legacy_derived_stock_preserves_bound_evidence_from_floor_and_33(self):
-        from hey_my_buddy.blackboard.tasks import workspace
+        from hey_my_buddy import workspace
         from hey_my_buddy.protocol.execution import read_execution_receipt
         for version in (1, 2):
             for direct in (False, True):

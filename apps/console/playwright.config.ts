@@ -18,7 +18,7 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   reporter: "list",
-  use: { baseURL: `http://127.0.0.1:${port}/`, browserName: "chromium", trace: process.env.CI ? "retain-on-failure" : "off" },
+  use: { baseURL: `http://127.0.0.1:${port}/`, browserName: "chromium", headless: true, trace: process.env.CI ? "retain-on-failure" : "off" },
   // https://playwright.dev/docs/test-webserver
   webServer: {
     command: `${previewPython ? `"${previewPython}"` : "uv run --frozen python"} tests/probes/macro_task_console_preview.py --assets "${assets}" --port ${port}`,

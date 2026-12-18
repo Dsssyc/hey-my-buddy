@@ -1,6 +1,6 @@
 """Current Host routing inputs, selection evidence and preference boundaries."""
 from __future__ import annotations
-
+from support import FIXTURE_NODE_ID
 import json
 import tempfile
 import unittest
@@ -63,8 +63,8 @@ class CurrentSubmissionInputTests(unittest.TestCase):
 
     def test_complete_buddy_name_and_explicit_required_fields(self):
         with tempfile.TemporaryDirectory() as root:
-            submitted = self.parse_submit({**self.submit_params(root), "buddy": " / ".join(BUDDY.values())})
-            self.assertEqual(submitted.buddy, " / ".join(BUDDY.values()))
+            submitted = self.parse_submit({**self.submit_params(root), "buddy": "local / " + " / ".join(BUDDY.values())})
+            self.assertEqual(submitted.buddy, "local / " + " / ".join(BUDDY.values()))
             for missing in ("buddy", "checkout", "access", "expectedSeconds", "macroTaskId"):
                 params = self.submit_params(root)
                 del params[missing]
@@ -199,7 +199,7 @@ class RetiredRoutingInputWorkflowTests(WorkflowTestCase):
         delegated = self.routed(board, request_id="direct-buddy", buddy=BUDDY)
         self.assertEqual(delegated["routing"]["status"], "explicit")
         self.assertEqual(delegated["routing"]["source"], "original-explicit")
-        self.assertEqual(delegated["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(delegated["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM workflow_routes").fetchone()[0], 0)
             self.assertIsNone(connection.execute("SELECT current_routing_id FROM workflow_runs").fetchone()[0])
@@ -260,7 +260,7 @@ class RetiredRoutingInputWorkflowTests(WorkflowTestCase):
         with self.assertRaises(BoardError) as raised:
             board.call("workflow_continue", {"runId": view["runId"],
                 "requestId": view["activeRequest"]["requestId"],
-                "input": "keep going", "buddy": " / ".join(BUDDY.values())})
+                "input": "keep going", "buddy": "local / " + " / ".join(BUDDY.values())})
         self.assertEqual(raised.exception.code, "INVALID_ARGUMENT")
         updated = self.continue_run(board, view, buddy=BUDDY, note="Host selected the installed buddy")
         self.assertEqual(updated["routing"]["source"], "host-override")

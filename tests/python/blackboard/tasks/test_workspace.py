@@ -11,7 +11,8 @@ import uuid
 from unittest.mock import patch
 
 from hey_my_buddy.errors import BoardError
-from hey_my_buddy.blackboard.tasks import workspace, macro_task_deletion_workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import macro_task_deletion_workspace
 from hey_my_buddy.blackboard.store.store import BoardStore
 from hey_my_buddy.blackboard.tasks.workspace_bindings import MANIFEST_OWNERS_CTE
 from hey_my_buddy.paths import native_path
@@ -43,9 +44,9 @@ def deletion_sql_inputs(case, manifests, artifacts=()):
                 "INSERT OR IGNORE INTO projects(project_id,kind,path) VALUES(?,'git',?)",
                 (project_id, manifest['checkoutRoot']))
             connection.execute(
-                "INSERT OR IGNORE INTO workflow_runs(run_id,standalone_project_id,creation_key,title,"
+                "INSERT OR IGNORE INTO workflow_runs(target_node_id,run_id,standalone_project_id,creation_key,title,"
                 "project_kind,checkout,execution_workspace_json,workspace_id,workspace_manifest_sha256,state,created_at,updated_at)"
-                " VALUES(?,?,?,?,'git',?,?,?,?,?,?,?)",
+                " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,'git',?,?,?,?,?,?,?)",
                 (run_id, project_id, 'fixture-' + identifier, 'Fixture workspace', manifest['kind'],
                  '{}', identifier, manifest['manifestSha256'], 'cancelled', now, now))
             connection.execute(
@@ -74,7 +75,7 @@ def deletion_sql_inputs(case, manifests, artifacts=()):
     with store.db.read() as connection:
         owners = [dict(row) for row in connection.execute(
             f'WITH manifest_owners AS ({MANIFEST_OWNERS_CTE})'
-            ' SELECT o.*,r.standalone_project_id AS project_id FROM manifest_owners o'
+            ' SELECT o.*,r.target_node_id AS node_id,r.standalone_project_id AS project_id FROM manifest_owners o'
             ' JOIN workflow_runs r ON r.run_id=o.owner_run_id')
             if (row['workspace_id'], row['manifest_sha256']) in pairs]
         records = [dict(row) for row in connection.execute(

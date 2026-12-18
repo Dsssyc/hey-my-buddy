@@ -184,8 +184,8 @@ class PrivatePublicationTests(unittest.TestCase):
             private_files.publish_bytes(immutable, NEW, immutable=True)
         self.assertEqual(list(native_path(directory).glob('.*.tmp')), [])
         binding = {'taskId': 'task', 'attemptId': 'attempt', 'generation': 1}
-        execution.fsync_json(directory / execution.STARTUP, binding)
-        self.assertEqual(execution._private_json(directory / execution.STARTUP), binding)
+        execution.fsync_json(directory / 'execution-input.json', binding)
+        self.assertEqual(execution._private_json(directory / 'execution-input.json'), binding)
         receipt = {**binding, 'version': 2, 'createdAt': '2026-10-25T00:00:00+00:00', 'report': {}}
         receipts.write_receipt(directory, receipt)
         reference = execution.receipt_reference(directory)

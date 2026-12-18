@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
+from support import catalog_buddy_id
 from support import BoardTestCase, FakeClock, wait_for
 
 
@@ -28,7 +29,7 @@ from admission import run_next, admit_execution
 from hey_my_buddy.buddy.runtime.execution import Execution
 from hey_my_buddy.paths import native_path
 
-BUDDY_ID = "dsh:deepseek-official:deepseek-flash:off"
+BUDDY_ID = catalog_buddy_id("dsh:deepseek-official:deepseek-flash:off")
 CATALOG_BUDDY = {
     "buddyId": BUDDY_ID,
     "label": "DeepSeek-V41-Flash · off",
@@ -43,7 +44,7 @@ CATALOG_BUDDY = {
     "description": "fixture decision model",
     "source": "manual",
 }
-SECOND_BUDDY_ID = "dsh:deepseek-official:deepseek-v4-pro:high"
+SECOND_BUDDY_ID = catalog_buddy_id("dsh:deepseek-official:deepseek-v4-pro:high")
 SECOND_BUDDY = {
     **CATALOG_BUDDY,
     "buddyId": SECOND_BUDDY_ID,
@@ -54,7 +55,7 @@ SECOND_BUDDY = {
 }
 #: A second effort-high buddy, so a test can pin or constrain to `effort:
 #: high` and still leave two legal candidates for the Router path.
-THIRD_BUDDY_ID = "dsh:deepseek-official:deepseek-flash:high"
+THIRD_BUDDY_ID = catalog_buddy_id("dsh:deepseek-official:deepseek-flash:high")
 THIRD_BUDDY = {
     **CATALOG_BUDDY,
     "buddyId": THIRD_BUDDY_ID,
@@ -390,7 +391,7 @@ class SelectionRequestTests(DecisionTestCase):
         # input really reaches a Router and adoption rechecks the hard bounds.
         self.seed(board, buddies=(CATALOG_BUDDY, SECOND_BUDDY, THIRD_BUDDY))
         for name, constraints, field, replacement in (
-            ("fixed", {"effort": "high"}, "effort", "off"),
+            ("fixed", {"effort": "high"}, "effort", "changed"),
             ("capability", {"requiredCapabilities": ["input:text"]}, "input_modalities_json", "[]"),
         ):
             with self.subTest(name=name):
@@ -546,7 +547,7 @@ class DecisionFailureTests(DecisionTestCase):
         self.readonly_start.assert_not_called()
 
     def test_malformed_native_output_waits_for_stop_without_touching_the_table(self):
-        from hey_my_buddy.blackboard.tasks.interruption import _directory
+        from hey_my_buddy.private_dirs import attempt_root
         from hey_my_buddy.protocol.execution import read_execution_receipt
         board = self.board()
         self.seed(board)
@@ -557,7 +558,8 @@ class DecisionFailureTests(DecisionTestCase):
         self.assertEqual(task["attemptState"], "finalizing")
         with board.store.db.read() as connection:
             attempt = board.store._attempt_row(connection, task["selectedAttempt"]["attemptId"])
-            receipt = read_execution_receipt(_directory(board.store, attempt))
+            receipt = read_execution_receipt(attempt_root(board.directory, attempt["model_harness"],
+                                                          attempt["task_id"], attempt["attempt_id"]))
         self.assertEqual(receipt["report"]["result"]["code"], "invalid-native-result")
         self.assertFalse(receipt["report"]["shutdownConfirmed"])
 
@@ -831,25 +833,17 @@ class DecisionFailureTests(DecisionTestCase):
         first = self.request(board, request_id="interrupted-router")
         claim = admit_execution(board.client(), "n" * 32, task_id=first["runId"])["claim"]
         attempt = claim["attempt"]
-        identity = {"bootId": "macos:00000000-0000-0000-0000-000000000001", "pid": 123,
-                    "startedAt": 123250000, "jobName": None}
-        from hey_my_buddy.protocol.execution import fsync_json
-        evidence = board.directory / "attempts" / first["runId"] / attempt["attemptId"]
-        evidence.mkdir(parents=True)
-        binding = {"taskId": first["runId"], "attemptId": attempt["attemptId"], "generation": attempt["generation"]}
-        fsync_json(evidence / "spawn.intent", binding)
-        fsync_json(evidence / "spawn.marker", {**binding, "processIdentity": identity})
-        with patch("hey_my_buddy.protocol.process_identity.inspect_process_identity", return_value="alive"):
-            restarted = self.board()
+        from support import prove_node_stop
+        restarted = self.board()
         self.assertEqual(self.decision(restarted, first["decisionId"])["status"], "running")
         self.assertEqual(restarted.store.capacity_report()["totalActive"], 1)
-        with patch("hey_my_buddy.protocol.process_identity.inspect_process_identity", return_value="identity-absent"), \
-                patch.object(restarted.store.workflow, "seal_interrupted_turn", side_effect=OSError("seal unavailable")):
-            self.assertEqual(restarted.store.recover_executions(), [])
+        with patch("hey_my_buddy.buddy.node.interruption.interrupted_report",
+                   side_effect=OSError("seal unavailable")) as interrupted_report:
+            self.assertEqual(prove_node_stop(restarted, attempt["attemptId"]), [])
+            interrupted_report.assert_called_once()
         self.assertEqual(self.decision(restarted, first["decisionId"])["status"], "running")
         self.assertEqual(restarted.store.capacity_report()["totalActive"], 1)
-        with patch("hey_my_buddy.protocol.process_identity.inspect_process_identity", return_value="identity-absent"):
-            restarted.store.recover_executions()
+        prove_node_stop(restarted, attempt["attemptId"])
         decision = self.decision(restarted, first["decisionId"])
         self.assertEqual(decision["status"], "failed")
         self.assertIsNone(decision["output"])
@@ -970,7 +964,7 @@ class DecisionSurfaceTests(DecisionTestCase):
         # The ordered list and each dispatch's compact trial add explicit facts;
         # the summary still omits the frozen model packet and raw tool stream.
         self.assertNotIn("modelProfile", compact["selectedBuddy"])
-        self.assertLess(len(json.dumps(compact)), 4000, "the default read includes frozen Router settings and bounded receipts but stays small")
+        self.assertLess(len(json.dumps(compact)), 4500, "the default read includes frozen Router settings and bounded receipts but stays small")
         self.assertTrue({"input", "output", "requested", "toolEvidence"}.isdisjoint(compact))
         audit = self.decision(board, request["decisionId"])
         self.assertEqual(audit["input"]["operation"], "select")

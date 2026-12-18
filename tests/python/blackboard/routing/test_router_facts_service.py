@@ -3,6 +3,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from support import catalog_buddy_id
 from support import BoardTestCase, wait_for
 from buddy.harnesses.fixture_selection import select_fixture
 from hey_my_buddy.protocol.client import BoardClient
@@ -18,7 +19,7 @@ class RouterFactsServiceTests(BoardTestCase):
                            "models": [{"id": "fixture-model", "name": "Offline peer", "inputModalities": ["text"]}]}],
             "warnings": [],
         })
-        ids = [f"codex:openai:fixture-model:{effort}" for effort in ("low", "high")]
+        ids = [catalog_buddy_id(f"codex:openai:fixture-model:{effort}") for effort in ("low", "high")]
         board = self.board()
         board.call("model_catalog_refresh", {})
         board.console_call("user_policy_publish", {
@@ -48,6 +49,11 @@ class RouterFactsServiceTests(BoardTestCase):
                 return value if value["status"] not in ("queued", "running") else None
 
             decision = wait_for(completed, timeout=30)
+            if decision["status"] != "completed":
+                logs = self.directory / "attempts" / decision["runId"]
+                detail = [(path.name, path.read_text(encoding="utf-8", errors="replace")[-4000:])
+                          for path in logs.glob("*/execution.*.log")]
+                self.fail(str({"reason": decision["reason"], "executionLogs": detail}))
             self.assertEqual(decision["status"], "completed", decision)
             packet = decision["input"]
             self.assertEqual(packet["expectedSeconds"], 1800)

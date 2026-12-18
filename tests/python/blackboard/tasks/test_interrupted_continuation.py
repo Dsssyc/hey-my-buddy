@@ -7,7 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from blackboard.tasks.test_workflow import NONCE, WorkflowTestCase
-from hey_my_buddy.blackboard.tasks import interruption
+from support import prove_node_stop
+from hey_my_buddy.buddy.node.interruption import interrupted_native_facts
 from hey_my_buddy.buddy.harnesses.dsh.session_records import session_record_facts
 from hey_my_buddy.protocol.turn_checkpoint import input_hash
 from hey_my_buddy.blackboard.tasks.worker_sessions import deletable_sessions
@@ -23,24 +24,20 @@ IDENTITY = {"bootId": "macos:00000000-0000-0000-0000-000000000001", "pid": 123,
 
 
 class InterruptedContinuationTests(WorkflowTestCase):
-    def interrupted(self, board, claim):
+    def native_facts(self, document):
+        return interrupted_native_facts(self.directory, document["context"]["buddy"]["harness"],
+                                        document["taskId"], document["attemptId"], document,
+                                        turn_manifest(self.directory, document))
+
+    def interrupted(self, board, claim, *, receipt_rejection=None):
         attempt = claim["claim"]["attempt"]
         attempt_id = attempt["attemptId"]
-        board.call('execution_progress', {'attemptId': attempt_id, 'generation': attempt['generation'], 'nonce': NONCE, 'processIdentity': IDENTITY})
         with board.store.db.read() as connection:
-            stored = dict(board.store._attempt_row(connection, attempt_id))
-        journal = {"path": processes.native_process_journal_path(
-            attempt_root(board.store.directory, stored["adapter"], stored["task_id"], attempt_id), IDENTITY),
-            "binding": {"taskId": stored["task_id"], "attemptId": attempt_id,
-                        "generation": stored["generation"]}}
-        if journal is not None:
-            journal_path = Path(journal["path"])
-            native_path(journal_path.parent).mkdir(parents=True, exist_ok=True)
-            processes.NativeProcessJournal(journal_path, journal["binding"])
-        with patch.object(self.workspace, "_validate_output_record", return_value=None, create=True), \
-             patch.object(interruption.processes, "inspect_process_identity", return_value="identity-absent"):
-            summary = board.store.reconcile_startup()
-        self.assertEqual(summary["interrupted"], 1)
+            stored = board.store._attempt_row(connection, attempt_id)
+            status = "cancelled" if stored["cancel_requested_at"] or stored["force_requested_at"] else "interrupted"
+        with patch.object(self.workspace, "_validate_output_record", return_value=None, create=True):
+            settled = prove_node_stop(board, attempt_id, status=status, receipt_rejection=receipt_rejection)
+        self.assertEqual(len(settled), 1)
         self.assertEqual(self.workspace.seal_calls[-1], (attempt["taskId"], attempt_id))
 
     def test_rejected_receipt_keeps_the_recovery_seal_without_publishing_it(self):
@@ -55,7 +52,7 @@ class InterruptedContinuationTests(WorkflowTestCase):
             "generation": attempt["generation"], "createdAt": board.store.now(),
             "report": {"status": "invalid-status", "result": {"turn": self.turn_record(claim)}},
         })
-        self.interrupted(board, claim)
+        self.interrupted(board, claim, receipt_rejection={"code": "INVALID_ARGUMENT", "message": "invalid-status"})
         result = board.call("task_result", {"runId": submitted["runId"]})["result"]
         self.assertEqual(result["receiptRejection"]["code"], "INVALID_ARGUMENT")
         self.assertNotIn("microTaskError", result)
@@ -117,7 +114,7 @@ class InterruptedContinuationTests(WorkflowTestCase):
                    "lastInputSha256": checkpoint["inputSha256"]}
         native_path(binding_root / (hashlib.sha256(session_id.encode()).hexdigest() + ".json")).write_text(
             json.dumps(binding), encoding="utf-8", newline="\n")
-        native = board.store.workflow.interrupted_native_facts(attempt_id)
+        native = self.native_facts(document)
         self.assertEqual(native["nativeCheckpoint"], checkpoint)
         self.interrupted(board, first)
         failed = board.call("workflow_get", {"runId": submitted["runId"]})
@@ -146,7 +143,7 @@ class InterruptedContinuationTests(WorkflowTestCase):
             "nativeTurnStarted": True, "nativeTurnStatus": "incomplete", "eventSeq": 3,
             "bindingSaved": False,
         }), encoding="utf-8", newline="\n")
-        self.assertEqual(board.store.workflow.interrupted_native_facts(document["attemptId"]), {})
+        self.assertEqual(self.native_facts(document), {})
         self.interrupted(board, first)
         failed = board.call("workflow_get", {"runId": submitted["runId"]})
         self.continue_run(board, failed)
@@ -189,7 +186,7 @@ class InterruptedContinuationTests(WorkflowTestCase):
         first = self.claim(board)
         document = first["claim"]["turn"]["input"]
         session_id, checkpoint = self.antigravity_records(submitted, document)
-        native = board.store.workflow.interrupted_native_facts(document["attemptId"])
+        native = self.native_facts(document)
         # An ACP session checkpoint names no native turn; the session is the whole identity.
         self.assertEqual(native, {"nativeCheckpoint": checkpoint, "sessionId": session_id,
                                   "processState": {"shutdownConfirmed": True},
@@ -217,7 +214,7 @@ class InterruptedContinuationTests(WorkflowTestCase):
         first = self.claim(board)
         document = first["claim"]["turn"]["input"]
         self.antigravity_records(submitted, document, **changes)
-        self.assertEqual(board.store.workflow.interrupted_native_facts(document["attemptId"]), {})
+        self.assertEqual(self.native_facts(document), {})
         self.interrupted(board, first)
         failed = board.call("workflow_get", {"runId": submitted["runId"]})
         self.continue_run(board, failed)
@@ -276,7 +273,7 @@ class InterruptedContinuationTests(WorkflowTestCase):
                              for key in ("provider", "model", "effort")}}
         native_path(root / (hashlib.sha256(session_id.encode()).hexdigest() + ".json")).write_text(
             json.dumps(binding), encoding="utf-8", newline="\n")
-        native = board.store.workflow.interrupted_native_facts(document["attemptId"])
+        native = self.native_facts(document)
         self.assertEqual(native["nativeSession"]["sessionId"], session_id)
         self.interrupted(board, first)
         failed = board.call("workflow_get", {"runId": submitted["runId"]})
@@ -313,7 +310,7 @@ class InterruptedContinuationTests(WorkflowTestCase):
         native_path(attempt_dir / "dsh-session-record.json").write_text(json.dumps({
             "sessions": [session_id], "turnEndSeen": False, "truncated": False,
         }), encoding="utf-8", newline="\n")
-        self.assertEqual(board.store.workflow.interrupted_native_facts(document["attemptId"]), {})
+        self.assertEqual(self.native_facts(document), {})
         self.interrupted(board, first)
         failed = board.call("workflow_get", {"runId": submitted["runId"]})
         self.continue_run(board, failed)

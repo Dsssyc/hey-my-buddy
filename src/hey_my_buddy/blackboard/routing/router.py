@@ -18,8 +18,8 @@ CONFIG_COLUMNS = {
 
 def _identity(row) -> dict:
     """Copy the published complete name of one buddy row."""
-    from ...protocol.schemas import BUDDY_FIELDS
-    return {key: row[key] for key in BUDDY_FIELDS}
+    from ...protocol.schemas import BUDDY_MODEL_FIELDS
+    return {"nodeId": row["node_id"], **{key: row[key] for key in BUDDY_MODEL_FIELDS}}
 
 
 def buddy_problem(connection, buddy_id: str, routing_mode: str, *, now=None) -> tuple[dict | None, str | None, dict]:
@@ -35,17 +35,17 @@ def buddy_problem(connection, buddy_id: str, routing_mode: str, *, now=None) -> 
 
     from ..catalog import buddy_state
     row = buddy_state.get(connection, buddy_id)
-    if row is None:
+    if row is None or not row["is_local"]:
         return unavailable("router-catalog-unavailable")
     if not row["enabled"]:
         return unavailable("router-disabled")
     if not row["catalog_available"]:
         cause = reason_from_json(row["unavailable_code"], row["unavailable_params_json"])
         return unavailable("router-catalog-unavailable", **({"cause": cause} if cause else {}))
-    health = read_health(connection, row["harness"])
+    health = read_health(connection, row["harness"], node_id=row["node_id"])
     if health["status"] != "ready":
         return unavailable("router-harness-unavailable", **({"cause": health["reason"]} if health.get("reason") else {}))
-    from .quota_routing import cooling
+    from .cooling import cooling
     cooldown = cooling(connection, row, now=now)
     if cooldown is not None:
         return unavailable("router-quota-exhausted", retryAt=cooldown["coolingUntil"])
@@ -125,7 +125,7 @@ def _snapshot_facts(connection, settings: dict) -> dict:
     """The frozen facts of one settings snapshot: ordered IDs, identities, mode, wait."""
     identities = []
     for buddy_id in settings["routerBuddyIds"]:
-        row = connection.execute("SELECT harness,provider,model,effort FROM buddies WHERE buddy_id=?",
+        row = connection.execute("SELECT node_id,harness,provider,model,effort FROM buddies WHERE buddy_id=?",
                                  (buddy_id,)).fetchone()
         identities.append(_identity(row))
     return {

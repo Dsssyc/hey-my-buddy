@@ -12,7 +12,8 @@ from support import enable_fixture_buddy
 from protocol.fixtures import native_turn
 from blackboard.tasks.test_workflow_real import BUDDY, GIT_ENV, RealWorkspaceTestCase
 
-from hey_my_buddy.blackboard.tasks import workflow as workflow_module, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import workflow as workflow_module
 from hey_my_buddy.blackboard.tasks.reclamation import Reclamation
 from hey_my_buddy.errors import BoardError
 
@@ -40,7 +41,7 @@ class LeadWorkspaceTests(RealWorkspaceTestCase):
         task = "Review and direct the child task"
         submitted = board.call("workflow_submit", {
             "cwd": str(repo), "macroTaskId": "standalone", "title": request_id, "task": task,
-            "buddy": " / ".join(buddy.values()), "checkout": kind, "access": "full",
+            "buddy": "local / " + " / ".join(buddy.values()), "checkout": kind, "access": "full",
             "accessNote": "Lead review", "writeScope": ["."], "inputs": [],
             "expectedSeconds": 1800, "delegationAuthority": True,
         })
@@ -53,7 +54,7 @@ class LeadWorkspaceTests(RealWorkspaceTestCase):
         task = "Change the isolated checkout"
         submitted = board.call("workflow_submit", {
             "credential": lead["credential"], "cwd": str(self.repo), "title": request_id,
-            "task": task, "buddy": " / ".join(BUDDY.values()), "checkout": "worktree",
+            "task": task, "buddy": "local / " + " / ".join(BUDDY.values()), "checkout": "worktree",
             "access": "write", "writeScope": list(scope), "inputs": [], "expectedSeconds": 1800,
         })
         self.assertNotIn("control", submitted)

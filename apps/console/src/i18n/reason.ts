@@ -106,7 +106,7 @@ export function reasonParameterText(value: unknown, key: string, code: string): 
     if ((key === "processes" || key === "unreadableProcesses") && "pid" in row && "executable" in row)
       return i18n.t("shell:reasonProcess", { executable: row.executable, pid: String(row.pid) });
     if ("model" in row) {
-      return [row.harness, row.provider, row.model, row.effort].join(" / ");
+      return [row.nodeAlias, row.harness, row.provider, row.model, row.effort].filter(Boolean).join(" / ");
     }
     if ("runId" in row) return `${row.runId} (${i18n.t(`shell:reasonValue.state.${row.state}`)})`;
     return JSON.stringify(value);

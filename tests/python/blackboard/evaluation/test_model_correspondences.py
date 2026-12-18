@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
+from support import FIXTURE_NODE_ID
 from support import enable_fixture_buddy
 
 from hey_my_buddy.blackboard.evaluation.models import current_model, model_view
@@ -20,6 +21,11 @@ class ModelCorrespondenceTests(WorkflowTestCase):
         self.board_.service.register_console_authority(self.session)
 
     def publish(self, command, **changes):
+        entries = changes.get("modelCorrespondenceChanges")
+        if isinstance(entries, list):
+            changes["modelCorrespondenceChanges"] = [
+                {"nodeId": FIXTURE_NODE_ID, **entry} if isinstance(entry, dict) else entry for entry in entries
+            ]
         return self.board_.call("user_policy_publish", {
             "commandId": command, "consoleAuthority": {"sessionId": self.session}, **changes,
         })
@@ -46,7 +52,7 @@ class ModelCorrespondenceTests(WorkflowTestCase):
             view = model_view(db, shared)
         self.assertEqual(view["displayName"], first["model"])
         self.assertEqual(view["names"], [
-            {key: buddy[key] for key in ("harness", "provider", "model")}
+            {"nodeId": FIXTURE_NODE_ID, **{key: buddy[key] for key in ("harness", "provider", "model")}}
             for buddy in sorted((first, same_name), key=lambda value: value["provider"])
         ])
 
@@ -72,9 +78,9 @@ class ModelCorrespondenceTests(WorkflowTestCase):
         # Names follow live evidence: the old generation keeps the services still
         # corresponding to it, the new one those that moved with the change.
         self.assertEqual(old_model['names'], [
-            {key: mirror[key] for key in ('harness', 'provider', 'model')}])
+            {'nodeId': FIXTURE_NODE_ID, **{key: mirror[key] for key in ('harness', 'provider', 'model')}}])
         self.assertEqual(new_model['names'], [
-            {key: buddy[key] for key in ('harness', 'provider', 'model')}
+            {'nodeId': FIXTURE_NODE_ID, **{key: buddy[key] for key in ('harness', 'provider', 'model')}}
             for buddy in sorted((first, newcomer), key=lambda value: value['provider'])])
 
     def test_console_generation_undo_and_remap(self):
@@ -242,7 +248,7 @@ class ModelCorrespondenceTests(WorkflowTestCase):
             self.assertEqual(db.execute("SELECT samples FROM kind_statistics WHERE model_id=?",
                                         (executed,)).fetchone()[0], 1)
             # The executed service stays among the model's names after the undo.
-            self.assertIn(service, model_view(db, executed)["names"])
+            self.assertIn({"nodeId": FIXTURE_NODE_ID, **service}, model_view(db, executed)["names"])
 
         self.publish("generation-again", modelCorrespondenceChanges=[{
             **service, "action": "generation", "displayName": "Counted generation",
@@ -262,7 +268,7 @@ class ModelCorrespondenceTests(WorkflowTestCase):
                     self.assertIsNotNone(db.execute("SELECT 1 FROM models WHERE model_id=?", (model,)).fetchone())
         self.assertEqual(self.model_id(first), original)
         with self.board_.store.db.read() as db:
-            self.assertEqual(model_view(db, executed)["names"], [service])
+            self.assertEqual(model_view(db, executed)["names"], [{"nodeId": FIXTURE_NODE_ID, **service}])
 
     def test_invalid_correspondence_patch_rolls_back_every_entry(self):
         first = BUDDY
@@ -359,6 +365,6 @@ class ModelCorrespondenceTests(WorkflowTestCase):
             packet = build_packet(db)
             self.assertEqual({turn["kind"]["modelId"] for task in packet["microTasks"]
                               for turn in task["result"]["turns"] if turn["kind"]}, {old_id, new_id})
-            current = domain_statistics(db, [{"buddy_id": "current", **buddy}])["current"]
+            current = domain_statistics(db, [{"buddy_id": "current", "node_id": FIXTURE_NODE_ID, **buddy}])["current"]
             self.assertEqual(current["overall"]["samples"], 1)
             self.assertEqual(current["byDomain"], {})

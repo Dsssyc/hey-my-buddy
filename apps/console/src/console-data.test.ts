@@ -2,9 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import i18n from "i18next";
 import { workflowOwnerText } from "./actor";
 import {
-  MODEL_SERVICE_CONCURRENCY_DEFAULT,
-  concurrencyEntryFor,
-  concurrencyLimit,
   modelServices,
   preferredVariant,
   taskProject,
@@ -13,7 +10,7 @@ import type { Preference, Buddy, Task } from "./types";
 
 const buddy = (buddyId: string, harness: string, provider: string, effort: string,
   effortRank: number | null = null): Buddy => ({
-  buddyId, harness, provider, model: "shared-model", effort, effortRank, alias: null, available: true,
+  nodeId: "node-local", nodeAlias: "local", isLocal: true, buddyId, harness, provider, model: "shared-model", effort, effortRank, alias: null, available: true,
   enabled: true, capabilities: [], contextWindow: null, source: "fixture", description: "",
 });
 
@@ -43,14 +40,15 @@ describe("console grouping and recorded attribution", () => {
       .buddies.map(item => item.effort)).toEqual(["max", "high", "low", "default", "turbo"]);
   });
 
-  it("groups efforts while keeping the same model name from different harnesses and providers separate", () => {
+  it("groups efforts within a node, harness and provider", () => {
     const groupedServices = modelServices([buddy("dsh-low", "dsh", "provider-a", "low"),
       buddy("dsh-high", "dsh", "provider-a", "high"), buddy("other-provider", "dsh", "provider-b", "high"),
-      buddy("other-harness", "zcode", "provider-a", "high")]);
-    expect(groupedServices).toHaveLength(3);
-    expect(groupedServices.map(group => group.name)).toEqual(["shared-model", "shared-model", "shared-model"]);
+      buddy("other-harness", "zcode", "provider-a", "high"),
+      { ...buddy("other-node", "dsh", "provider-a", "high"), nodeId: "node-other", nodeAlias: "Workshop", isLocal: false }]);
+    expect(groupedServices).toHaveLength(4);
+    expect(groupedServices.every(group => group.name === "shared-model")).toBe(true);
     expect(groupedServices.map(f => f.buddies.map(p => p.buddyId).sort()).sort()).toEqual([
-      ["dsh-high", "dsh-low"], ["other-harness"], ["other-provider"],
+      ["dsh-high", "dsh-low"], ["other-harness"], ["other-node"], ["other-provider"],
     ].sort());
   });
 
@@ -87,30 +85,5 @@ describe("console grouping and recorded attribution", () => {
       project: { kind: "git", id: "repo-id", path: "/source/project", label: "Project" }, buddy: null };
     expect(taskProject(task)).toEqual(task.lineage.project);
     expect(workflowOwnerText(task)).toBe("Host");
-  });
-});
-
-describe("shared model concurrency", () => {
-  it("accepts positive safe integer limits and defaults to 2", () => {
-    expect(MODEL_SERVICE_CONCURRENCY_DEFAULT).toBe(2);
-    expect(concurrencyLimit(1)).toBe(1);
-    expect(concurrencyLimit(32)).toBe(32);
-    expect(concurrencyLimit(33)).toBe(33);
-    expect(concurrencyLimit(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
-    for (const invalid of [0, Number.MAX_SAFE_INTEGER + 1, -2, 2.5, "4", null, undefined]) {
-      expect(concurrencyLimit(invalid)).toBeNull();
-    }
-  });
-
-  it("finds a model service entry by the exact harness/provider/model tuple, ignoring effort", () => {
-    const entries = [
-      { harness: "dsh", provider: "p", model: "m", limit: 2, active: 1 },
-      { harness: "dsh", provider: "p", model: "other", limit: 3, active: 0 },
-    ];
-    const withEffort = { harness: "dsh", provider: "p", model: "m", effort: "high" };
-    expect(concurrencyEntryFor(entries, withEffort)).toBe(entries[0]);
-    expect(concurrencyEntryFor(entries, { harness: "zcode", provider: "p", model: "m" })).toBeNull();
-    expect(concurrencyEntryFor(entries, { harness: "dsh", provider: "q", model: "m" })).toBeNull();
-    expect(concurrencyEntryFor(undefined, withEffort)).toBeNull();
   });
 });

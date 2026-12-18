@@ -1747,7 +1747,7 @@ class DiscoveryTests(NativeRunCase):
         board.initialize()
         board.evaluation = EvaluationStore(board)
         with board.db.write() as db:
-            db.execute("INSERT OR IGNORE INTO harness_health(harness,status,record_json) VALUES('dsh','ready',?)",
+            db.execute("INSERT OR IGNORE INTO harness_health(node_id,harness,status,record_json) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),'dsh','ready',?)",
                        (json.dumps({"reason": None}),))
         board.evaluation.record_catalog(catalog.discovery_payload(receipt, harness="dsh"))
         with board.db.read() as db:

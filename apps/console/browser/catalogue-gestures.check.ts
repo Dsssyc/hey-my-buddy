@@ -13,7 +13,7 @@ const languages = [
   { locale: "zh-CN", settings: "设置", catalog: "模型", fold: /^(展开|收起) / },
   { locale: "en-US", settings: "settings", catalog: "Models", fold: /^(Fold|Unfold) / },
 ];
-const CODEX = "codex / openai / gpt-5-codex";
+const CODEX = "local / codex / openai / gpt-5-codex";
 
 const head = (page: Page, name: string) => page.locator(`[data-slot=harness-section][aria-label="${name}"] [data-slot=harness-header]`);
 
@@ -309,20 +309,20 @@ for (const { locale, fold } of languages) {
         const otherAt = await settled(otherButton);
         await button.hover();
         const rowHover = await settled(row), buttonHover = await settled(button);
-        // The row button carries selection; its wrapper keeps the common row divider.
+        // The parent row carries the selection tint and its divider.
         expect(rowHover.background).toBe(rowAt.background);
         expect(rowHover.border).toBe(rowAt.border);
-        expect(buttonAt.background).not.toBe("rgba(0, 0, 0, 0)");
+        expect(rowAt.background).not.toBe("rgba(0, 0, 0, 0)");
         await expect(button).toHaveAttribute("aria-expanded", "true");
         expect(buttonHover.background).toBe(buttonAt.background);
-        expect(buttonHover.background).not.toBe("rgba(0, 0, 0, 0)");
+        expect(buttonHover.background).toBe("rgba(0, 0, 0, 0)");
         // And it is not what a row that is not open becomes under the pointer.
         await otherButton.hover();
         const otherHover = await settled(otherButton);
         expect(otherHover.background).not.toBe(otherAt.background);
-        expect(otherHover.background).not.toBe(buttonHover.background);
+        expect(otherHover.background).not.toBe(rowAt.background);
         expect((await settled(other)).border).toBe(rowAt.border);
-        expect((await settled(button)).background).toBe(buttonAt.background);
+        expect((await settled(row)).background).toBe(rowAt.background);
         // The selected row keeps its full background under the pointer.
         const drawer = page.getByRole("region", { name: CODEX, exact: true });
         const selected = drawer.locator("[data-slot=buddy-stop][aria-pressed=true]");

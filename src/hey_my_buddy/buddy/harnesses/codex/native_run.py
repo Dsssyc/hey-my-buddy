@@ -1292,13 +1292,14 @@ def _checkpoint(request: RunRequest, evidence: TurnEvidence) -> dict:
         "records": list(evidence.superseded_final_answers)}
     item = evidence.final_item or evidence.last_agent_item
     if isinstance(item, dict) and isinstance(item.get("id"), str) and isinstance(item.get("text"), str):
-        raw = item["text"].encode()
-        text = truncate_utf8(item["text"], MAX_CHECKPOINT_MESSAGE_BYTES)
+        source = request._redactor.redact_text(item["text"]) if request._redactor is not None else item["text"]
+        raw = source.encode()
+        text = truncate_utf8(source, MAX_CHECKPOINT_MESSAGE_BYTES)
         while len(canonical_json(text).encode()) > MAX_CHECKPOINT_MESSAGE_BYTES:
             text = text[:len(text) // 2]
         checkpoint["lastAssistantMessage"] = {
             "itemId": item["id"], "text": text, "phase": item.get("phase"), "sourceBytes": len(raw),
-            "sha256": hashlib.sha256(raw).hexdigest(), "truncated": text != item["text"]}
+            "sha256": hashlib.sha256(raw).hexdigest(), "truncated": text != source}
     return checkpoint
 
 
@@ -1336,6 +1337,7 @@ def _run(request: RunRequest, services: RunServices, mode: str,
                                         if request.snapshot_query is not None else ())
     activity = _ActivityWriter(services.live)
     session_record = (SessionRecord(request.session_record_path, request.identity.attempt_id,
+                                    redactor=request._redactor,
                                     failure=request.session_record_failure.to_payload()
                                     if request.session_record_failure is not None else None)
                       if request.session_record_path is not None else None)
@@ -1355,6 +1357,7 @@ def _run(request: RunRequest, services: RunServices, mode: str,
                 configuration = services.inquiry.configuration
                 inquiry_bridge = InquiryBridge(
                     identity=configuration["identity"], journal_path=configuration["inquiryJournalPath"],
+                    redactor=request._redactor,
                     error_factory=CodexProtocolError,
                     event_metadata=lambda message: {
                         "kind": message.get("method") if isinstance(message.get("method"), str) else "unknown",

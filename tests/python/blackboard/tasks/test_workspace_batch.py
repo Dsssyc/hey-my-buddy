@@ -10,7 +10,7 @@ import tempfile
 from unittest.mock import patch
 
 from hey_my_buddy import private_dirs
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.paths import native_path
 
 

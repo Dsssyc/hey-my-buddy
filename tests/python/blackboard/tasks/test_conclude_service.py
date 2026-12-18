@@ -40,7 +40,7 @@ class ConcludeServiceTests(MicroTaskWorkerTestCase):
             code, submitted = self.cli("submit", json.dumps({
                 "macroTaskId": "standalone", "title": "Running conclusion",
                 "task": "Hold the offline prompt until the Host concludes",
-                "buddy": " / ".join(BUDDY.values()), "cwd": str(self.repo),
+                "buddy": "local / " + " / ".join(BUDDY.values()), "cwd": str(self.repo),
                 "checkout": "worktree", "access": "write", "inputs": [],
                 "writeScope": ["."], "expectedSeconds": 600,
             }), env=self.env())

@@ -12,7 +12,8 @@ from blackboard.tasks import test_lead_owned as lead_helpers
 from blackboard.tasks.test_workflow import WorkflowTestCase
 from blackboard.tasks.test_workflow_real import BUDDY, RealWorkspaceTestCase
 from hey_my_buddy.blackboard.store.upgrade import upgrade_state
-from hey_my_buddy.blackboard.tasks import macro_tasks, workspace
+from hey_my_buddy import workspace
+from hey_my_buddy.blackboard.tasks import macro_tasks
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.reasons import reason
 from hey_my_buddy.protocol.workspace_manifest import turn_manifest
@@ -160,7 +161,7 @@ class ResolutionResponseTests(RealWorkspaceTestCase):
         board = self.board()
         run_id = board.call("workflow_submit", {
             "cwd": str(self.repo), "macroTaskId": "standalone", "title": "Edit scoped content",
-            "task": "Edit the feature", "buddy": " / ".join(BUDDY.values()), "checkout": "existing",
+            "task": "Edit the feature", "buddy": "local / " + " / ".join(BUDDY.values()), "checkout": "existing",
             "access": "write", "writeScope": ["src"], "inputs": [], "expectedSeconds": 30,
         })["runId"]
         nonce = "n" * 32

@@ -2,7 +2,9 @@ import { createContext, useContext, Fragment } from "react";
 import type { ReactNode } from "react";
 import type { Buddy } from "../types";
 
-export type BuddyIdentity = { harness?: string | null; provider?: string | null; model?: string | null; effort?: string | null; alias?: string | null };
+import { buddyNameParts } from "../buddy-name";
+import type { BuddyIdentity } from "../buddy-name";
+export type { BuddyIdentity } from "../buddy-name";
 const BuddyNames = createContext<readonly Buddy[]>([]);
 
 /** The live catalogue owns aliases; execution identities remain recorded facts. */
@@ -16,7 +18,7 @@ export function useNamedBuddy() {
   const buddies = useContext(BuddyNames);
   return <T extends BuddyIdentity>(identity: T | null | undefined): T | null | undefined => {
     if (!identity) return identity;
-    const current = buddies.find(buddy => buddy.harness === identity.harness && buddy.provider === identity.provider
+    const current = buddies.find(buddy => (identity.nodeId ? buddy.nodeId === identity.nodeId : buddy.isLocal) && buddy.harness === identity.harness && buddy.provider === identity.provider
       && buddy.model === identity.model && buddy.effort === identity.effort);
     return current ? { ...identity, alias: current.alias } : identity;
   };
@@ -33,9 +35,9 @@ export function BuddyName({ buddy, children }: { buddy: BuddyIdentity | null | u
   return <span data-slot="buddy-name" className="inline">{children}<AliasTag alias={named?.alias} /></span>;
 }
 
-/** The same recorded four fields, with each word kept whole while separators can wrap. */
+/** The recorded identity, with each word kept whole while separators can wrap. */
 export function BuddyIdentityName({ buddy, empty = "" }: { buddy: BuddyIdentity | null | undefined; empty?: string }) {
-  const parts = buddy ? [buddy.harness, buddy.provider, buddy.model, buddy.effort].filter(Boolean) : [];
+  const parts = buddyNameParts(buddy);
   return <BuddyName buddy={buddy}>{parts.length ? parts.map((part, index) => <Fragment key={index}>{index > 0 && " / "}<span className="whitespace-nowrap">{part}</span></Fragment>) : empty}</BuddyName>;
 }
 

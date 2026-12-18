@@ -61,21 +61,23 @@ test.describe("shared readability", () => {
     await fold.click();
 
     const model = page.locator("[data-slot=model-row] > button").first();
+    const modelRow = model.locator("..");
     await model.click();
     await expect(model).toHaveAttribute("aria-expanded", "true");
-    const selection = await model.evaluate(node => {
+    const selection = await modelRow.evaluate(() => {
       const reference = document.createElement("div");
       reference.style.backgroundColor = "var(--past-wash)";
       document.body.append(reference);
       const neutral = getComputedStyle(reference).backgroundColor;
       reference.remove();
-      return { actual: getComputedStyle(node).backgroundColor, neutral };
+      return neutral;
     });
-    expect(selection.actual).toBe(selection.neutral);
-    await expect(model).not.toHaveClass(/bg-live/);
+    await expect(modelRow).toHaveCSS("background-color", selection);
+    await expect(modelRow).not.toHaveClass(/bg-live/);
     await model.hover();
     await expect(model).toHaveCSS("cursor", "pointer");
-    await expect(model).toHaveCSS("background-color", selection.neutral);
+    await expect(modelRow).toHaveCSS("background-color", selection);
+    await expect(model).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await page.keyboard.press("Tab");
     await model.focus();
     expect(await model.evaluate(node => node.matches(":focus-visible"))).toBe(true);

@@ -17,10 +17,10 @@ if __name__ == "__main__" and os.name != "nt":
 
 import argparse
 import math
-import sys
 import threading
 import time
 import secrets
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,10 +31,11 @@ from ...text import configure_utf8_output
 from ...paths import native_path
 from ...errors import BoardError
 from ...protocol.capabilities import model_start_unseen
-from ...protocol.client import BoardClient
 from ...protocol import activity as activity_module
 from ...protocol import execution as execution_protocol
-from ...protocol.workspace_manifest import record_reference
+from ...protocol.workspace_manifest import record_reference, turn_manifest
+from ...protocol.node_control import remote_discovery_view
+from ...protocol.remote_redaction import RemotePathRedactor, discovery_paths, redact_remote_reason, redact_remote_report
 from ...protocol.turn_input import NONE_TURN_INPUT_VERSION
 from ...protocol.contracts import ExecutionLive
 from ...protocol.run_identity import RunIdentity
@@ -246,7 +247,7 @@ def classify_termination(outcome, *, timed_out, cancel_requested,
     return TERMINATION_HARNESS_ERROR
 
 
-def validate_claim_turn(claim: dict) -> None:
+def validate_claim_turn(claim: dict, *, require_credential=True) -> None:
     """Check the service-owned claim once as it enters this process."""
     if not isinstance(claim, dict):
         raise BoardError("INVALID_ARGUMENT", "Execution claim must be an object")
@@ -307,7 +308,7 @@ def validate_claim_turn(claim: dict) -> None:
             none_execution_workspace(workspace)
         except BoardError as error:
             raise BoardError("INVALID_ARGUMENT", "Execution claim has an invalid none workspace") from error
-    if not isinstance(claim.get("agentCredential"), str) or not claim["agentCredential"]:
+    if require_credential and (not isinstance(claim.get("agentCredential"), str) or not claim["agentCredential"]):
         raise BoardError("INVALID_ARGUMENT", "Execution claim has an invalid turn credential")
 
 
@@ -431,13 +432,16 @@ class _ExecutionLive:
 
 class Execution:
     def __init__(self, claim: dict, state_dir: Path, nonce: str, *,
-                 session_record_path: str | None = None, client=None, log=None):
+                 session_record_path: str | None = None, remote=False, node_workspace=None,
+                 client=None, directory=None, log=None):
         from ...protocol.rpc_config import configure_server, configure_client
         configure_server(state_dir)
         configure_client(state_dir)
         self.claim, self.state_dir, self.nonce = claim, Path(state_dir), nonce
         self.session_record_path = session_record_path
-        self.client = client or BoardClient(self.state_dir, autostart=False)
+        self.remote = remote
+        self.node_workspace = node_workspace
+        self.client = client
         self._log = log or (lambda message: None)
         self.control = _ExecutionControl(self)
         self._maintenance_rounds: dict[int, dict] = {}
@@ -451,14 +455,36 @@ class Execution:
         self._identity: dict | None = None
         self._next_hint_at = 0.0
         self._hint_delay = 0.25
-        self.directory = receipt_directory(self.state_dir, execution_protocol.private_adapter(claim),
-                                           claim["task"]["taskId"], claim["attempt"]["attemptId"])
+        self.directory = directory or receipt_directory(
+            self.state_dir, execution_protocol.private_adapter(claim), claim["task"]["taskId"], claim["attempt"]["attemptId"])
         self.evidence_directory = (self.state_dir / "attempts" / claim["task"]["taskId"] /
                                    claim["attempt"]["attemptId"])
+        turn_input = claim.get("turn", {}).get("input", {})
+        self.host_none_cwd = (claim["task"]["spec"]["cwd"]
+                              if turn_input.get("version") == NONE_TURN_INPUT_VERSION else None)
+        self.redactor = None
+        self.effective_workspace = None
+        if self.remote:
+            node_root = self.state_dir.parent.parent if self.state_dir.parent.name == "boards" else None
+            self.redactor = RemotePathRedactor(state_dir=self.state_dir, node_root=node_root,
+                                               preserve_cwd=self.host_none_cwd)
+            if not self.directory.is_relative_to(self.state_dir):
+                self.redactor.add_node_root(self.directory.parent)
         self.live = _ExecutionLive(self)
 
     def log(self, message):
+        if self.redactor is not None:
+            message = self.redactor.redact_text(message)
         self._log(f"[execution {self.claim['attempt']['attemptId']}] {message}")
+
+    def _failure_diagnostic(self, error):
+        if not self.remote:
+            return repr(error)
+        if isinstance(error, BoardError):
+            return f"{error.code}: {self.redactor.redact_text(error.message)}"
+        if isinstance(error, OSError):
+            return f"{type(error).__name__}: {error.strerror or 'I/O error'}"
+        return type(error).__name__
 
     def request_stop(self, initiator="unknown", grace_deadline=None, *, force=False, from_signal=False):
         self.control.request_stop(initiator, grace_deadline, force=force, from_signal=from_signal)
@@ -479,6 +505,8 @@ class Execution:
         with self._hint_lock:
             for key, value in data.items():
                 if key == "activity":
+                    if self.redactor is not None:
+                        value = self.redactor.redact_value(value)
                     # A slower observation never overwrites a newer activity.
                     current = self._hints.get(key)
                     if current is None or activity_module.is_newer(value, current):
@@ -606,6 +634,13 @@ class Execution:
         # happened to be written, which can fail after a child is already running.
         holder: dict = {"handle": None, "adapter": None, "started": False, "start_invoked": False}
         try:
+            if self.remote and self.node_workspace is None and not Path(spec["cwd"]).is_dir():
+                raise BoardError("WORKSPACE_UNAVAILABLE", "cwd is not a directory on the execution node", cwd=spec["cwd"])
+            if self.remote and self.node_workspace is not None:
+                self.effective_workspace = turn_manifest(
+                    self.state_dir, claim["turn"]["input"], node_workspace=self.node_workspace)
+                self.redactor.add_workspace(self.effective_workspace["checkoutRoot"],
+                                            self.effective_workspace["snapshot"]["repositoryPath"])
             return self._execute_guarded(claim, task, spec, attempt, directory, holder)
         except BaseException as error:  # noqa: BLE001 - every failure becomes a receipt
             handle = holder.get("handle") or getattr(error, "execution_handle", None)
@@ -618,16 +653,17 @@ class Execution:
                     role_seam.worker_cancel(implementation, handle)
                     handle.wait(timeout=None)
                 except Exception as cleanup_error:  # noqa: BLE001 - keep the honest default
-                    self.log(f"could not confirm this attempt's child stopped: {cleanup_error!r}")
+                    self.log(f"could not confirm this attempt's child stopped: {self._failure_diagnostic(cleanup_error)}")
                 try:
                     shutdown_confirmed = handle.shutdown_confirmed() is True
                 except Exception as proof_error:  # noqa: BLE001 - an unreadable proof is unknown
-                    self.log(f"could not inspect the native stop proof: {proof_error!r}")
+                    self.log(f"could not inspect the native stop proof: {self._failure_diagnostic(proof_error)}")
             elif not shutdown_confirmed and not holder.get("start_invoked"):
                 # Validation failed before start() could spawn anything.
                 shutdown_confirmed = True
+            diagnostic = self._failure_diagnostic(error)
             self.log(
-                f"execution failed after the attempt started: {error!r} "
+                f"execution failed after the attempt started: {diagnostic} "
                 f"(shutdownConfirmed={shutdown_confirmed})"
             )
             return self.receipt(
@@ -638,7 +674,7 @@ class Execution:
                                 "usage": {"elapsedMs": round((time.monotonic() - started_at) * 1000),
                                           "toolCalls": None}}
                                if isinstance(error, BoardError) and not holder.get("started") else None),
-                    "error": f"execution failure: {error!r}",
+                    "error": f"execution failure: {diagnostic}",
                     "exitCode": None,
                     "signal": None,
                     "shutdownConfirmed": shutdown_confirmed,
@@ -667,11 +703,12 @@ class Execution:
             if name not in HARNESS_NAMES:
                 return self._execute_selected(claim, task, spec, attempt, directory, holder)
             history = []
-            record = None
+            record = projected_record = None
+            harness_paths = set()
             for retry in (False, True):
                 unknown_reads = 0
                 def cancelled(view):
-                    return self._preflight_cancelled(claim, directory, record, view)
+                    return self._preflight_cancelled(claim, directory, projected_record, view)
                 while True:
                     control.raise_fatal()
                     if control.cancel_view is not None or self.stop_requested():
@@ -690,7 +727,8 @@ class Execution:
                             view = control.cancel_view
                             if view is None:
                                 try:
-                                    view = self.client.call('task_get', {'runId': attempt['taskId']})['task']
+                                    view = self.client.call('cancel_state', {
+                                        'attemptId': attempt['attemptId'], 'generation': attempt['generation']})
                                 except Exception:
                                     raise error
                             if view.get('cancelRequested'):
@@ -703,6 +741,14 @@ class Execution:
                                          PREFLIGHT_RETRY_SECONDS * 2 ** min(unknown_reads, 4)))
                         continue
                     record = response['harness']
+                    projected_record = record
+                    if self.redactor is not None and record is not None:
+                        paths = discovery_paths(record)
+                        if not harness_paths.issuperset(paths):
+                            harness_paths.update(paths)
+                            fsync_json(directory / "remote-harness-paths.json", sorted(harness_paths))
+                        self.redactor.add_discovery(record)
+                        projected_record = remote_discovery_view(record, redactor=self.redactor)
                     if record is None or (record.get('status') != 'unknown'
                                           and (record.get('lastProbe') or {}).get('status') != 'unknown'):
                         break
@@ -711,13 +757,13 @@ class Execution:
                                      PREFLIGHT_RETRY_SECONDS * 2 ** min(unknown_reads - 1, 4)))
                 if control.cancel_view is not None or self.stop_requested():
                     return cancelled(control.cancel_view)
-                history.append({'retry': retry, 'harness': record})
+                history.append({'retry': retry, 'harness': projected_record})
                 if record is None or record['status'] != 'ready':
                     if not retry:
                         continue
                     if review:
                         return self._review_unavailable(claim, directory, history, 'router-unavailable')
-                    return self.receipt(claim, {'status': 'failed', 'result': {'harness': record, 'harnessAttempts': history},
+                    return self.receipt(claim, {'status': 'failed', 'result': {'harness': projected_record, 'harnessAttempts': history},
                         'error': 'HARNESS_UNAVAILABLE',
                         'exitCode': None, 'signal': None, 'shutdownConfirmed': True, 'artifacts': [],
                         'terminationReason': TERMINATION_HARNESS_ERROR}, directory)
@@ -809,11 +855,15 @@ class Execution:
             # them for the runner. The scoped credential is written to a private file
             # and exported by path, never into the model-visible turn input.
             turn=claim["turn"] if "turn" in claim else None,
-            agent_credential=claim["agentCredential"] if "turn" in claim else None,
+            agent_credential=claim.get("agentCredential"),
             session_record_path=self.session_record_path,
+            node_workspace=self.node_workspace,
             model_response_wait=model_wait,
             accepted_stop=self.accepted_stop,
+            remote=self.remote,
+            redactor=self.redactor,
         )
+        context.effective_workspace = self.effective_workspace
         implementation = role_seam.worker_executor(spec["adapter"])
         control = holder['preflightControl']
         preparation = role_seam.prepare_worker_run(implementation, context)
@@ -957,7 +1007,11 @@ class Execution:
             self.hint(activity=result.activity.value)
         if outcome.result.get("code") == WorkingDirectoryRejected.code:
             rejection = result.end.working_directory_rejection
-            outcome.result["reason"] = WorkingDirectoryRejected.reason_for(rejection.cwd, rejection.system_reason)
+            rejection_reason = WorkingDirectoryRejected.reason_for(rejection.cwd, rejection.system_reason)
+            if self.remote:
+                rejection_reason = redact_remote_reason(rejection_reason, redactor=self.redactor,
+                                                        preserve_cwd=self.host_none_cwd)
+            outcome.result["reason"] = rejection_reason
         # A Router projection must retain a failure to preserve its native evidence.
         retention_failure = getattr(handle, "evidence_retention_failure", None)
         if isinstance(retention_failure, dict):
@@ -983,7 +1037,7 @@ class Execution:
             grace_expired=handle.grace_expired,
         )
         from .partial_outputs import enrich
-        if enrich(context, outcome) and termination_reason == TERMINATION_COMPLETED:
+        if enrich(context, outcome, cumulative=self.node_workspace is None) and termination_reason == TERMINATION_COMPLETED:
             termination_reason = TERMINATION_WORKSPACE_ERROR
         if termination_reason in (TERMINATION_WRAP_UP, TERMINATION_GRACE_EXPIRED, TERMINATION_FORCED_STOP,
                                   TERMINATION_CONSOLE_STOP, TERMINATION_SERVICE_STOP, TERMINATION_UNKNOWN_STOP,
@@ -991,9 +1045,18 @@ class Execution:
             outcome.status = "cancelled"
         if "partialOutput" in outcome.result:
             outcome.result["partialOutput"]["reason"] = termination_reason
+        if self.node_workspace is not None and outcome.status != "ok" and "workspaceSeal" in outcome.result:
+            outcome.result["partialWorkspaceSeal"] = outcome.result.pop("workspaceSeal")
         for key in ("workspaceSeal", "partialWorkspaceSeal"):
             if isinstance(outcome.result.get(key), dict):
-                outcome.result[key] = record_reference(self.state_dir, outcome.result[key])
+                if self.node_workspace is None:
+                    outcome.result[key] = record_reference(self.state_dir, outcome.result[key])
+                else:
+                    from ..node.workspace import portable_seal
+
+                    outcome.result[key] = portable_seal(
+                        context.effective_workspace, outcome.result[key],
+                        partial=key == "partialWorkspaceSeal")
         report = outcome.to_report()
         if holder.get('harnessHistory'):
             report['result'] = {**(report.get('result') or {}), 'harnessAttempts': holder['harnessHistory']}
@@ -1002,7 +1065,8 @@ class Execution:
         log_paths = (context.log_paths() if spec["adapter"] == "command" else {
             "stdout": str(self.evidence_directory / "execution.stdout.log"),
             "stderr": str(self.evidence_directory / "execution.stderr.log")})
-        report["logPaths"] = {name: path for name, path in log_paths.items() if native_path(Path(path)).is_file()}
+        report["logPaths"] = {name: context.wire_path(Path(path)) for name, path in log_paths.items()
+                              if native_path(Path(path)).is_file()}
         report["runtimeIdentity"] = context.runtime.get("identity")
         return self.receipt(claim, report, directory)
 
@@ -1062,6 +1126,8 @@ class Execution:
 
     def receipt(self, claim: dict, report: dict, directory: Path) -> dict:
         attempt = claim["attempt"]
+        if self.remote:
+            report = redact_remote_report(report, redactor=self.redactor, preserve_cwd=self.host_none_cwd)
         receipt = {
             "version": 2,
             "attemptId": attempt["attemptId"],
@@ -1229,7 +1295,7 @@ class _ExecutionControl(threading.Thread):
                             self._activity = activity
                 except Exception as error:
                     # A failed live observation never disables native stop handling.
-                    self.execution.log(f"live activity unavailable: {error!r}")
+                    self.execution.log(f"live activity unavailable: {self.execution._failure_diagnostic(error)}")
             self._wake.wait(0.25)
             self._wake.clear()
 
@@ -1241,25 +1307,48 @@ class _ExecutionControl(threading.Thread):
 
 def main():
     configure_utf8_output()
-    if not os.environ.get("HMB_STATE_DIR"):
-        sys.stderr.write("hey-my-buddy execution: HMB_STATE_DIR is required\n")
+    if not os.environ.get("HMB_NODE_EXECUTION"):
+        sys.stderr.write("hey-my-buddy execution: HMB_NODE_EXECUTION is required\n")
         return 2
+    from ..node.sink_client import ExecutionSinkClient, NodeExecutionClient
+    from ..node.supervisor import read_marker
+    from ..node.ledger import Attempt
+
+    sink = ExecutionSinkClient.from_environment()
     parser = argparse.ArgumentParser()
     parser.add_argument("--startup", required=True)
     args = parser.parse_args()
     from ...private_dirs import open_regular_fd
     with os.fdopen(open_regular_fd(Path(args.startup), os.O_RDONLY), 'rb') as stream:
         material = decode_strict_json(stream.read())
-    validate_claim_turn(material["claim"])
-    execution = Execution(material["claim"], Path(material["stateDir"]), material["nonce"],
+    if material["binding"] != sink.binding:
+        raise BoardError("STALE_GENERATION", "Execution input belongs to another attempt")
+    remote = material.get("remote", False)
+    if not isinstance(remote, bool):
+        raise BoardError("INVALID_ARGUMENT", "Execution input remote flag must be a boolean")
+    if remote and ("credentialFile" in material or "agentCredential" in material["claim"]):
+        raise BoardError("UNAUTHORIZED", "Remote execution cannot carry a Blackboard credential")
+    if "credentialFile" in material:
+        with os.fdopen(open_regular_fd(Path(material["credentialFile"]), os.O_RDONLY), 'rb') as stream:
+            credential = decode_strict_json(stream.read())
+        expected = {key: sink.binding[key] for key in ("taskId", "attemptId", "generation")}
+        expected.update(turnId=material["claim"]["turn"]["turnId"], stateDir=material["stateDir"])
+        if any(credential[key] != value for key, value in expected.items()):
+            raise BoardError("UNAUTHORIZED", "The Worker credential belongs to another execution")
+        material["claim"]["agentCredential"] = credential["token"]
+    validate_claim_turn(material["claim"], require_credential=not remote)
+    state = Path(material["stateDir"])
+    client = NodeExecutionClient(sink)
+    execution = Execution(material["claim"], state, "", client=client, directory=client.directory,
                           session_record_path=material["sessionRecordPath"],
+                          remote=remote, node_workspace=material.get("executionWorkspace"),
                           log=lambda message: print(message, flush=True))
     def interrupted(_signal, _frame):
-        execution.request_stop("unknown", None, force=True, from_signal=True)
+        execution.request_stop("unknown", None, from_signal=True)
     if os.name != "nt":
         signal.signal(signal.SIGTERM, interrupted)
     for pending in _early_signals:
-        execution.request_stop("unknown", None, force=True)
+        execution.request_stop("unknown", None)
     _early_signals.clear()
     from ...private_dirs import ensure_private_dir
     ensure_private_dir(execution.directory)
@@ -1267,10 +1356,10 @@ def main():
     if os.name == "nt":
         # The marker is published before this process was resumed; it names the
         # created root (the venv forwarder), whose Job also covers this interpreter.
-        root_identity = execution_protocol.execution_root_identity(material)
+        root_identity = read_marker(sink.directory.parent, Attempt.from_fact(sink.binding))
         identity = execution_protocol.self_process_identity(root_identity["jobName"])
     else:
-        identity = execution_protocol.self_process_identity(material.get("jobName"))
+        identity = execution_protocol.self_process_identity(sink.job_name)
         root_identity = identity
     from ..roles.run_execution import set_execution_live_server
     set_execution_live_server(execution.live)
@@ -1284,6 +1373,7 @@ def main():
             execution.live.finish()
         finally:
             set_execution_live_server(None)
+            sink.close()
     return 0
 
 

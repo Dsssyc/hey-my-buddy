@@ -8,7 +8,7 @@ import { formatDuration } from "../i18n/format";
 import { Ask } from "./ask";
 import { BasisFold, endingText } from "./facts";
 import { Band, Facts, Fold, Section, Lines, MomentRange, Pane, PaneTitle } from "./parts";
-import { quad } from "./names";
+import { completeBuddyName } from "../buddy-name";
 import type { ContentTabs } from "./parts";
 import type { Step } from "./steps";
 import type { Basis, Context } from "./types";
@@ -87,7 +87,7 @@ export function TurnPane({ step, ctx, tabs, session }: { step: Step; ctx: Contex
       {expected !== null && <span className="tabular-nums text-ink3">{t("turn.expected", { time: formatDuration(expected * 1000) })}</span>}
       {step.ms !== null && <b className="text-sm font-normal text-foreground tabular-nums">{formatDuration(step.ms, "fine")}</b>}
     </PaneTitle>}>
-    <Band role="Worker" identity={buddy ? <BuddyName buddy={buddy}>{quad(buddy)}</BuddyName> : <span className="font-sans text-ink3">{t("unrecorded")}</span>}
+    <Band role="Worker" identity={buddy ? <BuddyName buddy={buddy}>{completeBuddyName(buddy)}</BuddyName> : <span className="font-sans text-ink3">{t("unrecorded")}</span>}
       end={!turn?.routing ? <span className="text-ink3">{t("origin.unrecorded")}</span>
         : <span>{
           turn.routing.decisionId === null ? t("origin.host")

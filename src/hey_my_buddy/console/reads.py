@@ -19,17 +19,36 @@ from __future__ import annotations
 
 import json
 import time as _time
+from urllib.parse import urlsplit
 
 from ..blackboard.routing.evidence import kind_domain_statistics
 from ..blackboard.routing.maintenance_data import pending_count
 from ..protocol.reasons import reason_from_json
 
 
+def node_network_view(status: dict) -> dict:
+    """Expose the relay state and bridge origin without credentials or peer routes."""
+    bridge = None
+    if status.get("bridgeUrl"):
+        try:
+            url = urlsplit(status["bridgeUrl"])
+            if url.scheme in {"http", "https"} and url.hostname:
+                bridge = f"{url.scheme}://{url.netloc.rsplit('@', 1)[-1]}"
+        except ValueError:
+            pass
+    return {
+        "configured": status["configured"], "state": "online" if status["running"] else "offline",
+        "boardId": status["boardId"], "relayId": status["relayId"], "bridgeUrl": bridge,
+    }
+
+
 def _maintenance_view(connection) -> dict:
     runs = list(connection.execute(
         "SELECT m.maintenance_run_id,m.trigger_type,m.buddy_id,m.task_id,m.state,m.reason_code,"
-        " m.reason_params_json,m.started_at,m.finished_at,b.harness,b.provider,b.model,b.effort"
+        " m.reason_params_json,m.started_at,m.finished_at,b.node_id,COALESCE(n.alias, n.node_name) AS node_alias,"
+        " b.harness,b.provider,b.model,b.effort"
         " FROM maintenance_runs m JOIN buddies b ON b.buddy_id=m.buddy_id"
+        " JOIN execution_nodes n ON n.node_id=b.node_id"
         " ORDER BY m.rowid DESC"))
     attempts = {run["task_id"]: [] for run in runs}
     for row in connection.execute(
@@ -46,7 +65,10 @@ def _maintenance_view(connection) -> dict:
         "pendingCount": pending_count(connection),
         "runs": [{
             "maintenanceRunId": row["maintenance_run_id"], "triggerType": row["trigger_type"],
-            "buddyId": row["buddy_id"], "buddy": {field: row[field] for field in ("harness", "provider", "model", "effort")},
+            "buddyId": row["buddy_id"],
+            "buddy": {"nodeId": row["node_id"], "nodeAlias": row["node_alias"],
+                      "harness": row["harness"], "provider": row["provider"],
+                      "model": row["model"], "effort": row["effort"]},
             "taskId": row["task_id"], "state": row["state"],
             "reason": reason_from_json(row["reason_code"], row["reason_params_json"]),
             "startedAt": row["started_at"], "finishedAt": row["finished_at"],
@@ -63,11 +85,11 @@ def _previous_groups(connection) -> dict[tuple[str, str, str], list[dict]]:
     seen = set()
     for row in connection.execute(
         'WITH current AS (' + CURRENT_CORRESPONDENCES + ') '
-        'SELECT current.harness,current.provider,current.model,'
+        'SELECT current.node_id,current.harness,current.provider,current.model,'
         ' current.model_id AS current_model_id,current.created_at AS since,'
         ' earlier.model_id,models.display_name,statistics.effort'
         ' FROM current'
-        ' JOIN model_correspondences earlier ON earlier.harness=current.harness'
+        ' JOIN model_correspondences earlier ON earlier.node_id=current.node_id AND earlier.harness=current.harness'
         ' AND earlier.provider=current.provider AND earlier.model=current.model'
         ' AND earlier.rowid<current.correspondence_order AND earlier.model_id<>current.model_id'
         ' JOIN kind_statistics statistics ON statistics.harness=current.harness'
@@ -77,7 +99,7 @@ def _previous_groups(connection) -> dict[tuple[str, str, str], list[dict]]:
         ' ORDER BY current.created_at DESC,current.correspondence_order DESC,earlier.rowid DESC'
     ):
         kind = (row['harness'], row['current_model_id'], row['effort'])
-        name_and_old_model = (kind, row['provider'], row['model'], row['model_id'])
+        name_and_old_model = (kind, row['node_id'], row['provider'], row['model'], row['model_id'])
         if name_and_old_model in seen:
             continue
         seen.add(name_and_old_model)
@@ -86,7 +108,7 @@ def _previous_groups(connection) -> dict[tuple[str, str, str], list[dict]]:
             'modelId': row['model_id'], 'modelDisplayName': row['display_name'], 'names': [],
         })
         group['names'].append({
-            'harness': row['harness'], 'provider': row['provider'], 'model': row['model'],
+            'nodeId': row['node_id'], 'harness': row['harness'], 'provider': row['provider'], 'model': row['model'],
             'since': row['since'],
         })
     return {kind: list(old_models.values()) for kind, old_models in groups.items()}
@@ -96,7 +118,7 @@ def _kind_evaluations(connection) -> list[dict]:
     from ..blackboard.evaluation.models import CURRENT_CORRESPONDENCES, model_view
     kinds = [dict(row) for row in connection.execute(
         'SELECT b.harness,m.model_id,b.effort FROM buddies b JOIN (' + CURRENT_CORRESPONDENCES + ') m'
-        ' ON m.harness=b.harness AND m.provider=b.provider AND m.model=b.model'
+        ' ON m.node_id=b.node_id AND m.harness=b.harness AND m.provider=b.provider AND m.model=b.model'
         ' UNION SELECT harness,model_id,effort FROM kind_statistics'
         ' UNION SELECT harness,model_id,effort FROM kind_summaries ORDER BY harness,model_id,effort')]
     statistics = kind_domain_statistics(connection, kinds)
@@ -142,6 +164,11 @@ def console_snapshot_projection(service, *, clock=_time.time) -> tuple[dict, flo
 
     projection = service.evaluation.console_core()
     projection["harnesses"] = service.harnesses.all()
+    projection["harnessesByNode"] = {
+        node["nodeId"]: projection["harnesses"] if node["isLocal"] else service.harnesses.all(node_id=node["nodeId"])
+        for node in projection["executionNodes"] if node["trustState"] == "active"
+    }
+    projection["nodeNetwork"] = node_network_view(service.network_status())
     projection["routingHealth"] = service.decisions.health_summary()
     projection["capabilities"] = service.evaluation.capabilities()
     projection["reminderSettings"] = service.reminder_settings_view()
@@ -163,4 +190,7 @@ def console_snapshot_projection(service, *, clock=_time.time) -> tuple[dict, flo
     deadline = collect_deadline(projection, after=now)
     if automatic:
         deadline = min(deadline, now + SCAN_SECONDS)
+    if service.network is not None:
+        # Local relay restarts and CLI network changes do not write to SQLite.
+        deadline = min(deadline, now + 10)
     return projection, deadline

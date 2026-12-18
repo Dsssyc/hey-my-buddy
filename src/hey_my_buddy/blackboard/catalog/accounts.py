@@ -7,8 +7,12 @@ from ...protocol.harness_names import HARNESS_NAMES
 from ...protocol.reasons import reason
 
 
-def view(connection, harness):
-    row = connection.execute('SELECT status,record_json,checked_at FROM harness_health WHERE harness=?', (harness,)).fetchone()
+from ..store.db import local_node_id
+
+
+def view(connection, harness, *, node_id=None):
+    node_id = local_node_id(connection) if node_id is None else node_id
+    row = connection.execute('SELECT status,record_json,checked_at FROM harness_health WHERE node_id=? AND harness=?', (node_id, harness)).fetchone()
     record = json.loads(row['record_json']) if row else {}
     if row and row['status'] == 'login-required':
         status, account_reason = 'logged-out', reason('account.login-required')

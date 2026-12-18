@@ -6,6 +6,7 @@ vice versa. No transaction here spans RPC, a subprocess, an LLM call or a wait.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -21,6 +22,8 @@ from ...protocol import activity as activity_module
 from ..tasks import macro_tasks, micro_task
 from ..tasks import scheduling
 from ...protocol import schemas
+from ...protocol.remote_redaction import redact_remote_report
+from ...protocol.node_control import validate_execution_report
 from ...protocol.input_failure import INPUT_REJECTED, input_failure_view, is_input_too_large, normalize_input_failure
 from ...protocol.reasons import reason as make_reason, reason_from_json, validate_waiting_reason
 from .db import (
@@ -29,8 +32,9 @@ from .db import (
     MESSAGE_STATES,
     TASK_STATES,
     TERMINAL_TASK_STATES,
-    TERMINATION_REASONS,
     Database,
+    board_id, execution_node_view, local_node_id, node_by_alias, ordered_execution_nodes,
+    require_same_execution_target,
     utc_now,
 )
 from ...json_codec import canonical_json, sha256_text
@@ -103,14 +107,18 @@ def task_queue_reason(connection: sqlite3.Connection, task) -> str | None:
     ).fetchone())
 
 
-def _overlaps(left: str, right: str) -> bool:
+def _overlaps(left: str, right: str, path_type=None) -> bool:
     """True when one canonical path is the other or lives inside it."""
-    left_path, right_path = Path(left), Path(right)
+    path_type = Path if path_type is None else path_type
+    left_path, right_path = path_type(left), path_type(right)
     return left_path.is_relative_to(right_path) or right_path.is_relative_to(left_path)
 
 
-def _public_result_payload(payload: dict, directory: Path, result_form: str) -> dict:
+def _public_result_payload(payload: dict, directory: Path, result_form: str, *, remote=False,
+                           preserve_cwd=None) -> dict:
     """Bound service-owned workspace facts in a reply, leaving the receipt intact."""
+    if remote:
+        payload = redact_remote_report(payload, preserve_cwd=preserve_cwd)
     result = payload.get("result")
     if not isinstance(result, dict):
         return payload
@@ -170,7 +178,7 @@ def _public_result_payload(payload: dict, directory: Path, result_form: str) -> 
                 if paths.get("excludedEntriesSamplesShortened"):
                     snapshot_view["excludedEntriesSamplesShortened"] = True
             manifest_view["snapshot"] = snapshot_view
-        from ..tasks.workspace import manifest_file_reference
+        from ...workspace import manifest_file_reference
 
         projected["workspaceManifest"] = manifest_view
         projected["workspaceManifestFile"] = manifest_file_reference(directory, manifest)
@@ -193,6 +201,8 @@ class BoardStore:
     ):
         self.directory = Path(directory)
         self.db = Database(self.directory)
+        self.local_node = None
+        self.node_pool = None
         #: The one machine-wide concurrent-attempt ceiling (HMB_MAX_CONCURRENT).
         #: Routing/selection attempts and business attempts share it and the same
         #: per-model-service counters; there is no separate decision lane.
@@ -232,7 +242,6 @@ class BoardStore:
         with self.db.read() as connection:
             row = connection.execute("SELECT COALESCE(MAX(seq), 0) AS head FROM events").fetchone()
             self._head = int(row["head"])
-        self.reconcile_startup()
 
     def now(self) -> str:
         return self._clock()
@@ -527,13 +536,21 @@ class BoardStore:
         }
         return view
 
-    def _attempt_view(self, row: sqlite3.Row, *, include_result: bool = True) -> dict:
+    def _attempt_view(self, connection, row: sqlite3.Row, *, include_result: bool = True) -> dict:
         """Public attempt record. The claim capability and nonce verifier never appear."""
         recorded = json.loads(row["result_json"]) if row["result_json"] else {}
+        remote = row["node_id"] != local_node_id(connection)
+        preserve_cwd = self._remote_folder_cwd(connection, row["task_id"]) if remote else None
+        if include_result and row["result_json"] is not None:
+            recorded = _public_result_payload(recorded, self.directory, row["result_form"], remote=remote,
+                                              preserve_cwd=preserve_cwd)
+        elif remote and recorded:
+            recorded = redact_remote_report(recorded, preserve_cwd=preserve_cwd)
         view = {
             "attemptId": row["attempt_id"],
             "taskId": row["task_id"],
             "generation": row["generation"],
+            "nodeId": row["node_id"],
             "adapter": row["adapter"],
             "executionState": row["execution_state"],
             "ownership": row["ownership"],
@@ -559,7 +576,7 @@ class BoardStore:
             "revision": row["revision"],
         }
         if include_result and row["result_json"] is not None:
-            view["result"] = _public_result_payload(recorded, self.directory, row["result_form"])
+            view["result"] = recorded
         return view
 
     @staticmethod
@@ -648,7 +665,7 @@ class BoardStore:
                 "SELECT payload_json FROM events WHERE task_id=? AND attempt_id=? AND kind='attempt.released'",
                 (task["task_id"], attempt["attempt_id"]),
             ).fetchone() if attempt["execution_state"] == "finished" and attempt["result_json"] is None else None
-            view["selectedAttempt"] = self._attempt_view(attempt)
+            view["selectedAttempt"] = self._attempt_view(connection, attempt)
             view["selectedAttempt"]["releaseReason"] = json.loads(release["payload_json"])["reason"] if release else None
             view["resultAvailable"] = attempt["result_json"] is not None
             view["shutdownConfirmed"] = bool(attempt["shutdown_confirmed"])
@@ -669,7 +686,7 @@ class BoardStore:
                                               (attempt["attempt_id"],))]
             view["attemptGeneration"] = attempt["generation"]
             view["attemptState"] = attempt["execution_state"]
-            view["logPaths"] = recorded.get("logPaths") or {}
+            view["logPaths"] = view["selectedAttempt"]["logPaths"]
             view["cancelRequested"] = attempt["cancel_requested_at"] is not None
             view["stopInitiator"] = attempt["stop_initiator"]
             view["graceDeadline"] = attempt["grace_deadline"]
@@ -735,100 +752,83 @@ class BoardStore:
         " json_extract(t.spec_json,'$.model'))"
     )
 
-    def _total_active(self, connection: sqlite3.Connection) -> int:
-        """Unresolved attempts against the machine-wide ceiling."""
-        row = connection.execute(f"SELECT COUNT(*) AS total FROM attempts WHERE {self.UNRESOLVED_SQL}").fetchone()
-        return int(row["total"])
+    def _total_active(self, connection: sqlite3.Connection, node_id: str | None = None) -> int:
+        """Unresolved attempts against one execution node's physical ceiling."""
+        if node_id is None:
+            node_id = local_node_id(connection)
+        return connection.execute(
+            f"SELECT COUNT(*) FROM attempts WHERE node_id=? AND ({self.UNRESOLVED_SQL})", (node_id,),
+        ).fetchone()[0]
 
-    def _model_active_counts(self, connection: sqlite3.Connection) -> dict[tuple[str, str, str], int]:
-        """Unresolved attempts per frozen model service.
+    def _model_active_counts(self, connection: sqlite3.Connection) -> dict[str, int]:
+        """Every unresolved attempt consumes a slot in its model service's current concurrency group."""
+        return dict(connection.execute(
+            "SELECT m.concurrency_group_id,COUNT(*) FROM attempts a JOIN model_services m"
+            " ON (a.node_id,a.model_harness,a.model_provider,a.model_model)=(m.node_id,m.harness,m.provider,m.model)"
+            f" WHERE {self.UNRESOLVED_SQL} GROUP BY m.concurrency_group_id"
+        ))
 
-        The count uses the model service frozen onto each attempt at claim time, so an
-        uncertain attempt or an unconfirmed result keeps its model service slot exactly
-        like its machine-wide slot.
-        """
-        rows = connection.execute(
-            f"SELECT model_harness, model_provider, model_model, COUNT(*) AS active FROM attempts"
-            f" WHERE ({self.UNRESOLVED_SQL}) AND model_model IS NOT NULL"
-            " GROUP BY model_harness, model_provider, model_model"
-        ).fetchall()
+    @staticmethod
+    def _model_groups(connection):
         return {
-            (row["model_harness"], row["model_provider"], row["model_model"]): int(row["active"])
-            for row in rows
+            (row["node_id"], row["harness"], row["provider"], row["model"]): row
+            for row in connection.execute(
+                "SELECT m.node_id,m.harness,m.provider,m.model,q.group_id,q.name,q.concurrency_limit,"
+                " c.group_id AS cooling_group_id,c.name AS cooling_group_name"
+                " FROM model_services m JOIN concurrency_groups q ON q.group_id=m.concurrency_group_id"
+                " LEFT JOIN cooling_groups c ON c.group_id=m.cooling_group_id"
+            )
         }
-
-    def model_limits(self, connection: sqlite3.Connection) -> dict[tuple[str, str, str], int]:
-        """Explicit per-model-service limits stored on model services."""
-        rows = connection.execute("SELECT harness, provider, model, concurrency_limit FROM model_services WHERE concurrency_limit IS NOT NULL").fetchall()
-        return {
-            (row["harness"], row["provider"], row["model"]): row["concurrency_limit"]
-            for row in rows
-        }
-
-    def _effective_model_limit(
-        self, connection: sqlite3.Connection, model_service: tuple[str, str, str], *, limits: dict | None = None
-    ) -> int:
-        if limits is None:
-            limits = self.model_limits(connection)
-        return limits.get(model_service, scheduling.MODEL_LIMIT_DEFAULT)
 
     def model_capacity_rows(
-        self, connection: sqlite3.Connection, model_services: Iterable[tuple[str, str, str]] | None = None
+        self, connection: sqlite3.Connection, model_services: Iterable[tuple[str, str, str, str]] | None = None
     ) -> list[dict]:
-        """Observation rows ``{harness, provider, model, limit, active}`` for capacity views.
-
-        ``model services`` restricts the rows to the model services represented in one response
-        (a console snapshot page or a model-buddy page). Without it, the rows cover
-        every model service relevant to capacity right now: explicit settings, model services of
-        unresolved attempts and model services of queued work.
-        """
-        limits = self.model_limits(connection)
+        """Capacity for the requested model services, or those relevant to admission."""
+        groups = self._model_groups(connection)
         active = self._model_active_counts(connection)
         if model_services is None:
-            model_services = set(limits) | set(active) | set(self._queued_model_services(connection))
+            model_services = self._queued_model_services(connection) | {
+                key for key, group in groups.items()
+                if group["concurrency_limit"] is not None or group["group_id"] in active
+            }
         rows = []
-        for model_service in sorted(set(model_services)):
-            harness, provider, model = model_service
-            rows.append(
-                {
-                    "harness": harness,
-                    "provider": provider,
-                    "model": model,
-                    "limit": limits.get(model_service, scheduling.MODEL_LIMIT_DEFAULT),
-                    "active": active.get(model_service, 0),
-                }
-            )
+        for node_id, harness, provider, model in sorted(set(model_services) & groups.keys()):
+            group = groups[node_id, harness, provider, model]
+            rows.append({
+                "nodeId": node_id, "harness": harness, "provider": provider, "model": model,
+                "limit": group["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT,
+                "active": active.get(group["group_id"], 0),
+                "concurrencyGroupId": group["group_id"], "concurrencyGroupName": group["name"],
+                "coolingGroupId": group["cooling_group_id"], "coolingGroupName": group["cooling_group_name"],
+            })
         return rows
 
-    def _queued_model_services(self, connection: sqlite3.Connection) -> set[tuple[str, str, str]]:
+    def _queued_model_services(self, connection: sqlite3.Connection) -> set[tuple[str, str, str, str]]:
         rows = connection.execute(
-            "SELECT DISTINCT t.adapter AS harness,"
+            "SELECT DISTINCT COALESCE(r.target_node_id, ?) AS node_id, t.adapter AS harness,"
             f" {self._QUEUED_MODEL_SERVICE_PROVIDER} AS provider, {self._QUEUED_MODEL_SERVICE_MODEL} AS model"
-            " FROM tasks t LEFT JOIN workflow_runs r ON r.run_id = t.task_id WHERE t.state='queued'"
+            " FROM tasks t LEFT JOIN workflow_runs r ON r.run_id = t.task_id WHERE t.state='queued'",
+            (local_node_id(connection),),
         ).fetchall()
         model_services = {
-            (row["harness"], row["provider"], row["model"])
+            (row["node_id"], row["harness"], row["provider"], row["model"])
             for row in rows
             if row["provider"] and row["model"] and row["harness"] in schemas.CODING_HARNESSES
         }
-        for row in connection.execute("SELECT d.harness,d.provider,d.model FROM router_dispatches d"
+        for row in connection.execute("SELECT d.node_id,d.harness,d.provider,d.model FROM router_dispatches d"
                                       " JOIN tasks t ON t.task_id=d.task_id WHERE t.state='queued'"):
-            model_services.add((row["harness"], row["provider"], row["model"]))
+            model_services.add((row["node_id"], row["harness"], row["provider"], row["model"]))
         for row in connection.execute("SELECT spec_json FROM tasks WHERE state='queued' AND adapter='decision'"
                                       " AND json_extract(spec_json,'$.decision.kind') IN ('maintain','profile')"):
-            model_services.add(self.decisions.selector_model_service(connection, json.loads(row[0])))
+            model_services.add((local_node_id(connection), *self.decisions.selector_model_service(connection, json.loads(row[0]))))
         return model_services
 
-    def _full_model_services(self, connection: sqlite3.Connection) -> set[tuple[str, str, str]]:
-        """Model services whose unresolved attempts already hold their effective limit."""
+    def _full_concurrency_groups(self, connection: sqlite3.Connection) -> set[str]:
+        """Concurrency groups whose unresolved attempts already hold their effective limit."""
         active = self._model_active_counts(connection)
-        if not active:
-            return set()
-        limits = self.model_limits(connection)
         return {
-            model_service
-            for model_service, count in active.items()
-            if count >= limits.get(model_service, scheduling.MODEL_LIMIT_DEFAULT)
+            row["group_id"] for row in connection.execute("SELECT group_id,concurrency_limit FROM concurrency_groups")
+            if active.get(row["group_id"], 0) >= (row["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT)
         }
 
     def capacity_report(self) -> dict:
@@ -849,11 +849,20 @@ class BoardStore:
         }
 
     def _overlapping_claim(self, connection: sqlite3.Connection, cwd: str,
-                           *, exclude_task: str | None = None) -> sqlite3.Row | None:
+                           *, exclude_task: str | None = None, node_id=None) -> sqlite3.Row | None:
+        from pathlib import PurePosixPath, PureWindowsPath
+        from ...paths import windows_platform
+
+        if node_id is None:
+            row = connection.execute("SELECT target_node_id FROM workflow_runs WHERE run_id=?", (exclude_task,)).fetchone()
+            node_id = row[0] if row is not None else local_node_id(connection)
+        node = connection.execute("SELECT platform,is_local FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+        path_type = Path if node["is_local"] else PureWindowsPath if windows_platform(node["platform"]) else PurePosixPath
         for claim in connection.execute(
-            "SELECT task_id, resource FROM resource_claims WHERE state IN ('held','retained') ORDER BY rowid"
+            "SELECT c.task_id,c.resource FROM resource_claims c JOIN attempts a USING(attempt_id)"
+            " WHERE c.state IN ('held','retained') AND a.node_id=? ORDER BY c.rowid", (node_id,)
         ):
-            if claim["task_id"] != exclude_task and _overlaps(cwd, claim["resource"]):
+            if claim["task_id"] != exclude_task and _overlaps(cwd, claim["resource"], path_type):
                 return claim
         return None
 
@@ -882,41 +891,51 @@ class BoardStore:
         return {"runId": run_id, "title": owner["title"] if owner else None,
                 "macroTaskId": group_for_task(connection, run_id) if owner else None}
 
-    def _admission_blocker(self, connection: sqlite3.Connection, spec: dict, *, exclude_task: str | None = None) -> str | None:
+    def _admission_blocker(self, connection: sqlite3.Connection, spec: dict, *, exclude_task: str | None = None, node_id=None) -> str | None:
         """Why this specification cannot start right now, or ``None`` when it can.
 
-        The machine-wide ceiling is checked first, then the specification's own model
-        model service, so the queue reason names the limit that is actually full. Workspace
-        admission applies to all work unchanged.
+        Check the node ceiling, shared concurrency group capacity, and workspace overlap in order.
         """
         if self.upgrading():
             raise BoardError('UPGRADE_IN_PROGRESS', 'Admission is fenced until the coordinated upgrade finishes')
-        if self._total_active(connection) >= self.max_concurrent:
+        if node_id is None:
+            node_id = local_node_id(connection)
+        if not self.node_is_active(node_id, connection=connection):
+            return "node-revoked"
+        if self._node_at_capacity(connection, node_id):
             return scheduling.REASON_TOTAL_CAPACITY
         model_service = scheduling.model_service(spec)
-        if model_service is not None:
-            active = self._model_active_counts(connection)
-            if active.get(model_service, 0) >= self._effective_model_limit(connection, model_service):
-                return scheduling.REASON_MODEL_CAPACITY
-        return "cwd-overlap" if self._overlapping_claim(connection, spec["cwd"], exclude_task=exclude_task) else None
+        if model_service is not None and self._concurrency_group_at_capacity(connection, (node_id, *model_service)):
+            return scheduling.REASON_MODEL_CAPACITY
+        return "cwd-overlap" if self._overlapping_claim(connection, spec["cwd"], exclude_task=exclude_task, node_id=node_id) else None
 
-    def _model_service_admission_blocker(self, connection: sqlite3.Connection, model_service: tuple[str, str, str]) -> str | None:
-        """The capacity blocker for one already-resolved model service (no spec needed).
+    def _node_at_capacity(self, connection, node_id):
+        # The remote execution node enforces its physical ceiling when it accepts
+        # a dispatch. This board currently configures only the local ceiling.
+        return node_id == local_node_id(connection) and self._total_active(connection, node_id) >= self.max_concurrent
 
-        Used where the model service is resolved inside the claim transaction itself — the
-        fixed decision buddy of a routing task — so its quota is checked *before*
-        the claim commits and before any selection reader is admitted.
-        """
-        if self._total_active(connection) >= self.max_concurrent:
+    def _concurrency_group_at_capacity(self, connection, model_service):
+        group = connection.execute(
+            "SELECT q.group_id,q.concurrency_limit FROM model_services m"
+            " JOIN concurrency_groups q ON q.group_id=m.concurrency_group_id"
+            " WHERE (m.node_id,m.harness,m.provider,m.model)=(?,?,?,?)", model_service,
+        ).fetchone()
+        if group is None:
+            raise BoardError("NOT_FOUND", "Unknown model service", modelService=list(model_service))
+        limit = group["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT
+        return self._model_active_counts(connection).get(group["group_id"], 0) >= limit
+
+    def _model_service_admission_blocker(self, connection: sqlite3.Connection, model_service: tuple[str, str, str, str]) -> str | None:
+        """Check the resolved decision model service before committing its claim."""
+        if self._node_at_capacity(connection, model_service[0]):
             return scheduling.REASON_TOTAL_CAPACITY
-        active = self._model_active_counts(connection)
-        if active.get(model_service, 0) >= self._effective_model_limit(connection, model_service):
+        if self._concurrency_group_at_capacity(connection, model_service):
             return scheduling.REASON_MODEL_CAPACITY
         return None
 
     def _claim_candidates(
-        self, connection: sqlite3.Connection, *, after: dict | None = None, through_rowid: int | None = None
-    ) -> tuple[list[sqlite3.Row], set[tuple[str, str, str]]]:
+        self, connection: sqlite3.Connection, *, after: dict | None = None, through_rowid: int | None = None, local_stopped=False
+    ) -> tuple[list[sqlite3.Row], set[tuple[str, str, str, str]]]:
         """Bounded queued candidates in arrival order, skipping full model services.
 
         Tasks of a model service already at its concurrent-attempt limit are excluded by the
@@ -929,18 +948,20 @@ class BoardStore:
         model services are returned so an empty claim can name the limit that is holding
         work instead of pretending the board is idle.
         """
-        full = self._full_model_services(connection)
-        model_service_clauses = []
-        model_service_values: list[object] = []
-        for harness, provider, model in sorted(full):
-            # Null-safe on purpose: a task without a complete model service triple
-            # (command work, an unresolved run, a routing task) is never
-            # excluded — SQL's NOT over a NULL conjunction would otherwise drop it.
-            model_service_clauses.append(
-                f"({self._QUEUED_MODEL_SERVICE_PROVIDER} IS NULL OR {self._QUEUED_MODEL_SERVICE_MODEL} IS NULL"
-                f" OR NOT (t.adapter=? AND {self._QUEUED_MODEL_SERVICE_PROVIDER}=? AND {self._QUEUED_MODEL_SERVICE_MODEL}=?))"
-            )
-            model_service_values.extend((harness, provider, model))
+        local = local_node_id(connection)
+        full_groups = self._full_concurrency_groups(connection)
+        full = {
+            service for service, group in self._model_groups(connection).items()
+            if group["group_id"] in full_groups and (not local_stopped or service[0] != local)
+        } if full_groups else set()
+        # SQL equality leaves incomplete service triples unmatched.
+        model_service_clause = (
+            "NOT EXISTS (SELECT 1 FROM model_services ms WHERE ms.node_id = COALESCE(r.target_node_id,?)"
+            f" AND ms.harness = t.adapter AND ms.provider = {self._QUEUED_MODEL_SERVICE_PROVIDER}"
+            f" AND ms.model = {self._QUEUED_MODEL_SERVICE_MODEL}"
+            " AND ms.concurrency_group_id IN (SELECT value FROM json_each(?)))"
+        )
+        model_service_values = (local, canonical_json(sorted(full_groups)))
         rows: list[sqlite3.Row] = []
         for class_predicate in ("t.adapter IS NOT ?", "t.adapter IS ?"):
             cursor = (after or {}).get(class_predicate)
@@ -948,11 +969,12 @@ class BoardStore:
                 connection.execute(
                     "SELECT t.* FROM tasks t LEFT JOIN workflow_runs r ON r.run_id=t.task_id"
                     f" WHERE t.state='queued' AND {class_predicate}"
-                    + ((" AND " + " AND ".join(model_service_clauses)) if model_service_clauses else "")
+                    + (" AND r.target_node_id!=?" if local_stopped else "")
+                    + f" AND {model_service_clause}"
                     + (" AND t.rowid<=?" if through_rowid is not None else "")
                     + (" AND (t.created_at,t.task_id)>(?,?)" if cursor is not None else "")
                     + " ORDER BY t.created_at, t.task_id LIMIT ?",
-                    (scheduling.DECISION_ADAPTER, *model_service_values,
+                    (scheduling.DECISION_ADAPTER, *((local,) if local_stopped else ()), *model_service_values,
                      *((through_rowid,) if through_rowid is not None else ()),
                      *(cursor if cursor is not None else ()), self.CLAIM_CANDIDATE_LIMIT),
                 ).fetchall()
@@ -960,7 +982,7 @@ class BoardStore:
         rows.sort(key=lambda row: (row["created_at"], row["task_id"]))
         return rows, full
 
-    def _remaining_candidates(self, connection, first, through_rowid):
+    def _remaining_candidates(self, connection, first, through_rowid, *, local_stopped):
         """Scan later windows when early queued work is blocked on resources."""
         rows = first
         cursors = {}
@@ -969,7 +991,7 @@ class BoardStore:
                 key = "t.adapter IS ?" if task["adapter"] == scheduling.DECISION_ADAPTER else "t.adapter IS NOT ?"
                 cursors[key] = (task["created_at"], task["task_id"])
                 yield task
-            rows, _full = self._claim_candidates(connection, after=cursors, through_rowid=through_rowid)
+            rows, _full = self._claim_candidates(connection, after=cursors, through_rowid=through_rowid, local_stopped=local_stopped)
 
     def _retain_claims(self, connection: sqlite3.Connection, attempt_id: str) -> None:
         connection.execute(
@@ -981,6 +1003,37 @@ class BoardStore:
             "UPDATE resource_claims SET state='released' WHERE attempt_id = ? AND state IN ('held','retained')",
             (attempt_id,),
         )
+
+    @staticmethod
+    def attempt_dispatch(connection, attempt_id: str) -> sqlite3.Row | None:
+        return connection.execute("SELECT d.*,a.node_id FROM attempt_dispatches d JOIN attempts a USING(attempt_id) WHERE d.attempt_id=?", (attempt_id,)).fetchone()
+
+    def insert_attempt_dispatch(self, connection, attempt_id: str, request_sha256: str | None, input_ref: dict | None) -> sqlite3.Row:
+        """Record dispatch intent under the attempt's frozen node in the caller's transaction."""
+        now = self.now()
+        return connection.execute(
+            "INSERT INTO attempt_dispatches(attempt_id,request_sha256,input_ref_json,dispatch_state,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?) RETURNING *",
+            (attempt_id, request_sha256, canonical_json(input_ref) if input_ref is not None else None,
+             "preparing-input" if input_ref is None else "pending-unstarted", now, now),
+        ).fetchone()
+
+    def update_attempt_dispatch(self, connection, attempt_id: str, *, dispatch_state: str,
+                                current_call_id=None, retry_after=None, receipt_sha256=None,
+                                archive_sha256=None) -> sqlite3.Row:
+        """Update dispatch state while binding each digest once."""
+        previous = self.attempt_dispatch(connection, attempt_id)
+        if previous is None:
+            raise BoardError("NOT_FOUND", "Unknown attempt dispatch", attemptId=attempt_id)
+        for field, digest in (("receipt_sha256", receipt_sha256), ("archive_sha256", archive_sha256)):
+            if digest is not None and previous[field] is not None and digest != previous[field]:
+                raise BoardError("NODE_ARCHIVE_MISMATCH", "Dispatch digest changed", attemptId=attempt_id, field=field)
+        return connection.execute(
+            "UPDATE attempt_dispatches SET dispatch_state=?,current_call_id=?,retry_after=?,"
+            " receipt_sha256=COALESCE(receipt_sha256,?),archive_sha256=COALESCE(archive_sha256,?),updated_at=?"
+            " WHERE attempt_id=? RETURNING *",
+            (dispatch_state, current_call_id, retry_after, receipt_sha256, archive_sha256, self.now(), attempt_id),
+        ).fetchone()
 
     def _activity_latest(self, connection: sqlite3.Connection, attempt_id: str) -> dict | None:
         """The newest stored activity of exactly this attempt, or ``None``."""
@@ -1054,6 +1107,7 @@ class BoardStore:
                         if connection.execute("SELECT 1 FROM workflow_lead_tasks WHERE owned_run_id=? AND lead_run_id=?",
                                               (run["run_id"],lead["runId"])).fetchone() is None:
                             raise BoardError("FORBIDDEN","The creation key belongs to another Lead's micro task")
+                    require_same_execution_target(connection, run, micro_task["targetNodeId"])
                     return {"task": self._decorate(connection, existing), "duplicate": True}
                 if existing["input_fingerprint"] == fingerprint:
                     response = {"task": self._decorate(connection, existing), "duplicate": True}
@@ -1074,7 +1128,9 @@ class BoardStore:
             else:
                 task_id = task_id or str(uuid.uuid4())
                 now = self.now()
-                blocker = self._admission_blocker(connection, spec)
+                blocker = self._admission_blocker(connection, spec, node_id=micro_task["targetNodeId"] if micro_task else None)
+                if blocker == "node-revoked":
+                    raise BoardError("NODE_REVOKED", "Execution target is not trusted", nodeId=micro_task["targetNodeId"])
                 connection.execute(
                     "INSERT INTO tasks(task_id, request_id, spec_json, input_fingerprint,"
                     " fingerprint_version, adapter, cwd,"
@@ -1229,6 +1285,14 @@ class BoardStore:
             head = self._head_of(connection)
         return {"runs": tasks, "total": int(total), "cursor": head, "nextCursor": next_cursor}
 
+    @staticmethod
+    def _remote_folder_cwd(connection, task_id):
+        row = connection.execute(
+            "SELECT t.cwd FROM tasks t JOIN workflow_runs r ON r.run_id=t.task_id"
+            " WHERE t.task_id=? AND r.checkout='none'", (task_id,)
+        ).fetchone()
+        return row["cwd"] if row is not None else None
+
     def task_result(self, params: dict) -> dict:
         schemas.reject_unknown(params, {"runId", "requestId"}, "task.result")
         with self.db.read() as connection:
@@ -1242,7 +1306,10 @@ class BoardStore:
             payload = json.loads(attempt["result_json"])
             # Only the current execution receipt is unpacked. Its adapter result is
             # opaque data, even when it contains fields named result or turn.
-            view["result"] = _public_result_payload(payload, self.directory, attempt["result_form"])["result"]
+            remote = attempt["node_id"] != local_node_id(connection)
+            payload = _public_result_payload(payload, self.directory, attempt["result_form"], remote=remote,
+                                             preserve_cwd=self._remote_folder_cwd(connection, task["task_id"]) if remote else None)
+            view["result"] = payload["result"]
             view["resultMeta"] = {key: value for key, value in payload.items() if key != "result"}
             view["attemptId"] = attempt["attempt_id"]
             view["resultDelivered"] = view["result"] is not None
@@ -1417,10 +1484,11 @@ class BoardStore:
         path = self.directory / "attempts" / attempt["task_id"] / attempt["attempt_id"] / "inquiry.results.jsonl"
         return read_inquiry_journal(identity, path)
 
-    def _import_inquiry_journal(self, connection, attempt):
+    def _import_inquiry_journal(self, connection, attempt, *, journal=None):
         from ...protocol.inquiry_journal import merged_inquiry_records, normalize_inquiry_record
 
-        journal = self._inquiry_journal(connection, attempt)
+        if journal is None:
+            journal = self._inquiry_journal(connection, attempt)
         rejections = {item["questionId"]: item["reason"] for item in journal["rejections"]}
         imported = []
         for inquiry_id, record in merged_inquiry_records(journal["records"]).items():
@@ -1455,10 +1523,12 @@ class BoardStore:
             self._update_message(connection, row, actor="attempt-finished", state="unavailable", reason=reason)
 
     # -- service admission ---------------------------------------------------
-    def admit_execution(self, nonce: str, task_id: str | None = None) -> dict:
+    def admit_execution(self, nonce: str | None = None, task_id: str | None = None, *,
+                        local_stopped=False, dispatch_prepared=False) -> dict:
         """Prepare dispatch outside SQLite, then admit one execution atomically."""
         params = {"taskId": task_id} if task_id is not None else {}
-        self.workflow.prepare_dispatch(params)
+        if not dispatch_prepared:
+            self.workflow.prepare_dispatch(params, local_stopped=local_stopped)
         from ..tasks.workflow import ClaimStashCoverageRetry
         retry_selector = task_id
         for coverage_round in range(2):
@@ -1466,7 +1536,7 @@ class BoardStore:
             try:
                 return self._admit_in_transaction(
                     nonce=nonce, explicit_task=task_id, stash_facts=stash_facts,
-                    restrict_to=retry_selector if coverage_round else None,
+                    restrict_to=retry_selector if coverage_round else None, local_stopped=local_stopped,
                 )
             except ClaimStashCoverageRetry as retry:
                 retry_selector = retry.task_id
@@ -1478,8 +1548,8 @@ class BoardStore:
                                (reason, self.now(), task["task_id"]))
 
     def _admit_in_transaction(
-        self, *, nonce: str, explicit_task: str | None, stash_facts: dict,
-        restrict_to: str | None = None,
+        self, *, nonce: str | None, explicit_task: str | None, stash_facts: dict,
+        restrict_to: str | None = None, local_stopped=False,
     ) -> dict:
         """The claim's one write transaction; a stash-coverage miss rolls it back.
 
@@ -1495,9 +1565,8 @@ class BoardStore:
         from ...protocol.capabilities import adapter_capabilities
 
         with self.db.write() as connection:
-            if self._total_active(connection) >= self.max_concurrent:
-                return {"claim": None, "reason": scheduling.REASON_TOTAL_CAPACITY}
-            full_model_services: set[tuple[str, str, str]] = set()
+            local = local_node_id(connection)
+            full_model_services: set[tuple[str, str, str, str]] = set()
             if explicit_task:
                 candidates = [
                     connection.execute("SELECT * FROM tasks WHERE task_id=?", (explicit_task,)).fetchone()
@@ -1517,19 +1586,25 @@ class BoardStore:
                 # transaction. Only work present at this scan's start belongs to
                 # its candidate windows; the next admission sees the new dispatch.
                 through_rowid = connection.execute("SELECT COALESCE(MAX(rowid),0) FROM tasks").fetchone()[0]
-                candidates, full_model_services = self._claim_candidates(connection, through_rowid=through_rowid)
+                candidates, full_model_services = self._claim_candidates(connection, through_rowid=through_rowid, local_stopped=local_stopped)
             had_candidates = bool(candidates)
             if not explicit_task and restrict_to is None:
-                candidates = self._remaining_candidates(connection, candidates, through_rowid)
+                candidates = self._remaining_candidates(connection, candidates, through_rowid, local_stopped=local_stopped)
             chosen: sqlite3.Row | None = None
             chosen_generation = 0
             chosen_attempt_id: str | None = None
             chosen_input: dict | None = None
             chosen_model_service: tuple[str, str, str] | None = None
+            chosen_node_id: str | None = None
             blocker = "no-queued-work"
             for task in candidates:
                 if task is None:
                     raise BoardError("NOT_FOUND", "Unknown taskId")
+                run = self.workflow._run_optional(connection, task["task_id"])
+                node_id = run["target_node_id"] if run is not None else local
+                if local_stopped and node_id == local:
+                    blocker = "node-stopping" if explicit_task else blocker
+                    continue
                 spec = self.workflow.effective_spec(connection, task)
                 if task["state"] != "queued":
                     blocker = "not-queued" if explicit_task else blocker
@@ -1550,7 +1625,7 @@ class BoardStore:
                 # and claims use tasks.cwd (the effective path), never the source cwd
                 # recorded in the immutable spec_json.
                 effective_spec = {**spec, "cwd": task["cwd"]} if task["cwd"] != spec["cwd"] else spec
-                reason = self._admission_blocker(connection, effective_spec, exclude_task=task["task_id"])
+                reason = self._admission_blocker(connection, effective_spec, exclude_task=task["task_id"], node_id=node_id)
                 if reason is not None:
                     blocker = reason
                     self._set_queue_reason(connection, task, reason)
@@ -1579,7 +1654,7 @@ class BoardStore:
                         continue
                 # The model service this attempt is frozen to. A routing task has no
                 # model service of its own in its specification: the current dispatch's
-                # Router resolves one here, its quota is checked before the claim
+                # Router resolves one here, its concurrency limit is checked before the claim
                 # commits, and the same tuple is frozen onto the attempt. Business
                 # work uses the effective specification's model service, which a micro-task
                 # run has already resolved and validated.
@@ -1587,7 +1662,7 @@ class BoardStore:
                 if task["adapter"] == scheduling.DECISION_ADAPTER:
                     model_service = self.decisions.selector_model_service(connection, spec)
                     if model_service is not None:
-                        model_service_reason = self._model_service_admission_blocker(connection, model_service)
+                        model_service_reason = self._model_service_admission_blocker(connection, (node_id, *model_service))
                         if model_service_reason is not None:
                             blocker = model_service_reason
                             self._set_queue_reason(connection, task, model_service_reason)
@@ -1612,12 +1687,13 @@ class BoardStore:
                 chosen_attempt_id = attempt_id
                 chosen_input = claim_input
                 chosen_model_service = model_service
+                chosen_node_id = node_id
                 break
             if chosen is None:
                 if not had_candidates:
                     # Nothing was even scannable. Name the limit that is holding work
                     # instead of reporting that the board is idle.
-                    if self._total_active(connection) >= self.max_concurrent:
+                    if not local_stopped and self._total_active(connection) >= self.max_concurrent:
                         blocker = scheduling.REASON_TOTAL_CAPACITY
                     elif full_model_services:
                         blocker = scheduling.REASON_MODEL_CAPACITY
@@ -1648,15 +1724,16 @@ class BoardStore:
                 session_group_id = (macro_tasks.group_for_task(connection, chosen["task_id"])
                                     if chosen["adapter"] != "command" else None)
                 connection.execute(
-                    "INSERT INTO attempts(attempt_id, task_id, generation, nonce_verifier,"
+                    "INSERT INTO attempts(node_id, attempt_id, task_id, generation, nonce_verifier,"
                     " execution_state, ownership, adapter, model_harness, model_provider, model_model, model_id,"
                     " session_group_id, started_at, created_at, updated_at, revision)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
                     (
+                        chosen_node_id,
                         attempt_id,
                         chosen["task_id"],
                         generation,
-                        self.db.nonce_verifier(nonce),
+                        self.db.nonce_verifier(nonce if nonce is not None else self.db.execution_nonce(attempt_id, generation)),
                         "starting",
                         "owned",
                         chosen["adapter"],
@@ -1664,7 +1741,7 @@ class BoardStore:
                         # never updated afterwards, so historical and shutdown-uncertain
                         # attempts cannot change which model service slot they occupy.
                         *(chosen_model_service if chosen_model_service is not None else (None, None, None)),
-                        current_model(connection, *chosen_model_service) if chosen_model_service is not None else None,
+                        current_model(connection, *chosen_model_service, node_id=chosen_node_id) if chosen_model_service is not None else None,
                         session_group_id,
                         now,
                         now,
@@ -1704,7 +1781,7 @@ class BoardStore:
                 claim_task["taskId"] = claim_task.pop("runId")
                 response = {
                     "claim": {
-                        "attempt": self._attempt_view(attempt_row, include_result=False),
+                        "attempt": self._attempt_view(connection, attempt_row, include_result=False),
                         "task": claim_task,
                         "sessionRecordPath": (str(session_record_path(self.directory, session_group_id, attempt_id))
                                               if session_group_id is not None else None),
@@ -1734,12 +1811,237 @@ class BoardStore:
                         "input": turn_claim["input"],
                         "priorSessions": turn_claim["priorSessions"],
                     }
-                    response["claim"]["agentCredential"] = turn_claim["credential"]
+                    if turn_claim["credential"] is not None:
+                        response["claim"]["agentCredential"] = turn_claim["credential"]
+                if nonce is None:
+                    if chosen_node_id == local:
+                        self._freeze_node_dispatch(connection, response["claim"])
+                    else:
+                        from ..service.portable_dispatch import freeze_preparation
+
+                        freeze_preparation(self, connection, response["claim"], session_group_id)
                 head = self._head_of(connection)
         self._notify(head)
         return response
 
-    def _verify_artifacts(self, artifacts: list) -> list[dict]:
+    def _freeze_node_dispatch(self, connection, claim):
+        from ...private_dirs import attempt_root, ensure_private_dir
+        from ...private_files import publish_bytes
+        from ...protocol.execution import fsync_json, private_adapter
+        from ...protocol.node_client import dispatch_input_path
+        from ...protocol.node_control import dispatch_request_digest
+
+        attempt = claim["attempt"]
+        binding = {"boardId": board_id(connection), "nodeId": attempt["nodeId"],
+                   "taskId": claim["task"]["taskId"], "attemptId": attempt["attemptId"],
+                   "generation": attempt["generation"]}
+        material = {"binding": binding, "stateDir": str(self.directory),
+                    "claim": {key: value for key, value in claim.items() if key != "agentCredential"},
+                    "sessionRecordPath": claim["sessionRecordPath"]}
+        if "agentCredential" in claim:
+            directory = ensure_private_dir(attempt_root(self.directory, private_adapter(claim),
+                                                        binding["taskId"], binding["attemptId"]))
+            path = directory / "agent-credential.json"
+            fsync_json(path, {"token": claim["agentCredential"], "taskId": binding["taskId"],
+                              "attemptId": binding["attemptId"], "generation": binding["generation"],
+                              "turnId": claim["turn"]["turnId"], "stateDir": str(self.directory)}, immutable=True)
+            material["credentialFile"] = str(path)
+        content = canonical_json(material).encode()
+        path = dispatch_input_path(self.directory / "dispatch-inputs", binding)
+        ensure_private_dir(path.parent)
+        publish_bytes(path, content, immutable=True)
+        launch = {"executionInput": {"sizeBytes": len(content), "sha256": hashlib.sha256(content).hexdigest()},
+                  "graceSeconds": 8.0}
+        self.insert_attempt_dispatch(connection, binding["attemptId"],
+                                     dispatch_request_digest(binding | launch), launch)
+
+    def dispatch_snapshots(self, node_id):
+        with self.db.read() as connection:
+            return [dict(row) for row in connection.execute(
+                "SELECT a.*, d.request_sha256, d.input_ref_json, d.dispatch_state, d.retry_after,"
+                " d.current_call_id, d.receipt_sha256, d.archive_sha256, t.turn_id, t.workspace_id, n.ledger_id"
+                " FROM attempt_dispatches d JOIN attempts a USING(attempt_id)"
+                " LEFT JOIN workflow_turns t USING(attempt_id)"
+                " JOIN execution_nodes n USING(node_id)"
+                " WHERE a.node_id=? AND (a.execution_state!='finished' OR a.cleanup_pending=1"
+                " OR a.shutdown_confirmed=0) ORDER BY a.created_at,a.attempt_id", (node_id,))]
+
+    def node_is_active(self, node_id, *, connection=None):
+        if connection is None:
+            with self.db.read() as db:
+                return self.node_is_active(node_id, connection=db)
+        return connection.execute(
+            "SELECT 1 FROM execution_nodes WHERE node_id=? AND trust_state='active'", (node_id,),
+        ).fetchone() is not None
+
+    def node_record(self, node_id):
+        with self.db.read() as connection:
+            row = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+        if row is None:
+            raise BoardError("NOT_FOUND", "Unknown execution node", nodeId=node_id)
+        return dict(row)
+
+    def list_nodes(self):
+        with self.db.read() as connection:
+            return [self._node_view(row) for row in ordered_execution_nodes(connection)]
+
+    @staticmethod
+    def _node_view(row):
+        return execution_node_view(row) | {"ledgerId": row["ledger_id"]}
+
+    def _record_node_change(self, connection, kind, node_id):
+        row = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+        node = self._node_view(row)
+        payload = {"nodeId": node_id, "nodeAlias": node["alias"], "trustState": node["trustState"],
+                   "relayRoute": node["relayRoute"]}
+        return node, self._append_event(connection, kind, payload=payload)
+
+    def pair_node(self, params, info):
+        from ...protocol.c4_relay import node_credential_path, read_private_json, write_private_json
+        node_id = params["nodeId"]
+        name = schemas.normalize_node_alias(info["nodeName"], is_local=False)
+        if params["nodeName"].strip() != name:
+            raise BoardError("INVALID_ARGUMENT", "Pairing credentials name a different execution node", nodeId=node_id)
+        path = node_credential_path(self.directory, node_id)
+        with self.db.write() as connection:
+            now = self.now()
+            if node_id == local_node_id(connection):
+                raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be paired")
+            existing = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+            if existing is not None and existing["ledger_id"] not in (None, info["ledgerId"]):
+                raise BoardError("NODE_LEDGER_MISMATCH", "Execution node has a different dispatch ledger", nodeId=node_id)
+            if "nodeAlias" in params:
+                alias = schemas.normalize_optional_node_alias(params["nodeAlias"], is_local=False)
+            else:
+                alias = existing["alias"] if existing is not None else None
+            conflict = node_by_alias(connection, alias or name)
+            if conflict is not None and conflict["node_id"] != node_id:
+                raise BoardError("ALIAS_CONFLICT", "Execution node display names must be unique")
+            connection.execute(
+                "INSERT INTO execution_nodes (node_id,node_name,alias,platform,arch,relay_route,ledger_id,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET trust_state='active',"
+                " node_name=excluded.node_name,alias=excluded.alias,platform=excluded.platform,arch=excluded.arch,"
+                " relay_route=excluded.relay_route,ledger_id=excluded.ledger_id,updated_at=excluded.updated_at",
+                (node_id, name, alias, info["platform"], info["arch"], params["relayRoute"], info["ledgerId"], now, now),
+            )
+            try:
+                previous = read_private_json(path)
+            except FileNotFoundError:
+                self.db.after_rollback(connection, lambda: path.unlink(missing_ok=True))
+            else:
+                self.db.after_rollback(connection, lambda: write_private_json(path, previous))
+            write_private_json(path, {"nodeId": node_id, "token": params["token"],
+                                      "relayRoute": params["relayRoute"], "pairedAt": now})
+            node, head = self._record_node_change(connection, "node.paired", node_id)
+        self._notify(head)
+        return node
+
+    def revoke_node(self, node_id):
+        from ...protocol.c4_relay import node_credential_path
+        with self.db.write() as connection:
+            row = connection.execute("SELECT is_local FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+            if row is None:
+                raise BoardError("NOT_FOUND", "Unknown execution node", nodeId=node_id)
+            if row["is_local"]:
+                raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be revoked")
+            connection.execute("UPDATE execution_nodes SET trust_state='revoked',updated_at=? WHERE node_id=?",
+                               (self.now(), node_id))
+            node, head = self._record_node_change(connection, "node.revoked", node_id)
+        try:
+            node_credential_path(self.directory, node_id).unlink(missing_ok=True)
+        finally:
+            self._notify(head)
+        return node
+
+    def rename_node(self, node_id, alias):
+        from ..evaluation.user_policy import _rename_nodes
+        with self.db.write() as connection:
+            _rename_nodes(connection, [{"nodeId": node_id, "alias": alias}], self.now())
+            node, head = self._record_node_change(connection, "node.renamed", node_id)
+        self._notify(head)
+        return node
+
+    def reconcile_node_name(self, node_id, reported_name, ledger_id):
+        name = schemas.normalize_node_alias(reported_name, is_local=False)
+        with self.db.write() as connection:
+            row = connection.execute(
+                "SELECT node_name,alias FROM execution_nodes WHERE node_id=? AND trust_state='active' AND ledger_id=?",
+                (node_id, ledger_id),
+            ).fetchone()
+            if row is None or row["node_name"] == name:
+                return
+            if row["alias"] is None:
+                conflict = node_by_alias(connection, name)
+                if conflict is not None and conflict["node_id"] != node_id:
+                    return
+            connection.execute("UPDATE execution_nodes SET node_name=?,updated_at=? WHERE node_id=?",
+                               (name, self.now(), node_id))
+            _, head = self._record_node_change(connection, "node.name_changed", node_id)
+        self._notify(head)
+
+    def node_ledger_id(self, node_id):
+        with self.db.read() as connection:
+            return connection.execute("SELECT ledger_id FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()[0]
+
+    def bind_node_ledger(self, node_id, ledger_id):
+        from ...protocol.node_control import validate_node_identity
+
+        validate_node_identity(node_id, ledger_id)
+        with self.db.write() as connection:
+            node = connection.execute("SELECT ledger_id FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+            if node is None or node["ledger_id"] not in (None, ledger_id):
+                raise BoardError("NODE_LEDGER_MISMATCH", "Execution node has a different dispatch ledger", nodeId=node_id)
+            if node["ledger_id"] is None:
+                if connection.execute(
+                        "SELECT 1 FROM attempt_dispatches d JOIN attempts a USING(attempt_id) WHERE a.node_id=?"
+                        " AND a.shutdown_confirmed=0 AND d.dispatch_state IN ('inflight-unknown','accepted')",
+                        (node_id,)).fetchone() is not None:
+                    raise BoardError("NODE_LEDGER_UNBOUND", "An outstanding dispatch has no pinned node ledger")
+                connection.execute("UPDATE execution_nodes SET ledger_id=?,updated_at=? WHERE node_id=?",
+                                   (ledger_id, self.now(), node_id))
+
+    def authorize_node_input(self, fact):
+        from ...protocol.node_client import dispatch_input_path
+
+        with self.db.read() as connection:
+            if not self.node_is_active(fact["nodeId"], connection=connection):
+                raise BoardError("NODE_REVOKED", "Execution node is not trusted")
+            attempt = self._attempt_row(connection, fact["attemptId"])
+            self._require_effective_attempt(connection, attempt)
+            dispatch = self.attempt_dispatch(connection, fact["attemptId"])
+            reference = {name: fact[name] for name in ("sha256", "sizeBytes")}
+            if (self._node_attempt_binding(connection, attempt) != {k: fact[k] for k in (
+                    "boardId", "nodeId", "taskId", "attemptId", "generation")}
+                    or dispatch is None or dispatch["dispatch_state"] not in ("inflight-unknown", "accepted")
+                    or attempt["execution_state"] not in ("starting", "executing", "uncertain")
+                    or attempt["cancel_requested_at"] or attempt["force_requested_at"]
+                    or json.loads(dispatch["input_ref_json"]).get("executionInput") != reference):
+                raise BoardError("NODE_INPUT_REFUSED", "Input does not belong to an active dispatch")
+            return dispatch_input_path(self.directory / "dispatch-inputs", fact,
+                                       portable=fact["nodeId"] != local_node_id(connection))
+
+    def discard_node_input(self, binding, *, portable=False):
+        from ...protocol.node_client import dispatch_input_path
+
+        path = native_path(dispatch_input_path(self.directory / "dispatch-inputs", binding, portable=portable))
+        path.unlink(missing_ok=True)
+        path.with_name("preparation.json").unlink(missing_ok=True)
+        if path.parent.exists():
+            path.parent.rmdir()
+
+    def node_callback(self, params):
+        """Reconstitute the attempt verifier after authenticated Node forwarding."""
+        node_id = params.pop("nodeId")
+        task_id = params.pop("taskId")
+        with self.db.read() as connection:
+            attempt = self._attempt_row(connection, params["attemptId"])
+            if (node_id != local_node_id(connection) or attempt["node_id"] != node_id
+                    or attempt["task_id"] != task_id or self.attempt_dispatch(connection, attempt["attempt_id"]) is None):
+                raise BoardError("UNAUTHORIZED", "Callback does not belong to this Execution Node")
+        params["nonce"] = self.db.execution_nonce(params["attemptId"], params["generation"])
+        return params
+
+    def _verify_artifacts(self, artifacts: list, *, archive_members=None) -> list[dict]:
         """Validate and hash claimed artifacts outside any database transaction."""
         verified: list[dict] = []
         for index, entry in enumerate(artifacts):
@@ -1756,6 +2058,17 @@ class BoardStore:
             ):
                 raise BoardError("INVALID_ARGUMENT", f"artifacts[{index}].sizeBytes must be a nonnegative integer")
             kind = schemas.optional_string(entry, "kind") or "file"
+            if archive_members is not None:
+                member = archive_members.get(location)
+                if member is None:
+                    raise BoardError("ARTIFACT_MISSING", "Execution archive has no member for the claimed artifact",
+                                     location=location)
+                if content_hash not in (None, member["sha256"]) or size_bytes not in (None, member["sizeBytes"]):
+                    raise BoardError("ARTIFACT_MISMATCH", "Claimed artifact does not match the verified archive member",
+                                     location=location)
+                verified.append({"kind": kind, "location": member["location"], "contentHash": member["sha256"],
+                                 "sizeBytes": member["sizeBytes"]})
+                continue
             path = Path(location)
             if not is_absolute_path(path):
                 raise BoardError(
@@ -1866,7 +2179,7 @@ class BoardStore:
             effectiveAttemptId=current,
         )
 
-    def execution_progress(self, params: dict, *, verify_identity=None) -> dict:
+    def execution_progress(self, params: dict) -> dict:
         schemas.reject_unknown(
             params, {"attemptId", "generation", "nonce", "message", "phase", "data", "processIdentity"}, "execution.progress"
         )
@@ -1918,20 +2231,8 @@ class BoardStore:
             identity_changed = False
             if process_identity is not None:
                 previous_identity = self._process_identity(connection, attempt["attempt_id"])
-                if verify_identity is not None:
-                    from ..tasks.interruption import marker_identity
-                    # The verified report is recorded as the attempt's root: the
-                    # SQLite row never holds the interpreter inside a forwarder.
-                    root = previous_identity
-                    if root is None:
-                        root = marker_identity(self, attempt)
-                    verified = verify_identity(attempt["attempt_id"], process_identity, root)
-                    if verified is None:
-                        raise BoardError("UNAUTHORIZED", "Execution identity differs from the service-owned process")
-                else:
-                    verified = process_identity
-                if previous_identity != verified:
-                    self._record_process_identity(connection, attempt["attempt_id"], verified)
+                if previous_identity != process_identity:
+                    self._record_process_identity(connection, attempt["attempt_id"], process_identity)
                     identity_changed = True
                 if attempt["identity_confirmed_at"] is None:
                     connection.execute("UPDATE attempts SET identity_confirmed_at=? WHERE attempt_id=?",
@@ -1993,6 +2294,50 @@ class BoardStore:
         self._notify(head)
         return {"recorded": True, "head": head, "activity": activity_state}
 
+    def project_node_progress(self, binding, *, identity, data, endpoint, probe_unknown, harness_probe_unknown=False):
+        attempt_id = binding["attemptId"]
+        with self.db.read() as connection:
+            attempt = self._attempt_row(connection, attempt_id)
+            self._require_effective_attempt(connection, attempt)
+            if attempt["execution_state"] in ("finished", "finalizing"):
+                return
+        if identity is not None or data:
+            # Native session ownership is consumed by the node. The Board's
+            # activity projection carries only the execution progress fields.
+            if data is not None:
+                data = {key: value for key, value in data.items() if key not in ("sessionId", "nativeSession")}
+            self.execution_progress({"attemptId": attempt_id, "generation": binding["generation"],
+                                     "nonce": self.db.execution_nonce(attempt_id, binding["generation"]),
+                                     "phase": "executing" if identity is not None else None,
+                                     "processIdentity": identity, "data": data})
+        if probe_unknown or endpoint is not None or identity is not None:
+            self.execution_connection(attempt_id, connected=not probe_unknown)
+        with self.db.write() as connection:
+            attempt = self._attempt_row(connection, attempt_id)
+            if attempt["execution_state"] not in ("finished", "finalizing") and bool(attempt["probe_unknown"]) != harness_probe_unknown:
+                connection.execute("UPDATE attempts SET probe_unknown=?,updated_at=?,revision=revision+1 WHERE attempt_id=?",
+                                   (int(harness_probe_unknown), self.now(), attempt_id))
+                self._append_event(connection, "execution.harness_probe", task_id=attempt["task_id"],
+                                   attempt_id=attempt_id, payload={"probeUnknown": harness_probe_unknown})
+                head = self._head_of(connection)
+            else:
+                return
+        self._notify(head)
+
+    @staticmethod
+    def _node_attempt_binding(connection, attempt):
+        return {"boardId": board_id(connection), "nodeId": attempt["node_id"], "taskId": attempt["task_id"],
+                "attemptId": attempt["attempt_id"], "generation": attempt["generation"]}
+
+    def require_archive_attempt(self, binding, request_sha256):
+        with self.db.read() as connection:
+            attempt = self._attempt_row(connection, binding["attemptId"])
+            dispatch = self.attempt_dispatch(connection, attempt["attempt_id"])
+            self._require_effective_attempt(connection, attempt)
+            if (binding != self._node_attempt_binding(connection, attempt)
+                    or dispatch is None or dispatch["request_sha256"] != request_sha256):
+                raise BoardError("NODE_ARCHIVE_BINDING", "Archive does not bind the authoritative attempt")
+
     def execution_result_reference(self, params: dict) -> dict:
         """Read an authenticated attempt's fixed private receipt at the RPC boundary."""
         from ...private_dirs import attempt_root
@@ -2022,16 +2367,23 @@ class BoardStore:
             raise BoardError("INVALID_ARGUMENT", "Execution receipt is not valid JSON") from error
         if receipt is None:
             raise BoardError("RECEIPT_MISSING", "Execution receipt is missing")
-        self._validate_execution_report(receipt["report"])
+        validate_execution_report(receipt["report"])
         return self._receive_execution_receipt(attempt["attempt_id"], digest, actor=params)
 
-    def _receive_execution_receipt(self, attempt_id: str, digest: str, *, actor: dict | None = None) -> dict:
+    def _receive_execution_receipt(self, attempt_id: str, digest: str, *, actor: dict | None = None,
+                                   node_archive: dict | None = None) -> dict:
         """Receive validated immutable bytes, without importing their result."""
         with self.db.write() as connection:
             attempt = (self._verify_attempt_actor(connection, actor) if actor is not None
                        else self._attempt_row(connection, attempt_id))
             if actor is None:
                 self._require_effective_attempt(connection, attempt)
+            if node_archive is not None:
+                dispatch = self._require_node_binding(connection, attempt, node_archive)
+                if (dispatch["receipt_sha256"], dispatch["archive_sha256"]) != (digest, node_archive["archiveSha256"]):
+                    self.update_attempt_dispatch(connection, attempt_id, dispatch_state="accepted",
+                                                 current_call_id=dispatch["current_call_id"], receipt_sha256=digest,
+                                                 archive_sha256=node_archive["archiveSha256"])
             if attempt["execution_state"] == "finished":
                 raise BoardError("ATTEMPT_FINISHED", "This attempt is already finished")
             received = connection.execute(
@@ -2050,76 +2402,35 @@ class BoardStore:
         self._notify(head)
         return {"received": True}
 
-    @staticmethod
-    def _validate_execution_report(params: dict) -> None:
-        """Validate the other process's report shape at the receipt boundary."""
-        schemas.reject_unknown(
-            params,
-            {
-                "status",
-                "result",
-                "error",
-                "exitCode",
-                "signal",
-                "shutdownConfirmed",
-                "artifacts",
-                "runtimeIdentity",
-                "elapsedSeconds",
-                "logPaths",
-                "terminationReason",
-            },
-            "execution.result",
-        )
-        status = schemas.required_string(params, "status", max_length=32)
-        if status not in ("ok", "failed", "cancelled"):
-            raise BoardError("INVALID_ARGUMENT", "status must be 'ok', 'failed' or 'cancelled'")
-        result = params.get("result")
-        if result is not None and not isinstance(result, dict):
-            raise BoardError("INVALID_ARGUMENT", "result must be an object when provided")
-        artifacts = params.get("artifacts", [])
-        if not isinstance(artifacts, list) or len(artifacts) > 100:
-            raise BoardError("INVALID_ARGUMENT", "artifacts must be a list of at most 100 entries")
-        shutdown_confirmed = schemas.optional_bool(params, "shutdownConfirmed", False)
-        exit_code = params.get("exitCode")
-        if exit_code is not None and (isinstance(exit_code, bool) or not isinstance(exit_code, int)):
-            raise BoardError("INVALID_ARGUMENT", "exitCode must be an integer or null")
-        schemas.optional_string(params, "signal", max_length=32)
-        # A supplied termination classification must be one of the declared reasons: a completion that beat a cancellation is
-        # recorded as completed rather than re-labelled by the losing race.
-        termination_reason = schemas.optional_string(params, "terminationReason", max_length=32)
-        if termination_reason is not None and termination_reason not in TERMINATION_REASONS:
-            raise BoardError(
-                "INVALID_ARGUMENT",
-                f"terminationReason must be one of {', '.join(TERMINATION_REASONS)}",
-                field="terminationReason",
-            )
-        if termination_reason == "interrupted":
-            raise BoardError("INVALID_ARGUMENT", "Only service recovery can record an interrupted result",
-                             field="terminationReason")
-        stop_reasons = {"pause", "wrap-up", "grace-expired", "forced-stop", "console-stop", "service-stop", "unknown-stop"}
-        if termination_reason in stop_reasons and not shutdown_confirmed:
-            raise BoardError("INVALID_ARGUMENT", "A stop termination reason requires confirmed shutdown",
-                             field="terminationReason")
-        if termination_reason in ("pause", "wrap-up") and status != "cancelled":
-            raise BoardError("INVALID_ARGUMENT", "pause and wrap-up require a cancelled result",
-                             field="terminationReason")
-        schemas.optional_string(params, "error", max_length=4000)
-        schemas.optional_string(params, "runtimeIdentity")
-        log_paths = params.get("logPaths")
-        if log_paths is not None and not isinstance(log_paths, dict):
-            raise BoardError("INVALID_ARGUMENT", "logPaths must be an object when provided")
-        elapsed = params.get("elapsedSeconds")
-        if elapsed is not None and (isinstance(elapsed, bool) or not isinstance(elapsed, (int, float))):
-            raise BoardError("INVALID_ARGUMENT", "elapsedSeconds must be a number when provided")
-
-    def finalize_execution_receipt(self, attempt_id: str, receipt: dict, evidence: dict) -> dict:
+    def finalize_execution_receipt(self, attempt_id: str, receipt: dict, evidence: dict, *, archive_members=None, projected_report=None) -> dict:
         """The caller proved the execution root and native boundary stopped."""
         from ...protocol.execution import REFUSED
 
-        params = {**receipt["report"], "attemptId": attempt_id, "shutdownConfirmed": True}
-        evidence = {**evidence, "receiptShutdownConfirmed": receipt["report"].get("shutdownConfirmed", False)}
+        report = receipt["report"]
+        params = {**(projected_report if projected_report is not None else report),
+                  "attemptId": attempt_id, "shutdownConfirmed": True}
+        evidence = {**evidence, "receiptShutdownConfirmed": report.get("shutdownConfirmed", False)}
+        node_archive = "archiveSha256" in evidence or archive_members is not None
+        if node_archive:
+            if evidence.get("kind") != "execution-node" or archive_members is None:
+                raise BoardError("NODE_ARCHIVE_BINDING", "Finalization requires verified node archive members and proof")
+            if tuple(receipt[key] for key in ("taskId", "attemptId", "generation")) != (
+                    evidence["taskId"], attempt_id, evidence["generation"]):
+                raise BoardError("NODE_ARCHIVE_BINDING", "Receipt does not name the finalizing attempt")
+            params["logPaths"] = {
+                name: archive_members[source]["location"]
+                for name, source in (report.get("logPaths") or {}).items()
+                if isinstance(source, str) and source in archive_members
+            } if isinstance(report.get("logPaths"), dict) else {}
         try:
-            return self.execution_result(params, stop_evidence=evidence)
+            if node_archive:
+                validate_execution_report(report, interrupted=evidence["archiveKind"] == "interrupted")
+                facts = (report.get("result") or {}).get("interruptionEvidence")
+                if evidence["archiveKind"] == "interrupted" and (
+                        facts != {"kind": evidence["execution"]}
+                        or report["status"] != ("cancelled" if evidence["cancelRequested"] else "failed")):
+                    raise BoardError("NODE_STOP_BINDING", "Interrupted receipt disagrees with the node stop observation")
+            return self.execution_result(params, stop_evidence=evidence, archive_members=archive_members)
         except BoardError as error:
             if error.code not in REFUSED:
                 raise
@@ -2127,8 +2438,9 @@ class BoardStore:
             # an import that failed. The receipt remains unchanged on disk.
             request = {key: params.get(key) for key in (
                 "result", "exitCode", "signal", "logPaths", "runtimeIdentity", "terminationReason")}
+            result = params.get("result")
             request.update(attemptId=attempt_id, status="failed", shutdownConfirmed=True, artifacts=[],
-                result={**(params.get("result") or {}),
+                result={**(result if isinstance(result, dict) else {}),
                         "microTaskError": {"code": error.code, "message": error.message}},
                 error=f"Execution result refused: {error.code}: {error.message}")
             if error.code == "INVALID_ARGUMENT":
@@ -2138,7 +2450,7 @@ class BoardStore:
             return self._commit_execution_result(request,
                 seal_stash=self.workflow.collect_result_stash_facts(params), completion_evidence=evidence)
 
-    def execution_result(self, params: dict, *, stop_evidence: dict) -> dict:
+    def execution_result(self, params: dict, *, stop_evidence: dict, archive_members=None) -> dict:
         """Import a service-owned report after receipt validation or interruption."""
         status = params["status"]
         result = params.get("result")
@@ -2151,7 +2463,7 @@ class BoardStore:
         # Hashing a large artifact inside BEGIN IMMEDIATE would block progress, cancel
         # and other result writers for its whole duration, so the files are
         # validated and hashed first, outside any transaction.
-        verified_artifacts = self._verify_artifacts(artifacts)
+        verified_artifacts = self._verify_artifacts(artifacts, archive_members=archive_members)
         # A micro-task turn's sealed output manifest is verified outside the transaction
         # too; a manifest that cannot be verified fails the attempt honestly instead
         # of publishing an unverified success.
@@ -2176,6 +2488,53 @@ class BoardStore:
         return self._commit_execution_result(
             request, seal_stash=seal_stash,
             completion_evidence=stop_evidence, output_record=output_record)
+
+    def _require_node_binding(self, connection, attempt, fact):
+        binding = self._node_attempt_binding(connection, attempt)
+        dispatch = self.attempt_dispatch(connection, attempt["attempt_id"])
+        ledger = connection.execute("SELECT ledger_id FROM execution_nodes WHERE node_id=?", (binding["nodeId"],)).fetchone()
+        if (any(fact.get(key) != value for key, value in binding.items())
+                or ledger["ledger_id"] is None or fact.get("ledgerId") != ledger["ledger_id"]
+                or dispatch is None or fact.get("requestSha256") != dispatch["request_sha256"]):
+            raise BoardError("NODE_ARCHIVE_BINDING", "Execution node facts do not bind the authoritative dispatch")
+        return dispatch
+
+    def _require_node_settlement(self, connection, attempt, evidence):
+        dispatch = self._require_node_binding(connection, attempt, evidence)
+        if (evidence.get("kind") != "execution-node" or evidence.get("stopped") is not True
+                or dispatch["dispatch_state"] != "accepted"):
+            raise BoardError("NODE_STOP_BINDING", "Settlement requires an accepted dispatch with proven stop")
+        if "archiveSha256" not in evidence:
+            if (evidence.get("status") != "tombstoned" or evidence.get("execution") not in ("tombstoned", "spawn-not-started")
+                    or dispatch["archive_sha256"] is not None or dispatch["receipt_sha256"] is not None
+                    or attempt["identity_confirmed_at"] is not None):
+                raise BoardError("NODE_STOP_BINDING", "Unstarted cancellation requires an empty dispatch tombstone")
+            return
+        received = connection.execute("SELECT sha256 FROM attempt_received_receipts WHERE attempt_id=?",
+                                      (attempt["attempt_id"],)).fetchone()
+        if (attempt["execution_state"] != "finalizing" or received is None
+                or evidence.get("receiptSha256") != received["sha256"]
+                or evidence.get("receiptSha256") != dispatch["receipt_sha256"]
+                or evidence["archiveSha256"] != dispatch["archive_sha256"]):
+            raise BoardError("NODE_ARCHIVE_BINDING", "Finalization no longer matches the received receipt and archive")
+        if (evidence.get("archiveKind") not in ("normal", "interrupted")
+                or evidence.get("execution") not in ("identity-absent", "boot-changed", "job-empty",
+                                                     "spawn-unpublished", "spawn-failed", "launch-material-invalid")):
+            raise BoardError("NODE_STOP_BINDING", "Archive does not carry usable execution stop evidence")
+
+    def require_archive_cleanup(self, binding, archive_sha256):
+        with self.db.read() as connection:
+            attempt = self._attempt_row(connection, binding["attemptId"])
+            row = connection.execute("SELECT detail_json FROM attempt_shutdown_evidence WHERE attempt_id=?",
+                                     (attempt["attempt_id"],)).fetchone()
+            if row is None or not attempt["shutdown_confirmed"] or attempt["execution_state"] != "finished":
+                raise BoardError("NODE_STOP_BINDING", "Archive cleanup requires committed execution shutdown")
+            evidence = json.loads(row["detail_json"])
+            dispatch = self._require_node_binding(connection, attempt, evidence)
+            if (binding != self._node_attempt_binding(connection, attempt) or evidence.get("stopped") is not True
+                    or archive_sha256 != evidence.get("archiveSha256") or archive_sha256 != dispatch["archive_sha256"]
+                    or evidence.get("receiptSha256") != dispatch["receipt_sha256"]):
+                raise BoardError("NODE_ARCHIVE_BINDING", "Cleanup archive does not match the committed settlement")
 
     def shutdown_needs_settlement(self, connection: sqlite3.Connection, attempt: sqlite3.Row) -> bool:
         """Only the effective attempt of an unsettled task may settle the task."""
@@ -2235,7 +2594,7 @@ class BoardStore:
                     if payload["status"] == "ok":
                         persist(connection, attempt, None, status="ok", shutdown_confirmed=True, now=now)
                     attempt = self._attempt_row(connection, attempt_id)
-                response = {"attempt": self._attempt_view(attempt), "task": self._decorate(connection, task),
+                response = {"attempt": self._attempt_view(connection, attempt), "task": self._decorate(connection, task),
                             "duplicate": duplicate, "committed": True}
                 head = self._head_of(connection)
             else:
@@ -2287,6 +2646,8 @@ class BoardStore:
         attempt_id_param = request["attemptId"]
         with self.db.write() as connection:
             attempt = self._attempt_row(connection, attempt_id_param)
+            if (completion_evidence or {}).get("kind") == "execution-node":
+                self._require_node_settlement(connection, attempt, completion_evidence)
             if isinstance(result, dict) and isinstance(result.get("inputFailure"), dict):
                 harness = attempt["model_harness"] or attempt["adapter"]
                 if result["inputFailure"]["harness"]["name"] != harness:
@@ -2310,7 +2671,7 @@ class BoardStore:
                 if self._same_result(previous, request):
                     task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
                     return {
-                        "attempt": self._attempt_view(attempt),
+                        "attempt": self._attempt_view(connection, attempt),
                         "task": self._decorate(connection, task),
                         "duplicate": True,
                         "committed": True,
@@ -2324,7 +2685,7 @@ class BoardStore:
             if shutdown_evidence is not None:
                 if attempt["shutdown_confirmed"]:
                     task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
-                    return {"attempt": self._attempt_view(attempt), "task": self._decorate(connection, task),
+                    return {"attempt": self._attempt_view(connection, attempt), "task": self._decorate(connection, task),
                             "duplicate": True, "committed": True}
                 # Neither a new command nor a new result is submitted here. This
                 # transaction supplements the original committed receipt only.
@@ -2455,7 +2816,7 @@ class BoardStore:
             attempt_row = connection.execute("SELECT * FROM attempts WHERE attempt_id=?", (attempt["attempt_id"],)).fetchone()
             task_row = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
             response = {
-                "attempt": self._attempt_view(attempt_row),
+                "attempt": self._attempt_view(connection, attempt_row),
                 "task": self._decorate(connection, task_row),
                 "duplicate": False,
                 "committed": True,
@@ -2464,8 +2825,7 @@ class BoardStore:
             # Completion-to-decision publication happens *inside this transaction*: a
             # recommendation, its retained proposal and the evaluation revision it may
             # publish commit with the attempt result, never as a side effect of a read.
-            if connection.execute(
-                    "SELECT 1 FROM attempt_interruptions WHERE attempt_id=?", (attempt_id_param,)).fetchone() is not None:
+            if (completion_evidence or {}).get("archiveKind") == "interrupted" or (completion_evidence or {}).get("status") == "tombstoned":
                 self.decisions.fence_attempt(connection, attempt=attempt_row,
                     reason=make_reason("interrupted-before-delivery"), now=now)
             decision = self.decisions.complete(
@@ -2633,8 +2993,8 @@ class BoardStore:
             self.workflow.owned_event(connection, task_id=task_id, kind=kind, seq=seq, now=now)
         return True
 
-    def release_execution(self, attempt_id: str, *, reason: str) -> dict:
-        """Release a dispatch when its creator proves no execution process was created."""
+    def release_execution(self, attempt_id: str, *, reason: str, stop_evidence=None) -> dict:
+        """Release a dispatch with evidence that its execution never started."""
         release_reason = {"code": reason, "params": {}}
         seal_stash = self.workflow.collect_result_stash_facts({"attemptId": attempt_id})
         with self.db.write() as connection:
@@ -2645,6 +3005,13 @@ class BoardStore:
                 return {"task": self._task_view(task), "released": True}
             if attempt["identity_confirmed_at"] is not None:
                 raise BoardError("CONFLICT", "An acknowledged execution must be settled from process evidence")
+            if (stop_evidence or {}).get("kind") == "execution-node":
+                self._require_node_settlement(connection, attempt, stop_evidence)
+            if (stop_evidence or {}).get("kind") == "board-input-not-dispatched":
+                dispatch = self.attempt_dispatch(connection, attempt_id)
+                if (dispatch is None or dispatch["dispatch_state"] != "preparing-input"
+                        or not (attempt["cancel_requested_at"] or attempt["force_requested_at"])):
+                    raise BoardError("CONFLICT", "Only a cancelled, unsent preparation can be released locally")
             now = self.now()
             self._transition_attempt(connection, attempt, "finished")
             connection.execute(
@@ -2652,9 +3019,9 @@ class BoardStore:
                 " revision=revision+1 WHERE attempt_id=?",
                 (now, now, attempt["attempt_id"]),
             )
+            proof = stop_evidence or {"kind": "process-not-created"}
             connection.execute("INSERT INTO attempt_shutdown_evidence VALUES(?,?,?,?)",
-                (attempt_id, "process-not-created", canonical_json({"kind": "process-not-created",
-                 "receiptShutdownConfirmed": None}), now))
+                (attempt_id, proof["kind"], canonical_json({**proof, "receiptShutdownConfirmed": None}), now))
             task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
             micro_task = self.workflow._run_optional(connection, task["task_id"])
             cancelled = (task["state"] == "cancelling" or attempt["cancel_requested_at"] is not None
@@ -2691,8 +3058,8 @@ class BoardStore:
             task_row = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
             head = self._head_of(connection)
         self._notify(head)
-        from ..tasks.interruption import _cleanup_dead_material
-        _cleanup_dead_material(self, dict(attempt), None, "process-not-created")
+        if stop_evidence is None:
+            self.complete_execution_cleanup(attempt_id)
         return {"task": self._task_view(task_row), "released": True}
 
     # -- messages ------------------------------------------------------------
@@ -2894,29 +3261,11 @@ class BoardStore:
         from ..tasks.interruption import record_identity
         record_identity(connection, attempt_id, record)
 
-    def recover_executions(self, attempt_id: str | None = None, *, process_identity: dict | None = None,
-                           stopped_evidence: dict | None = None) -> list[dict]:
-        from ..tasks.interruption import recover, record_identity
+    def recover_executions(self, attempt_id: str, *, stopped_evidence: dict) -> list[dict]:
+        from ..tasks.interruption import recover
+
         with self._recovery_lock:
-            if process_identity is not None:
-                with self.db.write() as connection:
-                    record_identity(connection, attempt_id, process_identity)
             return recover(self, attempt_id=attempt_id, stopped_evidence=stopped_evidence)
-
-    def execution_identity_confirmed(self, attempt_id: str) -> bool:
-        with self.db.read() as connection:
-            return self._attempt_row(connection, attempt_id)["identity_confirmed_at"] is not None
-
-    def execution_observations(self) -> list[dict]:
-        """Immutable bindings needed to observe pre-existing executions, without credentials."""
-        with self.db.read() as connection:
-            return [{"attempt": self._attempt_view(row, include_result=False),
-                     "task": {"taskId": row["task_id"], "spec": {"adapter": row["adapter"]}},
-                     "harness": row["model_harness"], "turnId": row["turn_id"],
-                     "processIdentity": self._process_identity(connection, row["attempt_id"])}
-                    for row in connection.execute(
-                        "SELECT a.*,t.turn_id FROM attempts a LEFT JOIN workflow_turns t ON t.attempt_id=a.attempt_id"
-                        " WHERE a.execution_state!='finished' ORDER BY a.created_at,a.attempt_id")]
 
     def execution_connection(self, attempt_id: str, *, connected: bool) -> bool:
         """Project an authenticated long call, or the absence of one, without settling work."""
@@ -3007,7 +3356,7 @@ class BoardStore:
             head = self._head_of(connection)
         if summary["uncertain"] or head:
             self._notify(head)
-        summary["interrupted"] = len(self.recover_executions())
+        summary["interrupted"] = 0
         return summary
 
     def resource_claims(self, *, states: tuple[str, ...] = ("held", "retained")) -> list[dict]:
@@ -3042,18 +3391,18 @@ class BoardStore:
                 " ORDER BY a.created_at"
             ).fetchall()
             queued = connection.execute("SELECT * FROM tasks WHERE state='queued' ORDER BY created_at").fetchall()
-        return {
-            "attempts": [
-                {
-                    **self._attempt_view(row, include_result=False),
-                    "taskState": row["task_state"],
-                    "cwd": row["cwd"],
-                    "requestId": row["request_id"],
-                }
-                for row in attempts
-            ],
-            "queuedTasks": [self._task_view(row) for row in queued],
-        }
+            return {
+                "attempts": [
+                    {
+                        **self._attempt_view(connection, row, include_result=False),
+                        "taskState": row["task_state"],
+                        "cwd": row["cwd"],
+                        "requestId": row["request_id"],
+                    }
+                    for row in attempts
+                ],
+                "queuedTasks": [self._task_view(row) for row in queued],
+            }
 
     def count_tasks(self) -> int:
         with self.db.read() as connection:

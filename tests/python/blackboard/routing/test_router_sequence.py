@@ -10,6 +10,7 @@ receipt; and a rolled-back transaction leaves neither row nor event behind.
 from copy import deepcopy
 import json
 import sqlite3
+from support import FIXTURE_NODE_ID
 import unittest
 
 from support import BoardTestCase
@@ -89,7 +90,7 @@ class RouterSequenceTestCase(BoardTestCase):
 
     def seed_attempt(self, db, attempt_id, task_id, generation):
         if isinstance(generation, int) and not isinstance(generation, bool) and generation >= 1:
-            db.execute("INSERT OR IGNORE INTO attempts(attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,shutdown_confirmed,created_at,updated_at) VALUES(?,?,?,'nonce','finished','decision',1,?,?)", (attempt_id, task_id, generation, T0, T0))
+            db.execute("INSERT OR IGNORE INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,shutdown_confirmed,created_at,updated_at) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,'nonce','finished','decision',1,?,?)", (attempt_id, task_id, generation, T0, T0))
 
     def events(self, kind: str = "router.claimed") -> list[dict]:
         with self.board_.store.db.read() as db:
@@ -160,7 +161,7 @@ class ReserveDispatchTests(RouterSequenceTestCase):
         self.assertEqual(stored["taskId"], "task-alpha")
         self.assertEqual(stored["routerIndex"], 0)
         self.assertEqual(stored["buddyId"], ALPHA["buddyId"])
-        self.assertEqual(stored["buddy"], {key: ALPHA[key] for key in ("harness", "provider", "model", "effort")})
+        self.assertEqual(stored["buddy"], {"nodeId": FIXTURE_NODE_ID, **{key: ALPHA[key] for key in ("harness", "provider", "model", "effort")}})
         self.assertEqual(stored["document"]["routerBuddyId"], ALPHA["buddyId"])
         self.assertEqual(stored["createdAt"], T0)
         self.assertNotIn("inputSha256", stored)

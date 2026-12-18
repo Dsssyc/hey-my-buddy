@@ -1,665 +1,618 @@
-"""Service-owned admission and observation of one process per execution."""
+"""Reconcile Blackboard admission and result facts with their owning Execution Nodes."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timezone
-import math
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 import logging
-import os
 from pathlib import Path
-import secrets
+import sqlite3
+import tarfile
 import threading
 import time
+import uuid
 
-import c_two as cc
+from c_two import error as rpc_error
 
 from ...errors import BoardError
-from ...json_codec import canonical_json
-from .live_registry import LiveRegistry
-from ...protocol.execution import (BUDGET, execution_directory,
-                                  launch_execution, read_execution_endpoint)
-from ...protocol.process_identity import (inspect_process_identity, boot_id, kill_verified_process_session,
-                                          verify_job_member)
-from ...protocol import process_identity as process_identities
-from ...protocol.run_identity import RunIdentity
+from ...json_codec import canonical_json, decode_strict_json
+from ...private_dirs import attempt_root, ensure_private_dir, cleanup_attempt_credentials, session_record_path
+from ...private_files import open_read, read_bytes
+from ...protocol.execution import RECEIPT, fsync_json, read_execution_receipt
+from ...protocol.local_node import node_running
+from ...protocol.node_control import node_transport_failed
+from ...protocol.remote_redaction import redact_remote_report
+from ...protocol.node_client import (
+    private_node_path, publish_node_artifact, unpack_execution_archive,
+)
+from ..tasks.interruption import attempt_private_adapter
 
 
-@dataclass(frozen=True)
-class _RecoveredExecution:
-    """Endpoint locations retained by the store; no creating process handle."""
+class NodeScheduler:
+    """Maintain independent reconciliation, hint and stop loops for each node."""
 
-    execution_directory: Path
-    execution_binding: dict
-    role_run_identity: RunIdentity
-    process = None
+    REMOTE_JOIN_SECONDS = 2
 
-    @property
-    def budget_path(self) -> Path:
-        return self.execution_directory / BUDGET
+    def __init__(self, service, nodes, *, live_registry):
+        self.service = service
+        self.nodes = nodes
+        self.live_registry = live_registry
+        self._workers = {}
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stopping = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="execution-node-pool", daemon=True)
 
+    def start(self):
+        self._thread.start()
 
-@dataclass
-class _ConnectionWatch:
-    observation: cc.observe.ConnectionObservation
-    error: Exception | None = None
+    def wake(self, task_ids=None):
+        self._wake.set()
+        with self._lock:
+            for worker in self._workers.values():
+                worker.wake()
+                worker.request_stops()
 
+    def _run(self):
+        while not self._stopping.is_set():
+            self._wake.clear()
+            desired = {}
+            for node_id in self.nodes.active_ids():
+                try:
+                    desired[node_id] = self.nodes.get(node_id, require_relay=False)
+                except BoardError:
+                    continue
+            with self._lock:
+                for node_id, worker in list(self._workers.items()):
+                    if desired.get(node_id) is not worker.node:
+                        worker.detach()
+                    if worker.detached and not worker.reconciling:
+                        del self._workers[node_id]
+                for node_id, handle in desired.items():
+                    if node_id not in self._workers:
+                        worker = ExecutionScheduler(self.service, handle, live_registry=self.live_registry)
+                        self._workers[node_id] = worker
+                        worker.start()
+            self._wake.wait(ExecutionScheduler.TICK_SECONDS)
 
-@dataclass
-class _ExecutionObservation:
-    task_id: str
-    condition: threading.Condition
-    revision: int = 0
-    consumed: int = -1
-    watch: _ConnectionWatch | None = None
+    def send_pending_stops(self):
+        with self._lock:
+            workers = list(self._workers.values())
+        for worker in workers:
+            worker.request_stops()
+        # Even a zero-drain service stop offers the local Node its committed
+        # cancellation intent. Remote forwarding runs independently of this wait.
+        for worker in workers:
+            if worker.node.is_local:
+                worker.stops_forwarded.wait(timeout=3)
+
+    def stop(self):
+        self._stopping.set()
+        self._wake.set()
+        if self._thread.ident is not None:
+            self._thread.join()
+        with self._lock:
+            workers = tuple(self._workers.values())
+            for worker in workers:
+                worker.detach()
+        # Workers can publish Board changes while leaving a tick. Joining
+        # outside the pool lock lets those callbacks finish before teardown.
+        for worker in workers:
+            if worker.node.is_local:
+                worker.join()
+        deadline = time.monotonic() + self.REMOTE_JOIN_SECONDS
+        for worker in workers:
+            if not worker.node.is_local:
+                worker.join(timeout=max(0, deadline - time.monotonic()))
 
 
 class ExecutionScheduler:
-    """Admit within store capacity and observe every process through its endpoint."""
-
-    TICK_SECONDS = 2.0
+    TICK_SECONDS = 0.5
     STOP_GRACE_SECONDS = 8.0
+    NODE_INFO_SECONDS = 60.0
 
-    def __init__(self, service, *, live_registry: LiveRegistry):
+    def __init__(self, service, node, *, live_registry):
         self.service = service
-        self.live_registry = live_registry
         self.store = service.store
+        self.node = node
+        self.client = node.client
+        self.live_registry = live_registry
         self._wake = threading.Event()
         self._stopping = threading.Event()
-        self._lock = threading.RLock()
-        self._condition = threading.Condition(self._lock)
-        self._connections: dict[int, _ConnectionWatch] = {}
-        self._observed: dict[str, _ExecutionObservation] = {}
-        self._handles: dict[str, tuple[object, dict | None]] = {}
-        self._threads: set[threading.Thread] = set()
-        self._connection_events: cc.observe.ConnectionEvents | None = None
-        self._connection_thread = threading.Thread(
-            target=self._consume_connection_events, name="execution-connections", daemon=True)
-        self._thread = threading.Thread(target=self._run, name="execution-scheduler", daemon=True)
+        self._stop_wake = threading.Event()
+        self.stops_forwarded = threading.Event()
+        self._next_node_info = 0.0
+        self._channels = {}
+        self._stops_sent = {}
+        self._thread = threading.Thread(target=self._run, name=f"execution-reconcile:{node.node_id}", daemon=True)
+        self._hints = threading.Thread(target=self._listen, name=f"execution-hints:{node.node_id}", daemon=True)
+        self._stops = threading.Thread(target=self._forward_stops, name=f"execution-stops:{node.node_id}",
+                                       daemon=True)
 
-    def start(self) -> None:
-        self._connection_events = cc.observe.connection_events()
-        try:
-            self._connection_thread.start()
-            self._thread.start()
-        except BaseException:
-            self.stop()
-            raise
+    def start(self):
+        self._hints.start()
+        self._stops.start()
+        self._thread.start()
 
-    def wake(self, task_ids: frozenset[str] | None = None) -> None:
+    def wake(self):
         self._wake.set()
-        with self._condition:
-            for observer in self._observed.values():
-                if task_ids is None or observer.task_id in task_ids:
-                    observer.revision += 1
-                    observer.condition.notify()
 
-    def wake_attempt(self, attempt_id: str) -> None:
-        with self._condition:
-            observer = self._observed.get(attempt_id)
-            if observer is not None:
-                observer.revision += 1
-                observer.condition.notify()
+    def request_stops(self):
+        self.stops_forwarded.clear()
+        self._stop_wake.set()
 
-    def stop(self) -> None:
-        with self._condition:
-            self._stopping.set()
-            if self._connection_events is not None:
-                self._connection_events.close()
+    @property
+    def detached(self):
+        return self._stopping.is_set()
+
+    @property
+    def reconciling(self):
+        return self._thread.is_alive() or self._stops.is_alive()
+
+    def detach(self):
+        self._stopping.set()
         self.wake()
-        if self._connection_thread.is_alive():
-            self._connection_thread.join()
-        if self._thread.is_alive():
-            self._thread.join()
-        with self._lock:
-            threads = tuple(self._threads)
-        deadline = time.monotonic() + 7
-        for thread in threads:
-            thread.join(max(0, deadline - time.monotonic()))
+        self._stop_wake.set()
 
-    def send_pending_stops(self) -> None:
-        """Push durable stop intent through the observers' existing connections."""
-        with self._condition:
-            self.wake()
-            observed = tuple((attempt_id, observer, observer.revision)
-                             for attempt_id, observer in self._observed.items())
-            # A zero-drain stop can begin detaching immediately after this
-            # returns. Each observer must first consume the committed intent.
-            self._condition.wait_for(lambda: all(
-                self._observed.get(attempt_id) is not observer or observer.consumed >= revision
-                for attempt_id, observer, revision in observed))
+    def join(self, *, timeout=None):
+        """Wait for Board work to finish. The client owns hint-stream closure."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        for thread in (self._thread, self._stops):
+            if thread.ident is not None:
+                thread.join(None if deadline is None else max(0, deadline - time.monotonic()))
 
-    def _issue(self, attempt_id: str, stage: str, error: Exception) -> None:
-        try:
-            self.store.record_execution_issue(attempt_id, stage, error)
-        except Exception as reporting_error:
-            self.store.persistence_error = (f"Execution {attempt_id} {stage}: {type(error).__name__}: {error}; "
-                                            f"issue recording failed: {reporting_error}")
-
-    def _scheduler_issue(self, stage: str, error: Exception) -> None:
-        try:
-            self.store.record_service_issue(stage, error)
-        except Exception as reporting_error:
-            self.store.persistence_error = (f"Scheduler {stage}: {type(error).__name__}: {error}; "
-                                            f"issue recording failed: {reporting_error}")
-
-    def verify_identity(self, attempt_id: str, identity: dict, root: dict | None) -> dict | None:
-        """Check one progress report against the attempt's root at the boundary.
-
-        ``root`` is the recorded identity the store resolved from SQLite or the
-        spawn marker. The return value is the root identity to record, or None
-        when the report does not verify. A POSIX reporter is itself the root; a
-        Windows reporter may be any process of the root Job, checked there by
-        membership and kernel creation time. The held creating handle supplies
-        or closes the root; without one, the same rule accepts a live root.
-        """
-        with self._lock:
-            held = self._handles.get(attempt_id)
-        if identity["jobName"] is not None:
-            return self._verify_windows_report(attempt_id, identity, root, held)
-        return self._verify_posix_report(attempt_id, identity, root, held)
-
-    def _adopt_verified(self, attempt_id: str, held, root: dict) -> dict:
-        handle, captured = held
-        if captured is None:
-            handle.process_identity = root
-            with self._lock:
-                self._handles[attempt_id] = (handle, root)
-        return root
-
-    def _verify_posix_report(self, attempt_id: str, identity: dict, root: dict | None, held) -> dict | None:
-        if held is not None:
-            handle, captured = held
-            if captured is not None:
-                return captured if identity == captured else None
-            # The child's own report can close a failed parent-side capture.
-            # Compare it with the creation facts retained in our owned handle.
-            expected = {"bootId": boot_id(), "pid": handle.pid,
-                        "startedAt": handle.process_started_at, "jobName": None}
-            if handle.session_id != handle.pid or identity != expected:
-                return None
-            return self._adopt_verified(attempt_id, held, identity)
-        if root is not None:
-            return root if identity == root and inspect_process_identity(identity) == "alive" else None
-        # The report may precede the creator's marker write; the reporter is the root.
-        return identity if inspect_process_identity(identity) == "alive" else None
-
-    def _verify_windows_report(self, attempt_id: str, identity: dict, root: dict | None, held) -> dict | None:
-        if held is not None:
-            handle, captured = held
-            if captured is not None:
-                root = captured
-            else:
-                root = {"pid": handle.pid, "startedAt": handle.process_started_at,
-                        "jobName": handle.job.name}
-        if root is None or root.get("jobName") is None:
-            return None
-        if identity["jobName"] != root["jobName"]:
-            return None
-        if not verify_job_member(identity, root["jobName"]):
-            return None
-        return self._adopt_verified(attempt_id, held, root) if held is not None else root
-
-    def _run(self) -> None:
-        try:
-            self.store.recover_executions()
-            self.store.clear_service_issue("startup-recovery")
-        except Exception as error:
-            self._scheduler_issue("startup-recovery", error)
+    def _listen(self):
         while not self._stopping.is_set():
             try:
-                self._resume_executions()
-                self.store.clear_service_issue("reconnection")
-            except Exception as error:
-                self._scheduler_issue("reconnection", error)
-            if not self.service.control.get("stopping") and not self.service.control.get("restart_requested"):
+                self.client.next_change(self.node.node_id)
+            except (BoardError, rpc_error.CCBaseError):
+                self._stopping.wait(self.TICK_SECONDS)
+            else:
+                self.wake()
+
+    def _run(self):
+        stage = "reconnection" if self.node.is_local else f"reconnection:{self.node.node_id}"
+        try:
+            while not self._stopping.is_set():
+                self._wake.clear()
                 try:
-                    self._admit_available()
-                    self.store.clear_service_issue("admission")
-                except Exception as error:
-                    self._scheduler_issue("admission", error)
-            self._wake.wait(self.TICK_SECONDS)
-            self._wake.clear()
-
-    def _resume_executions(self) -> None:
-        # Recovery captures spawn markers and settles identities already absent.
-        # The remaining identities use the same observer as newly created children.
-        for claim in self.store.execution_observations():
-            attempt_id = claim["attempt"]["attemptId"]
-            with self._lock:
-                if attempt_id in self._observed:
-                    continue
-                owned = self._handles.get(attempt_id)
-                if owned is not None:
-                    # Retain creator evidence if starting its monitor failed.
-                    self._start_observer(claim, *owned)
-                    continue
-            identity = claim["processIdentity"]
-            if identity is None:
-                continue
-            attempt = claim["attempt"]
-            binding = {"taskId": claim["task"]["taskId"], "attemptId": attempt["attemptId"],
-                       "generation": attempt["generation"]}
-            if claim["task"]["spec"]["adapter"] == "decision":
-                claim["decisionInput"] = {"buddy": {"harness": claim["harness"]}}
-            location = _RecoveredExecution(execution_directory(claim, self.store.directory), binding,
-                RunIdentity(task_id=binding["taskId"], attempt_id=binding["attemptId"],
-                            generation=binding["generation"], invocation_id="execution", turn_id=claim["turnId"]))
-            with self._lock:
-                self._handles[attempt["attemptId"]] = (location, identity)
-                self._start_observer(claim, location, identity)
-
-    def _start_observer(self, claim: dict, handle, identity: dict | None) -> None:
-        attempt_id = claim["attempt"]["attemptId"]
-        monitor = threading.Thread(target=self._monitor, args=(claim, handle, identity),
-                                   name=f"execution-{claim['attempt']['attemptId']}", daemon=True)
-        with self._condition:
-            self._threads.add(monitor)
-            self._observed[attempt_id] = _ExecutionObservation(
-                claim["task"]["taskId"], threading.Condition(self._lock))
-            try:
-                monitor.start()
-            except BaseException:
-                self._threads.remove(monitor)
-                del self._observed[attempt_id]
-                self._condition.notify_all()
-                raise
-
-    def _monitor(self, claim: dict, handle, identity: dict | None) -> None:
-        try:
-            if identity is None:
-                self._settle_unidentified(claim, handle)
-            else:
-                self._observe(claim, handle, identity)
+                    stopping_node = self.node.is_local and self.service.control.get("local_node_stop_requested")
+                    if self._stopping.is_set():
+                        break
+                    if self.node.is_local and not stopping_node:
+                        self.node.ensure(timeout=2)
+                    if self._stopping.is_set():
+                        break
+                    if not stopping_node or node_running(self.store.directory):
+                        self._reconcile()
+                    if self._stopping.is_set():
+                        break
+                    self.store.clear_service_issue(stage)
+                except (BoardError, rpc_error.CCBaseError, OSError, sqlite3.OperationalError) as error:
+                    if not self._stopping.is_set():
+                        self._issue(stage, error)
+                if self._stopping.is_set():
+                    break
+                if self.node.is_local and self._admitting(for_admission=True):
+                    try:
+                        self._admit_available()
+                        self.store.clear_service_issue("admission")
+                    except Exception as error:
+                        self._issue("admission", error)
+                self._wake.wait(self.TICK_SECONDS)
         finally:
-            with self._condition:
-                self._threads.discard(threading.current_thread())
-                del self._observed[claim["attempt"]["attemptId"]]
-                self._condition.notify_all()
-                self._wake.set()
+            for attempt_id in tuple(self._channels):
+                self._unbind(attempt_id)
 
-    def _admit_available(self) -> None:
-        while not self._stopping.is_set():
-            if self.service.control.get("stopping") or self.service.control.get("restart_requested"):
-                return
-            if self.store.upgrading():
-                return
-            nonce = secrets.token_urlsafe(32)
+    def _issue(self, stage, error, *, attempt_id=None):
+        try:
+            if attempt_id is None:
+                self.store.record_service_issue(stage, error)
+            else:
+                self.store.record_execution_issue(attempt_id, stage, error)
+        except (BoardError, OSError, sqlite3.OperationalError):
+            logging.exception("Could not record %s for execution %s: %s", stage, attempt_id, error)
+
+    def _admitting(self, *, for_admission=False):
+        return not (self._stopping.is_set() or self.service.control.get("stopping")
+                    or self.service.control.get("restart_requested")
+                    or (not for_admission and self.node.is_local and self.service.control.get("local_node_stop_requested"))
+                    or self.store.upgrading())
+
+    def _admit_available(self):
+        while self._admitting(for_admission=True):
             try:
-                response = self.service.admit_execution(nonce)
+                result = self.service.admit_execution()
             except BoardError as error:
                 if error.code == "CONFLICT":
                     return
                 raise
-            claim = response.get("claim")
-            if claim is None:
+            if result["claim"] is None:
                 return
-            attempt = claim["attempt"]
-            attempt_id = attempt["attemptId"]
-            failure = None
-            with self._lock:
-                stopped = self.service.control.get("stopping") or self.service.control.get("restart_requested")
-                if stopped:
-                    handle = None
-                else:
-                    try:
-                        handle = launch_execution(claim, self.store.directory, nonce,
-                                                  session_record_path=claim["sessionRecordPath"])
-                    except Exception as error:
-                        failure = error
-                        handle = getattr(error, "execution_handle", None)
-                    if handle is not None:
-                        identity = getattr(handle, "process_identity", None)
-                        self._handles[attempt_id] = (handle, identity)
-                        self._start_observer(claim, handle, identity)
-            if stopped:
-                self.store.release_execution(attempt_id,
-                                             reason="service-stopped-before-launch")
-                return
-            if failure is not None:
-                self._issue(attempt_id, "launch", failure)
-            if handle is None:
-                if failure is not None and not getattr(failure, "spawn_created", True):
-                    self.store.release_execution(attempt_id,
-                                                 reason="execution-launch-failed")
-                elif failure is not None and getattr(
-                        getattr(failure, "owned_popen_evidence", None), "shutdown_confirmed", False):
-                    self.store.recover_executions(attempt_id, stopped_evidence={
-                        "kind": "creator-reaped", "exitCode": failure.owned_popen_evidence.exit_code})
-                else:
-                    self.store.recover_executions(attempt_id)
-                return
+            # Admission commits before either this dispatch or a reattachment.
+            if result["claim"]["attempt"]["nodeId"] == self.node.node_id:
+                self._reconcile()
 
-    def _settle_unidentified(self, claim: dict, handle) -> None:
-        """Use the creator's reaped child and empty group when no identity was published."""
-        attempt_id = claim["attempt"]["attemptId"]
-        observer = self._observed[attempt_id]
+    def _forward_stops(self):
+        # This thread can forward cancellation while reconciliation is pulling a
+        # long archive stream. Reconciliation alone applies stop observations.
         while not self._stopping.is_set():
-            with self._condition:
-                revision = observer.revision
-                identity = self._handles[attempt_id][1]
-            if identity is not None:
-                self._observe(claim, handle, identity)
-                return
+            self._stop_wake.clear()
             try:
-                exit_code = handle.poll()
-                if exit_code is not None and handle.shutdown_confirmed(settle_seconds=0):
-                    self.store.recover_executions(attempt_id, stopped_evidence={
-                        "kind": "creator-reaped", "exitCode": exit_code})
-                    if self.store.execution_finished(attempt_id):
-                        with self._lock:
-                            self._handles.pop(attempt_id, None)
-                        return
-                view = self.store.task_get({"runId": claim["task"]["taskId"]})["task"]
-                intent, _deadline = self._stop_intent(view, handle)
-                if intent is not None and intent[2]:
-                    self.store.record_execution_deadline(attempt_id, intent[3])
-                    handle.terminate(grace_seconds=0)
-            except Exception as error:
-                self._issue(attempt_id, "unidentified-observation", error)
-            with self._condition:
-                observer.consumed = revision
-                self._condition.notify_all()
-                observer.condition.wait_for(
-                    lambda: revision != observer.revision or self._stopping.is_set(), 0.1)
+                if not self.store.upgrading():
+                    for row in self.store.dispatch_snapshots(self.node.node_id):
+                        if self._stopping.is_set():
+                            break
+                        try:
+                            reply = self._send_stop(row, self._binding(row), node_requested=True)
+                            if reply is not None:
+                                self.store.clear_execution_issue(row["attempt_id"], "node-stop")
+                        except (BoardError, rpc_error.CCBaseError, OSError) as error:
+                            self._issue("node-stop", error, attempt_id=row["attempt_id"])
+            except (BoardError, OSError, sqlite3.OperationalError) as error:
+                self._issue(f"node-stop:{self.node.node_id}", error)
+            finally:
+                if not self._stop_wake.is_set():
+                    self.stops_forwarded.set()
+            self._stop_wake.wait(self.TICK_SECONDS)
 
-    def _endpoint(self, attempt_id: str, handle, identity: dict):
-        # Publication precedes the identity acknowledgement. Sample the latter
-        # first so publication between these two reads cannot look like a loss.
-        confirmed = self.store.execution_identity_confirmed(attempt_id)
-        client = read_execution_endpoint(handle.execution_directory, handle.role_run_identity,
-                                         state_dir=self.store.directory, process_identity=identity)
-        if client is None and confirmed:
-            raise BoardError("LIVE_UNAVAILABLE", "Execution endpoint material is missing")
-        if client is not None:
-            try:
-                client.connect()
-            except BaseException:
-                client.close(reason="authentication-failed")
-                raise
-        return client
+    def _binding(self, row):
+        return self.node.binding | {"taskId": row["task_id"], "attemptId": row["attempt_id"],
+                                    "generation": row["generation"]}
 
-    def _watch_connection(self, observation, observer: _ExecutionObservation) -> _ConnectionWatch:
-        # Logical reconnects can share one physical stream until it closes.
-        key = observation.connection_id
-        with self._condition:
-            watch = self._connections.get(key)
-            if watch is None:
-                watch = _ConnectionWatch(observation)
-                self._connections[key] = watch
-                observer.watch = watch
-                closed = observation.snapshot()
-                if closed is not None:
-                    self._connection_closed(key, closed)
-            else:
-                observer.watch = watch
-            return watch
+    def _update(self, attempt_id, state, **fields):
+        with self.store.db.write() as connection:
+            return self.store.update_attempt_dispatch(connection, attempt_id, dispatch_state=state, **fields)
 
-    def _consume_connection_events(self) -> None:
-        while True:
-            try:
-                event = self._connection_events.recv()
-            except StopIteration:
-                return
-            except cc.observe.ConnectionEventsLagged:
-                with self._condition:
-                    if self._stopping.is_set():
-                        return
-                    self._connection_events = cc.observe.connection_events()
-                    for key, watch in tuple(self._connections.items()):
-                        closed = watch.observation.snapshot()
-                        if closed is not None:
-                            self._connection_closed(key, closed)
-                continue
-            if event.side == "client" and event.kind == "closed":
-                self._connection_closed(event.connection_id, event.value)
-
-    def _connection_closed(self, key: int, closed: cc.observe.ConnectionClosed) -> None:
-        with self._condition:
-            watch = self._connections.pop(key, None)
-            if watch is None:
-                return
-            watch.error = BoardError("LIVE_UNAVAILABLE", "The execution physical connection closed",
-                                     connectionId=closed.connection_id, reason=closed.reason,
-                                     io_operation=closed.operation, raw_os_error=closed.os_error)
-            for observer in self._observed.values():
-                if observer.watch is watch:
-                    observer.revision += 1
-                    observer.condition.notify()
-
-    def _observe(self, claim: dict, handle, identity: dict) -> None:
-        attempt_id = claim["attempt"]["attemptId"]
-        task_id = claim["task"]["taskId"]
-        observer = self._observed[attempt_id]
-        client = None
-        stop_sent: tuple | None = None
-        forced_at: float | None = None
-        force_retry_at = None
-        force_delay = 0.1
-        retry_at = None
-        delay = 0.1
-        settled = False
-        members = (handle._members if handle.process is not None else
-                   process_identities._posix_members(identity, process_identities._SystemSource())) if identity["jobName"] is None else None
-        try:
-            while not self._stopping.is_set():
-                # A notification during any read/call below must prevent sleep.
-                with self._condition:
-                    revision = observer.revision
-                next_deadline = None
-                observation = "unknown"
-                try:
-                    if handle.process is not None:
-                        _, state = handle.observe()
-                        observation = "identity-absent" if state == "gone" else state
-                    else:
-                        observation = inspect_process_identity(identity, members=members)
-                    if observer.watch is not None and observer.watch.error is not None:
-                        self._unknown(attempt_id, observer.watch.error)
-                        self.live_registry.unbind(attempt_id, client)
-                        client = None
-                        with self._condition:
-                            observer.watch = None
-                        retry_at = time.monotonic() + delay
-                        delay = min(delay * 2, self.TICK_SECONDS)
-                    view = self.store.task_get({"runId": task_id})["task"]
-                    finalizing = view.get("attemptState") == "finalizing"
-                    pending_stop = (view.get("cancelRequested") or
-                                    (view.get("selectedAttempt") or {}).get("forceRequestedAt") is not None)
-                    if client is None and (pending_stop or retry_at is None or time.monotonic() >= retry_at):
-                        if observation in ("identity-absent", "boot-changed"):
-                            if self._recover_if_gone(attempt_id, identity, observation):
-                                settled = True
-                                return
-                        elif finalizing:
-                            if observation != "alive":
-                                self._issue(attempt_id, "shutdown", BoardError(
-                                    "EXECUTION_UNKNOWN", "Execution shutdown cannot be verified"))
-                        elif observation == "alive":
-                            try:
-                                client = self._endpoint(attempt_id, handle, identity)
-                            except Exception as error:
-                                self._unknown(attempt_id, error)
-                            if client is not None:
-                                self.live_registry.bind(attempt_id, client)
-                                self._watch_connection(client.connection_observation, observer)
-                                stop_sent = None  # Re-send durable intent on every new channel.
-                                delay, retry_at = 0.1, None
-                                self.store.execution_connection(attempt_id, connected=True)
-                                self.store.clear_execution_issue(attempt_id, "connection")
-                        else:
-                            self._unknown(attempt_id, "The recorded process identity cannot be verified")
-                        if client is None:
-                            retry_at = time.monotonic() + delay
-                            delay = min(delay * 2, self.TICK_SECONDS)
-                    # This reads the budget on first attachment and every wake,
-                    # including a late budget publication or a deadline expiry.
-                    if forced_at is None:
-                        forced_at = self._force_requested_at(view)
-                    stop_sent, forced_at, next_deadline = self._apply_stop(
-                        view, claim, handle, client, stop_sent, forced_at)
-                except Exception as error:
-                    if isinstance(error, BoardError) and error.code == "LIVE_UNAVAILABLE":
-                        self._unknown(attempt_id, error)
-                    else:
-                        self._issue(attempt_id, "observation", error)
-                    if client is not None:
-                        self.live_registry.unbind(attempt_id, client)
-                        client = None
-                        with self._condition:
-                            observer.watch = None
-                    retry_at = time.monotonic() + delay
-                    delay = min(delay * 2, self.TICK_SECONDS)
-                if forced_at is not None and (
-                        time.monotonic() >= (force_retry_at or forced_at + self.STOP_GRACE_SECONDS)):
-                    try:
-                        self._force_if_required(identity, members=members)
-                    except Exception as error:
-                        self._issue(attempt_id, "force-stop", error)
-                    force_retry_at = time.monotonic() + force_delay
-                    force_delay = min(force_delay * 2, self.TICK_SECONDS)
-                if client is None:
-                    try:
-                        if self._recover_if_gone(attempt_id, identity, observation):
-                            settled = True
-                            return
-                    except Exception as error:
-                        self._issue(attempt_id, "recovery", error)
-                deadlines = [value for value in (
-                    next_deadline, retry_at if client is None else None,
-                    (force_retry_at or forced_at + self.STOP_GRACE_SECONDS)
-                        if forced_at is not None else None,
-                ) if value is not None]
-                timeout = max(0, min(deadlines) - time.monotonic()) if deadlines else None
-                with self._condition:
-                    if observer.consumed < revision:
-                        observer.consumed = revision
-                        self._condition.notify_all()
-                    if revision == observer.revision and not self._stopping.is_set():
-                        observer.condition.wait_for(
-                            lambda: revision != observer.revision or self._stopping.is_set(), timeout)
-        finally:
-            if client is not None:
-                self.live_registry.unbind(attempt_id, client)
-            with self._lock:
-                if settled:
-                    self._handles.pop(attempt_id, None)
-
-    def _unknown(self, attempt_id: str, error) -> None:
-        if not self.store.execution_connection(attempt_id, connected=False):
+    def _reconcile(self):
+        if self.store.upgrading():
+            # The Node keeps accepting progress and results while the installer
+            # fences the Blackboard. Import them after the fence is released.
             return
-        detail = error.message if isinstance(error, BoardError) else str(error)
-        details = error.details if isinstance(error, BoardError) else {}
-        logging.warning("Execution %s connection unavailable: %s; %s",
-                        attempt_id, detail, canonical_json(details))
-        self._issue(attempt_id, "connection", BoardError(
-            "EXECUTION_UNKNOWN", "The execution connection is unavailable"))
-
-    def _recover_if_gone(self, attempt_id: str, identity: dict, observation: str | None = None) -> bool:
-        observation = observation or inspect_process_identity(identity)
-        if observation not in ("identity-absent", "boot-changed"):
-            return False
-        self.store.recover_executions(attempt_id, process_identity=identity,
-                                      stopped_evidence={"kind": observation})
-        return self.store.execution_finished(attempt_id)
-
-    def _force_requested_at(self, view: dict) -> float | None:
-        attempt = view.get("selectedAttempt") or {}
-        return self._timestamp(attempt.get("forceRequestedAt"))
+        node_id = self.node.node_id
+        ledger_id = self.store.node_ledger_id(node_id)
+        if ledger_id is None:
+            info = self.client.call("node_info", self.node.binding)
+            self.store.bind_node_ledger(node_id, info["ledgerId"])
+            if not self.node.is_local:
+                self.store.reconcile_node_name(node_id, info["nodeName"], info["ledgerId"])
+                self._next_node_info = time.monotonic() + self.NODE_INFO_SECONDS
+        dispatches = self.store.dispatch_snapshots(node_id)
+        if (ledger_id is not None and dispatches and not self.node.is_local
+                and (now := time.monotonic()) >= self._next_node_info):
+            self._next_node_info = now + self.NODE_INFO_SECONDS
+            try:
+                info = self.client.call("node_info", self.node.binding)
+            except (BoardError, rpc_error.CCBaseError, OSError) as error:
+                # Each dispatch's observation below owns its connection state.
+                if not (self._lost_contact(error)
+                        or isinstance(error, OSError)
+                        or isinstance(error, rpc_error.CoreError) and error.category == "transport"
+                        or isinstance(error, BoardError) and error.code in {"NODE_CONNECT_PENDING", "NODE_CALL_CAPACITY"}):
+                    raise
+            else:
+                self.store.reconcile_node_name(node_id, info["nodeName"], info["ledgerId"])
+        for row in dispatches:
+            if self._stopping.is_set() or self.service.control.get("restart_requested"):
+                return
+            try:
+                self._observe(row)
+                self.store.clear_execution_issue(row["attempt_id"], "node-reconciliation")
+            except (BoardError, rpc_error.CCBaseError, OSError, ValueError, KeyError,
+                    sqlite3.OperationalError, tarfile.TarError) as error:
+                if not self._stopping.is_set():
+                    if not self.node.is_local and self._lost_contact(error):
+                        self.store.execution_connection(row["attempt_id"], connected=False)
+                    self._issue("node-reconciliation", error, attempt_id=row["attempt_id"])
 
     @staticmethod
-    def _timestamp(value: str | None) -> float | None:
-        if value is None:
+    def _lost_contact(error):
+        if isinstance(error, rpc_error.CCBaseError):
+            return node_transport_failed(error)
+        return isinstance(error, BoardError) and error.code in {
+            "C4_UNAVAILABLE", "NODE_CONTROL_UNAVAILABLE", "NODE_RECONNECT_BACKOFF", "NODE_CLIENT_CLOSED",
+        }
+
+    def _send_stop(self, row, binding, *, node_requested=False):
+        if not row["cancel_requested_at"] and not row["force_requested_at"]:
             return None
-        return time.monotonic() + (datetime.fromisoformat(value) -
-                                   datetime.now(timezone.utc)).total_seconds()
-
-    @staticmethod
-    def _deadline(value: str | None) -> float | None:
-        if value is None:
+        if row["execution_state"] == "finished":
             return None
-        remaining = (datetime.fromisoformat(value) -
-                     datetime.now(timezone.utc)).total_seconds()
-        return time.monotonic() + max(0, remaining)
-
-    def _apply_stop(self, view: dict, claim: dict, handle, client, sent: tuple | None,
-                    forced_at: float | None) -> tuple[tuple | None, float | None, float | None]:
-        intent, next_deadline = self._stop_intent(view, handle)
-        if intent is None:
-            return sent, forced_at, next_deadline
-        initiator, deadline, force, reason = intent
-        command = (initiator, None if initiator == "deadline" else view.get("graceDeadline"), force)
-        if force and forced_at is None:
-            record = self.store.record_execution_deadline(claim["attempt"]["attemptId"], reason)
-            forced_at = self._timestamp(record["forceRequestedAt"])
-        if client is not None and sent != command:
-            client.stop(initiator=initiator, grace_deadline=None if force else deadline, force=force)
-            sent = command
-        return sent, forced_at, next_deadline
-
-    def _stop_intent(self, view: dict, handle) -> tuple[tuple | None, float | None]:
-        attempt = view.get("selectedAttempt") or {}
-        initiator = view.get("stopInitiator") if view.get("cancelRequested") else None
-        if initiator == "console":
-            with self.store.db.read() as connection:
-                row = self.store._attempt_row(connection, attempt["attemptId"])
-                if row["stop_purpose"] == "pause":
-                    initiator = "pause"
-        if attempt.get("forceRequestedAt") is not None:
-            reason = attempt["forceReason"]
-            initiator = reason if reason in ("deadline", "pause") else initiator or "service"
-            return (initiator, None, True, reason), None
-        deadline = self._deadline(view.get("graceDeadline")) if initiator else None
-        try:
-            budget_deadline = self._budget_deadline(handle)
-        except (BoardError, OSError, ValueError, TypeError, KeyError) as error:
-            attempt_id = handle.execution_binding["attemptId"]
-            self._issue(attempt_id, "budget", error)
-            return ("service", None, True, "forced-stop"), None
-        expired = budget_deadline is not None and time.monotonic() >= budget_deadline
-        if expired:
-            initiator, deadline = "deadline", None
-        if initiator is None:
-            return None, budget_deadline
-        force = deadline is None or time.monotonic() >= deadline
-        deadlines = [value for value in (deadline, budget_deadline) if value is not None]
-        next_deadline = min(deadlines) if deadlines and not force else None
-        return (initiator, deadline, force, self._forced_reason(initiator, view.get("graceDeadline"))), next_deadline
-
-    @staticmethod
-    def _budget_deadline(handle) -> float | None:
-        path = handle.budget_path
-        from ...private_dirs import open_regular_fd
-        from ...json_codec import decode_strict_json
-        try:
-            descriptor = open_regular_fd(path, os.O_RDONLY)
-        except FileNotFoundError:
+        if row["dispatch_state"] == "preparing-input":
+            self._release_preparation(row["attempt_id"])
             return None
-        with os.fdopen(descriptor, "rb") as source:
-            raw = source.read(4097)
-        if len(raw) > 4096:
-            raise BoardError("INVALID_ARGUMENT", "Execution budget exceeds its bound")
-        budget = decode_strict_json(raw)
-        if (not isinstance(budget, dict) or set(budget) != {"binding", "deadline"}
-                or type(budget["deadline"]) not in (int, float) or not math.isfinite(budget["deadline"])):
-            raise BoardError("INVALID_ARGUMENT", "Execution budget has an invalid shape")
-        if budget["binding"] != handle.execution_binding:
-            raise BoardError("CONFLICT", "Execution budget belongs to another attempt")
-        return budget["deadline"]
+        if node_requested and row["force_reason"] == "deadline":
+            return None
+        grace = row["grace_deadline"]
+        now = datetime.now(timezone.utc)
+        remaining = (datetime.fromisoformat(grace) - now).total_seconds() if grace else self.STOP_GRACE_SECONDS
+        force = bool(row["force_requested_at"]) or remaining <= 0
+        reason = row["force_reason"] or ("grace-expired" if force else "blackboard-cancel")
+        initiator = row["stop_initiator"] or "service"
+        if force and not row["force_requested_at"]:
+            if row["stop_purpose"] == "pause":
+                reason = "pause"
+            self.store.record_execution_deadline(row["attempt_id"], reason)
+        command = (force, grace, initiator, row["stop_purpose"])
+        if node_requested and self._stops_sent.get(row["attempt_id"]) == command:
+            return None
+        fact = binding | {"ledgerId": self._pinned_ledger(row),
+                          "force": force, "graceSeconds": max(0.0, remaining), "reason": reason,
+                          "stopInitiator": initiator}
+        if row["stop_purpose"] is not None:
+            fact["stopPurpose"] = row["stop_purpose"]
+        reply = self.client.call("cancel_attempt", fact)
+        self._require_same_ledger(row, reply)
+        if not reply["accepted"]:
+            raise BoardError("NODE_STOP_REFUSED", "Execution Node did not accept cancellation")
+        self._stops_sent[row["attempt_id"]] = command
+        return reply
+
+    def _observe(self, row):
+        binding = self._binding(row)
+        attempt_id = row["attempt_id"]
+        state = row["dispatch_state"]
+        if row["execution_state"] == "finished" and row["shutdown_confirmed"]:
+            self._cleanup(row, binding)
+            return
+
+        if state == "preparing-input":
+            self._prepare(row, binding)
+            return
+
+        if state in ("pending-unstarted", "busy-backoff"):
+            cancelled = self._send_stop(row, binding)
+            if cancelled and cancelled.get("stopped"):
+                self._settle_stop(row, binding, cancelled)
+                return
+            if not self._admitting() or cancelled:
+                return
+            if row["retry_after"] is None or datetime.fromisoformat(row["retry_after"]) <= datetime.now(timezone.utc):
+                self._dispatch(row, binding)
+            return
+
+        observation = self.client.query_attempt(binding)
+        self._require_same_ledger(row, observation)
+        status = observation["status"]
+        if status == "unknown":
+            if state == "inflight-unknown":
+                cancelled = self._send_stop(row, binding)
+                if cancelled and cancelled.get("stopped"):
+                    self._settle_stop(row, binding, cancelled)
+                elif self._admitting() and not cancelled:
+                    self._dispatch(row, binding)
+                return
+            raise BoardError("NODE_ATTEMPT_MISSING", "Execution Node lost an accepted attempt")
+        digest = observation.get("requestSha256")
+        if status != "tombstoned" and digest != row["request_sha256"]:
+            raise BoardError("NODE_RESPONSE_BINDING", "Execution Node observation changed the request digest")
+        if state != "accepted":
+            self._update(attempt_id, "accepted", current_call_id=row["current_call_id"])
+        if not row["force_requested_at"]:
+            if observation.get("stopInitiator") == "deadline":
+                self.store.record_execution_deadline(attempt_id, "deadline")
+            elif observation.get("force"):
+                initiator = row["stop_initiator"]
+                reason = ("pause" if row["stop_purpose"] == "pause" else
+                          "grace-expired" if row["grace_deadline"] else
+                          f"{initiator}-stop" if initiator in ("console", "service") else "forced-stop")
+                self.store.record_execution_deadline(attempt_id, reason)
+        if row["execution_state"] not in ("finished", "finalizing"):
+            self._project(row, binding, observation)
+        if status == "archived":
+            try:
+                if not observation["stopped"]:
+                    self._send_stop(row, binding, node_requested=observation.get("cancelRequested", False))
+            finally:
+                self._archive(row, binding, observation)
+        elif status == "sealing":
+            # Closing the native endpoint leaves committed inquiry facts on the
+            # node until the archive has been imported.
+            return
+        elif observation["stopped"]:
+            self._settle_stop(row, binding, observation)
+        else:
+            self._send_stop(row, binding, node_requested=observation.get("cancelRequested", False))
 
     @staticmethod
-    def _forced_reason(initiator: str | None, grace_deadline: str | None) -> str:
-        if initiator == "pause":
-            return "pause"
-        if initiator == "deadline":
-            return "deadline"
-        if grace_deadline is not None:
-            return "grace-expired"
-        if initiator in ("console", "service"):
-            return f"{initiator}-stop"
-        return "forced-stop"
+    def _pinned_ledger(row):
+        if not row.get("ledger_id"):
+            raise BoardError("NODE_LEDGER_UNBOUND", "Dispatch has no pinned execution node ledger")
+        return row["ledger_id"]
+
+    def _require_same_ledger(self, row, response):
+        if response.get("ledgerId") != self._pinned_ledger(row):
+            raise BoardError("NODE_LEDGER_MISMATCH", "Attempt observation has a different or missing node ledger identity")
+
+    def _release_preparation(self, attempt_id):
+        self.store.release_execution(attempt_id, reason="execution-process-not-created",
+                                     stop_evidence={"kind": "board-input-not-dispatched"})
+        self.wake()
+
+    def _prepare(self, row, binding):
+        from .portable_dispatch import package
+
+        attempt_id = row["attempt_id"]
+        if row["cancel_requested_at"] or row["force_requested_at"]:
+            self._release_preparation(attempt_id)
+            self._cleanup(row, binding)
+            return
+        if not self._admitting() or not self.store.node_is_active(row["node_id"]):
+            return
+        request, launch = package(self.store, self.client, binding)
+        with self.store.db.write() as connection:
+            attempt = self.store._attempt_row(connection, attempt_id)
+            if attempt["cancel_requested_at"] or attempt["force_requested_at"]:
+                self.wake()
+                return
+            if not self.store.node_is_active(row["node_id"], connection=connection):
+                return
+            connection.execute(
+                "UPDATE attempt_dispatches SET request_sha256=?,input_ref_json=?,"
+                " dispatch_state='pending-unstarted',updated_at=? WHERE attempt_id=? AND dispatch_state='preparing-input'",
+                (request, canonical_json(launch), self.store.now(), attempt_id),
+            )
+        self.wake()
+
+    def _dispatch(self, row, binding):
+        attempt_id = row["attempt_id"]
+        suffix = uuid.uuid4().hex
+        call_id = f"{self.node.board_id}_{suffix}"
+        # Write uncertainty before invoking the transport. If the reply or this
+        # process is lost, the same node must answer Query before another send.
+        with self.store.db.write() as connection:
+            attempt = self.store._attempt_row(connection, attempt_id)
+            if not self.store.node_is_active(attempt["node_id"], connection=connection):
+                raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=attempt["node_id"])
+            ledger_id = self._pinned_ledger(row)
+            if attempt["cancel_requested_at"] or attempt["force_requested_at"]:
+                self.wake()
+                return
+            self.store.update_attempt_dispatch(connection, attempt_id, dispatch_state="inflight-unknown",
+                                               current_call_id=call_id)
+        fact = binding | json.loads(row["input_ref_json"]) | {
+            "requestSha256": row["request_sha256"], "ledgerId": ledger_id}
+        reply = self.client.dispatch_attempt(fact, suffix=suffix)
+        if reply.get("errorCode") == "NODE_CAPACITY_BUSY":
+            retry_after = datetime.now(timezone.utc) + timedelta(milliseconds=reply.get("retryAfterMs", 250))
+            self._update(attempt_id, "busy-backoff", current_call_id=call_id, retry_after=retry_after.isoformat())
+        elif reply["status"] in ("accepted", "running", "archived", "sealing", "tombstoned"):
+            self._update(attempt_id, "accepted", current_call_id=call_id)
+        else:
+            raise BoardError(reply.get("errorCode", "NODE_DISPATCH_REFUSED"), "Execution Node refused dispatch")
+
+    def _project(self, row, binding, observation):
+        identity = observation["processIdentity"] if observation.get("identityConfirmed") else None
+        data = observation.get("progress")
+        endpoint = observation.get("liveEndpoint")
+        unknown = observation.get("probeUnknown", False)
+        self.store.project_node_progress(binding, identity=identity, data=data, endpoint=endpoint, probe_unknown=unknown,
+                                         harness_probe_unknown=observation.get("harnessProbeUnknown", False))
+        if endpoint and not unknown and not observation["stopped"] and row["attempt_id"] not in self._channels:
+            from ..tasks.inquiry import NodeInquiryChannel
+
+            channel = NodeInquiryChannel(self.node, binding, row["turn_id"])
+            self._channels[row["attempt_id"]] = channel
+            self.live_registry.bind(row["attempt_id"], channel)
+        elif unknown:
+            self._unbind(row["attempt_id"])
+
+    def _unbind(self, attempt_id):
+        channel = self._channels.pop(attempt_id, None)
+        if channel is not None:
+            self.live_registry.unbind(attempt_id, channel)
+
+    def _archive(self, row, binding, observation):
+        attempt_id = row["attempt_id"]
+        archive_sha = observation["archiveSha256"]
+        receipt_sha = observation["receiptSha256"]
+        self.store.require_archive_attempt(binding, observation["requestSha256"])
+        if row["archive_sha256"] not in (None, archive_sha) or row["receipt_sha256"] not in (None, receipt_sha):
+            raise BoardError("NODE_ARCHIVE_MISMATCH", "Archive digest changed for this attempt")
+        evidence = self.store.directory / "attempts" / row["task_id"] / attempt_id
+        retained = ensure_private_dir(evidence / "node-result")
+        receipt_directory = ensure_private_dir(attempt_root(self.store.directory, attempt_private_adapter(row),
+                                                            row["task_id"], attempt_id))
+        archive = binding | {key: observation[key] for key in (
+            "requestSha256", "receiptSha256", "archiveSha256", "archiveKind", "ledgerId")}
+        manifest = retained / "members.json"
+        if row["archive_sha256"] is None:
+            download = retained / "result.tar"
+            self.client.pull_archive(binding | {"archiveSha256": archive_sha}, download, timeout=60)
+            try:
+                members = unpack_execution_archive(download, retained, binding=binding,
+                                                   request_sha256=row["request_sha256"], receipt_sha256=receipt_sha,
+                                                   archive_kind=archive["archiveKind"], remote=not self.node.is_local)
+                self._restore_evidence(row, retained, members)
+                with open_read(retained / RECEIPT) as stream:
+                    publish_node_artifact(stream, receipt_directory / RECEIPT, sha256=receipt_sha)
+                fsync_json(manifest, {"archive": archive, "members": members}, immutable=True)
+            finally:
+                download.unlink(missing_ok=True)
+        receipt = read_execution_receipt(receipt_directory, binding=binding, sha256=receipt_sha)
+        local_manifest = decode_strict_json(read_bytes(manifest))
+        if local_manifest["archive"] != archive:
+            raise BoardError("NODE_ARCHIVE_BINDING", "Retained archive members belong to a different observation")
+        self.store._receive_execution_receipt(attempt_id, receipt_sha, node_archive=archive)
+        self._unbind(attempt_id)
+        if observation["stopped"]:
+            proof = archive | self._stop_evidence(binding, observation)
+            members = {member["source"]: member | {"location": str(retained / member["path"])}
+                       for member in local_manifest["members"] if member["source"] is not None}
+            projected = None
+            if not self.node.is_local:
+                report = receipt["report"]
+                if row["workspace_id"] is not None:
+                    report = self._portable_result(row, binding, retained, report)
+                cwd = None
+                if row["workspace_id"] is None:
+                    with self.store.db.read() as connection:
+                        cwd = self.store._remote_folder_cwd(connection, row["task_id"])
+                projected = redact_remote_report(report, preserve_cwd=cwd)
+            self.store.finalize_execution_receipt(attempt_id, receipt, proof, archive_members=members,
+                                                  projected_report=projected)
+            self._cleanup(row | {"archive_sha256": archive_sha}, binding)
+
+    def _portable_result(self, row, binding, retained, report):
+        from ...protocol.workspace_manifest import turn_manifest
+        from .portable_result import project_report
+
+        with self.store.db.read() as connection:
+            turn = connection.execute("SELECT input_json FROM workflow_turns WHERE attempt_id=?",
+                                      (row["attempt_id"],)).fetchone()
+        turn_input = decode_strict_json(turn["input_json"])
+        manifest = turn_manifest(self.store.directory, turn_input)
+        return project_report(self.store.directory, manifest, binding, retained, report,
+                              original_commit=turn_input["context"]["microTaskInputCommit"])
+
+    def _restore_evidence(self, row, retained, members):
+        directory = self.store.directory
+        task_id, attempt_id = row["task_id"], row["attempt_id"]
+        attempt = directory / "attempts" / task_id / attempt_id
+        allowed = {attempt / name for name in ("inquiry.results.jsonl", "turn-output.json")}
+        if row["session_group_id"] is not None:
+            allowed.add(session_record_path(directory, row["session_group_id"], attempt_id))
+        outputs = None
+        if self.node.is_local and row["workspace_id"] is not None:
+            output_id = hashlib.sha256(canonical_json([task_id, attempt_id]).encode()).hexdigest()
+            outputs = directory / "workspaces" / row["workspace_id"] / "outputs" / output_id
+        for member in members:
+            relative = Path(member["path"])
+            if relative.parts[0] != "board":
+                continue
+            destination = private_node_path(directory, str(Path(*relative.parts[1:])))
+            if (destination in allowed or outputs is not None and destination.parent == outputs
+                    and (destination.name == "output.json" or destination.suffix == ".patch")):
+                with open_read(retained / relative) as stream:
+                    publish_node_artifact(stream, destination, sha256=member["sha256"])
 
     @staticmethod
-    def _force_if_required(identity: dict, *, members=None) -> None:
-        kill_verified_process_session(identity, members=members)
-        # Only the ordinary stop observation can finish recovery; keep retrying
-        # while the root or any owned member may still be present.
+    def _stop_evidence(binding, observation):
+        return binding | {"kind": "execution-node", "ledgerId": observation["ledgerId"],
+                          "stopped": observation["stopped"], "cancelRequested": observation.get("cancelRequested", False),
+                          "execution": observation.get("stopReason"), "exitCode": observation.get("exitCode")}
+
+    def _settle_stop(self, row, binding, observation):
+        status = observation["status"]
+        if status != "tombstoned":
+            raise BoardError("NODE_STOP_UNVERIFIED", "Execution Node did not supply usable stop evidence")
+        if row["dispatch_state"] != "accepted":
+            self._update(row["attempt_id"], "accepted", current_call_id=row["current_call_id"])
+        settled = self.store.recover_executions(row["attempt_id"], stopped_evidence={
+            **self._stop_evidence(binding, observation), "status": status, "requestSha256": row["request_sha256"]})
+        if settled:
+            self._cleanup(row, binding)
+
+    def _cleanup(self, row, binding):
+        attempt_id = row["attempt_id"]
+        if row["archive_sha256"] is not None:
+            self.store.require_archive_cleanup(binding, row["archive_sha256"])
+            reply = self.client.call("cleanup_archive", binding | {"archiveSha256": row["archive_sha256"]})
+            if not reply["accepted"]:
+                raise BoardError("NODE_CLEANUP_REFUSED", "Execution Node did not confirm archive cleanup")
+        cleanup_attempt_credentials(self.store.directory, attempt_private_adapter(row), row["task_id"], attempt_id)
+        self.store.discard_node_input(binding, portable=not self.node.is_local)
+        self._unbind(attempt_id)
+        self._stops_sent.pop(attempt_id, None)
+        self.client.forget_attempt(binding)
+        self.store.complete_execution_cleanup(attempt_id)

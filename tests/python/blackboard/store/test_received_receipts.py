@@ -7,9 +7,6 @@ from admission import admit_execution
 from support import BoardTestCase, FakeClock, publish_result_receipt
 from blackboard.store.test_interruption_recovery import IDENTITY
 from hey_my_buddy.blackboard.tasks import interruption, reminders, messages
-from hey_my_buddy.blackboard.service.execution_scheduler import (
-    ExecutionScheduler, _ExecutionObservation, _RecoveredExecution,
-)
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol import process_identity as processes
 from hey_my_buddy.protocol.execution import RECEIPT, read_execution_receipt, fsync_json
@@ -49,6 +46,7 @@ class ReceivedReceiptTests(BoardTestCase):
         self.run_id = task["runId"]
         self.receipt_path = Path(reference["receipt"]["path"])
         self.original = read_bytes(self.receipt_path)
+        self.reference = reference
         return board, claim, reference
 
     def assert_settlement(self, board, *, pending):
@@ -69,8 +67,11 @@ class ReceivedReceiptTests(BoardTestCase):
         self.assertEqual(read_bytes(self.receipt_path), self.original)
 
     def recover(self, board):
-        with patch.object(processes, "inspect_process_identity", return_value="identity-absent"):
-            return board.store.recover_executions(self.attempt_id)
+        if board.store.execution_finished(self.attempt_id):
+            return []
+        receipt = read_execution_receipt(self.receipt_path.parent)
+        board.call("execution_result", self.reference)
+        return [board.store.finalize_execution_receipt(self.attempt_id, receipt, {"kind": "identity-absent"})]
 
     def assert_final(self, board):
         self.assert_settlement(board, pending=False)
@@ -104,63 +105,15 @@ class ReceivedReceiptTests(BoardTestCase):
         self.recover(restarted)
         self.assert_final(restarted)
 
-    def test_acknowledged_exit_never_reconnects_or_records_unknown_connection(self):
-        board, claim, reference = self.claimed()
-        board.call("execution_result", reference)
-        scheduler = ExecutionScheduler(board.service, live_registry=board.live_registry)
-        scheduler._unknown(self.attempt_id, BoardError("LIVE_UNAVAILABLE", "acknowledged peer exited"))
-        scheduler.store.execution_connection(self.attempt_id, connected=True)
-        location = _RecoveredExecution(self.receipt_path.parent,
-            {"taskId": self.run_id, "attemptId": self.attempt_id, "generation": 1},
-            RunIdentity(task_id=self.run_id, attempt_id=self.attempt_id, generation=1, invocation_id="execution"))
-        scheduler._observed[self.attempt_id] = _ExecutionObservation(self.run_id, scheduler._condition)
-        with patch("hey_my_buddy.blackboard.service.execution_scheduler.inspect_process_identity",
-                   side_effect=["alive", "identity-absent"]), patch.object(
-                   scheduler, "_endpoint", side_effect=AssertionError("received execution must not reconnect")):
-            scheduler._monitor(claim, location, IDENTITY)
-        with board.store.db.read() as connection:
-            self.assertEqual(connection.execute(
-                "SELECT COUNT(*) FROM events WHERE kind='execution.unknown'").fetchone()[0], 0)
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM execution_issues").fetchone()[0], 0)
-        with self.assertRaises(FileNotFoundError):
-            read_bytes(self.receipt_path.parent / "result-delivery.json")
-        self.assert_final(board)
 
-    def test_force_and_unknown_stop_keep_capacity_claims_and_private_material(self):
-        board, _claim, reference = self.claimed({"status": "failed", "shutdownConfirmed": False})
-        board.call("execution_result", reference)
-        credential = self.receipt_path.parent / "agent-credential.json"
-        publish_bytes(credential, b"private fixture")
-        native = {**IDENTITY, "pid": 456}
-        journal = processes.native_process_journal_path(self.receipt_path.parent, IDENTITY)
-        fsync_json(journal, {"binding": {"taskId": self.run_id, "attemptId": self.attempt_id, "generation": 1},
-                             "pending": [], "identities": [native]})
-        with patch("hey_my_buddy.blackboard.service.execution_scheduler.kill_verified_process_session") as kill:
-            ExecutionScheduler._force_if_required(IDENTITY)
-            kill.assert_called_once_with(IDENTITY, members=None)
-        for observation in ("alive", "unknown"):
-            with patch.object(processes, "inspect_process_identity", return_value=observation):
-                self.assertEqual(board.store.recover_executions(self.attempt_id), [])
-            self.assert_settlement(board, pending=True)
-        with patch.object(processes, "stop_orphan_process", return_value="unknown"):
-            self.assertEqual(self.recover(board), [])
-        self.assert_settlement(board, pending=True)
-        self.assertEqual(read_bytes(credential), b"private fixture")
-        queued = board.submit_execution(requestId="conflict", task="conflict", cwd=str(self.workdir()),
-                                         adapter="command", argv=["echo", "conflict"], expectedSeconds=1800)["task"]
-        self.assertIsNone(board.store.admit_execution("x" * 32, queued["runId"])["claim"])
-        with patch.object(processes, "stop_orphan_process", return_value="orphan-stopped"):
-            self.assertEqual(len(self.recover(board)), 1)
-        with self.assertRaises(FileNotFoundError):
-            read_bytes(credential)
-        self.assert_final(board)
 
     def test_final_import_crashes_before_commit_and_retries_the_same_receipt(self):
         board, _claim, reference = self.claimed()
         board.call("execution_result", reference)
         board.store._message_post(self.run_id, "pending", "status?")
         with patch.object(board.store.workflow, "settle_turn", side_effect=RuntimeError("import interrupted")):
-            self.assertEqual(self.recover(board), [])
+            with self.assertRaisesRegex(RuntimeError, "import interrupted"):
+                self.recover(board)
         self.assert_settlement(board, pending=True)
         self.assertEqual(board.client().get_message("pending", runId=self.run_id)["state"], "queued")
         self.recover(board)

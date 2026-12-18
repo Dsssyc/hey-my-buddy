@@ -346,10 +346,10 @@ def _inquiry_event_metadata(message: dict) -> dict:
 
 def make_inquiry_bridge(*, identity: dict, journal_path: str,
                         attention_path: str | None = None,
-                        live: CTwoLiveEndpoint | None = None) -> InquiryBridge:
+                        live: CTwoLiveEndpoint | None = None, redactor=None) -> InquiryBridge:
     """The shared inquiry owner over this harness's realtime native delivery."""
     return InquiryBridge(identity=identity, journal_path=journal_path,
-                         attention_path=attention_path, live=live, error_factory=NativeError,
+                         attention_path=attention_path, live=live, error_factory=NativeError, redactor=redactor,
                          event_metadata=_inquiry_event_metadata, delivery_mode="realtime",
                          checkpoint_tool=None)
 
@@ -1251,6 +1251,7 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
                                  session_tools=_snapshot_tools(request))
     activity = AntigravityActivity()
     session_record = (SessionRecord(request.session_record_path, request.identity.attempt_id,
+                                    redactor=request._redactor,
                                     failure=request.session_record_failure.to_payload()
                                     if request.session_record_failure is not None else None)
                       if request.session_record_path is not None else None)
@@ -1267,7 +1268,7 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
                           "attemptId": request.identity.attempt_id,
                           "generation": request.identity.generation,
                           "turnId": request.identity.turn_id},
-                journal_path=services.inquiry["resultsPath"],
+                journal_path=services.inquiry["resultsPath"], redactor=request._redactor,
                 attention_path=services.mount.bridge.get("attentionPath"), live=services.live)
             inquiry_bridge.start()
         level_policy = AntigravityPermissionPolicy()
@@ -1279,6 +1280,7 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
             policy = _AttentionPolicy(level_policy, AttentionRecorder(
                 Path(services.mount.bridge["attentionPath"]),
                 identity=services.mount.bridge["identity"],
+                redactor=request._redactor,
                 requests=inquiry_bridge.attention if inquiry_bridge is not None else None,
                 on_record=inquiry_bridge.publish_attention if inquiry_bridge is not None else None))
         else:
@@ -1894,6 +1896,8 @@ def _build_result(request: RunRequest, *, state: _RunState, tools: AntigravityTo
     connection_facts = client.facts() if client is not None else {}
     policy = (EffectivePolicy(tools=PolicyFact(requested=_json_package(state.policy_requested)))
               if state.policy_requested is not None else EffectivePolicy())
+    if assistant and request._redactor is not None:
+        assistant = request._redactor.redact_text(assistant)
     return RunResult(
         identity=request.identity, harness=HARNESS,
         end=RunEnd(status=state.status, reason_code=state.reason,

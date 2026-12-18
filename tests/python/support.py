@@ -265,6 +265,7 @@ def request_private_service_stop(directory: Path, call, **params) -> dict:
 def stop_private_service(directory: Path, timeout: float = 35.0) -> None:
     """Stop the daemon attached to this exact test directory and await its locks."""
     from hey_my_buddy.protocol.transport import ServiceError, _read_endpoint, _request
+    from hey_my_buddy.cli.checks import mark_fixture_stop_confirmed, stop_private_node
 
     directory = Path(directory).resolve()
     deadline = time.monotonic() + timeout
@@ -276,7 +277,10 @@ def stop_private_service(directory: Path, timeout: float = 35.0) -> None:
         if not starting and not running:
             if os.name == "nt" and observed_running and not requested:
                 raise AssertionError(f"Test service stop reply unconfirmed; preserved {directory}")
-            _confirmed_private_stops.pop(directory, None)
+            confirmed = _confirmed_private_stops.pop(directory, None) is not None or requested
+            stop_private_node(directory, timeout=max(0.1, deadline - time.monotonic()))
+            if confirmed:
+                mark_fixture_stop_confirmed(directory)
             return
         if running:
             observed_running = True
@@ -290,7 +294,13 @@ def stop_private_service(directory: Path, timeout: float = 35.0) -> None:
                     request_private_service_stop(directory,
                         lambda operation, params: _request(endpoint, operation, params, state_dir=directory),
                         drainSeconds=20, note="private test cleanup")
-                except ServiceError:
+                except ServiceError as error:
+                    if error.code == 'UPGRADE_IN_PROGRESS':
+                        reply = _request(endpoint, 'service_control', {'action': 'restart', 'drainSeconds': 0},
+                                         state_dir=directory)
+                        requested = bool(reply.get('restarting'))
+                        if requested:
+                            _confirmed_private_stops[directory] = _service_generation(endpoint)
                     # The endpoint may have disappeared during a restart. Recheck
                     # the lifetime locks and attach to its replacement if needed.
                     pass
@@ -503,6 +513,53 @@ def settle_fixture_receipt(board: "InProcessBoard", attempt_id: str, *, native_s
     return {"attempt": task["selectedAttempt"], "task": task, "committed": False, "duplicate": False}
 
 
+def prove_node_stop(board, attempt_id, *, status="interrupted", receipt_rejection=None, reason="identity-absent"):
+    """Make an equivalent node report for the in-process store fixture."""
+    from unittest.mock import patch
+    from hey_my_buddy.buddy.node import interruption
+    from hey_my_buddy.buddy.node.ledger import Attempt
+    from hey_my_buddy.blackboard.tasks.workflow import workspace_module
+    from hey_my_buddy.errors import BoardError
+
+    with board.store.db.read() as connection:
+        attempt = board.store._attempt_row(connection, attempt_id)
+        if attempt["shutdown_confirmed"]:
+            return []
+        binding = board.store._node_attempt_binding(connection, attempt)
+        dispatch = board.store.attempt_dispatch(connection, attempt_id)
+        turn = connection.execute("SELECT input_json FROM workflow_turns WHERE attempt_id=?", (attempt_id,)).fetchone()
+    if status == "tombstoned":
+        ledger_id = board.store.node_ledger_id(binding["nodeId"])
+        if ledger_id is None:
+            ledger_id = "00000000-0000-4000-8000-000000000001"
+            board.store.bind_node_ledger(binding["nodeId"], ledger_id)
+        with board.store.db.write() as connection:
+            if dispatch is None:
+                dispatch = board.store.insert_attempt_dispatch(connection, attempt_id, "0" * 64, {})
+            board.store.update_attempt_dispatch(connection, attempt_id, dispatch_state="accepted")
+        return board.store.recover_executions(attempt_id, stopped_evidence=binding | {
+            "kind": "execution-node", "ledgerId": ledger_id, "stopped": True, "status": status,
+            "execution": reason, "requestSha256": dispatch["request_sha256"]})
+
+    material = None
+    if turn is not None:
+        material = {"stateDir": str(board.directory), "claim": {
+            "task": {"spec": {"adapter": attempt["adapter"]}},
+            "turn": {"input": json.loads(turn["input_json"])}}}
+    node_row = dict(attempt) | {"stop_reason": reason, "exit_code": None, "cancel_requested": status == "cancelled",
+                                "cancel_reason": attempt["force_reason"]}
+    try:
+        with patch.object(interruption, "workspace", workspace_module()):
+            report = interruption.interrupted_report(Attempt.from_fact(binding), node_row, material)
+    except (BoardError, OSError):
+        return []  # The node still owns the stopped, unsealed attempt.
+    if receipt_rejection is not None:
+        report["result"]["receiptRejection"] = receipt_rejection
+        report["error"] = f"Execution result refused: {receipt_rejection['code']}: {receipt_rejection['message']}"
+    return [board.store.execution_result(report | {"attemptId": attempt_id}, stop_evidence={
+        "kind": "fixture-node-stop", "archiveKind": "interrupted", "execution": reason})]
+
+
 class FixtureBoardClient(BoardClient):
     """Publish a model-free execution receipt for the in-process fixture."""
 
@@ -512,10 +569,16 @@ class FixtureBoardClient(BoardClient):
 
     def submit_result(self, attempt_id: str, generation: int, nonce: str, report: dict) -> dict:
         if set(report) == {"path", "sha256"}:
-            super().submit_result(attempt_id, generation, nonce, report)
+            self._board.call("execution_result", {"attemptId": attempt_id, "generation": generation,
+                                                  "nonce": nonce, "receipt": report})
             return settle_fixture_receipt(self._board, attempt_id)
         return self._board.call("execution_result", {"attemptId": attempt_id,
                                                      "generation": generation, "nonce": nonce, **report})
+
+    def progress(self, attempt_id, generation, nonce, message=None, *, process_identity=None, phase=None, data=None):
+        return self._board.store.execution_progress({"attemptId": attempt_id, "generation": generation, "nonce": nonce,
+                                                     "message": message, "data": data, "phase": phase,
+                                                     "processIdentity": process_identity})
 
 
 class InProcessBoard:
@@ -549,12 +612,16 @@ class InProcessBoard:
             clock=clock,
         )
         self.store.decisions = DecisionCoordinator(self.store, self.store.evaluation)
+        fresh = not self.store.db.path.exists()
         self.store.initialize()
+        if fresh:
+            with self.store.db.write() as db:
+                db.execute("UPDATE execution_nodes SET node_id=? WHERE is_local=1", (FIXTURE_NODE_ID,))
         # These store/transport unit fixtures model healthy native harnesses.
         # Dedicated discovery/service tests start with empty real health records.
         with self.store.db.write() as db:
             for name in ('antigravity', 'claude', 'codex', 'dsh', 'zcode'):
-                db.execute("INSERT OR IGNORE INTO harness_health(harness,status,record_json) VALUES(?,'ready',?)",
+                db.execute("INSERT OR IGNORE INTO harness_health(node_id,harness,status,record_json) VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,'ready',?)",
                            (name, json.dumps({"reason": None})))
         self.control: dict = {"contract_version": CONTRACT_VERSION,
                               "runtime": options.get("runtime_identity", "source:in-process-test")}
@@ -596,10 +663,14 @@ class InProcessBoard:
         return self.console.start()
 
     def call(self, operation: str, params: dict) -> dict:
-        if operation == "execution_result" and "receipt" not in params:
-            params = publish_result_receipt(self.directory, params)
-            call_operation(self.service, operation, params)
-            return settle_fixture_receipt(self, params["attemptId"])
+        if operation == "execution_result":
+            if "receipt" in params:
+                return self.store.execution_result_reference(params)
+            reference = publish_result_receipt(self.directory, params)
+            self.store.execution_result_reference(reference)
+            return settle_fixture_receipt(self, reference["attemptId"])
+        if operation == "execution_progress":
+            return self.store.execution_progress(params)
         return call_operation(self.service, operation, params)
 
     def console_call(self, operation: str, params: dict) -> dict:
@@ -675,8 +746,8 @@ class BoardTestCase(unittest.TestCase):
             raise ExceptionGroup(f"Test resource close failed; preserved {self.directory}", failures)
         cleanup_fixture_tree(self.directory)
 
-    def board(self, **options) -> InProcessBoard:
-        board = InProcessBoard(self.directory, **options)
+    def board(self, *, directory=None, **options) -> InProcessBoard:
+        board = InProcessBoard(directory or self.directory, **options)
         self._stack.append(board)
         return board
 
@@ -742,7 +813,7 @@ class BoardTestCase(unittest.TestCase):
             store.db.close()
 
     @contextmanager
-    def daemon(self, *, env: dict | None = None):
+    def daemon(self, *, env: dict | None = None, fixture: str | None = None):
         """Start the real daemon in a child process and wait for health."""
         from hey_my_buddy.protocol.transport import _request, _read_endpoint, ServiceError
 
@@ -752,8 +823,9 @@ class BoardTestCase(unittest.TestCase):
         environment = self.child_environment(env)
         log = open(self.directory / "test-daemon.log", "ab")
         command = [sys.executable, '-m', 'hey_my_buddy.blackboard.service.daemon']
-        if environment.get('HMB_MODEL_CATALOG_FILE'):
-            command = [sys.executable, str(Path(__file__).parent / 'blackboard/service/fixtures/daemon_with_catalog.py')]
+        if fixture or environment.get('HMB_MODEL_CATALOG_FILE'):
+            script = fixture or 'blackboard/service/fixtures/daemon_with_catalog.py'
+            command = [sys.executable, str(Path(__file__).parent / script)]
         process = subprocess.Popen(
             command,
             env=environment,
@@ -840,32 +912,52 @@ def wait_for(predicate, timeout: float = 20.0, interval: float = 0.05):
     return None
 
 
+FIXTURE_NODE_ID = "00000000-0000-4000-8000-000000000013"
+
+
+def catalog_buddy_id(identity: str) -> str:
+    """Resolve a synthetic catalog buddy on the in-process fixture node."""
+    from hey_my_buddy.blackboard.catalog.catalog import new_buddy_id
+    harness, provider, model, effort = identity.split(":")
+    return new_buddy_id((FIXTURE_NODE_ID, harness, provider, model, effort))
+
+
 def enable_fixture_buddy(store, buddy):
     """Explicit private fixture policy; negative policy tests call the service directly."""
     keys = ("harness", "provider", "model", "effort")
     if not all(buddy.get(key) for key in keys):
         return
+    from hey_my_buddy.blackboard.store.db import local_node_id
     with store.db.write() as db:
-        buddy_id = ":".join(buddy[key] for key in keys)
-        if db.execute("SELECT 1 FROM buddies WHERE buddy_id=?", (buddy_id,)).fetchone() is None:
-            seed_buddy(db, buddy_id=buddy_id, **{key: buddy[key] for key in keys}, now=store.now())
-        db.execute("UPDATE buddies SET enabled=1,retired=0 WHERE buddy_id=?",
-                   (buddy_id,))
+        node_id = buddy.get("nodeId") or local_node_id(db)
+        identity = {key: buddy[key] for key in keys}
+        row = db.execute("SELECT buddy_id FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=? AND effort=?",
+                         (node_id, *identity.values())).fetchone()
+        if row is None:
+            seed_buddy(db, buddy_id=":".join(identity.values()), **identity, now=store.now(), node_id=node_id)
+        else:
+            db.execute("UPDATE buddies SET enabled=1,retired=0 WHERE buddy_id=?", (row[0],))
 
 
 def seed_buddy(db, *, buddy_id: str, harness: str, provider: str, model: str,
                effort: str, available: int = 1, enabled: int = 1,
                input_modalities: tuple[str, ...] = ('text',), description: str = '',
                context_window: int | None = None, unavailable_reason: str | None = None,
-               now: str = '2026-01-01T00:00:00.000Z') -> None:
+               now: str = '2026-01-01T00:00:00.000Z', node_id=None) -> None:
     """Insert one normalized private fixture and its model correspondence."""
+    from hey_my_buddy.blackboard.catalog.catalog_store import default_concurrency_group
+    from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
+    from hey_my_buddy.blackboard.store.db import local_node_id
+
+    node_id = local_node_id(db) if node_id is None else node_id
+    group_id = default_concurrency_group(db, harness, provider, model, now)
     db.execute(
-        "INSERT OR IGNORE INTO model_services(harness,provider,model,description,context_window,"
-        "input_modalities_json,unavailable_code,unavailable_params_json) VALUES(?,?,?,?,?,?,?,?)",
-        (harness, provider, model, description, context_window, json.dumps(input_modalities),
+        "INSERT INTO model_services(node_id,harness,provider,model,concurrency_group_id,description,context_window,"
+        "input_modalities_json,unavailable_code,unavailable_params_json) VALUES(?,?,?,?,?,?,?,?,?,?)"
+        " ON CONFLICT(node_id,harness,provider,model) DO NOTHING",
+        (node_id, harness, provider, model, group_id, description, context_window, json.dumps(input_modalities),
          unavailable_reason, '{}' if unavailable_reason else None))
     db.execute(
-        "INSERT INTO buddies(buddy_id,harness,provider,model,effort,retired,enabled) VALUES(?,?,?,?,?,?,?)",
-        (buddy_id, harness, provider, model, effort, int(not available and unavailable_reason is None), enabled))
-    from hey_my_buddy.blackboard.evaluation.models import ensure_model_service
-    ensure_model_service(db, harness, provider, model, now)
+        "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort,retired,enabled) VALUES(?,?,?,?,?,?,?,?)",
+        (node_id, buddy_id, harness, provider, model, effort, int(not available and unavailable_reason is None), enabled))
+    ensure_model_service(db, harness, provider, model, now, node_id=node_id)

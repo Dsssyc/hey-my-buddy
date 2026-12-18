@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ... import workspace
 from ...private_files import publish_bytes
 from ...errors import BoardError
 from ...protocol.turn_input import NONE_TURN_INPUT_VERSION
@@ -47,14 +48,16 @@ def inquiry_paths(context: ExecutionContext) -> dict:
 
 
 def verify_workspace(context: ExecutionContext) -> None:
-    manifest = turn_manifest(Path(context.environment["HMB_STATE_DIR"]), context.turn_input)
+    manifest = context.effective_workspace
+    if manifest is None:
+        manifest = turn_manifest(Path(context.environment["HMB_STATE_DIR"]), context.turn_input,
+                                 node_workspace=context.node_workspace)
     if context.turn_input["version"] == NONE_TURN_INPUT_VERSION:
         context.effective_workspace = manifest
         return
-    from ...blackboard.tasks.workflow import workspace_module
     routing = (context.turn_input.get("context") or {}).get("routing") or {}
-    workspace_module().verify(manifest, state_dir=Path(context.environment["HMB_STATE_DIR"]),
-                              require_unchanged=bool(routing.get("decisionId")))
+    workspace.verify(manifest, state_dir=Path(context.environment["HMB_STATE_DIR"]),
+                     require_unchanged=bool(routing.get("decisionId")))
     context.effective_workspace = manifest
 
 
@@ -64,8 +67,8 @@ def seal_workspace(context: ExecutionContext) -> tuple[dict | None, str | None]:
         return None, None
     state_dir = context.environment["HMB_STATE_DIR"]
     try:
-        from ...blackboard.tasks.workflow import workspace_module
-        seal = workspace_module().seal(Path(state_dir), manifest, context.task_id, context.attempt_id)
+        seal = workspace.seal(Path(state_dir), manifest, context.task_id, context.attempt_id,
+                              **({"portable": True} if context.node_workspace is not None else {}))
     except BoardError as error:
         return None, f"{error.code}: {error.message}"
     if not isinstance(seal, dict) or not seal.get("manifestSha256"):

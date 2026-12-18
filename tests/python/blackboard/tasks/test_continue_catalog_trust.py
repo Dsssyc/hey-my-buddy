@@ -12,6 +12,8 @@ replaced) and never auto-enable the override target.
 import json
 from unittest.mock import patch
 
+from support import FIXTURE_NODE_ID
+from support import catalog_buddy_id
 from support import FakeClock, enable_fixture_buddy
 from blackboard.tasks.test_catalog_trust import IDENTITY, reading
 from blackboard.tasks.test_workflow import WorkflowTestCase
@@ -46,7 +48,7 @@ class ContinueCatalogTrustTests(WorkflowTestCase):
         submitted = self.submit(self.board, provider="fixture", model="alpha", effort="max")
         self.finish_turn(self.board, self.claim(self.board, run_id=submitted["runId"]))
         with self.board.store.db.write() as db:
-            db.execute("UPDATE buddies SET enabled=0 WHERE buddy_id='dsh:fixture:alpha:max'")
+            db.execute("UPDATE buddies SET enabled=0 WHERE buddy_id=?", (catalog_buddy_id('dsh:fixture:alpha:max'),))
         return self.board.call("workflow_get", {"runId": submitted["runId"]})
 
     def enable_missing_buddy(self, identity):
@@ -64,7 +66,7 @@ class ContinueCatalogTrustTests(WorkflowTestCase):
         response = self.board.call("workflow_continue", {
             "runId": view["runId"], "artifactId": view["finalArtifactId"],
             "input": "continue with the explicit route",
-            "buddy": " / ".join(buddy[key] for key in ("harness", "provider", "model", "effort")),
+            "buddy": "local / " + " / ".join(buddy[key] for key in ("harness", "provider", "model", "effort")),
             'note': "Route the continuation through this explicit buddy",
         })
         return {**self.board.call("workflow_get", {"runId": view["runId"]}), **response}
@@ -96,8 +98,8 @@ class ContinueCatalogTrustTests(WorkflowTestCase):
         self.enable_missing_buddy(override)
         continued = self.continue_with(submitted, override)
         self.assertEqual(calls, ["dsh"], "Exactly one bounded re-read of exactly that harness")
-        self.assertEqual(continued["buddy"], {**override, "alias": None})
-        self.assertEqual(self.overridden_event()["buddy"], override)
+        self.assertEqual(continued["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **override, "alias": None})
+        self.assertEqual(self.overridden_event()["buddy"], {"nodeId": FIXTURE_NODE_ID, **override})
 
     def test_missing_route_without_recovery_still_rejects_with_catalog_facts(self):
         submitted = self.seed()
@@ -134,7 +136,7 @@ class ContinueCatalogTrustTests(WorkflowTestCase):
             self.evaluation.record_catalog(reading(models=()))  # The refresh still reports absence.
 
         catalog.register_catalog_reread(self.directory, reread)
-        self.enable_buddy("dsh:fixture:alpha:max")  # The user gate is satisfied.
+        self.enable_buddy(catalog_buddy_id("dsh:fixture:alpha:max"))  # The user gate is satisfied.
         with self.assertRaises(BoardError) as rejected:
             self.continue_with(submitted, IDENTITY)
         error = rejected.exception
@@ -156,10 +158,10 @@ class ContinueCatalogTrustTests(WorkflowTestCase):
             self.evaluation.record_catalog(reading(models=('alpha',)))
 
         catalog.register_catalog_reread(self.directory, reread)
-        self.enable_buddy("dsh:fixture:alpha:max")
+        self.enable_buddy(catalog_buddy_id("dsh:fixture:alpha:max"))
         continued = self.continue_with(submitted, IDENTITY)
         self.assertEqual(calls, ["dsh"])
-        self.assertEqual(continued["buddy"], {**IDENTITY, "alias": None})
+        self.assertEqual(continued["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **IDENTITY, "alias": None})
 
     def test_unavailable_and_disabled_route_reports_catalog_reason_first(self):
         submitted = self.seed()
@@ -183,9 +185,9 @@ class ContinueCatalogTrustTests(WorkflowTestCase):
         self.finish_turn(self.board, self.claim(self.board, run_id=submitted["runId"]))
         submitted = self.board.call("workflow_get", {"runId": submitted["runId"]})
         with self.board.store.db.write() as db:
-            db.execute("DELETE FROM buddies WHERE buddy_id='dsh:fixture:alpha:max'")
+            db.execute("DELETE FROM buddies WHERE buddy_id=?", ('dsh:fixture:alpha:max',))
             self.assertIsNone(db.execute(
-                "SELECT 1 FROM buddies WHERE buddy_id='dsh:fixture:alpha:max'").fetchone(),
+                "SELECT 1 FROM buddies WHERE buddy_id=?", ('dsh:fixture:alpha:max',)).fetchone(),
                 "The removed user policy row must not be recreated by validation")
         calls = []
         catalog.register_catalog_reread(self.directory, lambda name: calls.append(name))
@@ -193,7 +195,7 @@ class ContinueCatalogTrustTests(WorkflowTestCase):
             self.continue_with(submitted, IDENTITY)
         gate = rejected.exception
         self.assertEqual(gate.code, "INVALID_ARGUMENT")
-        self.assertEqual(gate.details["buddy"], "dsh / fixture / alpha / max")
+        self.assertEqual(gate.details["buddy"], "local / dsh / fixture / alpha / max")
         self.assertEqual(calls, [], "The operator pin admits validation without a native re-read")
         self.assertIsNone(self.overridden_event())
 
@@ -251,8 +253,8 @@ class ContinueCatalogTrustTests(WorkflowTestCase):
                          "The refusal names the refreshed reading's time")
         self.assertEqual(self.buddy_enabled("dsh:fixture:beta:max"), False,
                          "The refresh that listed beta did not enable it")
-        self.assertEqual(self.buddy_enabled("dsh:fixture:alpha:max"), False)
+        self.assertEqual(self.buddy_enabled(catalog_buddy_id("dsh:fixture:alpha:max")), False)
         # Enabling it afterwards is the user's act, and only then does the override pass.
         self.enable_buddy("dsh:fixture:beta:max")
         continued = self.continue_with(submitted, override)
-        self.assertEqual(continued["buddy"], {**override, "alias": None})
+        self.assertEqual(continued["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **override, "alias": None})

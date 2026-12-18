@@ -179,7 +179,7 @@ class RunningConclusionTests(WorkflowTestCase):
         child = self.owned(board, lead_claim)
         # The two fixtures represent independent execution processes.
         with board.store.db.write() as connection:
-            connection.execute("UPDATE model_services SET concurrency_limit=4")
+            connection.execute("UPDATE concurrency_groups SET concurrency_limit=4")
         child_claim = self.claim(board, claim_request_id="child", run_id=child["runId"])
         self.assertIsNotNone(child_claim["claim"])
         clock = Clock()

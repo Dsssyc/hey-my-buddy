@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConsoleApi } from "./api";
@@ -6,12 +7,12 @@ import { FILTER_DEBOUNCE_MS, MAX_QUERY_CHARS, MAX_QUERY_TERMS, boundBuddyQuery, 
 import type { Buddy, BuddyPage, Snapshot } from "./types";
 
 function buddy(buddyId: string): Buddy {
-  return { effortRank: null, buddyId, alias: null, harness: "dsh", provider: "deepseek-official", model: buddyId,
+  return { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null, buddyId, alias: null, harness: "dsh", provider: "deepseek-official", model: buddyId,
     effort: "off", available: true, enabled: true, capabilities: [], contextWindow: null,
     description: "", source: "fixture" };
 }
 function page(ids: string[], nextCursor: string | null = null): BuddyPage {
-  return { buddies: ids.map(buddy), preferences: [], models: [], modelCorrespondences: [], modelServiceConcurrency: [], nextCursor };
+  return { buddies: ids.map(buddy), preferences: [], models: [], modelCorrespondences: [], nextCursor };
 }
 function fakeApi(handler: (params: Record<string, unknown>) => BuddyPage | Promise<BuddyPage>) {
   const command = vi.fn(async (_operation: string, params: Record<string, unknown>) => handler(params));
@@ -22,7 +23,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("bounded retained model history", () => {
   it("invalidates retained history when an event changes outside the bounded snapshot", () => {
-    const visible = { eventCursor: 12, buddies: [], preferences: [], models: [], modelCorrespondences: [], modelServiceConcurrency: [], configuration: null } as unknown as Snapshot;
+    const visible = { eventCursor: 12, buddies: [], preferences: [], models: [], modelCorrespondences: [], configuration: null } as unknown as Snapshot;
     expect(historySourceKey({ ...visible, eventCursor: 13 })).not.toBe(historySourceKey(visible));
   });
   it("bounds query terms and length", () => {
@@ -74,9 +75,9 @@ describe("bounded retained model history", () => {
 
 
   it("does not render an old retained page during the cursor-change render", () => {
-    const visible = { eventCursor: 8, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", consoleSession: { id: "session" },
+    const visible = { ...nodeSnapshotFields, eventCursor: 8, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", consoleSession: { id: "session" },
       buddies: [], preferences: [], models: [], modelCorrespondences: [],
-      modelServiceConcurrency: [], configuration: null, decisions: [], tasks: { pendingCount: 0 }, capabilities: {} } as Snapshot;
+      configuration: null, decisions: [], tasks: { pendingCount: 0 }, capabilities: {} } as Snapshot;
     const { api } = fakeApi(() => page([]));
     const { result, rerender } = renderHook(({ snapshot }) => useEditor(api, snapshot, async () => snapshot, true, ""),
       { initialProps: { snapshot: visible } });
@@ -110,17 +111,6 @@ describe("bounded retained model history", () => {
     expect(command).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects a retained page with an unsafe model service limit", async () => {
-    const { api } = fakeApi(() => ({ ...page(["retired"]), modelServiceConcurrency: [
-      { harness: "dsh", provider: "deepseek-official", model: "retired", limit: Number.MAX_SAFE_INTEGER + 1, active: 0 },
-    ] }));
-    const { result } = renderHook(() => useBuddyHistory(api, "csrf", "stable",
-      { query: "", harness: "", enabled: true }));
-    act(() => result.current.open());
-    await waitFor(() => expect(result.current.error).not.toBe(""));
-    expect(result.current.page).toBeNull();
-  });
-
   it("restarts at the first page when the filter changes", async () => {
     const { api, command } = fakeApi(params => page([String(params.query)]));
     const { result, rerender } = renderHook(({ query }) => useBuddyHistory(api, "csrf", "stable",
@@ -152,5 +142,20 @@ describe("bounded retained model history", () => {
     expect(result.current.hasMore).toBe(false);
     act(() => result.current.loadMore());
     expect(command).toHaveBeenCalledTimes(6);
+  });
+
+  it("reuses cached node pages within the same source generation without re-fetching", async () => {
+    const { api, command } = fakeApi(params => page([`node-${String(params.nodeId)}`]));
+    const { result, rerender } = renderHook(({ nodeId }) => useBuddyHistory(api, "csrf", "stable",
+      { query: "", harness: "", nodeId, enabled: true, autoOpen: true }), { initialProps: { nodeId: "node-a" } });
+    await waitFor(() => expect(result.current.page?.buddies[0].buddyId).toBe("node-node-a"));
+    rerender({ nodeId: "node-b" });
+    await waitFor(() => expect(result.current.page?.buddies[0].buddyId).toBe("node-node-b"));
+    expect(command).toHaveBeenCalledTimes(2);
+    // Switching back to node-a serves from cache immediately with no additional read.
+    rerender({ nodeId: "node-a" });
+    expect(result.current.page?.buddies[0].buddyId).toBe("node-node-a");
+    await sleep(FILTER_DEBOUNCE_MS + 50);
+    expect(command).toHaveBeenCalledTimes(2);
   });
 });

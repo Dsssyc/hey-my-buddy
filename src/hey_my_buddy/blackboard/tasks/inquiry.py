@@ -105,9 +105,15 @@ def observe(store: BoardStore, params: dict, *, live_registry: LiveRegistry) -> 
     }
 
     def import_journal():
+        journal = None
+        if channel is not None and isinstance(channel.channel, NodeInquiryChannel):
+            fact = channel.channel.committed(inquiry_id, timeout_ms=timeout_ms) if inquiry_id is not None else None
+            records = [fact | {"inquiryId": inquiry_id}] if fact is not None else []
+            journal = {"available": fact is not None, "reason": None if fact is not None else "journal-not-written",
+                       "entries": len(records), "records": records, "rejections": []}
         with store.db.write() as connection:
             stored_attempt = store._attempt_row(connection, attempt["attemptId"])
-            journal = store._import_inquiry_journal(connection, stored_attempt)
+            journal = store._import_inquiry_journal(connection, stored_attempt, journal=journal)
             head = store._head_of(connection)
         store._notify(head)
         return journal
@@ -242,6 +248,47 @@ class _ExecutionChannel:
 
     def observe(self, **kwargs):
         return LiveSnapshot.from_payload(self.channel.observe(**kwargs))
+
+
+class NodeInquiryChannel:
+    """Ask the owning node to reach the attempt's private live endpoint."""
+
+    def __init__(self, node, binding, turn_id):
+        from ...protocol.run_identity import RunIdentity
+
+        self.node = node
+        self.binding = binding
+        self.identity = RunIdentity(task_id=binding['taskId'], attempt_id=binding['attemptId'],
+                                    generation=binding['generation'], invocation_id='execution', turn_id=turn_id)
+
+    def request(self, request, *, timeout_ms):
+        response = self._send({"mode": "question", "inquiryId": request.request_id,
+                               "question": request.payload.question, "timeoutMs": timeout_ms}, timeout_ms)
+        if "result" not in response:
+            raise BoardError("LIVE_UNAVAILABLE", "Execution Node has no live endpoint for this attempt")
+        return response["result"]
+
+    def observe(self, *, after_seq, limit, timeout_ms, fields):
+        response = self._send({"mode": "observe", "observeLimit": limit, "waitMs": timeout_ms,
+                               "fields": list(fields)}, timeout_ms)
+        if "result" not in response:
+            raise BoardError("LIVE_UNAVAILABLE", "Execution Node has no live endpoint for this attempt")
+        return response["result"]
+
+    def committed(self, inquiry_id, *, timeout_ms):
+        return self._send({"mode": "observe", "inquiryId": inquiry_id, "observeLimit": 1,
+                           "waitMs": timeout_ms, "fields": ["inquiries"]}, timeout_ms).get("inquiry")
+
+    def _send(self, fact, timeout_ms):
+        from c_two.error import CCBaseError
+        try:
+            return self.node.client.call("send_inquiry", self.binding | fact, timeout=timeout_ms / 1000 + 2)
+        except (BoardError, CCBaseError, OSError) as error:
+            raise BoardError("LIVE_UNAVAILABLE", "Execution Node could not reach this inquiry channel") from error
+
+    def close(self, *, reason):
+        # NodeClient owns the shared connection and subscription.
+        pass
 
 
 def _mark_unavailable(store: BoardStore, task_id: str, inquiry_id: str, code: str) -> None:

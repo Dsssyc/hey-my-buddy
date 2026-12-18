@@ -1,7 +1,8 @@
 import i18n from "i18next";
 import { useCopyState } from "../i18n/use-copy-state";
 import { NOTICE_FADE_MS, useTimedNotice } from "../use-timed-notice";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { cn } from "cn";
 import { z } from "zod";
 import { useTranslation } from "react-i18next";
 import { Hint } from "@/components/hint";
@@ -11,19 +12,23 @@ import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { StateMark } from "@/components/ui/state-mark";
 import type { ConsoleApi } from "../api";
 import { ApiError, errorText } from "../api";
 import { harnessName } from "../buddy-display";
 import { modelServiceKey, modelServices } from "../console-data";
-import { historyView } from "../draft";
+import { withHistory } from "../draft";
 import { AliasTag } from "../components/AliasTag";
+import { formatNumber } from "../i18n/format";
 import { ReasonMessage } from "../i18n/ReasonMessage";
 import { isReason } from "../reason";
 import type { Snapshot } from "../types";
 import type { Editor } from "../use-editor";
 import { MAX_HISTORY_BUDDIES, BUDDY_PAGE_SIZE, historySourceKey, useBuddyHistory } from "../use-buddy-history";
-import { useViewPreference } from "../view-preferences";
+import { readViewPreference, useViewPreference } from "../view-preferences";
 import { HarnessHeader } from "./HarnessHeader";
+import { NodeScope } from "./NodeScope";
+import { useCooling } from "./cooling";
 import { ModelDrawer, buddyRowId } from "./ModelDrawer";
 import { ModelLine } from "./ModelLine";
 import { harnessBlocks, harnessStateText, listedModels, modelIdentity } from "./models";
@@ -35,7 +40,7 @@ import type { useHarnessActions } from "./use-harness-actions";
 const liveT = i18n.getFixedT(null, "buddies");
 const removalResultSchema = z.object({
   removedBuddyIds: z.array(z.string()).min(1),
-  removedModelServices: z.array(z.object({ harness: z.string(), provider: z.string(), model: z.string() })),
+  removedModelServices: z.array(z.object({ nodeId: z.string(), harness: z.string(), provider: z.string(), model: z.string() })),
   duplicate: z.boolean(),
 });
 
@@ -43,19 +48,26 @@ type Removal = { row: ModelRow; chip: BuddyChip | null; commandId?: string };
 
 
 /**
- * One directory, grouped by harness, with a harness sidebar and one model drawer.
+ * One node-scoped directory, grouped by harness, with one model drawer.
  */
-export function CatalogView({ snapshot, editor, api, refresh, active, mutationsAvailable, location, onNavigate, hidden, actions }: {
+export function CatalogView({
+  snapshot, editor, api, refresh, active, mutationsAvailable, location, onNavigate, hidden, actions,
+  nodeId: controlledNodeId, onNodeChange, enabledCountByNode,
+}: {
   snapshot: Snapshot; editor: Editor; api: ConsoleApi; refresh: () => Promise<Snapshot | null>;
   /** The page is in front and this is the view it shows. */
   active: boolean; mutationsAvailable: boolean;
-  location: BuddyLocation; onNavigate: (next: BuddyLocation) => void; hidden: boolean; actions: ReturnType<typeof useHarnessActions>;
+  location: BuddyLocation; onNavigate: (next: BuddyLocation) => void;
+  hidden: boolean; actions: ReturnType<typeof useHarnessActions>;
+  nodeId?: string; onNodeChange?: (nodeId: string) => void;
+  enabledCountByNode?: ReadonlyMap<string, number>;
 }) {
   const { t } = useTranslation("buddies");
   const [selected, setSelected] = useState<string | null>(null);
   /** The buddy chosen on each model's list; a model keeps its choice while its drawer closes. */
   const [chosen, setChosen] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
+  const [internalNodeScope, setInternalNodeScope] = useState<string>();
   const [enabledOnly, setEnabledOnly, setEnabledOnlyForView] = useViewPreference("models.enabledOnly");
   const [showUnavailable, setShowUnavailable, setShowUnavailableForView] = useViewPreference("models.showUnavailable");
   /** Harnesses the user folded or unfolded, overriding the default. */
@@ -71,33 +83,124 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
   const [removalError, setRemovalError] = useState<{ failure: unknown } | null>(null);
   const removalTrigger = useRef<HTMLButtonElement | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+
+  const rawNodeScope = onNodeChange ? controlledNodeId : internalNodeScope;
+  const setNodeScope = onNodeChange ?? setInternalNodeScope;
+  const multiNode = snapshot.executionNodes.length > 1;
+  const scopedNode = multiNode
+    ? (snapshot.executionNodes.find(node => node.nodeId === rawNodeScope)
+      ?? snapshot.executionNodes.find(node => node.isLocal)
+      ?? snapshot.executionNodes[0])
+    : undefined;
+  const nodeId = scopedNode?.nodeId;
+  const derivedEnabledCounts = useMemo(() => {
+    if (enabledCountByNode) return enabledCountByNode;
+    const counts = new Map<string, number>();
+    for (const node of snapshot.executionNodes) counts.set(node.nodeId, 0);
+    for (const buddy of editor.view.buddies) {
+      if (buddy.enabled) counts.set(buddy.nodeId, (counts.get(buddy.nodeId) ?? 0) + 1);
+    }
+    return counts;
+  }, [editor.view.buddies, enabledCountByNode, snapshot.executionNodes]);
+
+  const harnesses = actions.rowsFor(nodeId);
+  const activeCoolingGroups = new Map(useCooling(snapshot.coolingGroups).map(group => [group.groupId, group.coolingUntil!]));
+  const activeStandaloneCooling = new Map(useCooling(snapshot.standaloneCooling).map(item => [modelServiceKey(item), item.coolingUntil!]));
+  const coolingUntilFor = (row: ModelRow) => (
+    (row.coolingGroup ? activeCoolingGroups.get(row.coolingGroup.groupId) : undefined)
+    ?? activeStandaloneCooling.get(row.key)
+    ?? null
+  );
   const sourceKey = historySourceKey(snapshot);
   const history = useBuddyHistory(api, snapshot.csrfToken, sourceKey,
-    { query, harness: "", enabled: active && showUnavailable, autoOpen: showUnavailable });
-  const data = editor.view;
-  const recorded = historyView(snapshot, history.page);
+    { query, harness: "", nodeId, enabled: active && showUnavailable, autoOpen: showUnavailable });
+  const data = nodeId ? { ...editor.view, buddies: editor.view.buddies.filter(buddy => buddy.nodeId === nodeId) } : editor.view;
+  const recorded = withHistory(snapshot, history.page);
+  const nodeAvailableBuddies = data.buddies.filter(buddy => buddy.available);
+  const nodeAvailableModels = modelServices(nodeAvailableBuddies).length;
+  const nodeEnabledCount = data.buddies.filter(buddy => buddy.enabled).length;
+  const nodeUnconfigured = nodeAvailableBuddies.length > 0 && nodeEnabledCount === 0;
+  const otherNodeHasEnabled = scopedNode !== undefined && editor.view.buddies.some(buddy => buddy.enabled && buddy.nodeId !== scopedNode.nodeId);
+  const scopeKey = nodeId ?? "__single__";
+  const visible = useRef(!hidden);
+  useEffect(() => { visible.current = !hidden; }, [hidden]);
+  const [panel, setPanel] = useState({ scopeKey, animated: false });
+  if (panel.scopeKey !== scopeKey) setPanel({ scopeKey, animated: visible.current && !hidden });
+
+  const [autoRevealScope, setAutoRevealScope] = useState<string | null>(null);
+  const autoHandledScope = useRef<string | null>(null);
+  const autoBypassed = useRef(false);
+  const previousScope = useRef(scopeKey);
+
+  useEffect(() => {
+    if (previousScope.current !== scopeKey) {
+      previousScope.current = scopeKey;
+      autoHandledScope.current = null;
+      setAutoRevealScope(null);
+      if (autoBypassed.current) {
+        autoBypassed.current = false;
+        if (!nodeUnconfigured && readViewPreference("models.enabledOnly")) {
+          setEnabledOnlyForView(true);
+        }
+      }
+    }
+    if (!active) return;
+    if (scopedNode && otherNodeHasEnabled && nodeUnconfigured && enabledOnly && autoHandledScope.current !== scopeKey) {
+      autoHandledScope.current = scopeKey;
+      autoBypassed.current = true;
+      setEnabledOnlyForView(false);
+      setAutoRevealScope(scopeKey);
+    } else if (!nodeUnconfigured && autoRevealScope === scopeKey) {
+      setAutoRevealScope(null);
+    }
+  }, [active, autoRevealScope, enabledOnly, nodeUnconfigured, otherNodeHasEnabled, scopeKey, scopedNode, setEnabledOnlyForView]);
+
   const listed = listedModels(data.buddies, { query, enabledOnly, showUnavailable });
   const listedKeys = new Set(listed.map(modelService => modelService.key));
-  const blocks = harnessBlocks({ listed: modelServices(data.buddies), data, recorded, harnesses: actions.rows, folded, fresh })
-    .map(block => ({ ...block, modelCount: block.models.length, models: block.models.filter(row => listedKeys.has(row.key)) }));
-  const healthBlocks = actions.rows.filter(health => !data.buddies.some(buddy => buddy.harness === health.harness))
+  const blocks = harnessBlocks({
+    listed: modelServices(data.buddies), data, recorded, harnesses, folded, fresh,
+    unfoldReady: nodeUnconfigured && !enabledOnly,
+  }).map(block => ({ ...block, modelCount: block.models.length, models: block.models.filter(row => listedKeys.has(row.key)) }));
+  const healthBlocks = harnesses.filter(health => !data.buddies.some(buddy => buddy.harness === health.harness))
     .map(health => ({ harness: health.harness, name: harnessName(health.harness), state: health.status === "ready" ? null : health.status,
       reasons: [], folded: folded[health.harness] ?? true, models: [], modelCount: 0, providers: Object.keys(health.billingByProvider ?? {}), enabled: 0, total: 0 }));
+  const recordedEnabledByHarness = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const buddy of snapshot.buddies) {
+      if (nodeId && buddy.nodeId !== nodeId) continue;
+      if (buddy.enabled) counts.set(buddy.harness, (counts.get(buddy.harness) ?? 0) + 1);
+    }
+    return counts;
+  }, [nodeId, snapshot.buddies]);
   const sections = [...blocks, ...healthBlocks].map(block => {
-    const health = actions.rows.find(row => row.harness === block.harness);
+    const health = harnesses.find(row => row.harness === block.harness);
     const state = health && health.status !== "ready" ? health.status : block.state;
-    return { ...block, state };
-  }).sort((a, b) => Number(!!a.state) - Number(!!b.state));
+    const publishedEnabled = recordedEnabledByHarness.get(block.harness) ?? 0;
+    return { ...block, state, publishedEnabled };
+  }).sort((a, b) => {
+    const rank = (item: { state: string | null; publishedEnabled: number }) =>
+      item.state !== null ? 2 : item.publishedEnabled > 0 ? 0 : 1;
+    return rank(a) - rank(b);
+  });
+  const hasPublishedReady = sections.some(block => !block.state && block.publishedEnabled > 0);
+  const isLowerGroup = (block: typeof sections[number]) =>
+    block.state !== null || (hasPublishedReady && block.publishedEnabled === 0);
+  const firstLowerIndex = hasPublishedReady || sections.some(block => !block.state)
+    ? sections.findIndex(isLowerGroup)
+    : -1;
+  const showHarnessDivider = firstLowerIndex > 0;
+
   // The count on the filter is the table-wide number the board records, never
   // below what this view already holds; without the field it is the local count.
   const loadedUnavailable = data.buddies.filter(buddy => !buddy.available).length;
   const unavailableCount = typeof snapshot.unavailableBuddyCount === "number" && Number.isFinite(snapshot.unavailableBuddyCount)
     ? Math.max(snapshot.unavailableBuddyCount, loadedUnavailable) : loadedUnavailable;
+
   // A checked filter asks for every unavailable buddy, so the bounded pages
   // continue on their own; the hook's display budget is the hard stop, and this
   // counter keeps a server that repeats a cursor from being asked forever.
   const autoPages = useRef(0);
-  useEffect(() => { autoPages.current = 0; }, [query, sourceKey]);
+  useEffect(() => { autoPages.current = 0; }, [query, sourceKey, nodeId]);
   useEffect(() => {
     if (!showUnavailable) { autoPages.current = 0; return; }
     if (!active || history.error || history.loading || !history.hasMore) return;
@@ -105,26 +208,29 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
     autoPages.current += 1;
     history.loadMore();
   }, [active, showUnavailable, history.error, history.loading, history.hasMore, history.loadMore]);
+
   // Retained rows that were read join the view and, while editing, the draft. The
   // Content changes clear an older page before it could seed a baseline.
   useEffect(() => { editor.adoptHistory(history.page, sourceKey); }, [history.page, sourceKey]);
+
   // Deep selections cut through local filters without changing the saved preferences.
   useEffect(() => {
     if (!active || !location.target || handledLocation.current === buddyHash(location)) return;
     {
-      const target = data.buddies.find(buddy => location.targetKind === "model" ? modelServiceKey(buddy) === location.target : buddy.buddyId === location.target);
+      const target = editor.view.buddies.find(buddy => location.targetKind === "model" ? modelServiceKey(buddy) === location.target : buddy.buddyId === location.target);
       if (!target) return;
-      const modelService = modelServices(data.buddies).find(row => row.key === modelServiceKey(target))!;
+      const modelService = modelServices(editor.view.buddies).find(row => row.key === modelServiceKey(target))!;
       const first = modelService.buddies.find(buddy => buddy.enabled) ?? modelService.buddies[0];
       const buddyId = location.targetKind === "model" ? first.buddyId : target.buddyId;
       setSelected(modelServiceKey(target)); setChosen(previous => ({ ...previous, [modelServiceKey(target)]: buddyId }));
       setQuery(""); setEnabledOnlyForView(false);
+      if (multiNode && target.nodeId !== nodeId) setNodeScope(target.nodeId);
       if (!target.available) setShowUnavailableForView(true);
       setFolded(previous => ({ ...previous, [target.harness]: false }));
       setFocusRequest(previous => ({ id: buddyRowId(buddyId), n: (previous?.n ?? 0) + 1 }));
     }
     handledLocation.current = buddyHash(location);
-  }, [location, active, data.buddies, actions.rows]);
+  }, [location, active, editor.view.buddies, multiNode, nodeId, setEnabledOnlyForView, setNodeScope, setShowUnavailableForView]);
   useEffect(() => {
     if (!active || !focusRequest) return;
     const target = document.getElementById(focusRequest.id);
@@ -150,7 +256,15 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
     handledLocation.current = buddyHash(next);
     onNavigate(next);
   }
-  const refusal = !editor.sessionWritable ? t("loginExpired") : !mutationsAvailable ? t("models.refused") : "";
+  function toggleEnabledOnly(next: boolean) {
+    autoBypassed.current = false;
+    autoHandledScope.current = scopeKey;
+    setAutoRevealScope(null);
+    setEnabledOnly(next);
+  }
+
+  const refusal = !editor.sessionWritable ? t("loginExpired") : !mutationsAvailable ? t("models.refused")
+    : scopedNode?.trustState === "revoked" ? t("nodeScope.revoked") : "";
   const removalLock = !editor.sessionWritable ? t("loginExpired") : !mutationsAvailable ? t("removal.refused")
     : busy || editor.busy || editor.confirming || actions.busy ? t("removal.busy") : "";
   const removalChips = removal ? removal.chip ? [removal.chip] : removal.row.chips : [];
@@ -206,7 +320,7 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
     if (refusal) { setRefused(true); return; }
     setBusy(true); editor.setAuxiliaryBusy(true); setError(""); setRefused(false); note.clear();
     try {
-      await api.command("model_catalog_refresh", {}, snapshot.csrfToken);
+      await api.command("model_catalog_refresh", nodeId ? { nodeId } : {}, snapshot.csrfToken);
       // The program publishes the catalogue itself; this page only reads the
       // snapshot again and moves its draft onto it. It never uploads a buddy.
       const next = await refresh();
@@ -220,24 +334,37 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
     finally { setBusy(false); editor.setAuxiliaryBusy(false); }
   }
 
-  const reading = showUnavailable && history.loading;
+  const readingActive = showUnavailable && (
+    history.loading
+    || (history.hasMore && !history.error && autoPages.current < Math.ceil(MAX_HISTORY_BUDDIES / BUDDY_PAGE_SIZE))
+  );
+  const [reading, setReading] = useState(false);
+  useEffect(() => {
+    if (!readingActive) { setReading(false); return; }
+    const timer = setTimeout(() => setReading(true), 180);
+    return () => clearTimeout(timer);
+  }, [readingActive]);
   const readFailure = showUnavailable ? history.error : "";
   const guard = refused ? refusal : "";
+  const showAutoReveal = autoRevealScope === scopeKey && nodeUnconfigured && !enabledOnly;
+  const showUnconfiguredEmpty = !listed.length && enabledOnly && !query.trim() && nodeAvailableModels > 0;
   return <section hidden={hidden} aria-label={t("sections.models")}
     className="view-presence flex min-h-0 flex-1 flex-col bg-background">
       <div data-slot="catalogue-toolbar" className="min-h-12 shrink-0 border-b bg-card px-6 py-2 text-ink2">
-        <div data-slot="catalogue-controls" className="mx-auto flex max-w-[1040px] min-w-0 flex-wrap items-center gap-x-6 gap-y-2">
+        <div data-slot="catalogue-controls" className="mx-auto flex max-w-[1040px] min-w-0 flex-wrap items-center gap-x-4 gap-y-2 sm:gap-x-5">
+          <NodeScope nodes={snapshot.executionNodes} value={nodeId} onChange={setNodeScope}
+            enabledCountByNode={derivedEnabledCounts} active={active} />
           <Input ref={searchInput} type="search" className="h-8 w-full max-w-full bg-card text-sm text-foreground shadow-none sm:w-[200px]" aria-label={t("models.search")} placeholder={t("models.search")}
             value={query} onChange={event => setQuery(event.target.value)} />
           <div data-slot="catalogue-group" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-6 gap-y-2 sm:min-w-fit">
             <div data-slot="catalogue-filters" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 text-xs sm:gap-x-5 sm:text-sm">
               <label className="flex items-center gap-2 whitespace-nowrap">
-                <Checkbox checked={enabledOnly} onCheckedChange={checked => setEnabledOnly(checked === true)} />{t("models.enabledOnly")}
+                <Checkbox checked={enabledOnly} onCheckedChange={checked => toggleEnabledOnly(checked === true)} />{t("models.enabledOnly")}
               </label>
               {unavailableCount > 0 && <label className="flex items-center gap-2 whitespace-nowrap">
-                <Checkbox checked={showUnavailable} aria-label={`${t("models.showUnavailable")} ${unavailableCount}`}
+                <Checkbox checked={showUnavailable} aria-label={multiNode ? t("models.showUnavailable") : `${t("models.showUnavailable")} ${unavailableCount}`}
                   onCheckedChange={checked => setShowUnavailable(checked === true)} />
-                {t("models.showUnavailable")}<span className="text-ink3 tabular-nums">{unavailableCount}</span>
+                {t("models.showUnavailable")}{!multiNode && <span className="text-ink3 tabular-nums">{unavailableCount}</span>}
               </label>}
             </div>
             <div data-slot="catalogue-actions" className="ml-auto flex items-center gap-2">
@@ -248,10 +375,14 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
           </div>
         </div>
       </div>
-      {(reading || readFailure || (showUnavailable && history.limitReached) || guard || error || note.text) && <div className="notice-collapse shrink-0"
-        data-fading={(!reading && !readFailure && !(showUnavailable && history.limitReached) && !guard && !error && note.fading) || undefined}
-        style={!reading && !readFailure && !(showUnavailable && history.limitReached) && !guard && !error && note.fading ? { transitionDuration: `${NOTICE_FADE_MS}ms` } : undefined}>
+      {(showAutoReveal || reading || readFailure || (showUnavailable && history.limitReached) || guard || error || note.text) && <div className="notice-collapse shrink-0"
+        data-fading={(!showAutoReveal && !reading && !readFailure && !(showUnavailable && history.limitReached) && !guard && !error && note.fading) || undefined}
+        style={!showAutoReveal && !reading && !readFailure && !(showUnavailable && history.limitReached) && !guard && !error && note.fading ? { transitionDuration: `${NOTICE_FADE_MS}ms` } : undefined}>
         <div><div className="border-b px-3 py-2 text-xs sm:px-6"><div className="mx-auto flex max-w-[1040px] flex-wrap items-center gap-x-5 gap-y-1">
+          {showAutoReveal && scopedNode && <p data-slot="node-unconfigured-notice" className="flex items-center gap-2 text-ink2" role="status">
+            <StateMark kind="idle" />
+            <span>{t("models.autoRevealedNode", { node: scopedNode.alias })}</span>
+          </p>}
           {reading && <p className="text-ink3" role="status">{t("models.reading")}</p>}
           {readFailure && <p className="flex items-center gap-2.5 text-fail" role="alert">{readFailure}
             <Button variant="outline" size="sm" onClick={history.reload}>{t("models.retry")}</Button></p>}
@@ -261,7 +392,7 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
           {note.text && <p className="text-ink2" role="status">{note.text}</p>}
         </div></div></div>
       </div>}
-      {active && actions.scope === "models" && (actions.guard || actions.error || actions.note) && <div data-slot="harness-feedback"
+      {active && actions.scope === "models" && actions.actionNodeId === nodeId && (actions.guard || actions.error || actions.note) && <div data-slot="harness-feedback"
         className="notice-collapse shrink-0" data-fading={(!actions.guard && !actions.error && actions.noteFading) || undefined}
         style={!actions.guard && !actions.error && actions.noteFading ? { transitionDuration: `${NOTICE_FADE_MS}ms` } : undefined}>
         <div><div className="border-b bg-card px-3 py-2 text-xs sm:px-6"><div className="mx-auto flex max-w-[1040px] flex-wrap items-center gap-x-5 gap-y-1">
@@ -270,35 +401,66 @@ export function CatalogView({ snapshot, editor, api, refresh, active, mutationsA
           {actions.note && <p role="status">{actions.note}</p>}
         </div></div></div>
       </div>}
-      <ScrollArea data-slot="catalog-models" className="min-h-0 min-w-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
-        <div className="mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6">
-          {sections.map(block => {
-            const health = actions.rows.find(row => row.harness === block.harness);
-            return <Collapsible asChild key={block.harness} open={!block.folded}
+      <ScrollArea key={scopeKey} data-slot="catalog-models" className="min-h-0 min-w-0 flex-1" viewportProps={{ className: "[&>div]:block!" }}>
+        <div data-slot="catalog-stage" className={cn("mx-auto max-w-[1040px] space-y-3 p-3 sm:p-6", panel.animated && "panel-enter")}>
+          {!listed.length && <div className="px-6 py-10 text-center">
+            <p className="font-medium">
+              {showUnconfiguredEmpty
+                ? (scopedNode ? t("models.empty.unconfiguredNode", { node: scopedNode.alias }) : t("models.empty.unconfigured"))
+                : t(data.buddies.length ? "models.empty.filtered" : "models.empty.none")}
+            </p>
+            <p className="mt-1.5 text-xs text-ink2">
+              {showUnconfiguredEmpty
+                ? (scopedNode
+                  ? t("models.empty.unconfiguredNodeHint", { n: formatNumber(nodeAvailableModels) })
+                  : t("models.empty.unconfiguredHint", { n: formatNumber(nodeAvailableModels) }))
+                : t(data.buddies.length ? "models.empty.filteredHint" : "models.empty.noneHint")}
+            </p>
+            {showUnconfiguredEmpty && <Button type="button" variant="outline" size="sm" className="mt-3"
+              onClick={() => toggleEnabledOnly(false)}>{t("models.showDisabledAction")}</Button>}
+          </div>}
+          {sections.flatMap((block, index) => {
+            const health = harnesses.find(row => row.harness === block.harness);
+            const muted = block.state !== null || (hasPublishedReady && block.enabled === 0);
+            const card = <Collapsible asChild key={block.harness} open={!block.folded}
               onOpenChange={open => setFolded(previous => ({ ...previous, [block.harness]: !open }))}>
-              <section aria-label={block.name} data-slot="harness-section" className="overflow-clip rounded-(--radius-card) border bg-card">
-                <HarnessHeader block={block} health={health} state={block.state}
+              <section aria-label={block.name} data-slot="harness-section" data-muted={muted || undefined}
+                className={cn("overflow-clip rounded-(--radius-card) border transition-colors duration-150 motion-reduce:transition-none",
+                  muted ? "border-line bg-sunk" : "bg-card")}>
+                <HarnessHeader block={block} health={health} state={block.state} muted={muted}
                   gate={{ canWrite: !actions.refusal, refusal: actions.refusal, busy: actions.busy }}
-                  onRetry={provider => void actions.run({ kind: "retry", harness: block.harness, provider })} onNavigate={onNavigate} />
+                  onRetry={provider => void actions.run({ kind: "retry", harness: block.harness, provider, nodeId })}
+                  onNavigate={onNavigate} />
                 <CollapsibleContent>
-                  {block.models.map(row => <Collapsible key={row.key} open={selected === row.key}>
-                    <ModelLine showProvider={block.providers.length > 1} row={row} harnessState={block.state} recorded={recorded} data={data} expanded={selected === row.key} onSelect={() => selectModel(row)} />
+                  {block.models.length > 0 ? block.models.map(row => {
+                    const rowCoolingUntil = coolingUntilFor(row);
+                    return <Collapsible key={row.key} open={selected === row.key}>
+                    <ModelLine showProvider={block.providers.length > 1} row={row}
+                      coolingUntil={rowCoolingUntil}
+                      harnessState={block.state} data={data} expanded={selected === row.key}
+                      onSelect={() => selectModel(row)} onNavigate={onNavigate} />
                     <CollapsibleContent>
-                      {active && <ModelDrawer row={row} data={data} recorded={recorded} editor={editor} onNavigate={onNavigate}
+                      {active && <ModelDrawer row={row} coolingUntil={rowCoolingUntil}
+                        data={data} recorded={recorded} editor={editor} api={api} refresh={refresh}
+                        canWrite={mutationsAvailable && editor.sessionWritable && scopedNode?.trustState !== "revoked"}
+                        onNavigate={onNavigate}
                         harnessState={block.state ? `${block.name} ${harnessStateText(block.state, t)}` : undefined}
                         selectedBuddyId={(row.chips.find(chip => chip.buddy.buddyId === chosen[row.key]) ?? row.chips[0]).buddy.buddyId}
                         onSelectBuddy={buddyId => selectBuddy(row.key, buddyId)} removalLock={removalLock}
                         onRemove={(chip, trigger) => confirmRemoval(row, chip, trigger)} />}
                     </CollapsibleContent>
-                  </Collapsible>)}
+                  </Collapsible>;
+                  }) : listed.length > 0 && block.modelCount > 0 && enabledOnly && !query.trim() && <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-xs text-ink3">
+                    <span>{t("models.harnessAllDisabled", { n: formatNumber(block.modelCount) })}</span>
+                    <Button type="button" variant="ghost" size="sm" onClick={() => toggleEnabledOnly(false)}>{t("models.showDisabledAction")}</Button>
+                  </div>}
                 </CollapsibleContent>
               </section>
             </Collapsible>;
+            return showHarnessDivider && index === firstLowerIndex
+              ? [<div key="__harness-divider__" role="separator" data-slot="harness-divider" className="my-4 border-t border-line2" />, card]
+              : [card];
           })}
-          {!listed.length && <div className="px-6 py-12 text-center">
-            <p className="font-medium">{t(data.buddies.length ? "models.empty.filtered" : "models.empty.none")}</p>
-            <p className="mt-1.5 text-xs text-ink2">{t(data.buddies.length ? "models.empty.filteredHint" : "models.empty.noneHint")}</p>
-          </div>}
         </div>
       </ScrollArea>
       <Dialog open={removal !== null} onOpenChange={open => { if (!open && !busy) setRemoval(null); }}>

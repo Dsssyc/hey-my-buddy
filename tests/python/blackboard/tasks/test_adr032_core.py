@@ -1,6 +1,6 @@
 """Model-free end-to-end checks of ADR-032 admission and response identities."""
 from __future__ import annotations
-
+from support import FIXTURE_NODE_ID
 from concurrent.futures import ThreadPoolExecutor
 import json
 from unittest import mock
@@ -30,7 +30,7 @@ class CoreContractTests(WorkflowTestCase):
         self.assertEqual(second["attempt"]["generation"], first["claim"]["attempt"]["generation"] + 1)
         self.assertEqual(second["turn"]["resumeMode"], "reconstructed-new-session")
         second_input = second["turn"]["input"]
-        self.assertEqual(second_input["context"]["buddy"], replacement)
+        self.assertEqual(second_input["context"]["buddy"], {"nodeId": FIXTURE_NODE_ID, **replacement})
         manifest = turn_manifest(board.directory, second_input)
         self.assertEqual((manifest["access"], manifest["writeScope"]), ("write", ["src"]))
         self.assertEqual(turn_manifest(board.directory, first_input)["access"], "read")
@@ -253,7 +253,7 @@ class CoreContractTests(WorkflowTestCase):
         self.assertTrue(replay["alreadyExists"])
         self.assertEqual(replay["access"], "read")
         self.assertEqual(replay["checkout"], "existing")
-        self.assertEqual(replay["buddy"], {**BUDDY, "alias": None})
+        self.assertEqual(replay["buddy"], {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **BUDDY, "alias": None})
         self.assertEqual(len(self.workspace.prepare_calls), prepared)
 
     def test_request_is_consumed_by_only_one_continuation(self):

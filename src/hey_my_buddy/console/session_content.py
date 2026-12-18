@@ -11,6 +11,7 @@ from ..blackboard.tasks.workflow import WorkflowCoordinator
 from ..buddy.harnesses.registry import session_coverage, session_projector
 from ..errors import BoardError
 from ..protocol.reasons import reason
+from ..protocol.remote_redaction import historical_result_redactor, redact_remote_result_payload
 from ..protocol.session_reader import SessionRecordDeleted, empty_raw_page, read_raw_page
 
 
@@ -43,7 +44,11 @@ def read(store, task_id: str, attempt_id: str, params: dict) -> dict:
         raise BoardError('SESSION_NOT_INTEGRATED', 'Session projection is not integrated for this harness',
                          reason=reason('session.not-integrated'))
     stored = json.loads(owner['result_json']) if owner['result_json'] else {}
-    stopped = WorkflowCoordinator.result_payload(stored).get('sessionRecordFailure')
+    result = WorkflowCoordinator.result_payload(stored)
+    redactor = historical_result_redactor(result, owner['preserve_cwd']) if owner['remote'] else None
+    if redactor is not None:
+        result = redact_remote_result_payload(result, redactor=redactor, preserve_cwd=owner['preserve_cwd'])
+    stopped = result.get('sessionRecordFailure')
     response = {'state': 'ended' if owner['execution_state'] == 'finished' else 'running',
                 'stopped': stopped, 'coverage': {kind: declaration.to_payload() for kind, declaration in session_coverage(harness).items()}}
     path = private_dirs.session_record_path(store.directory, owner['session_group_id'], attempt_id)
@@ -74,4 +79,4 @@ def read(store, task_id: str, attempt_id: str, params: dict) -> dict:
     if tasks.deleting(store, task_id, attempt_id):
         raise BoardError('SESSION_DELETED', 'The session record was deleted',
                          reason=reason('session.deleted'))
-    return {**response, **page}
+    return {**response, **(redactor.redact_value(page) if redactor is not None else page)}

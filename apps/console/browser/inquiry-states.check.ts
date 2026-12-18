@@ -89,7 +89,7 @@ for (const words of labels) for (const width of [390, 1440]) for (const theme of
       await open(page, `#tasks/${MACRO}/preview-run-b8`);
       await expandDetailTimeline(page);
       await page.locator("[data-slot=detail-strip]").getByRole("button", { name: new RegExp(`^${words.turn} 1(?: ·|$)`) }).press("Enter");
-      await expect(page.locator("[data-slot=detail-pane]")).toContainText("zcode / zai / glm-5");
+      await expect(page.locator("[data-slot=detail-pane]")).toContainText("local / zcode / zai / glm-5");
       await expectInquiryWhole(page, "inq-b8-checkpoint", words.queued);
       await settle(page);
       await page.screenshot({ path: testInfo.outputPath(`inquiry-queued-${words.locale}-${width}.png`) });
@@ -97,7 +97,7 @@ for (const words of labels) for (const width of [390, 1440]) for (const theme of
       await page.evaluate(hash => { window.location.hash = hash; }, `#tasks/${MACRO}/preview-run-b9`);
       await expandDetailTimeline(page);
       await page.locator("[data-slot=detail-strip]").getByRole("button", { name: new RegExp(`^${words.turn} 2(?: ·|$)`) }).press("Enter");
-      await expect(page.locator("[data-slot=detail-pane]")).toContainText("dsh / deepseek-official / deepseek-flash");
+      await expect(page.locator("[data-slot=detail-pane]")).toContainText("local / dsh / deepseek-official / deepseek-flash");
       for (const [id, text, name] of [
         ["inq-b9-unanswered", words.unanswered, "unanswered"],
         ["inq-b9-after-end", words.ended, "after-end"],

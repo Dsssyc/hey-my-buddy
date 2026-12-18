@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { isReason } from "./reason";
 import type { Reason } from "./reason";
-import { isModelServiceConcurrencyEntry } from "./console-data";
 
 export const safeCount = z.int().nonnegative();
 // Number.isInteger intentionally accepts integers beyond Number.MAX_SAFE_INTEGER.
@@ -35,7 +34,7 @@ export type PermissionLevels = z.infer<typeof permissionLevelsSchema>;
 
 /** One harness's core facts; providers and permissions are parsed independently. */
 export const harnessHealthSchema = z.looseObject({
-  harness: nonblankString, status: harnessStatus, revision: integer.nonnegative(), manualPath: z.string().nullish(),
+  nodeId: nonblankString.optional(), harness: nonblankString, status: harnessStatus, revision: integer.nonnegative(), manualPath: z.string().nullish(),
   command: z.array(z.string()).nullish(), executable: z.string().nullish(), version: z.string().nullish(),
   permissionsVerifiedVersion: z.string().nullable(),
   source: z.string().nullish(), candidates: z.array(harnessCandidate).nullish(), reason: reason.nullish(),
@@ -77,9 +76,15 @@ const recordedTokenUsageSchema = z.object({
   coverage: z.enum(["native-root-session", "native-root-thread", "native-attempt"]).optional(),
 }).refine(usage => usage.inputBasis === "excludes-cached" || usage.inputTokens === null || usage.cachedInputTokens === null || usage.cachedInputTokens <= usage.inputTokens);
 
-/** A provider's retained cooling record; only a future deadline is active. */
+/** A provider, cooling group, or standalone model service's retained cooling record; only a future deadline is active. */
 export const providerCoolingSchema = z.looseObject({
-  provider: nonblankString, coolingUntil: dateString.nullable(), consecutiveRejections: integer.positive(),
+  scope: z.enum(["group", "service"]).optional(),
+  groupId: nonblankString.nullable().optional(),
+  groupName: nonblankString.nullable().optional(),
+  provider: nonblankString,
+  model: nonblankString.nullable().optional(),
+  coolingUntil: dateString.nullable(),
+  consecutiveRejections: integer.positive(),
 });
 export type ProviderCooling = z.infer<typeof providerCoolingSchema>;
 
@@ -96,7 +101,24 @@ const buddyRemovalSchema = z.discriminatedUnion("allowed", [
   z.object({ allowed: z.literal(false), reason }),
 ]).nullish();
 
+export const executionTargetSchema = z.strictObject({ nodeId: nonblankString, alias: nonblankString, isLocal: z.boolean() });
+export type ExecutionTarget = z.infer<typeof executionTargetSchema>;
+const executionNodeSchema = executionTargetSchema.extend({
+  nodeName: nonblankString, userAlias: nonblankString.nullable(),
+  platform: nonblankString, arch: nonblankString, createdAt: dateString, updatedAt: dateString,
+  trustState: z.enum(["active", "revoked"]), relayRoute: nonblankString.nullable(),
+});
+export type ExecutionNode = z.infer<typeof executionNodeSchema>;
+const nodeNetworkSchema = z.strictObject({
+  configured: z.boolean(), state: z.enum(["online", "offline"]),
+  boardId: nonblankString, relayId: nonblankString.nullable(), bridgeUrl: nonblankString.nullable(),
+});
+export type NodeNetwork = z.infer<typeof nodeNetworkSchema>;
+
 export type Buddy = {
+  nodeId: string;
+  nodeAlias: string;
+  isLocal: boolean;
   billing?: BillingFact;
   providerCooling?: ProviderCooling | null;
   buddyId: string;
@@ -166,7 +188,7 @@ export type ProfileRun = {
   profileRunId: string;
   taskId: string;
   buddyId: string;
-  buddy: { harness: string; provider: string; model: string; effort: string };
+  buddy: RouterHealthIdentity;
   state: "running" | "completed" | "failed";
   reason: Reason | null;
   startedAt: string;
@@ -185,9 +207,9 @@ export type Model = {
 export type ProfileStartResult =
   | { status: "unavailable"; reason: Reason }
   | { status: "running"; profileRunId: string; runId: string; buddyId: string;
-      buddy?: { harness: string; provider: string; model: string; effort: string }; usesQuota?: boolean };
+      buddy?: RouterHealthIdentity; usesQuota?: boolean };
 
-const modelServiceSchema = z.looseObject({ harness: nonblankString, provider: nonblankString, model: nonblankString });
+const modelServiceSchema = z.looseObject({ nodeId: nonblankString, harness: nonblankString, provider: nonblankString, model: nonblankString });
 export const modelCorrespondenceSchema = modelServiceSchema.extend({
   correspondenceId: nonblankString, modelId: nonblankString, createdAt: dateString,
   source: z.enum(["same-name", "user", "profile"]), evidenceUrl: z.string().nullable(),
@@ -203,7 +225,7 @@ export const modelProfileSchema = z.looseObject({
 });
 export const profileRunSchema = z.looseObject({
   profileRunId: nonblankString, taskId: nonblankString, buddyId: nonblankString,
-  buddy: z.looseObject({ harness: nonblankString, provider: nonblankString, model: nonblankString, effort: nonblankString }),
+  buddy: z.looseObject({ nodeId: nonblankString.optional(), nodeAlias: nonblankString.optional(), harness: nonblankString, provider: nonblankString, model: nonblankString, effort: nonblankString }),
   state: z.enum(["running", "completed", "failed"]), reason: reason.nullable(),
   startedAt: dateString, finishedAt: dateString.nullable(), correctionRounds: safeCount,
   toolSummary: z.array(z.looseObject({
@@ -234,11 +256,12 @@ type Decision = {
 };
 export type Lineage = {
   kind: "micro-task" | "decision" | "execution";
+  executionTarget?: ExecutionTarget;
   parentRunId: string | null;
   rootRunId: string | null;
   project: { id: string; kind: "git" | "folder"; path: string | null; label: string } | null;
   routingTask?: { runId: string; title: string | null; titleSource: "title" | "first-line" | null; macroTaskId: string | null; macroTaskTitle: string | null } | null;
-  buddy: { harness: string; provider: string; model: string; effort: string } | null;
+  buddy: (RouterHealthIdentity & { alias?: string | null }) | null;
   delegationAuthority?: boolean;
   /** Lead owning this micro task. */
   rootLeadRunId: string | null;
@@ -354,18 +377,26 @@ type Shutdown = {
   truncated: boolean;
 };
 /**
- * Identity of one model service: the exact harness, provider and model tuple.
+ * Identity of one model service: the execution node, harness, provider and model tuple.
  * Effort variants share one model service and never enter the key.
  */
-export type ModelService = { harness: string; provider: string; model: string };
-/** The user-owned per-model-service concurrent-task limit (positive safe integer, default 2). */
-export type ModelServiceConcurrencySetting = ModelService & { limit: number };
-/**
- * One snapshot/page observation entry per represented model service. `active`
- * counts unresolved attempts and is observation only; a draft never carries or
- * publishes it.
- */
-export type ModelServiceConcurrencyEntry = ModelServiceConcurrencySetting & { active: number };
+export type ModelService = { nodeId: string; harness: string; provider: string; model: string };
+const groupMemberSchema = modelServiceSchema.extend({ nodeAlias: nonblankString, enabledEffortCount: safeCount });
+export type GroupMember = z.infer<typeof groupMemberSchema>;
+const concurrencyGroupSchema = z.object({
+  groupId: nonblankString, name: nonblankString, limit: integer.positive().nullable(), effectiveLimit: integer.positive(),
+  active: safeCount, members: z.array(groupMemberSchema),
+});
+export type ConcurrencyGroup = z.infer<typeof concurrencyGroupSchema>;
+const coolingGroupSchema = z.object({
+  groupId: nonblankString, name: nonblankString, coolingUntil: dateString.nullable(), consecutiveRejections: safeCount,
+  members: z.array(groupMemberSchema),
+});
+export type CoolingGroup = z.infer<typeof coolingGroupSchema>;
+const standaloneCoolingSchema = groupMemberSchema.extend({
+  coolingUntil: dateString.nullable(), consecutiveRejections: integer.positive(),
+});
+export type StandaloneCooling = z.infer<typeof standaloneCoolingSchema>;
 const routingMode = z.enum(["fast", "review"]);
 export type RoutingMode = z.infer<typeof routingMode>;
 /** The current Router settings and service observation fields. */
@@ -381,7 +412,7 @@ export const configurationSchema = z.strictObject({
 export type Configuration = z.infer<typeof configurationSchema>;
 
 /** The published complete name of one listed buddy. */
-export const routerHealthIdentitySchema = z.looseObject({ harness: z.string(), provider: z.string(), model: z.string(), effort: z.string() });
+export const routerHealthIdentitySchema = z.looseObject({ nodeId: nonblankString.optional(), nodeAlias: nonblankString.optional(), harness: z.string(), provider: z.string(), model: z.string(), effort: z.string() });
 export type RouterHealthIdentity = z.infer<typeof routerHealthIdentitySchema>;
 /** One listed buddy's optional observations; a malformed field refuses all health. */
 const routerHealthEntry = z.looseObject({
@@ -448,15 +479,21 @@ export type ReminderSettings = z.infer<typeof reminderSettingsSchema>;
 
 // Only these snapshot fields were checked at the read boundary. The schema
 // validates; the API returns the original representation, including unknowns.
-export const buddyReadSchema = z.custom<Buddy>(value =>
-  buddyRemovalSchema.safeParse((value as Buddy | null | undefined)?.removal).success);
+export const buddyReadSchema = z.custom<Buddy>(value => buddyNodeSchema.safeParse(value).success);
+const buddyNodeSchema = z.object({
+  nodeId: nonblankString, nodeAlias: nonblankString, isLocal: z.boolean(), removal: buddyRemovalSchema,
+});
 
 export const snapshotReadSchema = z.object({
   csrfToken: z.string(), runtimeIdentity: nonblankString, eventCursor: safeCount, configuration: configurationSchema.nullable(),
+  executionNodes: z.array(executionNodeSchema), nodeNetwork: nodeNetworkSchema,
+  harnessesByNode: z.record(nonblankString, z.array(z.unknown())),
   buddies: z.array(buddyReadSchema), preferences: preferencesSchema,
   models: z.array(modelSchema),
   modelCorrespondences: z.array(modelCorrespondenceSchema),
-  modelServiceConcurrency: z.array(z.custom<ModelServiceConcurrencyEntry>(isModelServiceConcurrencyEntry)),
+  concurrencyGroups: z.array(concurrencyGroupSchema),
+  coolingGroups: z.array(coolingGroupSchema),
+  standaloneCooling: z.array(standaloneCoolingSchema),
   tasks: z.object({ pendingCount: safeCount }),
   maintenance: maintenanceSchema.optional(), domainNodes: z.array(domainNodeSchema).optional(), kindEvaluations: z.array(kindEvaluationSchema).optional(),
   // Drafts share this field's nullable type; a server read still requires settings.
@@ -485,15 +522,9 @@ export type Draft = Pick<
   "buddies" | "preferences" | "modelCorrespondences" | "configuration"
 > & {
   modelCorrespondenceChanges: ModelCorrespondenceChange[];
-  /**
-   * User limit settings keyed by the exact model service tuple. Occupancy (`active`)
-   * is never carried here, so a draft cannot publish it.
-   */
-  modelServiceConcurrency: ModelServiceConcurrencySetting[];
 };
 /** Full console view: recorded facts with the human draft's user fields. */
-export type ConsoleView = Omit<Snapshot, "modelServiceConcurrency"> & {
-  modelServiceConcurrency: ModelServiceConcurrencySetting[];
+export type ConsoleView = Snapshot & {
   modelCorrespondenceChanges?: ModelCorrespondenceChange[];
 };
 /** One page of retained buddy identities, including unavailable history. */
@@ -502,8 +533,6 @@ export type BuddyPage = {
   preferences: Preference[];
   models: Model[];
   modelCorrespondences: ModelCorrespondence[];
-  /** Concurrent-task entries for the model services this page represents. */
-  modelServiceConcurrency: ModelServiceConcurrencyEntry[];
   nextCursor: string | null;
 };
 

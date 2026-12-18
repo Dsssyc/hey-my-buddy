@@ -13,9 +13,9 @@ const stats: EvaluationStatistics = {
 const cell: EvaluationStatistics = { ...stats, samples: 2, successes: 2, failures: 0, firstPasses: 1, reworkRounds: 1 };
 const evaluation: KindEvaluation = {
   harness: "codex", modelId: "new", modelDisplayName: "Sol", effort: "high",
-  modelNames: [{ harness: "codex", provider: "openai", model: "sol-latest" }],
+  modelNames: [{ nodeId: "node-local", harness: "codex", provider: "openai", model: "sol-latest" }],
   previousGroups: [{ modelId: "old", modelDisplayName: "Earlier Sol", names: [
-    { harness: "codex", provider: "openai", model: "sol-previous", since: "2026-11-01T00:00:00Z" },
+    { nodeId: "node-local", harness: "codex", provider: "openai", model: "sol-previous", since: "2026-11-01T00:00:00Z" },
   ] }],
   summary: { text: "Useful for **debugging**." } as KindEvaluation["summary"],
   statistics: { overall: stats, byDomain: { software: stats, api: cell }, byDomainTaskType: { api: { debug: cell } }, infrastructureFailures: [] },

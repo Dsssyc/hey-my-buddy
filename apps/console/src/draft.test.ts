@@ -6,12 +6,10 @@ import {
   draftDiffers,
   dropRemovedBuddies,
   makeDraft,
-  modelServiceConcurrencyChanges,
   preferenceChanges,
   buddySettings,
   publication,
   rebaseDraft,
-  setConcurrencyLimit,
   stageModelCorrespondence,
   setPreference,
 } from "./draft";
@@ -19,7 +17,7 @@ import { blockingIssues } from "./policy";
 import type { HistoryEntries } from "./draft";
 import type { Draft, Buddy, Snapshot } from "./types";
 
-const flash = { effortRank: null,
+const flash = { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null,
   buddyId: "flash-off",
   alias: null,
   harness: "dsh",
@@ -33,7 +31,7 @@ const flash = { effortRank: null,
   description: "",
   source: "catalog",
 } satisfies Buddy;
-const flashModelService = { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash" };
+const flashModelService = { nodeId: "node-local", harness: "dsh", provider: "deepseek-official", model: "deepseek-flash" };
 /** A buddy that is still enabled but no longer listed by the catalog. */
 const retired = {
   ...flash,
@@ -50,26 +48,19 @@ const snapshot = {
   modelCorrespondences: [],
   configuration: { explorationEvery: 5, routerBuddyIds: ["flash-off"], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null,
   },
-
-  modelServiceConcurrency: [
-    { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 1 },
-  ],
 } as unknown as Snapshot;
 
 describe("editing a published snapshot", () => {
-
-  it("discards removed settings before rebase and retains edits to surviving buddies and services", () => {
+  it("discards removed settings before rebase and retains edits to surviving buddies", () => {
     const retiredService = { ...flashModelService, model: retired.model };
     const baseline = makeDraft({
       ...snapshot,
       buddies: [flash, retired],
       preferences: [{ buddyId: retired.buddyId, mode: "prefer", note: "old" }],
-      modelServiceConcurrency: [...snapshot.modelServiceConcurrency, { ...retiredService, limit: 3, active: 0 }],
     });
     let draft: Draft = { ...baseline, buddies: baseline.buddies.map(buddy => ({ ...buddy, alias: `draft-${buddy.buddyId}` })) };
     draft = setPreference(draft, retired.buddyId, "exclude", "retire");
     draft = setPreference(draft, flash.buddyId, "prefer", "keep");
-    draft = setConcurrencyLimit(setConcurrencyLimit(draft, retiredService, 5), flashModelService, 4);
     draft = stageModelCorrespondence(draft, { ...retiredService, action: "undo", correspondenceId: "retired-mapping" });
     const reply = { removedBuddyIds: [retired.buddyId], removedModelServices: [retiredService] };
 
@@ -80,7 +71,6 @@ describe("editing a published snapshot", () => {
       commandId: "publish",
       buddySettings: [{ buddyId: flash.buddyId, alias: "draft-flash-off" }],
       preferenceChanges: [{ buddyId: flash.buddyId, mode: "prefer", note: "keep" }],
-      modelServiceConcurrency: [{ ...flashModelService, limit: 4 }],
     });
   });
 
@@ -189,8 +179,6 @@ describe("editing a published snapshot", () => {
     };
     expect(configurationChanged(baseline, reconfigured)).toBe(true);
     expect(changeCount(baseline, reconfigured)).toBe(2);
-    // An invalid limit still counts, so the save bar never shows "0 项".
-    expect(changeCount(baseline, setConcurrencyLimit(baseline, flash, NaN))).toBe(1);
     // A reordered copy of the same overrides is not a change.
     const overridden = {
       ...baseline,
@@ -314,98 +302,6 @@ describe("retained history with local removals", () => {
     const adopted = rebaseDraft(baseline, baseline, snapshot, page);
     expect(adopted.conflicts).toEqual([]);
     expect(adopted.draft.buddies.some(row => row.buddyId === retired.buddyId)).toBe(true);
-  });
-});
-
-describe("model modelService concurrency", () => {
-  const flashLimit = (draft: Draft): number | null =>
-    draft.modelServiceConcurrency.find((entry) => entry.model === "deepseek-flash")?.limit ?? null;
-  const entry = (limit: number) => ({
-    harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit, active: 0,
-  });
-  const basedAt = () => makeDraft(snapshot);
-  const tableAt = (limit: number) =>
-    ({ ...snapshot, modelServiceConcurrency: [entry(limit)] }) as Snapshot;
-
-  it("publishes only changed model service limits and never the occupancy", () => {
-    const baseline = makeDraft(snapshot);
-    expect(flashLimit(baseline)).toBe(2);
-    expect(modelServiceConcurrencyChanges(baseline, baseline)).toEqual([]);
-    const draft = setConcurrencyLimit(baseline, flash, 6);
-    expect(modelServiceConcurrencyChanges(baseline, draft)).toEqual([
-      { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 6 },
-    ]);
-    const patch = publication(baseline, draft, "c");
-    expect(patch.modelServiceConcurrency).toEqual([
-      { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 6 },
-    ]);
-    const wire = JSON.stringify(patch);
-    // Occupancy is observation and the buddy identity never rides along.
-    expect(wire).not.toContain("active");
-    expect(wire).not.toContain("flash-off");
-    // An unrelated edit keeps the concurrency patch out entirely.
-    expect(publication(baseline, setPreference(baseline, flash.buddyId, "prefer"), "c"))
-      .not.toHaveProperty("modelServiceConcurrency");
-  });
-
-  it("never publishes a limit outside the positive safe integer range", () => {
-    const baseline = makeDraft(snapshot);
-    for (const limit of [0, Number.MAX_SAFE_INTEGER + 1, 2.5]) {
-      const invalid = {
-        ...baseline,
-        modelServiceConcurrency: [{ ...baseline.modelServiceConcurrency[0], limit }],
-      };
-      expect(modelServiceConcurrencyChanges(baseline, invalid)).toEqual([]);
-    }
-  });
-
-  it("treats refreshed occupancy as observation, not a user change", () => {
-    const baseline = basedAt();
-    const draft = basedAt();
-    const refreshed = {
-      ...snapshot,
-      modelServiceConcurrency: [{ ...entry(2), active: 9 }],
-    } as unknown as Snapshot;
-    const adopted = rebaseDraft(draft, baseline, refreshed);
-    expect(adopted.conflicts).toEqual([]);
-    expect(flashLimit(adopted.draft)).toBe(2);
-    expect(draftDiffers(adopted.baseline, adopted.draft)).toBe(false);
-    // The draft shape drops occupancy, so it can never be published.
-    expect("active" in adopted.draft.modelServiceConcurrency[0]).toBe(false);
-  });
-
-  it("retains invalid local limits during a rebase instead of discarding the input", () => {
-    const baseline = basedAt();
-    for (const limit of [Number.MAX_SAFE_INTEGER + 1, NaN]) {
-      const draft = setConcurrencyLimit(baseline, flash, limit);
-      const rebased = rebaseDraft(draft, baseline, tableAt(2));
-      expect(rebased.conflicts.some(conflict => conflict.field === "modelServiceConcurrency")).toBe(true);
-      expect(Object.is(flashLimit(rebased.draft), limit)).toBe(true);
-    }
-  });
-
-  it("replays a changed limit over the latest recorded limit", () => {
-    const baseline = basedAt();
-    const draft = setConcurrencyLimit(baseline, flash, 6);
-    const adopted = rebaseDraft(draft, baseline, tableAt(4));
-    expect(adopted.conflicts).toEqual([]);
-    expect(flashLimit(adopted.baseline)).toBe(4);
-    expect(flashLimit(adopted.draft)).toBe(6);
-    expect(publication(adopted.baseline, adopted.draft, "save").modelServiceConcurrency).toEqual([
-      { ...flashModelService, limit: 6 },
-    ]);
-  });
-
-  it("waits for a retained model service row omitted by a bounded snapshot", () => {
-    const baseline = basedAt();
-    const draft = setConcurrencyLimit(baseline, flash, 6);
-    const refreshed = { ...snapshot, buddies: [], modelServiceConcurrency: [] };
-    expect(rebaseDraft(draft, baseline, refreshed).conflicts).toMatchObject([
-      { kind: "unread", field: "modelServiceConcurrency" },
-    ]);
-    const ready = rebaseDraft(draft, baseline, refreshed, { buddies: [flash], modelServiceConcurrency: [entry(2)] });
-    expect(ready.conflicts).toEqual([]);
-    expect(flashLimit(ready.draft)).toBe(6);
   });
 });
 
@@ -543,4 +439,11 @@ describe("unavailable Router settings in the editor", () => {
     expect(body.params.configuration).not.toHaveProperty("fastRouterBuddyId");
     expect(body.params.configuration).not.toHaveProperty("reviewRouterBuddyId");
   });
+});
+it("publishes correspondence changes for the named execution node", () => {
+  const other = { ...flashModelService, nodeId: "node-other" };
+  const baseline = makeDraft(snapshot);
+  const change = { ...other, action: "map" as const, modelId: "other-model" };
+  expect(publication(baseline, stageModelCorrespondence(baseline, change), "node-policy"))
+    .toEqual({ commandId: "node-policy", modelCorrespondenceChanges: [change] });
 });

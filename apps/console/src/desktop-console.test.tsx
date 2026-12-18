@@ -1,3 +1,5 @@
+import { nodeSnapshotFields } from "./node-fixtures";
+import { LOCAL_TARGET } from "./task-detail/task-detail.fixtures";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,8 +12,8 @@ import { macroTaskGroups, macroTaskSummary } from "./macro-task-fixtures";
 import { modelFacts } from "./buddies/model-fixtures";
 import { catalogue, effortCell, levelSwitch, listed, modelButton, pane, selectModel } from "./buddies/page.testing";
 
-const dsh = (model: string) => `dsh / deepseek-official / ${model}`;
-const GLM = "zcode / bigmodel-api / GLM-5.3";
+const dsh = (model: string) => `local / dsh / deepseek-official / ${model}`;
+const GLM = "local / zcode / bigmodel-api / GLM-5.3";
 
 // The installed catalog contains four DSH model services with four efforts each and
 // two ZCode model services with three each. Only the four recorded choices are enabled.
@@ -22,7 +24,7 @@ function catalog(): Buddy[] {
       .flatMap(model => ["off", "low", "high", "max"].map((effort, effortRank) => ({ harness: "dsh", provider: "deepseek-official", model, effort, effortRank }))),
     ...["GLM-5.3", "GLM-5.3-Flash"].flatMap(model => ["low", "high", "max"]
       .map((effort, effortRank) => ({ harness: "zcode", provider: "bigmodel-api", model, effort, effortRank }))),
-  ].map(p => ({ ...p, buddyId: [p.harness, p.provider, p.model, p.effort].join(":"), alias: null,
+  ].map(p => ({ ...p, nodeId: "node-local", nodeAlias: "local", isLocal: true, buddyId: [p.harness, p.provider, p.model, p.effort].join(":"), alias: null,
     available: true, enabled: enabled.has([p.harness, p.model, p.effort].join(":")), capabilities: [],
     contextWindow: null, source: "catalog:fixture", description: "" }));
 }
@@ -30,14 +32,14 @@ function microTask(runId: string, projectId = "source-project"): Task {
   return { runId, task: `目标 ${runId}`, state: "queued", owner: "worker:unrelated-label", cwd: `/runtime/worktrees/${runId}`,
     revision: 1, createdAt: "2026-09-24T10:00:00Z", updatedAt: "2026-09-24T10:00:00Z", acceptedAt: null, reviewRejectedAt: null, reviewRejectionNote: null,
     workflow: { checkout: "worktree", projectKind: "git", state: "executing", awaitingHost: false, revision: 1 },
-    lineage: { kind: "micro-task", parentRunId: null, rootRunId: runId, rootLeadRunId: null, routingTask: null,
+    lineage: { kind: "micro-task", executionTarget: LOCAL_TARGET, parentRunId: null, rootRunId: runId, rootLeadRunId: null, routingTask: null,
       project: { kind: "git" as const, id: projectId, label: projectId, path: `/source/${projectId}` },
       buddy: { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", effort: "off" } } };
 }
 /** The compact collaboration record of a micro task, as `workflow_get` sends it. */
 type Workflow = Record<string, unknown>;
 function workflow(task: Task): Workflow {
-  return { checkout: "worktree", project: { kind: "git" }, runId: task.runId, revision: 1, state: "awaiting-host", buddy: null, delegationAuthority: false,
+  return { executionTarget: LOCAL_TARGET, checkout: "worktree", project: { kind: "git" }, runId: task.runId, revision: 1, state: "awaiting-host", buddy: null, delegationAuthority: false,
     routing: null, turns: [], currentTurn: null, requests: [], counts: { turns: 0, openRequests: 1 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [],
     finalArtifactId: null, hostConclusion: null, shutdown: null, workspace: { path: task.cwd },
     activeRequest: { requestId: `request-${task.runId}`, state: "open", createdAt: "2026-09-24T10:00:00Z", decidedAt: null, routing: false,
@@ -50,13 +52,12 @@ function fixture(records: Task[] = []) {
   // fixture computes it with the server's own dedup semantics.
   const pendingCount = new Set(records.filter(t => t.workflow?.awaitingHost)
     .map(t => t.lineage?.rootRunId || t.runId)).size;
-  const snapshot: Snapshot = { csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
+  const snapshot: Snapshot = { ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0,
     consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [buddies[0].buddyId], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies,
     preferences: [], ...modelFacts(buddies), decisions: [],
-    modelServiceConcurrency: [],
     tasks: { pendingCount },
     capabilities: { selection: false } };
 

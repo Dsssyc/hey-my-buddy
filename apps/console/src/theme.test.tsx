@@ -1,3 +1,4 @@
+import { nodeSnapshotFields } from "./node-fixtures";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -10,11 +11,11 @@ import type { RuntimeVersionInfo, Snapshot } from "./types";
 
 function snapshot(): Snapshot {
   return {
-    csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
+    ...nodeSnapshotFields, csrfToken: "csrf", runtimeIdentity: "fixture-runtime", eventCursor: 0, consoleSession: { id: "fixture-session" },
 
     configuration: { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600, defaultRoutingMode: "review" as const, modelResponseWaitSeconds: 60, profileBuddyId: null},
     buddies: [], preferences: [], models: [], modelCorrespondences: [], decisions: [],
- modelServiceConcurrency: [], tasks: { pendingCount: 0 },
+ tasks: { pendingCount: 0 },
     capabilities: {},
   };
 }

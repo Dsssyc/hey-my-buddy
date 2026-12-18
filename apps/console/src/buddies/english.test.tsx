@@ -61,7 +61,7 @@ const harnesses = [
 ] as unknown as HarnessHealth[];
 
 function buddy(harness: string, provider: string, model: string, effort: string, extra: Partial<Buddy> = {}): Buddy {
-  return { effortRank: null, buddyId: `${harness}:${provider}:${model}:${effort}`, alias: null, harness, provider, model, effort,
+  return { nodeId: "node-local", nodeAlias: "local", isLocal: true, effortRank: null, buddyId: `${harness}:${provider}:${model}:${effort}`, alias: null, harness, provider, model, effort,
     available: true, enabled: false, capabilities: [`execution:${harness}`, "routing:fast", "decision"], contextWindow: null, description: "", source: "catalog:fixture", ...extra };
 }
 const buddies = [
@@ -79,7 +79,7 @@ function world(sessionPresent = true) {
     routingHealth: health({ available: true, currentRouterBuddyId: buddies[0].buddyId,
       consecutiveFailures: 2, failureCount: 3, abstentionCount: 1, boundsRejectedCount: 1,
       recentFailures: [{ decisionId: "decision-1", runId: "run-1", macroTaskId: "run:run-1", title: "Review the routing result", at: AT, code: "router-out-of-bounds" }] }),
-    extra: { buddies, modelServiceConcurrency: [{ harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", limit: 2, active: 1 }], harnesses, unavailableBuddyCount: 3 },
+    extra: { buddies, harnesses, unavailableBuddyCount: 3 },
   }));
 }
 
@@ -104,7 +104,7 @@ describe("the catalogue in English", () => {
     expect(chinese()).toEqual([]);
     const sectionNav = screen.getByRole("navigation", { name: "Sections of the Buddies page" });
     expect(within(sectionNav).getByRole("link", { name: "Harnesses" })).toBeTruthy();
-    expect(within(sectionNav).getAllByRole("link").map(link => link.firstChild?.textContent)).toEqual(["Harnesses", "Models", "Router", "Evaluation"]);
+    expect(within(sectionNav).getAllByRole("link").map(link => link.firstChild?.textContent)).toEqual(["Harnesses", "Models", "Concurrency & Cooling", "Router", "Evaluation"]);
     // Every section's models are unfolded.
     for (const fold of [...catalog.querySelectorAll<HTMLElement>("[data-slot=fold-handle]")]) if (fold.getAttribute("aria-expanded") === "false") await user.click(fold);
     expect(chinese()).toEqual([]);
@@ -117,7 +117,7 @@ describe("the catalogue in English", () => {
       }
     }
     // The model's own settings and the buddy's: an edit raises the save bar, with its marks.
-    const editableModel = within(catalog).getByRole("button", { name: "dsh / deepseek-official / deepseek-flash" });
+    const editableModel = within(catalog).getByRole("button", { name: "local / dsh / deepseek-official / deepseek-flash" });
     if (editableModel.getAttribute("aria-expanded") !== "true") await user.click(editableModel);
     await user.click(document.querySelector<HTMLElement>("[data-slot=model-drawer] [data-slot=buddy-choice] [role=switch][aria-checked=true]")!);
     expect(screen.getByRole("region", { name: "Unsaved changes" })).toBeTruthy();

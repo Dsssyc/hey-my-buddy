@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 import psutil
 
-from hey_my_buddy.blackboard.tasks import checkout_processes as guard
+from hey_my_buddy import checkout_processes as guard
 from hey_my_buddy.errors import BoardError
 from support import occupied_directory
 

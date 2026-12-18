@@ -6,7 +6,7 @@ transport credentials before parsing a request, then derives creation identity.
 from __future__ import annotations
 
 import os
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 import re
 from typing import Annotated, ClassVar, Literal
 
@@ -78,8 +78,15 @@ def _buddy(value: str) -> str:
     return value
 
 
+def _execution_target(value: str) -> str:
+    target = _nonempty(value).strip()
+    if target.casefold() == "any":
+        raise ValueError("executionTarget must name one execution node")
+    return target
+
+
 BUDDY_NAME_DESCRIPTION = ("'route', a buddy's alias (case-insensitive), or its complete name"
-                          " 'harness / provider / model / effort', optionally followed by ' [alias]';"
+                          " 'nodeAlias / harness / provider / model / effort', optionally followed by ' [alias]';"
                           " both parts must identify the same buddy; `get` with buddies reads enabled names")
 
 Title = Annotated[str, Field(min_length=1, max_length=200, description="Nonempty title, at most 200 characters"), AfterValidator(_title)]
@@ -90,6 +97,7 @@ Note = Annotated[str, Field(json_schema_extra={"x-maxUtf8Bytes": MAX_NOTE_BYTES}
 RunId = Annotated[str, AfterValidator(_identifier)]
 Digest = Annotated[str, AfterValidator(_sha256)]
 Cwd = Annotated[str, AfterValidator(_cwd)]
+NodeId = Annotated[str, Field(pattern=r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
 AbsolutePath = Annotated[str, AfterValidator(_absolute_path)]
 RelativePath = Annotated[str, AfterValidator(_relative_path)]
 BuddyName = Annotated[str, AfterValidator(_buddy)]
@@ -138,10 +146,11 @@ class AmendRequest(Request):
 
 
 class _Submission(Request):
-    cwd: Cwd = Field(description="Existing absolute work directory")
+    cwd: str = Field(description="Absolute work directory on the execution node for checkout none")
     title: Title
     task: Text = Field(description="Nonempty task, at most 1 MiB UTF-8")
     buddy: BuddyName = Field(description=BUDDY_NAME_DESCRIPTION)
+    executionTarget: Annotated[str, AfterValidator(_execution_target)] = "local"
     checkout: Checkout
     access: Access
     expectedSeconds: ExpectedSeconds
@@ -159,6 +168,11 @@ class _Submission(Request):
     def _combinations(self):
         supplied = self.model_fields_set
         git = self.checkout != "none"
+        if git or self.executionTarget.casefold() == "local":
+            _cwd(self.cwd)
+        elif "\0" in self.cwd or not (PurePosixPath(self.cwd).is_absolute()
+                                          or PureWindowsPath(self.cwd).is_absolute()):
+            raise ValueError("must be an absolute directory path")
         if git and ("inputs" not in supplied or self.inputs is None):
             raise ValueError("inputs is required for worktree/existing, and may be []")
         if not git and ("inputs" in supplied or "writeScope" in supplied):
@@ -396,6 +410,7 @@ class LeadListRequest(Request):
 
 class HarnessesRequest(Request):
     """Read current harness availability and capabilities."""
+    nodeId: NodeId | None = None
     includeUnavailable: bool | None = None
     refresh: bool | None = None
     harness: Harness | None = None
@@ -404,15 +419,108 @@ class HarnessesRequest(Request):
 class HarnessSetRequest(Request):
     """Select one harness executable, or null to restore automatic detection."""
     harness: Harness
-    path: AbsolutePath | None = Field(description="Absolute executable path, or null for automatic detection")
+    nodeId: NodeId | None = None
+    path: Annotated[str, Field(min_length=1, max_length=4096)] | None = Field(
+        description="Absolute executable path on the selected node, or null for automatic detection")
     nullable_fields: ClassVar[frozenset[str]] = frozenset({"path"})
 
 
-class QuotaRedetectRequest(Request):
-    """Clear one provider cooling state with an explicit operation identity."""
+GroupName = Annotated[str, AfterValidator(lambda value: _bounded(value, 256).strip())]
+ConcurrencyLimit = Annotated[int, Field(ge=1, le=2**63 - 1)]
+ServiceName = Annotated[str, AfterValidator(lambda value: _bounded(value, 256))]
+
+
+class CoolingClearRequest(Request):
+    """Clear the deadline for a cooling group or matching model services."""
+    rules = ("Either groupId alone, or harness and provider with optional model and nodeId.",)
     requestId: RunId
+    harness: Harness | None = None
+    provider: ServiceName | None = None
+    model: ServiceName | None = None
+    groupId: RunId | None = None
+    nodeId: RunId | None = None
+
+    @model_validator(mode="after")
+    def _selector(self):
+        if self.groupId is not None:
+            if self.model_fields_set & {"harness", "provider", "model", "nodeId"}:
+                raise ValueError("groupId cannot be combined with harness, provider, model or nodeId")
+        elif self.harness is None or self.provider is None:
+            raise ValueError("harness and provider are required when groupId is omitted")
+        return self
+
+
+class ModelServiceMember(Request):
+    nodeId: RunId
     harness: Harness
-    provider: Annotated[str, Field(pattern=r"^[A-Za-z0-9._:/-]{1,64}$")]
+    provider: ServiceName
+    model: ServiceName
+
+
+GroupMembers = Annotated[list[ModelServiceMember], Field(min_length=1, max_length=2000)]
+
+
+class CoolingGroupCreateRequest(Request):
+    requestId: RunId
+    name: GroupName
+    members: GroupMembers | None = None
+
+
+class ConcurrencyGroupCreateRequest(CoolingGroupCreateRequest):
+    concurrencyLimit: ConcurrencyLimit | None = None
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"concurrencyLimit"})
+
+
+class GroupRequest(Request):
+    requestId: RunId
+    groupId: RunId
+
+
+class ConcurrencyGroupDeleteRequest(GroupRequest):
+    pass
+
+
+class ConcurrencyGroupUpdateRequest(GroupRequest):
+    name: GroupName | None = None
+    concurrencyLimit: ConcurrencyLimit | None = None
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"concurrencyLimit"})
+
+    @model_validator(mode="after")
+    def _patch(self):
+        if not self.model_fields_set & {"name", "concurrencyLimit"}:
+            raise ValueError("name or concurrencyLimit is required")
+        return self
+
+
+class ConcurrencyGroupAssignRequest(GroupRequest):
+    members: GroupMembers
+
+
+class CoolingGroupDeleteRequest(GroupRequest):
+    pass
+
+
+class CoolingGroupUpdateRequest(GroupRequest):
+    name: GroupName
+
+
+class CoolingGroupAssignRequest(Request):
+    requestId: RunId
+    groupId: RunId | None
+    members: GroupMembers
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"groupId"})
+
+
+GROUP_WIRE_REQUESTS = {
+    "concurrency_group_create": ConcurrencyGroupCreateRequest,
+    "concurrency_group_update": ConcurrencyGroupUpdateRequest,
+    "concurrency_group_assign": ConcurrencyGroupAssignRequest,
+    "concurrency_group_delete": ConcurrencyGroupDeleteRequest,
+    "cooling_group_create": CoolingGroupCreateRequest,
+    "cooling_group_update": CoolingGroupUpdateRequest,
+    "cooling_group_assign": CoolingGroupAssignRequest,
+    "cooling_group_delete": CoolingGroupDeleteRequest,
+}
 
 
 class RuntimeRequest(Request):
@@ -474,6 +582,104 @@ class RelocateRequest(Request):
     cwd: Cwd = Field(description="Directory in the moved Git project; its existing marker identifies it")
 
 
+NodeToken = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+RelayId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
+NetworkText = Annotated[str, AfterValidator(lambda value: _bounded(value, 4096))]
+
+
+class RelayNetwork(Request):
+    """Configuration for the private local c4 relay."""
+    c4Path: NetworkText | None = None
+    bindPort: Annotated[int, Field(ge=1, le=65535)] | None = None
+    bridge: NetworkText | None = None
+    bridgeToken: NetworkText | None = None
+    clusterSecret: NetworkText | None = None
+    seeds: Annotated[list[NetworkText], Field(max_length=64)] = Field(default_factory=list)
+    relayId: RelayId | None = None
+    advertiseUrl: NetworkText | None = None
+    edgeBind: NetworkText | None = None
+    memoryBudgetBytes: Annotated[int, Field(ge=0)] | None = None
+    fileSpillBudgetBytes: Annotated[int, Field(ge=0)] | None = None
+
+    @model_validator(mode="after")
+    def _mesh(self):
+        if self.bridge is not None and self.clusterSecret is None:
+            raise ValueError("bridge requires clusterSecret")
+        if self.bridge in (None, "") and self.bridgeToken is not None:
+            raise ValueError("bridgeToken requires bridge")
+        return self
+
+
+class NodeRunRequest(Request):
+    """Run the standalone execution node in the foreground."""
+    stateDir: Cwd
+
+
+class NodeRotateRequest(NodeRunRequest):
+    """Rotate one Board's authentication token at the execution node."""
+    boardId: NodeId
+
+
+class NodeInitRequest(NodeRotateRequest):
+    """Initialize a standalone node and generate pairing credentials."""
+    nodeName: NetworkText
+    capacity: Annotated[int, Field(ge=1, le=256)] | None = None
+    network: RelayNetwork | None = None
+
+
+class NodeNetworkRequest(Request):
+    """Configure, inspect or disable networking, or retire a peer relay."""
+    action: Literal["configure", "status", "disable", "force-leave"] = "status"
+    network: RelayNetwork | None = None
+    relayId: RelayId | None = None
+
+    @model_validator(mode="after")
+    def _action(self):
+        if (self.network is not None) != (self.action == "configure"):
+            raise ValueError("network is required for configure and only applies to configure")
+        if (self.relayId is not None) != (self.action == "force-leave"):
+            raise ValueError("relayId is required for force-leave and only applies to force-leave")
+        return self
+
+
+class NodeSelectionRequest(Request):
+    """Identify an execution node by its immutable UUID."""
+    nodeId: NodeId
+
+
+class NodePairRequest(NodeSelectionRequest):
+    """Pair with an execution node or update its credential."""
+    nullable_fields = frozenset({"nodeAlias"})
+    nodeName: NetworkText
+    nodeAlias: str | None = None
+    relayRoute: RelayId
+    token: NodeToken
+    ledgerId: NodeId | None = None
+    boardId: NodeId | None = None
+
+    @model_validator(mode="after")
+    def _route(self):
+        if self.relayRoute != f"hmb-node-{self.nodeId}":
+            raise ValueError("relayRoute must match nodeId")
+        return self
+
+
+class NodePairWireRequest(NodePairRequest):
+    token: NodeToken = Field(validation_alias="nodeToken")
+
+
+class NodeStopRequest(NodeSelectionRequest):
+    """Ask an execution node to drain and stop."""
+    requireIdle: bool = False
+    drainSeconds: Annotated[int, Field(ge=0, le=3600)] = 0
+
+
+class NodeRenameRequest(NodeSelectionRequest):
+    """Set or clear an execution node's alias in the Board's directory."""
+    nullable_fields = frozenset({"nodeAlias"})
+    nodeAlias: str | None
+
+
 HOST_REQUESTS: dict[str, type[Request]] = {
     "create": CreateRequest, "amend": AmendRequest, "submit": SubmitRequest,
     "await": AwaitRequest, "get": GetRequest, "inquire": InquireRequest,
@@ -483,12 +689,15 @@ HOST_REQUESTS: dict[str, type[Request]] = {
 }
 OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "health": EmptyRequest, "harnesses": HarnessesRequest,
-    "harness-set": HarnessSetRequest, "quota-redetect": QuotaRedetectRequest,
+    "harness-set": HarnessSetRequest, "cooling-clear": CoolingClearRequest,
     "runtime": RuntimeRequest, "install": EmptyRequest, "paths": EmptyRequest,
     "storage-plan": EmptyRequest, "storage-apply": StorageApplyRequest,
     "worker-sessions": EmptyRequest,
     "restart": ServiceControlRequest, "stop": ServiceControlRequest,
     "relocate": RelocateRequest,
+    "node-init": NodeInitRequest, "node-run": NodeRunRequest, "node-rotate-key": NodeRotateRequest,
+    "node-network": NodeNetworkRequest, "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
+    "node-stop": NodeStopRequest, "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
 }
 ROLE_REQUESTS: dict[str, type[Request]] = {
     "submit": LeadSubmitRequest, "get": RoleGetRequest, "await": AwaitRequest,
@@ -529,11 +738,12 @@ OPERATION_TO_METHOD = {
     "workflow_get": "get", "workflow_continue": "continue", "workflow_accept": "accept",
     "workflow_conclude": "conclude", "workflow_cancel": "cancel",
     "inquiry_observe": "inquire", "workflow_suggest": "suggest", "task_list": "list",
-    "capabilities": "harnesses", "harness_set": "harness-set", "quota_redetect": "quota-redetect",
+    "capabilities": "harnesses", "harness_set": "harness-set", "cooling_clear": "cooling-clear",
     "runtime_info": "runtime", "storage_plan": "storage-plan", "storage_apply": "storage-apply",
     "worker_sessions": "worker-sessions",
     "project_relocate": "relocate",
     "service_control": "stop",
+    **{method.replace("-", "_"): method for method in OPERATIONS_REQUESTS if method.startswith("node-")},
 }
 
 
@@ -546,8 +756,12 @@ def request_model(name: str, *, audience: Literal["host", "operations", "role", 
     normalized_name = name.replace(".", "_")
     method = OPERATION_TO_METHOD.get(normalized_name, normalized_name)
     if audience == "service":
+        if method in GROUP_WIRE_REQUESTS:
+            return GROUP_WIRE_REQUESTS[method]
         if method == "conclude":
             return ConcludeWireRequest
+        if method == "node-pair":
+            return NodePairWireRequest
         if method == "console":
             return ConsoleWireRequest
         if normalized_name == "service_control":

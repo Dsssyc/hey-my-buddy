@@ -50,12 +50,14 @@ METHOD_MAP: dict[str, str] = {
     "health": "health",
     "harnesses": "capabilities",
     "harness-set": "harness_set",
-    "quota-redetect": "quota_redetect",
+    "cooling-clear": "cooling_clear",
     "runtime": "runtime_info",
     "storage-plan": "storage_plan",
     "storage-apply": "storage_apply",
     "relocate": "project_relocate",
     "worker-sessions": "worker_sessions",
+    "node-network": "node_network", "node-pair": "node_pair", "node-revoke": "node_revoke",
+    "node-stop": "node_stop", "node-list": "node_list", "node-rename": "node_rename",
     # -- Host lifecycle -------------------------------------------------
     "create": "workflow_create",
     "amend": "workflow_amend",
@@ -97,6 +99,14 @@ INTERNAL_METHOD_MAP: dict[str, str] = {
     "model_catalog_refresh": "model_catalog_refresh",
     "buddy_list": "buddy_list",
     "user_policy_publish": "user_policy_publish",
+    "concurrency_group_create": "concurrency_group_create",
+    "concurrency_group_update": "concurrency_group_update",
+    "concurrency_group_assign": "concurrency_group_assign",
+    "concurrency_group_delete": "concurrency_group_delete",
+    "cooling_group_create": "cooling_group_create",
+    "cooling_group_update": "cooling_group_update",
+    "cooling_group_assign": "cooling_group_assign",
+    "cooling_group_delete": "cooling_group_delete",
 }
 
 UNWRAP_TASK = frozenset({"task_get"})
@@ -185,6 +195,8 @@ def _read_endpoint(directory: Path) -> dict | None:
 def _invoke(service, endpoint: dict, operation: str, params: dict) -> dict:
     # The token travels with the operation's own parameters and is verified by the
     # resource before any schema validation happens.
+    if operation == "node_pair" and "token" in params:
+        params = {key: value for key, value in params.items() if key != "token"} | {"nodeToken": params["token"]}
     payload = {"token": endpoint["token"], **params}
     if operation in {'capabilities', 'buddy_list', 'model_catalog_refresh', 'workflow_submit'}:
         payload['_harnessPathHint'] = os.environ.get('PATH', '')
@@ -583,7 +595,7 @@ def _attach_read_only(directory: Path) -> dict | None:
 
 def _probe_local_ipc(directory: Path) -> None:
     """Use Core's real binding path without changing the caller's Runtime."""
-    runtime = cc.Runtime()
+    runtime = cc.Runtime(inherit_env=False)
     namespace = Path(tempfile.mkdtemp(prefix='.launch-ipc-', dir=directory))
     namespace_fd = os.open(namespace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     start_error = None

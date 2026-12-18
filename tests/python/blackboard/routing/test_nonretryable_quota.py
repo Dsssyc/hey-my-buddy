@@ -1,17 +1,19 @@
-"""A structured provider denial cools every model using that provider."""
+"""A structured provider denial cools every model in the quota group."""
 from copy import deepcopy
 from unittest.mock import patch
 
 from hey_my_buddy.blackboard.evaluation.native_observations import persist
 from hey_my_buddy.blackboard.routing.decision import DecisionCoordinator
 from hey_my_buddy.console.reads import console_snapshot_projection
-from hey_my_buddy.blackboard.routing.quota_routing import cooling, provider_state
+from hey_my_buddy.blackboard.routing.cooling import cooling
+from blackboard.quota_support import provider_state
+from support import FIXTURE_NODE_ID, catalog_buddy_id
 from support import BoardTestCase, FakeClock, FIXTURE_CATALOG
 
 
 PROVIDER = "fixture-api"
-BUDDY_IDS = [f"zcode:{PROVIDER}:{model}:low" for model in ("alpha", "beta")]
-OTHER_PROVIDER_ID = "zcode:other-api:gamma:low"
+BUDDY_IDS = [catalog_buddy_id(f"zcode:{PROVIDER}:{model}:low") for model in ("alpha", "beta")]
+OTHER_PROVIDER_ID = catalog_buddy_id("zcode:other-api:gamma:low")
 
 
 class ProviderDenialRoutingTests(BoardTestCase):
@@ -31,6 +33,11 @@ class ProviderDenialRoutingTests(BoardTestCase):
             "buddySettings": [{"buddyId": item, "enabled": True}
                               for item in [*BUDDY_IDS, OTHER_PROVIDER_ID]],
             "configuration": {"defaultRoutingMode": "review", "routerBuddyIds": []}})
+        self.group_id = self.board_.console_call("cooling_group_create", {
+            "requestId": "shared-provider-account", "name": "Shared provider account",
+            "members": [{"nodeId": FIXTURE_NODE_ID, "harness": "zcode", "provider": PROVIDER, "model": model}
+                        for model in ("alpha", "beta")],
+        })["groupId"]
         self.assertEqual(self.candidate_ids(), [*BUDDY_IDS, OTHER_PROVIDER_ID])
 
     def record_failure(self, *, code="quota-exceeded", phase="before-model"):
@@ -38,8 +45,8 @@ class ProviderDenialRoutingTests(BoardTestCase):
                    "observedAt": self.clock(), "resetsAt": None,
                    "rejectionPhase": phase}
         with self.board_.store.db.write() as db:
-            persist(db, {"attempt_id": "synthetic-denial", "adapter": "zcode",
-                         "model_harness": "zcode", "model_provider": PROVIDER,
+            persist(db, {"node_id": FIXTURE_NODE_ID, "attempt_id": "synthetic-denial", "adapter": "zcode",
+                         "model_harness": "zcode", "model_provider": PROVIDER, "model_model": "alpha",
                          "started_at": self.clock()},
                     {"providerRejection": failure}, status="failed", shutdown_confirmed=True,
                     now=self.clock())
@@ -59,11 +66,11 @@ class ProviderDenialRoutingTests(BoardTestCase):
             self.assertEqual([item["buddyId"] for item in excluded], BUDDY_IDS)
             self.assertEqual({item["coolingUntil"] for item in excluded},
                              {"2026-01-01T00:30:00.000Z"})
-            self.assertEqual(cooling(db, {"harness": "zcode", "provider": PROVIDER},
+            self.assertEqual(cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "zcode", "provider": PROVIDER, "model": "alpha"},
                                      now=self.clock())["consecutiveRejections"], 1)
-            self.assertIsNone(cooling(db, {"harness": "zcode", "provider": "other-api"},
+            self.assertIsNone(cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "zcode", "provider": "other-api", "model": "gamma"},
                                       now=self.clock()))
-        with patch("hey_my_buddy.blackboard.routing.quota_routing.utc_now", self.clock):
+        with patch("hey_my_buddy.blackboard.routing.cooling.utc_now", self.clock):
             for snapshot in (self.board_.call("buddy_list", {}),
                              console_snapshot_projection(self.board_.service)[0]):
                 views = {row["buddyId"]: row for row in snapshot["buddies"]}
@@ -77,14 +84,14 @@ class ProviderDenialRoutingTests(BoardTestCase):
                 views = {row["buddyId"]: row for row in snapshot["buddies"]}
                 self.assertTrue(all(views[buddy_id]["providerCooling"] is None for buddy_id in BUDDY_IDS))
 
-    def test_expiry_and_redetect_restore_all_models_without_single_use_claim(self):
+    def test_expiry_and_clear_restore_all_models_without_single_use_claim(self):
         self.record_failure()
         self.clock.advance(1800)
         self.assertEqual(self.candidate_ids(), [*BUDDY_IDS, OTHER_PROVIDER_ID])
         self.assertEqual(self.candidate_ids(), [*BUDDY_IDS, OTHER_PROVIDER_ID])
         self.record_failure()
         self.assertEqual(self.candidate_ids(), [OTHER_PROVIDER_ID])
-        reply = self.board_.call("quota_redetect", {"requestId": "redetect",
+        reply = self.board_.call("cooling_clear", {"requestId": "redetect",
                           "harness": "zcode", "provider": PROVIDER})
         self.assertEqual({key: reply[key] for key in ("harness", "provider", "cleared")},
                          {"harness": "zcode", "provider": PROVIDER, "cleared": True})

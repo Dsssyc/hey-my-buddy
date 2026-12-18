@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from support import FIXTURE_NODE_ID
 from blackboard.routing.fixtures.router_tool_receipt import claim_tool_receipt
 from blackboard.routing.test_decision import (DecisionTestCase, CATALOG_BUDDY, SECOND_BUDDY,
                                          THIRD_BUDDY, THIRD_BUDDY_ID, BUDDY_ID, SECOND_BUDDY_ID)
@@ -200,7 +201,7 @@ class ExplorationRoutingTests(WorkflowTestCase):
         self.assertEqual(entry["exploration"], {"quota": True, "reselected": True,
                                                 "preferredBuddyId": BUDDY_ID})
         self.assertEqual(entry["selectedBuddy"],
-                         {**{key: SECOND_BUDDY[key] for key in BUDDY}, "alias": None})
+                         {"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local", **{key: SECOND_BUDDY[key] for key in BUDDY}, "alias": None})
 
     def test_a_less_sampled_group_need_not_be_the_least_sampled(self):
         board = self.board()

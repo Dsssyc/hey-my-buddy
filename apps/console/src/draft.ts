@@ -4,8 +4,6 @@ import type {
   ModelCorrespondenceChange,
   ModelCorrespondence,
   Model,
-  ModelServiceConcurrencyEntry,
-  ModelServiceConcurrencySetting,
   ModelService,
   Preference,
   PreferenceMode,
@@ -13,7 +11,7 @@ import type {
   Configuration,
   Snapshot,
 } from "./types";
-import { concurrencyLimit, modelServiceKey } from "./console-data";
+import { modelServiceKey } from "./console-data";
 
 /** Retained identity rows the current snapshot no longer lists. */
 export type HistoryEntries = {
@@ -21,7 +19,6 @@ export type HistoryEntries = {
   preferences?: Preference[];
   models?: Model[];
   modelCorrespondences?: ModelCorrespondence[];
-  modelServiceConcurrency?: ModelServiceConcurrencyEntry[];
 };
 
 export function makeDraft(snapshot: Snapshot): Draft {
@@ -31,11 +28,6 @@ export function makeDraft(snapshot: Snapshot): Draft {
     modelCorrespondences: snapshot.modelCorrespondences,
     modelCorrespondenceChanges: [],
     configuration: snapshot.configuration,
-    // The draft carries the user limit settings only; occupancy is observation
-    // and is dropped here so no publication path can ever emit it.
-    modelServiceConcurrency: snapshot.modelServiceConcurrency.map(
-      ({ harness, provider, model, limit }) => ({ harness, provider, model, limit }),
-    ),
   });
 }
 
@@ -53,7 +45,6 @@ export function dropRemovedBuddies(
     preferences: draft.preferences.filter(preference => !ids.has(preference.buddyId)),
     modelCorrespondences: draft.modelCorrespondences.filter(keepsService),
     modelCorrespondenceChanges: draft.modelCorrespondenceChanges.filter(keepsService),
-    modelServiceConcurrency: draft.modelServiceConcurrency.filter(keepsService),
   };
 }
 
@@ -97,8 +88,7 @@ function addMissingById<T extends { modelId: string }>(current: T[], extra: T[] 
 }
 
 type UserRows = Pick<Draft, "buddies" | "preferences" | "modelCorrespondences">
-  & { modelServiceConcurrency?: ModelServiceConcurrencySetting[];
-    models?: Model[] };
+  & { models?: Model[] };
 
 /**
  * Adds retained history rows the snapshot no longer lists. Live snapshot rows
@@ -110,67 +100,16 @@ export function withHistory<T extends UserRows>(
   entries: HistoryEntries | null | undefined,
 ): T {
   if (!entries) return source;
-  // A draft never carries occupancy, so retained model service entries join as settings.
-  const retainedSettings = entries.modelServiceConcurrency?.map(
-    ({ harness, provider, model, limit }) => ({ harness, provider, model, limit }),
-  );
   return {
     ...source,
     buddies: addMissing(source.buddies, entries.buddies),
     preferences: addMissing(source.preferences, entries.preferences),
     ...(source.models ? { models: addMissingById(source.models, entries.models) } : {}),
     modelCorrespondences: addMissingModelServices(source.modelCorrespondences, entries.modelCorrespondences),
-    modelServiceConcurrency: addMissingModelServices(source.modelServiceConcurrency ?? [], retainedSettings),
   };
 }
 
-/** Full console view: human draft (or snapshot) plus retained history rows. */
-export function historyView<T extends UserRows>(
-  source: T,
-  entries: HistoryEntries | null | undefined,
-): T {
-  if (!entries) return source;
-  const base = withHistory(source, entries);
-  // Retained model service entries keep their recorded occupancy for the read-only view.
-  return { ...base,
-    modelServiceConcurrency: addMissingModelServices(source.modelServiceConcurrency ?? [], entries.modelServiceConcurrency) };
-}
-
-/**
- * Sets one model service's concurrent-task limit, identified by the exact
- * harness/provider/model tuple of any of its effort variants. The setting
- * exists independently of availability and is keyed once per model service.
- */
-export function setConcurrencyLimit(
-  draft: Draft,
-  modelService: ModelService,
-  limit: number,
-): Draft {
-  const key = modelServiceKey(modelService);
-  const exists = draft.modelServiceConcurrency.some((entry) => modelServiceKey(entry) === key);
-  const modelServiceConcurrency = exists
-    ? draft.modelServiceConcurrency.map((entry) => (modelServiceKey(entry) === key ? { ...entry, limit } : entry))
-    : [...draft.modelServiceConcurrency, { harness: modelService.harness, provider: modelService.provider, model: modelService.model, limit }];
-  return { ...draft, modelServiceConcurrency };
-}
-
 const byModelService = (a: ModelService, b: ModelService) => modelServiceKey(a).localeCompare(modelServiceKey(b));
-
-/** Limit patches, one per model service whose user setting changed; never occupancy. */
-export function modelServiceConcurrencyChanges(
-  baseline: Draft,
-  draft: Draft,
-): ModelServiceConcurrencySetting[] {
-  const before = new Map(baseline.modelServiceConcurrency.map((entry) => [modelServiceKey(entry), entry]));
-  const changed: ModelServiceConcurrencySetting[] = [];
-  for (const entry of draft.modelServiceConcurrency) {
-    const limit = concurrencyLimit(entry.limit);
-    const old = before.get(modelServiceKey(entry));
-    if (limit === null || (old && old.limit === limit)) continue;
-    changed.push({ harness: entry.harness, provider: entry.provider, model: entry.model, limit });
-  }
-  return changed.sort(byModelService);
-}
 
 /** The only fields a human may publish; program-owned buddy/catalog fields stay out. */
 type BuddySettingPatch = { buddyId: string; enabled?: boolean; alias?: string | null };
@@ -183,13 +122,11 @@ export type UserPolicyPublication = {
   modelCorrespondenceChanges?: ModelCorrespondenceChange[];
   configuration?: Partial<Pick<Configuration,
     "routerBuddyIds" | "routerRetryIntervalSeconds" | "explorationEvery" | "defaultRoutingMode" | "modelResponseWaitSeconds" | "maintenanceBuddyId" | "maintenanceIntervalSeconds" | "profileBuddyId">>;
-  /** Limit patches per model service; the board refuses any `active` occupancy here. */
-  modelServiceConcurrency?: ModelServiceConcurrencySetting[];
 };
 
 type UserEditable = Pick<
   Draft,
-  "buddies" | "preferences" | "modelCorrespondenceChanges" | "configuration" | "modelServiceConcurrency"
+  "buddies" | "preferences" | "modelCorrespondenceChanges" | "configuration"
 >;
 
 const byBuddyId = (a: { buddyId: string }, b: { buddyId: string }) =>
@@ -258,13 +195,11 @@ export function publication(
   const settings = buddySettings(baseline, draft);
   const preferences = preferenceChanges(baseline, draft);
   const correspondences = draft.modelCorrespondenceChanges;
-  const concurrency = modelServiceConcurrencyChanges(baseline, draft);
   return {
     commandId,
     ...(settings.length ? { buddySettings: settings } : {}),
     ...(preferences.length ? { preferenceChanges: preferences } : {}),
     ...(correspondences.length ? { modelCorrespondenceChanges: correspondences } : {}),
-    ...(concurrency.length ? { modelServiceConcurrency: concurrency } : {}),
     ...(configurationChanged(baseline, draft)
       ? { configuration: {
           ...(routerFieldChanged(baseline, draft, "routerBuddyIds")
@@ -306,9 +241,6 @@ function fingerprint(draft: UserEditable): string {
       maintenanceIntervalSeconds: draft.configuration.maintenanceIntervalSeconds,
       profileBuddyId: draft.configuration.profileBuddyId,
     } : null,
-    modelServiceConcurrency: [...draft.modelServiceConcurrency]
-      .map(({ harness, provider, model, limit }) => ({ key: modelServiceKey({ harness, provider, model }), limit }))
-      .sort((a, b) => a.key.localeCompare(b.key)),
   });
 }
 
@@ -317,20 +249,11 @@ export function draftDiffers(baseline: Draft, draft: Draft): boolean {
   return fingerprint(baseline) !== fingerprint(draft);
 }
 
-/**
- * Number of unsaved user changes, counted as the patches a save would carry.
- * A model service limit that is not a valid setting yet still counts, so the save bar
- * never says "0 项" while the draft differs.
- */
+/** Number of unsaved user changes, counted as the patches a save would carry. */
 export function changeCount(baseline: Draft, draft: Draft): number {
-  const limits = new Map(baseline.modelServiceConcurrency.map((entry) => [modelServiceKey(entry), entry.limit]));
-  const concurrency = draft.modelServiceConcurrency.filter(
-    (entry) => !Object.is(limits.get(modelServiceKey(entry)), entry.limit),
-  ).length;
   return buddySettings(baseline, draft).length
     + preferenceChanges(baseline, draft).length
     + draft.modelCorrespondenceChanges.length
-    + concurrency
     + ROUTER_FIELDS.filter(field => routerFieldChanged(baseline, draft, field)).length;
 }
 
@@ -343,8 +266,8 @@ export function changeCount(baseline: Draft, draft: Draft): number {
 type RebaseConflictKind = "changed" | "unread";
 type RebaseConflict = {
   kind: RebaseConflictKind;
-  field: "alias" | "enabled" | "preference" | "modelCorrespondence" | "configuration" | "defaultRoutingMode" | "modelResponseWaitSeconds" | "routerRetryIntervalSeconds" | "explorationEvery" | "modelServiceConcurrency" | "maintenanceBuddyId" | "maintenanceIntervalSeconds" | "profileBuddyId";
-  /** The buddy id, or the `harness/provider/model` of a model service field. */
+  field: "alias" | "enabled" | "preference" | "modelCorrespondence" | "configuration" | "defaultRoutingMode" | "modelResponseWaitSeconds" | "routerRetryIntervalSeconds" | "explorationEvery" | "maintenanceBuddyId" | "maintenanceIntervalSeconds" | "profileBuddyId";
+  /** The buddy id, or the `nodeId/harness/provider/model` of a model service field. */
   buddyId: string;
   message: string;
 };
@@ -368,10 +291,9 @@ const FIELD_NAMES: Record<RebaseConflict["field"], string> = {
   get modelResponseWaitSeconds() { return i18n.t("buddies:roles.responseWait.name"); },
   get explorationEvery() { return i18n.t("buddies:roles.exploration.name"); },
   get routerRetryIntervalSeconds() { return i18n.t("console:retryInterval"); },
-  get modelServiceConcurrency() { return i18n.t("console:concurrencyLimit"); },
 };
 
-const modelServiceText = (modelService: ModelService) => `${modelService.harness}/${modelService.provider}/${modelService.model}`;
+const modelServiceText = (modelService: ModelService) => `${modelService.nodeId}/${modelService.harness}/${modelService.provider}/${modelService.model}`;
 
 function conflictSubject(field: RebaseConflict["field"], buddyId: string): string {
   if (field === "configuration") return buddyId ? i18n.t("console:routerListForBuddy", { v0: buddyId }) : i18n.t("console:routerList");
@@ -380,7 +302,7 @@ function conflictSubject(field: RebaseConflict["field"], buddyId: string): strin
   if (field === "modelResponseWaitSeconds") return FIELD_NAMES[field];
   if (field === "explorationEvery") return FIELD_NAMES[field];
   if (field === "routerRetryIntervalSeconds") return i18n.t("console:retryInterval");
-  if (field === "modelCorrespondence" || field === "modelServiceConcurrency") {
+  if (field === "modelCorrespondence") {
     return i18n.t("console:forModelService", { v0: buddyId, v1: FIELD_NAMES[field] });
   }
   return i18n.t("console:forBuddy", { v0: buddyId, v1: FIELD_NAMES[field] });
@@ -490,24 +412,6 @@ export function rebaseDraft(
     fail("changed", "configuration", "", i18n.t("console:settingsNeedUpgrading"));
   }
 
-  // Model service concurrency limits: the key is the exact harness/provider/model
-  // tuple, so effort variants and occupancy never take part in the comparison.
-  const mergedConcurrency = new Map<string, ModelServiceConcurrencySetting>();
-  for (const entry of draft.modelServiceConcurrency) {
-    if (concurrencyLimit(entry.limit) === null) {
-      fail("changed", "modelServiceConcurrency", modelServiceText(entry), i18n.t("console:correctTheInvalidDraftValuesFirst"));
-    }
-  }
-  for (const change of modelServiceConcurrencyChanges(baseline, draft)) {
-    const key = modelServiceKey(change);
-    const freshEntry = nextBaseline.modelServiceConcurrency.find((entry) => modelServiceKey(entry) === key);
-    if (!freshEntry) {
-      fail("unread", "modelServiceConcurrency", modelServiceText(change));
-      continue;
-    }
-    mergedConcurrency.set(key, change);
-  }
-
   if (conflicts.length) return { draft, baseline, conflicts };
 
   const preferences = nextBaseline.preferences.filter(p => !preferenceMerges.has(p.buddyId) && !preferenceRemovals.has(p.buddyId));
@@ -522,8 +426,6 @@ export function rebaseDraft(
       preferences,
       modelCorrespondenceChanges: draft.modelCorrespondenceChanges,
       configuration: mergedRouting,
-      modelServiceConcurrency: nextBaseline.modelServiceConcurrency.map((entry) =>
-        mergedConcurrency.get(modelServiceKey(entry)) ?? entry),
     },
     conflicts,
   };

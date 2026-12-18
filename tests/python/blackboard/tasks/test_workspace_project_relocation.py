@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from support import BoardTestCase, unlink_read_only
-from hey_my_buddy.blackboard.tasks import workspace
+from hey_my_buddy import workspace
 from hey_my_buddy.errors import BoardError
 
 

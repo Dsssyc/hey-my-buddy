@@ -45,8 +45,10 @@ from urllib.parse import urlsplit
 
 BUDDY = {"harness": "dsh", "provider": "deepseek-official",
                  "model": "deepseek-flash", "effort": "off"}
-BUDDY_ID = ":".join(BUDDY.values())
-BUDDY_NAME = " / ".join(BUDDY.values())
+from support import catalog_buddy_id
+
+BUDDY_ID = catalog_buddy_id(":".join(BUDDY.values()))
+BUDDY_NAME = "local / " + " / ".join(BUDDY.values())
 NONCE = "synthetic-nonce-1"
 SCENARIOS = ("no-write", "unrelated-meta", "unrelated-plain",
              "other-macro", "single-macro", "all-macros")
@@ -274,7 +276,7 @@ class SyntheticBoard:
         self.board.console_call("user_policy_publish", {
             "commandId": "synthetic-policy",
             "buddySettings": [{"buddyId": item, "enabled": True} for item in
-                                (BUDDY_ID, "dsh:deepseek-official:deepseek-v4-pro:high")],
+                                (BUDDY_ID, catalog_buddy_id("dsh:deepseek-official:deepseek-v4-pro:high"))],
             "configuration": {"defaultRoutingMode": "review", "routerBuddyIds": [BUDDY_ID]},
         })
         pending, accepted = 0, 0

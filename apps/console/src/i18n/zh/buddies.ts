@@ -6,12 +6,21 @@ import modelProfile from "./model-profile";
 import harness from "./buddies-harness";
 import roles from "./buddies-roles";
 import evaluation from "./evaluation";
+import limits from "./buddies-limits";
 import maintenance from "./maintenance";
 
 /** The Buddy page: the catalogue of buddies and the roles they hold. */
 export default {
   routerWork, domainTree, routerProfiles, routerErrors,
-  maintenance,
+  maintenance, limits,
+  nodeScope: {
+    label: "执行节点范围",
+    revoked: "此执行节点的信任已撤销。",
+    search: "搜索节点",
+    noMatches: "没有匹配的节点",
+    originalName: "原名 {{name}}",
+    enabledCount: "{{n}} 启用",
+  },
   modelProfile,
   profile: {
     choose: "选择 buddy",
@@ -21,6 +30,7 @@ export default {
     dataFlow: "构建画像时，模型名称与对应关系候选会发给画像 buddy 的模型提供方；画像 buddy 可以联网查找公开资料。",
   },
   sections: {
+    limits: "并发与冷却",
     harness: "Harness",
     models: "模型",
     evaluation: "评价",
@@ -85,19 +95,24 @@ export default {
     pendingHint: "自 {{time}} 起读取未见此模型，复查前仍可使用；首次缺席满一小时后复查，仍缺席才记为不可用。无需操作。",
     noProfile: "已启用；尚未构建画像。",
     fresh: "新",
-    occupancyUnknown: "占用未知",
-    occupancy: "占用 {{active}} / {{limit}}",
     reading: "正在读取不可用的 buddy",
     retry: "重试",
     limit: "只显示前 {{n}} 个不可用的 buddy；更早的请用搜索查找。",
     discovered: "新增 {{n}} 个 buddy，默认不启用",
     discoveredNone: "没有新的 buddy",
     refused: "连接中断或没有写入资格，暂时不能发现模型；草稿仍保留。",
+    autoRevealedNode: "节点 {{node}} 尚未配置任何启用模型，已自动取消“仅显示已启用”以展示全部可用模型。",
+    harnessAllDisabled: "此 harness 下的 {{n}} 个模型当前均未启用。",
+    showDisabledAction: "显示未启用模型",
     empty: {
       none: "暂无模型",
       noneHint: "使用“发现模型”查找本机 harness 可用的模型。",
       filtered: "没有匹配的模型",
       filteredHint: "更换搜索词或清除筛选。",
+      unconfiguredNode: "节点 {{node}} 尚未启用任何模型",
+      unconfiguredNodeHint: "当前有 {{n}} 个可用模型未启用，取消“仅显示已启用”即可配置。",
+      unconfigured: "当前尚未启用任何模型",
+      unconfiguredHint: "当前有 {{n}} 个可用模型未启用，取消“仅显示已启用”即可配置。",
     },
   },
   pane: {
@@ -115,10 +130,6 @@ export default {
     available: "可用",
     unavailable: "不可用",
     pending: "待确认",
-    concurrency: "并发",
-    concurrencyLimit: "并发上限",
-    occupancy: "占用 {{n}}",
-    range: "需要正整数",
     note: "理由",
     locked: {
       session: "浏览器授权已失效，重新授权后可以修改",

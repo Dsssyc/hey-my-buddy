@@ -1,6 +1,6 @@
 """Real-Git scope recovery: failure evidence, compare-and-swap and resealing.
 
-These tests drive the real ``hey_my_buddy.blackboard.tasks.workspace`` module, real Git checkouts and the
+These tests drive the real ``hey_my_buddy.workspace`` module, real Git checkouts and the
 real micro-task workflow transactions. Only the model process is absent: the scope
 failure, its durable evidence, the conflict record, the restore/adopt/abandon
 decision and the resealed handoff are all real. A failed site is never promoted
@@ -21,7 +21,7 @@ from protocol.fixtures import native_turn
 from blackboard.tasks.test_workflow_real import BUDDY, GIT_ENV, RealWorkspaceTestCase
 
 from hey_my_buddy.blackboard.tasks import workflow as workflow_module
-from hey_my_buddy.blackboard.tasks import workspace as workspace_module
+from hey_my_buddy import workspace as workspace_module
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
 
@@ -46,7 +46,7 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         response = board.call("workflow_submit", {
             "cwd": cwd, "macroTaskId": "standalone", "title": request_id,
             "task": "scoped real workspace task",
-            "buddy": " / ".join(BUDDY.values()), "checkout": kind, "access": "write",
+            "buddy": "local / " + " / ".join(BUDDY.values()), "checkout": kind, "access": "write",
             "writeScope": list(scope), "inputs": [], "expectedSeconds": 1800,
         })
         return {**self.view(board, response["runId"]), **response}
@@ -133,7 +133,7 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         """Read the detailed facts from get and immutable records after a compact action reply."""
         self.assertFalse(set(reply) - {"runId", "state", "actions", "requestId",
                                        "nextRequestId", "artifactId", "turnId", "continuationId",
-                                       "alreadyResponded", "resolutionState", "resolvedFingerprint", "continuationBlocked"})
+                                       "alreadyResponded", "resolutionState", "resolvedFingerprint", "executionTarget", "continuationBlocked"})
         view = self.view(board, run_id)
         conflict = next(row for row in view["workspaceConflicts"] if row["conflictId"] == conflict_id)
         with board.store.db.read() as connection:

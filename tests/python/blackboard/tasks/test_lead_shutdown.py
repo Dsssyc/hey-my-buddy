@@ -1,6 +1,7 @@
 """Lead shutdown and Host conclusion preserve the whole owned lineage."""
 from unittest.mock import patch
 
+from blackboard.quota_support import seed_model_service
 from blackboard.tasks import test_lead_owned as lead_helpers
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
 from hey_my_buddy.errors import BoardError
@@ -15,10 +16,7 @@ class LeadShutdownTests(WorkflowTestCase):
 
     def allow_parallel_claims(self, board):
         with board.store.db.write() as db:
-            db.execute(
-                "INSERT INTO model_services(harness,provider,model,concurrency_limit) VALUES(?,?,?,8) ON CONFLICT(harness,provider,model) DO UPDATE SET concurrency_limit=8",
-                (BUDDY["harness"], BUDDY["provider"], BUDDY["model"]),
-            )
+            seed_model_service(db, BUDDY["harness"], BUDDY["provider"], BUDDY["model"], limit=8)
 
     def get(self, board, run):
         return board.call("workflow_get", {"runId": run["runId"]})

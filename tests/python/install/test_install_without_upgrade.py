@@ -25,6 +25,7 @@ from hey_my_buddy.paths import native_path
 from hey_my_buddy.install import launcher, runtime, upgrade
 from hey_my_buddy.protocol.client import BoardClient
 from hey_my_buddy.protocol.contracts import CONTRACT_VERSION
+from hey_my_buddy.protocol.local_node import attach_local_node
 from hey_my_buddy.protocol.process_identity import inspect_process_identity, kill_verified_process_session
 from hey_my_buddy.protocol.transport import _call_service
 from hey_my_buddy.protocol.transport import ServiceError
@@ -133,12 +134,21 @@ class InstallWithoutUpgradeTests(BoardTestCase):
         with closing(sqlite3.connect(self.directory / "board.sqlite3")) as connection:
             return connection.execute("SELECT COALESCE(MAX(seq),0) FROM events").fetchone()[0]
 
+    def node_info(self):
+        node = attach_local_node(self.directory)
+        try:
+            return node.call("node_info")
+        finally:
+            node.client.close()
+
     def test_two_patch_installs_preserve_execution_receipt_await_and_runtime(self):
         first = self.private_runtime("patch-one", 1)
         second = self.private_runtime("patch-two", 2)
         self.catalog_fixture()
         with self.installation(second):
-            self.start(first)
+            first_board = self.start(first)
+            first_node = self.node_info()
+            self.assertEqual(first_node['runtime'], 'runtime:' + first.name)
             run_id, release, original = self.command("two-installs")
             identity = original["processIdentity"]
             def wait_command_result():
@@ -165,6 +175,10 @@ class InstallWithoutUpgradeTests(BoardTestCase):
                     self.assertTrue(first_install["upgraded"], first_install)
                     self.assertNotIn("backup", first_install)
                     self.assertEqual(first_install["verification"]["schemaVersion"], SCHEMA_VERSION)
+                    self.assertNotEqual(self.client().health()['pid'], first_board['pid'])
+                    second_node = self.node_info()
+                    self.assertNotEqual(second_node['pid'], first_node['pid'])
+                    self.assertEqual(second_node['runtime'], 'runtime:' + second.name)
                     self.assertEqual(inspect_process_identity(identity), "alive")
                     self.assertTrue(first.exists(), "old runtime was pruned while its execution was alive")
                     attached = wait_for(lambda: self.running(run_id), timeout=30)
@@ -175,6 +189,7 @@ class InstallWithoutUpgradeTests(BoardTestCase):
                         second_install = upgrade.upgrade(self.directory)
                     self.assertTrue(second_install["upgraded"], second_install)
                     self.assertNotIn("backup", second_install)
+                    self.assertEqual(self.node_info()['runtime'], 'runtime:' + third.name)
                     self.assertTrue(first.exists(), "runtime still serving an execution must survive a second prune")
                     self.assertEqual(inspect_process_identity(identity), "alive")
                 finally:
@@ -188,8 +203,14 @@ class InstallWithoutUpgradeTests(BoardTestCase):
             self.assertIsNotNone(finished, self.client().get(runId=run_id))
             self.assertEqual(finished["selectedAttempt"]["attemptId"], original["attemptId"])
             self.assertEqual(finished["selectedAttempt"]["result"]["status"], "ok")
+            self.assertEqual(finished['selectedAttempt']['runtimeIdentity'], 'runtime:' + first.name)
             self.assertTrue(finished["shutdownConfirmed"])
             self.assertTrue(wait_for(lambda: inspect_process_identity(identity) == "identity-absent", timeout=15))
+            next_run, next_release, _ = self.command("after-node-cutover")
+            next_release.touch()
+            subsequent = wait_for(lambda: self.finished(next_run), timeout=35)
+            self.assertIsNotNone(subsequent)
+            self.assertEqual(subsequent['selectedAttempt']['runtimeIdentity'], 'runtime:' + third.name)
             with closing(sqlite3.connect(self.directory / "board.sqlite3")) as connection:
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM attempts WHERE task_id=?", (run_id,)).fetchone()[0], 1)
             store = BoardStore(self.directory)
@@ -357,7 +378,7 @@ class InstallWithoutUpgradeTests(BoardTestCase):
         decision = self.client().call("selection_get", {"decisionId": decision_id})["decision"]
         return decision if decision["status"] == "completed" else None
 
-    def test_frozen_execution_stays_unknown_until_identity_based_cancel(self):
+    def test_frozen_execution_stays_owned_until_the_node_confirms_cancel(self):
         first = self.private_runtime("frozen-one", 1)
         second = self.private_runtime("frozen-two", 2)
         self.catalog_fixture()
@@ -373,9 +394,9 @@ class InstallWithoutUpgradeTests(BoardTestCase):
                 result = upgrade.upgrade(self.directory)
                 self.assertTrue(result["upgraded"], result)
                 self.assertNotIn("backup", result)
-                unknown = wait_for(lambda: recovery_fixture.PrivateExecutionRecoveryTests._unknown(self, run_id), timeout=35)
-                self.assertIsNotNone(unknown, self.client().get(runId=run_id))
-                self.assertEqual(unknown["selectedAttempt"]["attemptId"], before["attemptId"])
+                retained = self.client().get(runId=run_id)
+                self.assertEqual(retained["selectedAttempt"]["attemptId"], before["attemptId"])
+                self.assertFalse(retained["shutdownConfirmed"])
                 self.assertEqual(inspect_process_identity(identity), "alive")
                 self.assertTrue(first.exists())
                 self.assertTrue(self.client().cancel(runId=run_id, note="frozen private install")["cancelRequested"])
@@ -392,6 +413,6 @@ class InstallWithoutUpgradeTests(BoardTestCase):
                 recovery_fixture.PrivateExecutionRecoveryTests.resume_execution(self, identity, frozen_process)
                 wait_for(lambda: inspect_process_identity(identity) == "identity-absent", timeout=5)
                 kill_verified_process_session(identity)
-            for journal in native_path(self.directory).glob("harnesses/command/micro-tasks/*/attempts/*/native-process-journal-*.json"):
+            for journal in native_path(self.directory).glob("local-node/attempts/*/files/native-process-journal-*.json"):
                 for native in json.loads(journal.read_text(encoding="utf-8"))["identities"]:
                     kill_verified_process_session(native)
