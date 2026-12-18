@@ -13,11 +13,15 @@ import uuid
 import c_two as cc
 from c_two import error as rpc_error
 
+from hey_my_buddy.blackboard.service.daemon import Daemon
 from hey_my_buddy.buddy.node.daemon import _BoardControl
 from hey_my_buddy.errors import BoardError
-from hey_my_buddy.protocol.c4_relay import C4RelaySupervisor, free_loopback_port, resolve_c4_binary
+from hey_my_buddy.protocol.c4_relay import (
+    C4RelaySupervisor, free_loopback_port, network_config_path, read_private_json, resolve_c4_binary, write_private_json,
+)
 from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, _Target
 from hey_my_buddy.protocol.node_control import BOARD_ID_METADATA, NodeControl
+from hey_my_buddy.protocol.requests import NodeNetworkRequest, dump_request
 from support import BoardTestCase
 
 
@@ -69,6 +73,27 @@ def bridge(root, binary):
 
 
 class RelayTests(BoardTestCase):
+    def test_explicit_private_and_path_binary_lookup_order(self):
+        module = "hey_my_buddy.protocol.c4_relay"
+        explicit = str(self.directory / "explicit-c4")
+        system_binary = str(self.directory / "system-c4")
+        for platform, filename in (("posix", "c4"), ("nt", "c4.exe")):
+            with self.subTest(platform=platform), patch(f"{module}.data_root", return_value=self.directory), \
+                    patch(f"{module}.os", SimpleNamespace(name=platform, path=os.path)), \
+                    patch(f"{module}.shutil.which") as which, patch(f"{module}.subprocess.run") as run:
+                run.return_value = Mock(stdout="c4 0.9.0-rc.7\n", returncode=0)
+                private = str(self.directory / "bin" / filename)
+                for requested, found, calls in (
+                    (explicit, explicit, [call(explicit)]),
+                    (None, private, [call(private)]),
+                    (None, system_binary, [call(private), call("c4")]),
+                ):
+                    which.reset_mock()
+                    which.side_effect = [None, found] if len(calls) == 2 else [found]
+                    self.assertEqual(resolve_c4_binary(requested), found)
+                    self.assertEqual(which.call_args_list, calls)
+                    self.assertEqual(run.call_args.args[0], [found, "--version"])
+
     def test_release_and_release_candidate_order(self):
         with patch("hey_my_buddy.protocol.c4_relay.shutil.which", return_value="c4"), \
                 patch("hey_my_buddy.protocol.c4_relay.subprocess.run") as run:
@@ -83,6 +108,48 @@ class RelayTests(BoardTestCase):
                             resolve_c4_binary()
                         self.assertEqual(failure.exception.code, "C4_VERSION_UNSUPPORTED")
                         self.assertIn(version, failure.exception.message)
+
+    def test_bridge_configuration_generates_and_reuses_one_secret(self):
+        daemon = Daemon(self.directory)
+        self.addCleanup(daemon.store.db.close)
+        daemon.node = SimpleNamespace(board_id="board", node_id="node")
+        params = dump_request(NodeNetworkRequest(action="configure", network={
+            "bridge": "https://example.test", "clusterSecret": None,
+        }))
+        config_path = network_config_path(self.directory)
+        with patch("hey_my_buddy.blackboard.service.daemon.C4RelaySupervisor") as relay:
+            daemon.configure_network(params)
+            first = read_private_json(config_path)
+            self.assertEqual(first["relayId"], "hmb-node-node")
+            self.assertRegex(first["clusterSecret"], r"^[0-9a-f]{64}$")
+            daemon.configure_network(params)
+            self.assertEqual(read_private_json(config_path), first)
+            relay.assert_called_once()
+        with self.assertRaisesRegex(ValueError, "bridgeToken requires bridge"):
+            NodeNetworkRequest(action="configure", network={"bridgeToken": "token"})
+
+    def test_legacy_relay_is_retired_before_reconfiguration(self):
+        daemon = Daemon(self.directory)
+        self.addCleanup(daemon.store.db.close)
+        daemon.node = SimpleNamespace(board_id="board", node_id="node")
+        config_path = network_config_path(self.directory)
+        legacy = {"bridge": "https://example.test", "clusterSecret": "old-secret", "relayId": "hmb-board-board"}
+        write_private_json(config_path, legacy)
+        lifecycle = Mock()
+        lifecycle.old.force_leave.side_effect = BoardError("C4_FORCE_LEAVE_FAILED", "Unavailable")
+        lifecycle.supervisor.return_value.status.return_value = {"running": True}
+        lifecycle.supervisor.return_value.config = legacy
+        daemon.relay = lifecycle.old
+        with patch("hey_my_buddy.blackboard.service.daemon.C4RelaySupervisor", lifecycle.supervisor), \
+                self.assertLogs(level="WARNING"):
+            daemon.configure_network({"action": "configure", "network": {"bridge": legacy["bridge"]}})
+        self.assertEqual(lifecycle.mock_calls[:4], [
+            call.old.force_leave("hmb-board-board"), call.old.stop(),
+            call.supervisor(self.directory / "network", legacy | {"relayId": "hmb-node-node"},
+                            daemon._register_relay_input),
+            call.supervisor().start(),
+        ])
+        self.assertEqual(read_private_json(config_path), legacy | {"relayId": "hmb-node-node"})
 
     def test_platform_specific_directory_ownership(self):
         module = "hey_my_buddy.protocol.c4_relay"

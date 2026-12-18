@@ -287,8 +287,16 @@ class Daemon:
                     previous = read_private_json(path)
                 except FileNotFoundError:
                     previous = None
-                network.setdefault("relayId", previous["relayId"] if previous else f"hmb-board-{self.node.board_id}")
+                network.setdefault("relayId", f"hmb-node-{self.node.node_id}")
+                if network.get("bridge") and "clusterSecret" not in network:
+                    previous_secret = previous.get("clusterSecret") if previous is not None else None
+                    network["clusterSecret"] = previous_secret or secrets.token_hex(32)
                 if previous != network:
+                    if previous is not None and previous["relayId"] != network["relayId"] and self.relay is not None:
+                        try:
+                            self.relay.force_leave(previous["relayId"])
+                        except BoardError as error:
+                            logging.warning("Could not retire the previous c4 relay identity: %s", error.code)
                     self._stop_relay()
                     try:
                         self._start_relay(network)

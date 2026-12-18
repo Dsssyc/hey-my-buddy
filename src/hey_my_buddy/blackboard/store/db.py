@@ -31,7 +31,7 @@ ROUTER_SETTINGS_DDL = """CREATE TABLE router_settings (
 , exploration_every INTEGER DEFAULT 5 CHECK (exploration_every IS NULL OR exploration_every >= 2)
 , profile_buddy_id TEXT REFERENCES buddies(buddy_id) ON DELETE RESTRICT);"""
 
-SCHEMA_VERSION = 47
+SCHEMA_VERSION = 48
 DB_FILE = "board.sqlite3"
 SECRET_KEY = "capability_secret"
 AGENT_TOKEN_VERSION = 1
@@ -1465,11 +1465,16 @@ CREATE TABLE execution_nodes (
     relay_route TEXT CHECK ((is_local=1 AND relay_route IS NULL) OR is_local=0),
     ledger_id TEXT CHECK (ledger_id IS NULL OR length(trim(ledger_id)) > 0),
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    account_scope TEXT NOT NULL DEFAULT 'shared' CHECK (account_scope IN ('shared','separate')),
+    peer_board_id TEXT CHECK (peer_board_id IS NULL OR length(trim(peer_board_id)) > 0),
+    CHECK (is_local = 0 OR account_scope = 'shared'),
+    CHECK (lower(trim(node_name)) != 'local')
 );
 CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_display_name_unique ON execution_nodes(COALESCE(alias, node_name));
 CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_local_unique ON execution_nodes(is_local) WHERE is_local = 1;
 CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_relay_route_unique ON execution_nodes(relay_route) WHERE relay_route IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_peer_board_unique ON execution_nodes(peer_board_id) WHERE peer_board_id IS NOT NULL;
 """
 
 ATTEMPT_DISPATCH_SCHEMA = """
@@ -1535,7 +1540,8 @@ def node_by_alias(connection, alias: str):
 def execution_node_view(node) -> dict:
     return {**execution_target_view(node), "nodeName": node["node_name"], "userAlias": node["alias"],
             "platform": node["platform"], "arch": node["arch"], "trustState": node["trust_state"],
-            "relayRoute": node["relay_route"], "createdAt": node["created_at"], "updatedAt": node["updated_at"]}
+            "relayRoute": node["relay_route"], "accountScope": node["account_scope"], "peerBoardId": node["peer_board_id"],
+            "createdAt": node["created_at"], "updatedAt": node["updated_at"]}
 
 
 def ordered_execution_nodes(connection):
@@ -1568,10 +1574,12 @@ def initialize_execution_identity(connection: sqlite3.Connection) -> None:
     now = utc_now()
     connection.execute("INSERT INTO board_identity(id, board_id, created_at) VALUES(1, ?, ?)",
                        (str(uuid.uuid4()), now))
+    node_id = str(uuid.uuid4())
+    prefix = {"darwin": "mac", "win32": "win", "linux": "linux"}.get(sys.platform, "node")
     connection.execute(
-        "INSERT INTO execution_nodes(node_id, node_name, is_local, platform, arch, created_at, updated_at) "
-        "VALUES(?, 'local', 1, ?, ?, ?, ?)",
-        (str(uuid.uuid4()), sys.platform, platform.machine() or "unknown", now, now),
+        "INSERT INTO execution_nodes(node_id, node_name, alias, is_local, platform, arch, created_at, updated_at) "
+        "VALUES(?, ?, 'local', 1, ?, ?, ?, ?)",
+        (node_id, f"{prefix}-{node_id[:4]}", sys.platform, platform.machine() or "unknown", now, now),
     )
 
 

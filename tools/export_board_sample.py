@@ -210,6 +210,8 @@ def _select(connection, source_schema: int,
                 columns = (f"node_id, {name_column}alias, is_local, platform, arch, created_at, updated_at,"
                            " CASE is_local WHEN 1 THEN 'active' ELSE 'revoked' END AS trust_state,"
                            " NULL AS relay_route, NULL AS ledger_id")
+                if source_schema >= 48:
+                    columns += ", account_scope, NULL AS peer_board_id"
             elif table == 'quota_groups':
                 columns = ('group_id,name,default_key,concurrency_limit,created_at,updated_at')
             records[table] = [dict(row) for row in connection.execute(

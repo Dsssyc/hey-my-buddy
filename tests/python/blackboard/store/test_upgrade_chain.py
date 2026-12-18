@@ -878,8 +878,8 @@ class UpgradeChainTests(unittest.TestCase):
         query = f'SELECT rowid,{columns} FROM harness_health ORDER BY rowid'
         previous = [tuple(row) for row in self.db.execute(query)]
         self.assertEqual(len(previous), 4)
-        self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 43, 'targetSchema': 47})
-        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '47')
+        self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 43, 'targetSchema': SCHEMA_VERSION})
+        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], str(SCHEMA_VERSION))
         self.assertEqual([tuple(row) for row in self.db.execute(query)], previous)
         self.assert_current_structure()
 

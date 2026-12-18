@@ -19,6 +19,7 @@ from hey_my_buddy.cli import main as cli
 from hey_my_buddy.blackboard.service import daemon
 from hey_my_buddy.protocol import schemas, transport
 from hey_my_buddy.protocol.contracts import CONTRACT_VERSION, BuddyControl
+from hey_my_buddy.protocol.requests import dump_request, parse_request
 from hey_my_buddy.blackboard.store.db import Corruption, Database, SCHEMA_VERSION, SECRET_KEY
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.blackboard.service.service import CONTROL_OPERATIONS
@@ -78,7 +79,8 @@ class CurrentCoreTests(BoardTestCase):
         for name in ("schema_30_31.py", "schema_31_32.py", "schema_32_33.py", "schema_33_34.py",
                      "schema_34_35.py", "schema_35_36.py", "schema_36_37.py", "schema_37_38.py",
                      "schema_38_39.py", "schema_39_40.py", "schema_40_41.py", "schema_41_42.py",
-                     "schema_42_43.py", "schema_43_44.py", "schema_44_45.py", "schema_45_46.py", "schema_46_47.py"):
+                     "schema_42_43.py", "schema_43_44.py", "schema_44_45.py", "schema_45_46.py", "schema_46_47.py",
+                     "schema_47_48.py"):
             tree = ast.parse((source / name).read_text(encoding="utf-8"))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
@@ -145,7 +147,7 @@ class CurrentCoreTests(BoardTestCase):
     def test_fresh_schema_has_only_current_fields_and_survives_reopen(self):
         signature = json.loads((Path(__file__).resolve().parents[2] / "protocol" / "contract_signatures.json").read_text(encoding="utf-8"))
         self.assertEqual(CONTRACT_VERSION, signature["contractVersion"])
-        self.assertEqual(SCHEMA_VERSION, 47)
+        self.assertEqual(SCHEMA_VERSION, 48)
         board = self.board()
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], str(SCHEMA_VERSION))
@@ -178,6 +180,39 @@ class CurrentCoreTests(BoardTestCase):
             board.call("task_get", {"taskId": task["runId"]})
         self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
 
+    def test_pairing_sets_a_unique_default_alias_and_preserves_peer_identity(self):
+        store = self.board().store
+        local, = store.list_nodes()
+        name = "l" * 64
+        store.rename_node(local["nodeId"], name)
+        peer = "12340000-0000-4000-8000-000000000001"
+        another = "12340000-0000-4000-8000-000000000002"
+        board_id = "a1b20000-0000-4000-8000-000000000001"
+        info = {"nodeName": name.upper(), "platform": "linux", "arch": "arm64", "ledgerId": peer}
+
+        def pairing(node_id, **fields):
+            request = {"nodeId": node_id, "nodeName": name.upper(), "relayRoute": f"hmb-node-{node_id}",
+                       "token": "a" * 64, **fields}
+            return dump_request(parse_request("node-pair", request, audience="operations"))
+
+        with self.assertRaises(BoardError) as failure:
+            store.pair_node(pairing(peer, nodeAlias=name), info)
+        self.assertEqual(failure.exception.code, "ALIAS_CONFLICT")
+        with self.assertRaises(BoardError) as invalid:
+            pairing(peer, accountScope="other")
+        self.assertEqual(invalid.exception.code, "INVALID_ARGUMENT")
+
+        paired = store.pair_node(pairing(peer, accountScope="separate", peerBoardId=board_id), info)
+        self.assertEqual(paired["alias"], name.upper()[:-5] + "-1234")
+        self.assertEqual(paired["accountScope"], "separate")
+        self.assertEqual(paired["peerBoardId"], board_id)
+        other = store.pair_node(pairing(another), info | {"ledgerId": another})
+        self.assertEqual(other["alias"], name.upper()[:-7] + "-1234-2")
+        self.assertEqual(other["accountScope"], "shared")
+        self.assertIsNone(other["peerBoardId"])
+        self.assertEqual(store.pair_node(pairing(peer), info)["accountScope"], "separate")
+        self.assertEqual({node["nodeId"]: node["peerBoardId"] for node in store.list_nodes()}[peer], board_id)
+
     def test_meta_writers_are_only_the_two_board_singletons(self):
         source = Path(__file__).resolve().parents[4] / "src" / "hey_my_buddy"
         writes = []
@@ -207,6 +242,7 @@ class CurrentCoreTests(BoardTestCase):
             ("blackboard/store/schema_44_45.py", "UPDATE meta SET value='45' WHERE key='schema_version'"),
             ("blackboard/store/schema_45_46.py", "UPDATE meta SET value='46' WHERE key='schema_version'"),
             ("blackboard/store/schema_46_47.py", "UPDATE meta SET value='47' WHERE key='schema_version'"),
+            ("blackboard/store/schema_47_48.py", "UPDATE meta SET value='48' WHERE key='schema_version'"),
         ]))
         board = self.board()
         with board.store.db.read() as connection:

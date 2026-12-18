@@ -16,6 +16,7 @@ from urllib.request import Request, ProxyHandler, build_opener
 import uuid
 
 from ..errors import BoardError
+from ..home import data_root
 from ..json_codec import canonical_json, decode_strict_json
 from ..private_dirs import ensure_private_dir, open_regular_fd
 from ..private_files import publish_bytes, read_bytes
@@ -28,7 +29,11 @@ _LOOPBACK = build_opener(ProxyHandler({}))
 
 
 def resolve_c4_binary(c4_path=None):
-    binary = shutil.which(os.path.abspath(c4_path) if c4_path is not None else "c4")
+    if c4_path is None:
+        private_binary = data_root() / "bin" / ("c4.exe" if os.name == "nt" else "c4")
+        binary = shutil.which(str(private_binary)) or shutil.which("c4")
+    else:
+        binary = shutil.which(os.path.abspath(c4_path))
     if binary is None:
         raise BoardError("C4_UNAVAILABLE", f"Could not find {c4_path or 'c4'}")
     try:

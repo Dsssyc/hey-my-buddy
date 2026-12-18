@@ -386,7 +386,9 @@ class ConsoleSecurityTests(ConsoleTestCase):
         snapshot = browser.bootstrap()
         node, = snapshot["executionNodes"]
         self.assertTrue(node["isLocal"])
-        self.assertEqual((node["nodeName"], node["userAlias"], node["alias"]), ("local", None, "local"))
+        self.assertRegex(node["nodeName"], r"^(mac|win|linux|node)-[0-9a-f]{4}$")
+        self.assertEqual((node["userAlias"], node["alias"]), ("local", "local"))
+        self.assertEqual((node["accountScope"], node["peerBoardId"]), ("shared", None))
         status, _headers, data = browser.command(
             "node_rename",
             {"nodeId": node["nodeId"], "nodeAlias": "Workshop"},
@@ -396,7 +398,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         self.assertEqual(json.loads(data)["result"]["alias"], "Workshop")
         renamed, = browser.bootstrap()["executionNodes"]
         self.assertEqual((renamed["nodeId"], renamed["nodeName"], renamed["userAlias"], renamed["alias"], renamed["isLocal"]),
-                         (node["nodeId"], "local", "Workshop", "Workshop", True))
+                         (node["nodeId"], node["nodeName"], "Workshop", "Workshop", True))
 
     def test_node_management_keeps_pairing_credentials_private(self):
         board = self.board()
@@ -409,6 +411,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         })
         token = "a" * 64
         node_id = "00000000-0000-4000-8000-000000000099"
+        peer_board_id = "00000000-0000-4000-8000-000000000097"
         route = f"hmb-node-{node_id}"
         status = {"configured": True, "running": True, "boardId": board_id, "relayId": "fixture-relay",
                   "bridgeUrl": "https://identity:private@bridge.synthetic.invalid:443/path?query=private",
@@ -418,7 +421,8 @@ class ConsoleSecurityTests(ConsoleTestCase):
         candidate = board.service.nodes.candidate.return_value
         candidate.call.return_value = {"ledgerId": "00000000-0000-4000-8000-000000000098",
                                        "nodeName": "Remote host", "platform": "Windows", "arch": "AMD64"}
-        params = {"nodeId": node_id, "nodeName": "Remote host", "nodeAlias": "Windows lab", "relayRoute": route, "token": token}
+        params = {"nodeId": node_id, "nodeName": "Remote host", "nodeAlias": "Windows lab", "relayRoute": route,
+                  "token": token, "accountScope": "separate", "peerBoardId": peer_board_id}
         rejected, _, _ = browser.command("node_pair", params, csrf="invalid")
         self.assertEqual(rejected, 403)
         board.service.nodes.candidate.assert_not_called()
@@ -435,6 +439,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         self.assertNotIn(token, json.dumps(paired))
         local, remote = paired["executionNodes"]
         self.assertEqual((remote["nodeId"], remote["trustState"], remote["relayRoute"]), (node_id, "active", route))
+        self.assertEqual((remote["accountScope"], remote["peerBoardId"]), ("separate", peer_board_id))
         self.assertEqual(paired["harnessesByNode"][local["nodeId"]], paired["harnesses"])
         self.assertIn(node_id, paired["harnessesByNode"])
 
@@ -1046,6 +1051,12 @@ class ConsoleDecisionBrowseTests(ConsoleTestCase):
         self.assertTrue(set(preview.ALLOWED_OPERATIONS) <= set(CONSOLE_OPERATIONS))
         self.assertIn("message_list", preview.ALLOWED_OPERATIONS)
         self.assertEqual(preview.validate_fixtures(), [])
+        local, revoked, remote = preview.console_snapshot("nodes", True)["executionNodes"]
+        self.assertEqual((local["nodeName"], local["userAlias"], local["accountScope"], local["peerBoardId"]),
+                         (f"node-{preview.EXECUTION_NODE_ID[:4]}", "local", "shared", None))
+        self.assertEqual((remote["userAlias"], remote["accountScope"], remote["peerBoardId"]),
+                         (None, "separate", preview.REMOTE_BOARD_ID))
+        self.assertEqual((revoked["userAlias"], revoked["accountScope"], revoked["peerBoardId"]), (None, "shared", None))
 
 
 if __name__ == "__main__":

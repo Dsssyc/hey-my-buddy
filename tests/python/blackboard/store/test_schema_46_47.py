@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from blackboard.store.upgrade_fixture import add_schema45_node_stock, add_schema46_cooling_stock, load_fixture
-from hey_my_buddy.blackboard.store.db import Database
+from hey_my_buddy.blackboard.store.db import Database, SCHEMA_VERSION
 from hey_my_buddy.blackboard.store.upgrade import STEPS, upgrade_state
 
 
@@ -38,7 +38,7 @@ class Schema46To47Tests(unittest.TestCase):
                 )]
                 self.assertTrue(any(row[5] for row in cooldowns))
                 self.assertTrue(any(row[5] is None for row in cooldowns))
-                self.assertEqual(upgrade_state(state), {"sourceSchema": 46, "targetSchema": 47})
+                self.assertEqual(upgrade_state(state), {"sourceSchema": 46, "targetSchema": SCHEMA_VERSION})
                 for row in service_rows:
                     row["concurrency_group_id"] = row.pop("quota_group_id")
                     row["cooling_group_id"] = None

@@ -1910,19 +1910,33 @@ class BoardStore:
             existing = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
             if existing is not None and existing["ledger_id"] not in (None, info["ledgerId"]):
                 raise BoardError("NODE_LEDGER_MISMATCH", "Execution node has a different dispatch ledger", nodeId=node_id)
-            if "nodeAlias" in params:
+            explicit_alias = "nodeAlias" in params
+            if explicit_alias:
                 alias = schemas.normalize_optional_node_alias(params["nodeAlias"], is_local=False)
             else:
                 alias = existing["alias"] if existing is not None else None
             conflict = node_by_alias(connection, alias or name)
             if conflict is not None and conflict["node_id"] != node_id:
-                raise BoardError("ALIAS_CONFLICT", "Execution node display names must be unique")
+                if explicit_alias or existing is not None:
+                    raise BoardError("ALIAS_CONFLICT", "Execution node display names must be unique")
+                suffix = f"-{node_id[:4]}"
+                alias = name[:schemas.MAX_NODE_ALIAS_LENGTH - len(suffix)] + suffix
+                duplicate = 1
+                while node_by_alias(connection, alias) is not None:
+                    duplicate += 1
+                    suffix = f"-{node_id[:4]}-{duplicate}"
+                    alias = name[:schemas.MAX_NODE_ALIAS_LENGTH - len(suffix)] + suffix
+            account_scope = params.get("accountScope", existing["account_scope"] if existing is not None else "shared")
+            peer_board_id = params.get("peerBoardId", existing["peer_board_id"] if existing is not None else None)
             connection.execute(
-                "INSERT INTO execution_nodes (node_id,node_name,alias,platform,arch,relay_route,ledger_id,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET trust_state='active',"
+                "INSERT INTO execution_nodes (node_id,node_name,alias,platform,arch,relay_route,ledger_id,"
+                " created_at,updated_at,account_scope,peer_board_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET trust_state='active',"
                 " node_name=excluded.node_name,alias=excluded.alias,platform=excluded.platform,arch=excluded.arch,"
-                " relay_route=excluded.relay_route,ledger_id=excluded.ledger_id,updated_at=excluded.updated_at",
-                (node_id, name, alias, info["platform"], info["arch"], params["relayRoute"], info["ledgerId"], now, now),
+                " relay_route=excluded.relay_route,ledger_id=excluded.ledger_id,updated_at=excluded.updated_at,"
+                " account_scope=excluded.account_scope,peer_board_id=excluded.peer_board_id",
+                (node_id, name, alias, info["platform"], info["arch"], params["relayRoute"], info["ledgerId"],
+                 now, now, account_scope, peer_board_id),
             )
             try:
                 previous = read_private_json(path)

@@ -107,6 +107,7 @@ const executionNodeSchema = executionTargetSchema.extend({
   nodeName: nonblankString, userAlias: nonblankString.nullable(),
   platform: nonblankString, arch: nonblankString, createdAt: dateString, updatedAt: dateString,
   trustState: z.enum(["active", "revoked"]), relayRoute: nonblankString.nullable(),
+  accountScope: z.enum(["shared", "separate"]), peerBoardId: nonblankString.nullable(),
 });
 export type ExecutionNode = z.infer<typeof executionNodeSchema>;
 const nodeNetworkSchema = z.strictObject({

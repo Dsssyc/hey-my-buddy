@@ -347,13 +347,16 @@ EXECUTION_NODE_ID = "00000000-0000-4000-8000-000000000045"
 REMOTE_NODE_ID = "00000000-0000-4000-8000-000000000046"
 REVOKED_NODE_ID = "00000000-0000-4000-8000-000000000047"
 PREVIEW_BOARD_ID = "00000000-0000-4000-8000-000000000048"
-LOCAL_NODE = {"nodeId": EXECUTION_NODE_ID, "nodeName": "local", "userAlias": None, "alias": "local", "isLocal": True,
+REMOTE_BOARD_ID = "00000000-0000-4000-8000-000000000049"
+LOCAL_NODE = {"nodeId": EXECUTION_NODE_ID, "nodeName": f"node-{EXECUTION_NODE_ID[:4]}", "userAlias": "local",
+              "alias": "local", "isLocal": True, "accountScope": "shared", "peerBoardId": None,
               "platform": "synthetic", "arch": "synthetic", "trustState": "active", "relayRoute": None,
               "createdAt": instant(0, 0), "updatedAt": instant(0, 0)}
-REMOTE_NODE = {**LOCAL_NODE, "nodeId": REMOTE_NODE_ID, "nodeName": "Windows lab", "alias": "Windows lab", "isLocal": False,
+REMOTE_NODE = {**LOCAL_NODE, "nodeId": REMOTE_NODE_ID, "nodeName": "Windows lab", "userAlias": None,
+               "alias": "Windows lab", "isLocal": False, "accountScope": "separate", "peerBoardId": REMOTE_BOARD_ID,
                "platform": "Windows", "arch": "AMD64", "relayRoute": f"hmb-node-{REMOTE_NODE_ID}"}
 REVOKED_NODE = {**REMOTE_NODE, "nodeId": REVOKED_NODE_ID, "nodeName": "Retired runner", "alias": "Retired runner", "trustState": "revoked",
-                "relayRoute": f"hmb-node-{REVOKED_NODE_ID}"}
+                "relayRoute": f"hmb-node-{REVOKED_NODE_ID}", "accountScope": "shared", "peerBoardId": None}
 SERVICE_FIELDS = ("nodeId", "harness", "provider", "model")
 
 
@@ -2948,8 +2951,10 @@ def fixture_evaluation_db(domains: list[dict], *, multinode=False) -> sqlite3.Co
         node_id = EXECUTION_NODE_ID
         nodes = (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE) if multinode else (LOCAL_NODE,)
         connection.executemany(
-            "INSERT INTO execution_nodes(node_id,node_name,alias,is_local,platform,arch,trust_state,relay_route,created_at,updated_at)"
-            " VALUES(:nodeId,:nodeName,:userAlias,:isLocal,:platform,:arch,:trustState,:relayRoute,:createdAt,:updatedAt)", nodes)
+            "INSERT INTO execution_nodes(node_id,node_name,alias,is_local,platform,arch,trust_state,relay_route,"
+            " created_at,updated_at,account_scope,peer_board_id)"
+            " VALUES(:nodeId,:nodeName,:userAlias,:isLocal,:platform,:arch,:trustState,:relayRoute,"
+            " :createdAt,:updatedAt,:accountScope,:peerBoardId)", nodes)
         facts = model_views()
         connection.executemany("INSERT INTO models(model_id,display_name) VALUES(?,?)",
                                [(row["modelId"], row["displayName"]) for row in facts["models"]])
@@ -3446,12 +3451,15 @@ def preview_node_command(operation, params, state):
             if not state.multinode:
                 raise BoardError("C4_UNAVAILABLE", "Board networking is unconfigured")
             name = schemas.normalize_node_alias(params["nodeName"], is_local=False)
+            account_scope = params.get("accountScope", previous["accountScope"] if previous is not None else "shared")
+            peer_board_id = params.get("peerBoardId", previous["peerBoardId"] if previous is not None else None)
             connection.execute(
-                "INSERT INTO execution_nodes(node_id,node_name,platform,arch,relay_route,created_at,updated_at)"
-                " VALUES(?,?,'Windows','AMD64',?,?,?) ON CONFLICT(node_id) DO UPDATE"
+                "INSERT INTO execution_nodes(node_id,node_name,platform,arch,relay_route,created_at,updated_at,"
+                " account_scope,peer_board_id)"
+                " VALUES(?,?,'Windows','AMD64',?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE"
                 " SET node_name=excluded.node_name,trust_state='active',relay_route=excluded.relay_route,"
-                " updated_at=excluded.updated_at",
-                (node_id, name, params["relayRoute"], now, now))
+                " updated_at=excluded.updated_at,account_scope=excluded.account_scope,peer_board_id=excluded.peer_board_id",
+                (node_id, name, params["relayRoute"], now, now, account_scope, peer_board_id))
         if operation in ("node_pair", "node_rename") and "nodeAlias" in params:
             _rename_nodes(connection, [{"nodeId": node_id, "alias": params["nodeAlias"]}], now)
         elif operation == "node_revoke":

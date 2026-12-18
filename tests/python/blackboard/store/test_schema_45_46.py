@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from blackboard.store.upgrade_fixture import add_schema45_node_stock, load_fixture
 from hey_my_buddy.blackboard.store.upgrade import STEPS, upgrade_state
@@ -25,7 +26,8 @@ class Schema45To46Tests(unittest.TestCase):
                 local_health, remote_health = [dict(db.execute(
                     "SELECT rowid,* FROM harness_health WHERE node_id=? AND harness='codex'", (node_id,)
                 ).fetchone()) for node_id in (local, remote)]
-                self.assertEqual(upgrade_state(state), {"sourceSchema": 45, "targetSchema": 47})
+                with patch("hey_my_buddy.blackboard.store.upgrade.SCHEMA_VERSION", 46):
+                    self.assertEqual(upgrade_state(state), {"sourceSchema": 45, "targetSchema": 46})
                 for row in before:
                     row["node_name"] = row["alias"]
                     row["alias"] = None

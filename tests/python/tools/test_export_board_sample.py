@@ -495,7 +495,8 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(dict(sample.execute("SELECT key,value FROM meta"))["schema_version"], "44")
             self.assertEqual(sample.execute("PRAGMA foreign_key_check").fetchall(), [])
 
-    def test_schema47_exports_keep_node_bindings_and_recount_failures(self):
+    def test_schema48_exports_keep_node_bindings_and_recount_failures(self):
+        from hey_my_buddy.protocol.c4_relay import write_private_json
         from hey_my_buddy.protocol.local_node import configure_local_node
 
         board = self.source_board()
@@ -509,8 +510,10 @@ class ExportBoardSampleTests(WorkflowTestCase):
             source.row_factory = sqlite3.Row
             source.execute('BEGIN IMMEDIATE')
             source.execute(
-                "INSERT INTO execution_nodes(node_id,node_name,alias,platform,arch,relay_route,ledger_id,created_at,updated_at) "
-                "VALUES('sample-remote','Remote','Lab','win32','AMD64','private-route','private-ledger',?,?)", (now, now))
+                "INSERT INTO execution_nodes(node_id,node_name,alias,platform,arch,relay_route,ledger_id,"
+                "created_at,updated_at,account_scope,peer_board_id) "
+                "VALUES('sample-remote','Remote','Lab','win32','AMD64','private-route','private-ledger',"
+                "?,?,'separate','private-peer-board')", (now, now))
             source.execute("UPDATE execution_nodes SET ledger_id='private-local-ledger' WHERE is_local=1")
             service = tuple(source.execute(
                 'SELECT model_harness,model_provider,model_model,model_id FROM attempts WHERE attempt_id=?',
@@ -536,12 +539,22 @@ class ExportBoardSampleTests(WorkflowTestCase):
                 (local_node, *service[:3])).fetchone()[0]
         node = configure_local_node(board.directory, source_id, local_node, 'local', 1)
         node.client.close()
+        private_files = {
+            'network/known-peers.json': {'seed': 'private-seed'},
+            'network/config.json': {'clusterSecret': 'private-mesh-secret'},
+            'nodes/sample-remote.json': {'token': 'private-node-token'},
+            'pairing/ticket.json': {'ticket': 'private-ticket'},
+        }
+        for filename, contents in private_files.items():
+            write_private_json(board.directory / filename, contents)
         before = files(board.directory)
-        output47 = export_sample(board.directory, self.directory / 'sample47')
-        self.assertFalse((output47 / 'local-node').exists())
-        with closing(sqlite3.connect(output47 / DB_FILE)) as sample:
+        output48 = export_sample(board.directory, self.directory / 'sample48')
+        self.assertFalse((output48 / 'local-node').exists())
+        for filename in private_files:
+            self.assertFalse((output48 / filename).exists())
+        with closing(sqlite3.connect(output48 / DB_FILE)) as sample:
             meta = dict(sample.execute('SELECT key,value FROM meta'))
-            self.assertEqual(meta['schema_version'], '47')
+            self.assertEqual(meta['schema_version'], '48')
             self.assertNotEqual(meta[SECRET_KEY], source_secret)
             [(sample_id,)] = sample.execute('SELECT board_id FROM board_identity')
             self.assertNotEqual(sample_id, source_id)
@@ -570,6 +583,10 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(sample.execute(
                 "SELECT correspondence_id FROM model_correspondences WHERE node_id='sample-remote'").fetchall(),
                 [('catalog-on-remote',)])
+            self.assertEqual(sample.execute(
+                'SELECT account_scope,peer_board_id FROM execution_nodes ORDER BY is_local DESC',
+            ).fetchall(), [('shared', None), ('separate', None)])
+            self.assertFalse(sample.execute('SELECT 1 FROM buddies WHERE enabled != 0').fetchone())
             self.assertEqual(sample.execute('SELECT * FROM node_pairings').fetchall(), [])
             self.assertEqual(sample.execute('SELECT * FROM agent_credentials').fetchall(), [])
             self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])

@@ -589,6 +589,7 @@ NetworkText = Annotated[str, AfterValidator(lambda value: _bounded(value, 4096))
 
 class RelayNetwork(Request):
     """Configuration for the private local c4 relay."""
+    nullable_fields = frozenset({"clusterSecret"})
     c4Path: NetworkText | None = None
     bindPort: Annotated[int, Field(ge=1, le=65535)] | None = None
     bridge: NetworkText | None = None
@@ -603,9 +604,7 @@ class RelayNetwork(Request):
 
     @model_validator(mode="after")
     def _mesh(self):
-        if self.bridge is not None and self.clusterSecret is None:
-            raise ValueError("bridge requires clusterSecret")
-        if self.bridge in (None, "") and self.bridgeToken is not None:
+        if self.bridge is None and self.bridgeToken is not None:
             raise ValueError("bridgeToken requires bridge")
         return self
 
@@ -656,6 +655,8 @@ class NodePairRequest(NodeSelectionRequest):
     token: NodeToken
     ledgerId: NodeId | None = None
     boardId: NodeId | None = None
+    peerBoardId: NodeId | None = None
+    accountScope: Literal["shared", "separate"] = "shared"
 
     @model_validator(mode="after")
     def _route(self):
