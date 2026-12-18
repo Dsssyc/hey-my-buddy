@@ -100,6 +100,7 @@ import socket
 import sqlite3
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -224,7 +225,7 @@ EMIT_SCENARIOS = ("normal", "truncated", "error")
 EMIT_LAYOUT = {
     "normal": ("console.json", "macro-tasks.json", "messages-preview-run-a1.json", "messages-preview-run-a3.json",
                "messages-preview-run-b8.json", "messages-preview-run-b9.json",
-               "runtime-version.json", "tasks.json",
+               "nodes-live-mesh.json", "nodes-live.json", "runtime-version.json", "tasks.json",
                "timeline-macro-a.json", "timeline-macro-b.json", "timeline-macro-c.json", "timeline-macro-delivery.json",
                "timeline-macro-empty.json", "timeline-macro-folder.json", "timeline-macro-input.json", "timeline-standalone.json",
                "workflow-audit-preview-run-a1.json", "workflow-audit-preview-run-a2.json",
@@ -260,6 +261,8 @@ ALLOWED_OPERATIONS = (
     "concurrency_group_create", "concurrency_group_update", "concurrency_group_assign", "concurrency_group_delete",
     "cooling_group_create", "cooling_group_update", "cooling_group_assign", "cooling_group_delete",
     "node_network", "node_list", "node_rename", "node_pair", "node_revoke", "node_account_scope", "harness_set",
+    "mesh_configure", "mesh_join", "mesh_link", "mesh_invite", "mesh_discover", "mesh_requests",
+    "mesh_pair", "mesh_complete", "mesh_approve", "mesh_reject", "inbound_list", "inbound_stop", "inbound_revoke",
 )
 #: Operations the 0.15.1 read-only repair removed from the browser surface.
 REMOVED_OPERATIONS = (
@@ -271,7 +274,7 @@ REMOVED_OPERATIONS = (
 #: Reads served by the synthetic preview.
 PREVIEW_READ_OPERATIONS = ("workflow_get", "message_list", "selection_get", "selection_list", "buddy_list")
 
-STATUS_BY_CODE = {"INVALID_ARGUMENT": 400, "METHOD_NOT_FOUND": 404, "NOT_FOUND": 404, "FORBIDDEN": 403,
+STATUS_BY_CODE = {"INVALID_ARGUMENT": 400, "PAIRING_NOT_FOUND": 404, "C4_UNAVAILABLE": 503, "METHOD_NOT_FOUND": 404, "NOT_FOUND": 404, "FORBIDDEN": 403,
                   "UNSUPPORTED": 501, "SERVICE_UNAVAILABLE": 503,
                   "INTERNAL_ERROR": 500, "MESSAGE_TOO_LARGE": 413,
                   "REVISION_CONFLICT": 409, "CONFLICT": 409, "ALIAS_CONFLICT": 409, "MACRO_TASK_NOT_SETTLED": 409,
@@ -357,6 +360,47 @@ REMOTE_NODE = {**LOCAL_NODE, "nodeId": REMOTE_NODE_ID, "nodeName": "Windows lab"
                "platform": "Windows", "arch": "AMD64", "relayRoute": f"hmb-node-{REMOTE_NODE_ID}"}
 REVOKED_NODE = {**REMOTE_NODE, "nodeId": REVOKED_NODE_ID, "nodeName": "Retired runner", "alias": "Retired runner", "trustState": "revoked",
                 "relayRoute": f"hmb-node-{REVOKED_NODE_ID}", "accountScope": "shared", "peerBoardId": None}
+
+BRIDGE_NODE_ID = "00000000-0000-4000-8000-000000000051"
+OFFLINE_NODE_ID = "00000000-0000-4000-8000-000000000052"
+DISCOVERED_NODE_ID = "00000000-0000-4000-8000-000000000053"
+INCOMING_NODE_ID = "00000000-0000-4000-8000-000000000054"
+INCOMING_BOARD_ID = "00000000-0000-4000-8000-000000000055"
+INCOMING_PAIR_ID = "00000000-0000-4000-8000-000000000056"
+PREVIEW_BRIDGE = "https://bridge.synthetic.invalid"
+PREVIEW_SEED = "iroh://" + "5" * 64
+
+def extra_mesh_node(node_id: str, name: str) -> dict:
+    return {**REMOTE_NODE, "nodeId": node_id, "nodeName": name, "alias": name, "platform": "Linux", "arch": "x86_64",
+            "accountScope": "shared", "peerBoardId": None, "relayRoute": f"hmb-node-{node_id}"}
+
+
+MESH_NODES = (extra_mesh_node(BRIDGE_NODE_ID, "Singapore GPU"), extra_mesh_node(OFFLINE_NODE_ID, "Lab ARM box"))
+DISCOVERED_PEER = {"nodeId": DISCOVERED_NODE_ID, "nodeName": "Dev VM", "platform": "linux", "arch": "x86_64",
+                   "boardId": "00000000-0000-4000-8000-000000000057", "contractVersion": "0.84.0",
+                   "relayRoute": f"hmb-node-{DISCOVERED_NODE_ID}", "pairRoute": f"hmb-pair-{DISCOVERED_NODE_ID}"}
+INCOMING_REQUEST = {"requestId": INCOMING_PAIR_ID, "nodeId": INCOMING_NODE_ID, "nodeName": "Studio laptop",
+                    "boardId": INCOMING_BOARD_ID, "direction": "bidirectional", "status": "pending",
+                    "side": "incoming", "sas": "482917", "expiresAt": 1_900_000_000}
+INBOUND_PEER = {"boardId": REMOTE_BOARD_ID, "peerNodeId": REMOTE_NODE_ID, "peerNodeName": REMOTE_NODE["nodeName"],
+                "pairedAt": instant(8, 12), "state": "active", "activeCount": 1}
+INBOUND_EXECUTION = {
+    "boardId": REMOTE_BOARD_ID, "nodeId": EXECUTION_NODE_ID, "generation": 1,
+    "taskId": "00000000-0000-4000-8000-000000000058", "attemptId": "00000000-0000-4000-8000-000000000059",
+    "ledgerId": "00000000-0000-4000-8000-000000000060", "sourceNodeName": REMOTE_NODE["nodeName"],
+    "status": "running", "stopped": False, "cancelRequested": False, "stopInitiator": None, "terminationReason": None,
+    "acceptedAt": instant(9, 12), "startedAt": instant(9, 12, 5), "finishedAt": None,
+    "displayHarness": "codex", "displayModel": "gpt-5-codex",
+}
+
+
+def preview_nodes(multinode: bool, mesh: bool) -> tuple[dict, ...]:
+    if mesh:
+        return ({**LOCAL_NODE, "platform": "macOS", "arch": "ARM64"},
+                {**REMOTE_NODE, "accountScope": "shared"}, *MESH_NODES)
+    return (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE) if multinode else (LOCAL_NODE,)
+
+
 SERVICE_FIELDS = ("nodeId", "harness", "provider", "model")
 
 
@@ -372,16 +416,43 @@ def execution_node(state: PreviewState | None = None, run_id: str | None = None)
 
 def execution_nodes(state: PreviewState | None = None) -> list[dict]:
     if state is None or state.policy_db is None:
-        return [LOCAL_NODE.copy()] if state is None or not state.multinode else [node.copy() for node in (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE)]
+        return [LOCAL_NODE.copy()] if state is None else [node.copy() for node in preview_nodes(state.multinode, state.mesh_topology)]
     from hey_my_buddy.blackboard.store.db import execution_node_view, ordered_execution_nodes
     return [execution_node_view(row) for row in ordered_execution_nodes(state.policy_db)]
 
 
 def node_network(state: PreviewState | None = None) -> dict:
-    configured = state is not None and state.multinode
-    return {"configured": configured, "state": "online" if configured else "offline", "boardId": PREVIEW_BOARD_ID,
-            "relayId": f"hmb-board-{PREVIEW_BOARD_ID}" if configured else None,
-            "bridgeUrl": "https://bridge.synthetic.invalid" if configured else None}
+    bridge = state.mesh_bridge if state is not None else None
+    return {"configured": bridge is not None, "state": "online" if bridge else "offline", "boardId": PREVIEW_BOARD_ID,
+            "relayId": f"hmb-node-{EXECUTION_NODE_ID}" if bridge else None, "bridgeUrl": bridge}
+
+
+def nodes_live(state: PreviewState | None = None) -> dict:
+    network = node_network(state)
+    network.update(seedUrl=PREVIEW_SEED if network["configured"] else None, peers=[])
+    result = {"network": network, "discoveredPeers": [], "pairingRequests": [], "inboundPeers": [],
+              "inboundExecutions": [], "activeExecutionsByNode": {}}
+    if state is None or not network["configured"]:
+        return result
+
+    def peer(node_id, kind, rtt=None):
+        return {"nodeId": node_id, "relayId": f"hmb-node-{node_id}", "status": "Alive" if kind else "Dead",
+                "routeCount": 3 if kind else 0, "selectedPath": {
+                    "kind": kind, "rttMs": rtt, "sentBytes": 18_400_000, "receivedBytes": 7_100_000,
+                } if kind else None}
+
+    if state.multinode:
+        network["peers"].append(peer(REMOTE_NODE_ID, "direct_ipv4", 1.4))
+    if state.mesh_topology:
+        network["peers"].extend([peer(BRIDGE_NODE_ID, "bridge", 38.2), peer(OFFLINE_NODE_ID, None)])
+        result["activeExecutionsByNode"] = {EXECUTION_NODE_ID: 1, REMOTE_NODE_ID: 1}
+        if not state.discovery_paired:
+            result["discoveredPeers"] = [DISCOVERED_PEER.copy()]
+    if state.discovery_paired:
+        network["peers"].append(peer(DISCOVERED_NODE_ID, "direct_ipv6", 2.8))
+    result.update(pairingRequests=list(state.pairing_requests.values()),
+                  inboundPeers=list(state.inbound_peers.values()), inboundExecutions=list(state.inbound_executions.values()))
+    return result
 
 
 def buddy_view(identity: dict | None, state: PreviewState | None = None, run_id: str | None = None) -> dict | None:
@@ -1615,8 +1686,15 @@ FIXTURES = build_runs()
 class PreviewState:
     """One synthetic case's volatile control state, never a connection to a board."""
 
-    def __init__(self, *, multinode=False):
+    def __init__(self, *, multinode=False, mesh_topology=False):
         self.multinode = multinode
+        self.mesh_topology = mesh_topology
+        self.mesh_bridge = PREVIEW_BRIDGE if multinode else None
+        self.discovery_paired = False
+        self.pairing_requests = {INCOMING_PAIR_ID: INCOMING_REQUEST.copy()} if mesh_topology else {}
+        self.pair_polls: dict[str, int] = {}
+        self.inbound_peers = {REMOTE_BOARD_ID: INBOUND_PEER.copy()} if mesh_topology else {}
+        self.inbound_executions = {INBOUND_EXECUTION["attemptId"]: INBOUND_EXECUTION.copy()} if mesh_topology else {}
         self.deleted: dict[str, dict] = {}
         self.removed_runs: set[str] = set()
         self.quota_receipts: dict[tuple[str, str], tuple[dict, dict]] = {}
@@ -2937,7 +3015,7 @@ def router_records(buddies: list[dict], ordered: list[str]) -> list[dict]:
     return rows
 
 
-def fixture_evaluation_db(domains: list[dict], *, multinode=False) -> sqlite3.Connection:
+def fixture_evaluation_db(domains: list[dict], *, multinode=False, mesh_topology=False) -> sqlite3.Connection:
     """Load invented catalogue, policy and evaluation facts into a private in-memory database."""
     from hey_my_buddy.blackboard.store.db import SCHEMA
     from hey_my_buddy.blackboard.routing.statistics import _add_sample
@@ -2949,7 +3027,7 @@ def fixture_evaluation_db(domains: list[dict], *, multinode=False) -> sqlite3.Co
         connection.execute("PRAGMA foreign_keys=ON")
         connection.executescript(SCHEMA)
         node_id = EXECUTION_NODE_ID
-        nodes = (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE) if multinode else (LOCAL_NODE,)
+        nodes = preview_nodes(multinode, mesh_topology)
         connection.executemany(
             "INSERT INTO execution_nodes(node_id,node_name,alias,is_local,platform,arch,trust_state,relay_route,"
             " created_at,updated_at,account_scope,peer_board_id)"
@@ -3390,7 +3468,7 @@ def work_control_reply(operation: str, params: dict, state: PreviewState | None)
 
 def preview_policy_db(state):
     if state.policy_db is None:
-        state.policy_db = fixture_evaluation_db(preview_domains(), multinode=state.multinode)
+        state.policy_db = fixture_evaluation_db(preview_domains(), multinode=state.multinode, mesh_topology=state.mesh_topology)
     return state.policy_db
 
 
@@ -3496,6 +3574,111 @@ def preview_node_command(operation, params, state):
     return next(node for node in execution_nodes(state) if node["nodeId"] == node_id)
 
 
+def preview_mesh_command(operation: str, params: dict, state: PreviewState) -> dict:
+    from hey_my_buddy.protocol.mesh_link import decode_link, encode_link
+    from hey_my_buddy.protocol.requests import dump_request, parse_request
+
+    fields = dump_request(parse_request(operation, params, audience="service"))
+
+    def configure(bridge: str) -> dict:
+        origin = urllib.parse.urlsplit(bridge)
+        if origin.scheme not in ("http", "https") or not origin.hostname:
+            raise BoardError("INVALID_ARGUMENT", "A Bridge URL is required")
+        state.mesh_bridge = f"{origin.scheme}://{origin.netloc.rsplit('@', 1)[-1]}"
+        state.node_changes += 1
+        return node_network(state)
+
+    def paired(peer: dict) -> None:
+        connection = preview_policy_db(state)
+        with connection:
+            connection.execute(
+                "INSERT INTO execution_nodes(node_id,node_name,platform,arch,relay_route,created_at,updated_at,peer_board_id)"
+                " VALUES(:nodeId,:nodeName,:platform,:arch,:relayRoute,:now,:now,:boardId)"
+                " ON CONFLICT(node_id) DO UPDATE SET trust_state='active',updated_at=excluded.updated_at",
+                {**peer, "now": instant(9, 13)})
+        state.discovery_paired |= peer["nodeId"] == DISCOVERED_NODE_ID
+        state.node_changes += 1
+
+    def decode(value, scheme):
+        try:
+            return decode_link(value, scheme)
+        except ValueError as error:
+            raise BoardError("INVALID_ARGUMENT", str(error)) from error
+
+    if operation == "mesh_configure":
+        return configure(fields["network"].get("bridge", ""))
+    if operation == "mesh_join":
+        return configure(decode(fields["link"], "hmb-mesh")["bridge"])
+    if operation in ("mesh_link", "mesh_invite"):
+        if not state.mesh_bridge:
+            raise BoardError("C4_UNAVAILABLE", "A running mesh with a seed is required")
+        mesh = {"v": 1, "bridge": state.mesh_bridge, "bridgeToken": "synthetic-preview-token",
+                "clusterSecret": "f" * 64, "seeds": [PREVIEW_SEED]}
+        if operation == "mesh_link":
+            return {"link": encode_link("hmb-mesh", mesh)}
+        invite_id = str(uuid.uuid4())
+        fact = {"v": 1, "nodeId": EXECUTION_NODE_ID, "nodeName": LOCAL_NODE["nodeName"],
+                "pairRoute": f"hmb-pair-{EXECUTION_NODE_ID}", "seedUrl": PREVIEW_SEED,
+                "inviteId": invite_id, "inviteSecret": "e" * 64}
+        if fields.get("includeMesh"):
+            fact["mesh"] = mesh
+        return {"link": encode_link("hmb-pair", fact), "inviteId": invite_id, "expiresAt": int(time.time()) + 600}
+    if operation == "mesh_discover":
+        return {"discoveredPeers": nodes_live(state)["discoveredPeers"]}
+    if operation == "mesh_requests":
+        return {"pairingRequests": nodes_live(state)["pairingRequests"]}
+    if operation == "mesh_pair":
+        peer = {key: value for key, value in DISCOVERED_PEER.items() if key != "pairRoute"}
+        target = fields["target"]
+        request_id = str(uuid.uuid4())
+        if target.startswith("hmb-pair://"):
+            ticket = decode(target, "hmb-pair")
+            if ticket["nodeId"] != DISCOVERED_NODE_ID:
+                raise BoardError("PAIRING_NOT_FOUND", "Unknown synthetic peer")
+            if "mesh" in ticket:
+                configure(ticket["mesh"]["bridge"])
+            paired(peer)
+            return {"requestId": request_id, "status": "complete", "peer": peer}
+        if target != DISCOVERED_PEER["pairRoute"] or state.discovery_paired:
+            raise BoardError("PAIRING_NOT_FOUND", "Unknown synthetic pairing route")
+        state.pairing_requests[request_id] = {
+            "requestId": request_id, "nodeId": DISCOVERED_NODE_ID, "nodeName": peer["nodeName"],
+            "status": "pending", "side": "outgoing", "expiresAt": int(time.time()) + 180, "sas": "731049",
+        }
+        return {"peer": peer, **{key: state.pairing_requests[request_id][key] for key in ("requestId", "status", "expiresAt", "sas")}}
+    if operation in ("mesh_approve", "mesh_reject", "mesh_complete"):
+        request_id = fields["requestId"]
+        request = state.pairing_requests.get(request_id)
+        side = "outgoing" if operation == "mesh_complete" else "incoming"
+        if request is None or request["side"] != side:
+            raise BoardError("PAIRING_NOT_FOUND", "Unknown synthetic pairing request")
+        if side == "incoming":
+            del state.pairing_requests[request_id]
+            return {"requestId": request_id, "status": "approved" if operation == "mesh_approve" else "rejected"}
+        state.pair_polls[request_id] = state.pair_polls.get(request_id, 0) + 1
+        peer = {key: value for key, value in DISCOVERED_PEER.items() if key != "pairRoute"}
+        complete = state.pair_polls[request_id] >= 2
+        if complete:
+            paired(peer)
+            del state.pairing_requests[request_id]
+        return {"requestId": request_id, "status": "complete" if complete else "pending", "peer": peer}
+    if operation == "inbound_list":
+        return {"attempts": list(state.inbound_executions.values())}
+    if operation == "inbound_stop":
+        attempt = state.inbound_executions.get(fields["attemptId"])
+        if attempt is None or any(attempt[key] != value for key, value in fields.items()):
+            raise BoardError("NOT_FOUND", "Unknown synthetic inbound execution")
+        attempt.update(cancelRequested=True, stopInitiator="node-owner", terminationReason="node-owner-stop")
+        return {"accepted": True, "status": attempt["status"], "stopped": False}
+    if operation == "inbound_revoke":
+        peer = state.inbound_peers.get(fields["boardId"])
+        if peer is None:
+            raise BoardError("NOT_FOUND", "Unknown synthetic inbound peer")
+        peer["state"] = "draining-revoked"
+        return {"boardId": peer["boardId"], "peerNodeId": peer["peerNodeId"], "state": peer["state"]}
+    raise AssertionError(operation)
+
+
 def publish_preview_policy(params: dict, state: PreviewState) -> dict:
     from hey_my_buddy.blackboard.evaluation import user_policy
 
@@ -3509,7 +3692,7 @@ def publish_preview_policy(params: dict, state: PreviewState) -> dict:
             raise BoardError("CONFLICT", "commandId already belongs to a different publication")
         return {**result, "duplicate": True}
 
-    connection = state.policy_db or fixture_evaluation_db(preview_domains(), multinode=state.multinode)
+    connection = state.policy_db or fixture_evaluation_db(preview_domains(), multinode=state.multinode, mesh_topology=state.mesh_topology)
     now = (datetime.fromisoformat(OBSERVED_AT) + timedelta(seconds=len(state.policy_receipts) + 1))
     try:
         with connection:
@@ -3549,7 +3732,7 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
         if params["modelId"] not in MODEL_IDS.values():
             raise PreviewError("NOT_FOUND", "Unknown modelId")
         return {"status": "unavailable", "reason": PROFILE_UNAVAILABLE_REASON}
-    if operation.startswith(("concurrency_group_", "cooling_", "node_")) or operation == "harness_set":
+    if operation.startswith(("concurrency_group_", "cooling_", "node_", "mesh_", "inbound_")) or operation == "harness_set":
         if state is None:
             raise PreviewError("INVALID_ARGUMENT", "a server instance is required")
         if scenario == "error":
@@ -3559,6 +3742,8 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
                 return preview_group_command(operation, params, state)
             if operation.startswith("node_"):
                 return preview_node_command(operation, params, state)
+            if operation.startswith(("mesh_", "inbound_")):
+                return preview_mesh_command(operation, params, state)
             from hey_my_buddy.protocol.requests import dump_request, parse_request
             fields = dump_request(parse_request(operation, params, audience="service"))
             node_id = fields.get("nodeId", EXECUTION_NODE_ID)
@@ -3641,6 +3826,7 @@ def endpoint_lines(port: int) -> tuple[str, ...]:
     base = f"http://127.0.0.1:{port}"
     return (
         f"GET  {base}/api/console",
+        f"GET  {base}/api/nodes/live",
         f"GET  {base}/api/macro-tasks",
         f"GET  {base}/api/macro-tasks/{MACRO_A}/timeline",
         f"GET  {base}/api/macro-tasks/{urllib.parse.quote(STANDALONE_GROUP, safe='')}/timeline",
@@ -3683,7 +3869,9 @@ class PreviewHTTPServer(ThreadingHTTPServer):
             return self.state
         with self.case_states_lock:
             if case not in self.case_states:
-                self.case_states[case] = PreviewState(multinode=self.scenario == "nodes" or case.startswith("nodes-"))
+                rich_mesh = case.startswith("mesh-")
+                self.case_states[case] = PreviewState(multinode=rich_mesh or self.scenario == "nodes" or case.startswith("nodes-"),
+                                                      mesh_topology=rich_mesh)
             return self.case_states[case]
 
     def server_bind(self):
@@ -3808,6 +3996,8 @@ class PreviewHandler(BaseHTTPRequestHandler):
                 return self._page()
             if path == "/api/console":
                 return self._json(200, console_snapshot(self.server.scenario, self._assets_ready(), self.state))
+            if path == "/api/nodes/live":
+                return self._json(200, nodes_live(self.state))
             if path == "/api/macro-tasks":
                 params = parse_query(query, frozenset({"limit", "query", "filter", "sort", "group", "before"}))
                 return self._json(200, macro_task_page(params, self.state))
@@ -4646,6 +4836,9 @@ def emit_fixture_files() -> list[dict]:
         add(scenario, "console.json", "console-snapshot", "GET /api/console", 200, "accepted",
             console_snapshot(scenario, assets_ready=False), request={})
         if scenario == "normal":
+            add(scenario, "nodes-live.json", "nodes-live", "GET /api/nodes/live", 200, "accepted", nodes_live(), request={})
+            add(scenario, "nodes-live-mesh.json", "nodes-live", "GET /api/nodes/live", 200, "accepted",
+                nodes_live(PreviewState(multinode=True, mesh_topology=True)), request={})
             # Settings reads version facts separately from the slim snapshot.
             add(scenario, "runtime-version.json", "runtime-version", "GET /api/runtime-version",
                 200, "accepted", runtime_version_report(), request={})

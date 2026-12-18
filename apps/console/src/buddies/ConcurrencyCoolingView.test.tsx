@@ -23,7 +23,7 @@ const shared = concurrencyGroup("shared", {
   ],
 });
 const other = concurrencyGroup("other", {
-  name: "Independent", members: [
+  name: "Independent", limit: 2, members: [
     { ...miniModel, nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 1 },
   ],
 });
@@ -73,7 +73,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it("strips redundant default prefixes, highlights cross-harness pools, and hides disabled concurrency groups by default", async () => {
+it("strips redundant default prefixes, highlights cross-harness pools and collapses disabled members inside a group", async () => {
   const defaultEnabled = concurrencyGroup("g-default", {
     name: "codex / openai / gpt-5-codex",
     members: [
@@ -102,7 +102,7 @@ it("strips redundant default prefixes, highlights cross-harness pools, and hides
   expect(within(nav).getByRole("button", { name: /BYOK Shared Pool.*跨 Harness · 2/ })).toBeTruthy();
   const defaultBtn = within(nav).getByRole("button", { name: /gpt-5-codex.*2 节点/ });
   expect(defaultBtn.textContent).not.toContain("codex / openai /");
-  expect(within(nav).queryByRole("button", { name: /unused-model/ })).toBeNull();
+  expect(within(nav).getByRole("button", { name: /unused-model/ })).toBeTruthy();
 
   await user.click(defaultBtn);
   const detail = screen.getByRole("region", { name: "gpt-5-codex" });
@@ -111,11 +111,11 @@ it("strips redundant default prefixes, highlights cross-harness pools, and hides
 
   const search = screen.getByRole("searchbox", { name: "搜索模型、节点或并发组" });
   await user.type(search, "unused");
-  await user.click(screen.getByRole("button", { name: "显示未启用（1 个匹配）" }));
   expect(within(nav).getByRole("button", { name: /unused-model/ })).toBeTruthy();
   await user.clear(search);
 
   await user.click(within(nav).getByRole("button", { name: /gpt-5-codex/ }));
+  await user.click(screen.getByRole("checkbox", { name: "显示未启用" }));
   expect(within(screen.getByRole("region", { name: "gpt-5-codex" })).getAllByRole("listitem")).toHaveLength(2);
 });
 
@@ -269,7 +269,7 @@ it("supports clearing, removing members, and confirmed dissolution on existing c
 
 it("shows a provider subtitle in concurrency sidebar only when two visible default groups share the same harness and model", async () => {
   const glmActive = concurrencyGroup("glm-active", {
-    name: "zcode / bigmodel-api-2 / GLM-5.4",
+    name: "zcode / bigmodel-api-2 / GLM-5.4", active: 1,
     members: [{ harness: "zcode", provider: "bigmodel-api-2", model: "GLM-5.4", nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 1 }],
   });
   const glmDisabled = concurrencyGroup("glm-disabled", {
@@ -283,11 +283,37 @@ it("shows a provider subtitle in concurrency sidebar only when two visible defau
   const activeBtn = within(nav).getByRole("button", { name: /GLM-5\.4/ });
   expect(activeBtn.textContent).not.toContain("bigmodel-api-2");
 
-  await user.click(screen.getByRole("checkbox", { name: "显示未启用" }));
+  await user.click(screen.getByRole("checkbox", { name: "显示单模型默认组（1）" }));
   const both = within(nav).getAllByRole("button", { name: /GLM-5\.4/ });
   expect(both).toHaveLength(2);
   expect(both.map(button => button.textContent).join(" ")).toContain("bigmodel-api-2");
   expect(both.map(button => button.textContent).join(" ")).toContain("bigmodel-standard-api");
+});
+
+it("collapses untouched single defaults and surfaces matching services through search, the toggle and deep links", async () => {
+  const idle = concurrencyGroup("idle", { name: "Untouched default", members: other.members });
+  const occupied = concurrencyGroup("busy", { name: "Occupied default", active: 1, members: other.members });
+  open({ concurrencyGroups: [idle, shared, other, occupied] });
+  const nav = within(screen.getByRole("navigation", { name: "并发组列表" }));
+  expect(nav.getAllByRole("button")).toHaveLength(3);
+  expect(nav.queryByRole("button", { name: /Untouched default/ })).toBeNull();
+  const user = userEvent.setup();
+  const search = screen.getByRole("searchbox", { name: "搜索模型、节点或并发组" });
+  await user.type(search, "Untouched");
+  expect(nav.getAllByRole("button")).toHaveLength(1);
+  expect(nav.getByRole("button", { name: /Untouched default/ })).toBeTruthy();
+  await user.clear(search);
+  const toggle = screen.getByRole("checkbox", { name: "显示单模型默认组（1）" });
+  await user.click(toggle);
+  expect(nav.getByRole("button", { name: /Untouched default/ })).toBeTruthy();
+  await user.click(toggle);
+  expect(nav.queryByRole("button", { name: /Untouched default/ })).toBeNull();
+  cleanup();
+
+  open({ concurrencyGroups: [shared, idle], limitSection: "concurrency", target: "idle" });
+  expect(screen.getByRole("button", { name: /Untouched default/ }).getAttribute("aria-current")).toBe("true");
+  expect(screen.getByRole("region", { name: "Untouched default" })).toBe(document.activeElement);
+  expect(screen.getByRole("checkbox", { name: "显示单模型默认组（1）" }).getAttribute("aria-checked")).toBe("false");
 });
 
 it("explains concurrency groups and cooling groups via the toolbar help popover", async () => {

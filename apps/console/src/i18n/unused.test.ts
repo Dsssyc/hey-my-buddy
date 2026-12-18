@@ -6,6 +6,7 @@ import zhStorage from "./zh/settings-storage";
 import zhTaskDetail from "./zh/taskDetail";
 import zhCommon from "./zh/common";
 import zhConsole from "./zh/console";
+import zhNodes from "./zh/nodes";
 
 /**
  * A word that no view says is dead text in two languages: the copy of a page holds
@@ -66,6 +67,10 @@ describe("the copy of the pages", () => {
     const source = sourceOf(pages.settings).replaceAll("settingsStorage:", "");
     expect(unused(zhSettings, source)).toEqual([]);
     expect(unused(zhStorage, source)).toEqual([]);
+  });
+
+  it("has no retired Nodes copy", () => {
+    expect(unusedNamespace(zhNodes, pages.shared, "nodes")).toEqual([]);
   });
 
   it("has no key of the Buddy page that no view uses", () => {

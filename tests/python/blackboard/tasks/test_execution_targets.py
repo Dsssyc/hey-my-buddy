@@ -35,6 +35,14 @@ class ExecutionTargetTests(WorkflowTestCase):
                                        "unavailableReason": None, "unavailableContent": None, "description": "",
                                        "contextWindow": None, "inputModalities": ["text"]}]}],
         }
+        remote_handle = SimpleNamespace(
+            set_local_buddy_enabled=lambda changes: {"results": list(changes), "catalogDigest": "0" * 64}
+        )
+        self.board_.service.nodes = SimpleNamespace(
+            local=SimpleNamespace(node_id=FIXTURE_NODE_ID),
+            active_ids=lambda: (FIXTURE_NODE_ID, REMOTE),
+            get=lambda node_id: remote_handle if node_id == REMOTE else None,
+        )
         self.ids = {
             node: [row["buddyId"] for row in self.board_.evaluation.record_catalog(self.reading, node_id=node)["buddies"]]
             for node in (FIXTURE_NODE_ID, REMOTE)

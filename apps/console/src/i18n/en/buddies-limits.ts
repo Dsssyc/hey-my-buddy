@@ -29,6 +29,8 @@ export default {
   createReply: "The service did not confirm the new group ID.",
   showDisabled: "Show disabled",
   concurrency: {
+    showDefaults: "Show single-model defaults ({{n}})",
+    defaultsCollapsed: "Single-model default groups are collapsed.",
     groupCount: "Groups {{n}}",
     enabledGroupCount: "Enabled {{n}}",
     sharedCount: "Shared {{n}}",
@@ -37,8 +39,6 @@ export default {
     search: "Search models, nodes, or concurrency groups",
     empty: "No concurrency groups yet.",
     noMatches: "No matching models or concurrency groups.",
-    noMatchesHidden: "No matching enabled concurrency groups.",
-    showHiddenMatches: "Show disabled ({{n}} matches)",
     noMembers: "No model services in this concurrency group.",
     newGroup: "New concurrency group",
     edit: "Edit",
@@ -144,6 +144,9 @@ export default {
     selectBucket: "Select all in {{name}}",
   },
   inline: {
+    limit: "Concurrency limit",
+    defaultLimit: "Clear the field to use the group’s default limit.",
+    saveLimit: "Save limit",
     concurrencyLabel: "Concurrency",
     coolingLabel: "Cooling",
     switchConcurrency: "Change concurrency group",

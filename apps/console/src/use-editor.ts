@@ -3,6 +3,7 @@ import { Joined, Message } from "./i18n/Message";
 import { isReason } from "./reason";
 import type { Reason } from "./reason";
 import i18n from "i18next";
+import { z } from "zod";
 import { useCopyState } from "./i18n/use-copy-state";
 import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -18,11 +19,17 @@ import {
 } from "./draft";
 import type { HistoryEntries, UserPolicyPublication } from "./draft";
 import { attentionIssues, blockingIssues } from "./policy";
-import type { ConsoleView, Draft, Snapshot } from "./types";
+import { nonblankString, type ConsoleView, type Draft, type Snapshot } from "./types";
 import { historySourceKey } from "./use-buddy-history";
 import { NOTICE_FADE_MS, SUCCESS_NOTICE_MS, useTimedNotice } from "./use-timed-notice";
 
 export { NOTICE_FADE_MS, SUCCESS_NOTICE_MS };
+
+const remoteResults = z.array(z.discriminatedUnion("status", [
+  z.looseObject({ nodeId: nonblankString, status: z.literal("confirmed") }),
+  z.looseObject({ nodeId: nonblankString, status: z.enum(["offline", "failed"]),
+    error: z.object({ code: nonblankString, message: nonblankString }) }),
+]));
 
 /** Local Buddy settings draft with a single idempotent policy publication. */
 export function useEditor(
@@ -141,6 +148,21 @@ export function useEditor(
     closeDraft();
   }, [draft, dirty, busy, confirming, uncertain]);
 
+  function nodeName(id: string) {
+    return snapshot.executionNodes.find(node => node.nodeId === id)?.alias ?? id;
+  }
+
+  function discardOfflineEnablement(payload: UserPolicyPublication, nodeId: string) {
+    const refused = new Set(payload.buddySettings?.filter(entry => entry.enabled !== undefined).map(entry => entry.buddyId));
+    const previous = new Map(baselineRef.current?.buddies
+      .filter(buddy => buddy.nodeId === nodeId && refused.has(buddy.buddyId))
+      .map(buddy => [buddy.buddyId, buddy.enabled]));
+    if (!previous.size) return false;
+    setDraft(current => current && { ...current, buddies: current.buddies.map(buddy => previous.has(buddy.buddyId)
+      ? { ...buddy, enabled: previous.get(buddy.buddyId)! } : buddy) });
+    return true;
+  }
+
   async function publish(payload: UserPolicyPublication) {
     if (!mayWrite()) {
       if (saveDispatched.current) {
@@ -152,7 +174,11 @@ export function useEditor(
     }
     saveDispatched.current = true;
     try {
-      await api.command("user_policy_publish", payload, csrf.current);
+      const receipt = await api.command("user_policy_publish", payload, csrf.current);
+      const remote = receipt && typeof receipt === "object" && "remoteResults" in receipt
+        ? remoteResults.safeParse(receipt.remoteResults) : null;
+      if (remote && !remote.success) throw new ApiError("INVALID_RESPONSE", () => i18n.t("common:error.submit"));
+      const refusals = remote?.data.filter(result => result.status !== "confirmed") ?? [];
       if (!alive.current) return;
       const reread = await refresh();
       if (!alive.current) return;
@@ -163,7 +189,13 @@ export function useEditor(
         return;
       }
       closeDraft();
-      setSuccessNotice(() => i18n.t("console:settingsSaved"));
+      if (refusals.length) {
+        setError(() => createElement(Joined, { items: refusals.map(result => result.status === "offline"
+          ? i18n.t("console:remoteEnableOffline", { name: nodeName(result.nodeId) })
+          : i18n.t("console:remoteEnableFailed", { name: nodeName(result.nodeId), error: result.error.message })), separator: " " }));
+      } else {
+        setSuccessNotice(() => i18n.t("console:settingsSaved"));
+      }
     } catch (failure) {
       if (!alive.current) return;
       if (isSessionExpiredRefusal(failure)) {
@@ -192,6 +224,12 @@ export function useEditor(
       saveDispatched.current = false;
       saveAmbiguous.current = false;
       setConfirming(false); setUncertain(false);
+      if (failure instanceof ApiError && ["NODE_OFFLINE", "NODE_CONTROL_UNAVAILABLE"].includes(failure.code)
+        && typeof failure.details?.nodeId === "string" && discardOfflineEnablement(payload, failure.details.nodeId)) {
+        const nodeId = failure.details.nodeId;
+        setError(() => i18n.t("console:remoteEnableOffline", { name: nodeName(nodeId) }));
+        return;
+      }
       if (failure instanceof ApiError && typeof failure.details?.buddyId === "string"
         && isReason(failure.details.reason) && failure.details.reason.code.startsWith("alias.")) {
         setAliasRefusal({ buddyId: failure.details.buddyId, reason: failure.details.reason });

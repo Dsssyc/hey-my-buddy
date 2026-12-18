@@ -310,7 +310,10 @@ class C4RelaySupervisor:
                 next_peer_read = started
                 try:
                     while not self._stop.is_set():
-                        observations = [stream.recv(timeout=0.2 / len(events)) for stream in events]
+                        try:
+                            observations = [stream.recv(timeout=0.2 / len(events)) for stream in events]
+                        except StopIteration:
+                            break
                         if self._child.poll() is not None:
                             break
                         if any(event is not None and event.kind == "closed" for event in observations):

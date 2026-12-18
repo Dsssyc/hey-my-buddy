@@ -35,7 +35,7 @@ import type { Snapshot } from "./types";
 type ManifestEntry = {
   scenario: string;
   path: string;
-  kind: "console-snapshot" | "lineage-records" | "runtime-version" | "macro-tasks-page" | "macro-task-timeline" | "workflow-get"
+  kind: "console-snapshot" | "nodes-live" | "lineage-records" | "runtime-version" | "macro-tasks-page" | "macro-task-timeline" | "workflow-get"
     | "workflow-audit" | "message-list";
   endpoint: string;
   httpStatus: number;
@@ -135,6 +135,10 @@ async function parseEntry(entry: ManifestEntry): Promise<Outcome> {
           providers: row.providers,
         })),
       };
+    } else if (entry.kind === "nodes-live") {
+      const live = await api.nodesLive();
+      outcome.facts = { configured: live.network.configured, peers: live.network.peers.map(peer => peer.selectedPath?.kind ?? null),
+        incoming: live.pairingRequests.filter(request => request.side === "incoming").length };
     } else if (entry.kind === "lineage-records") {
       // Internal task views support the probe's lineage checks; this is no HTTP read.
       const records = bodyFor(entry) as { runs: import("./types").Task[]; total: number; nextCursor: string | null };
@@ -210,12 +214,12 @@ async function parseEntry(entry: ManifestEntry): Promise<Outcome> {
 }
 
 describe("synthetic preview fixtures through the real console parsers", () => {
-  it("declares the seven preview reads and internal lineage records and a self-consistent manifest", () => {
+  it("declares the eight preview reads and internal lineage records and a self-consistent manifest", () => {
     expect(manifest.fixtureVersion).toBe(1);
     expect(manifest.source).toBe("tests/probes/macro_task_console_preview.py");
     expect(manifest.scenarios).toEqual(["normal", "truncated", "error"]);
     expect(new Set(manifest.files.map(entry => entry.kind))).toEqual(
-      new Set(["console-snapshot", "lineage-records", "runtime-version", "macro-tasks-page", "macro-task-timeline", "workflow-get", "workflow-audit", "message-list"]));
+      new Set(["console-snapshot", "lineage-records", "nodes-live", "runtime-version", "macro-tasks-page", "macro-task-timeline", "workflow-get", "workflow-audit", "message-list"]));
     for (const entry of manifest.files) {
       expect(entry.expected === "accepted" ? entry.expectedCode === undefined : typeof entry.expectedCode === "string").toBe(true);
     }

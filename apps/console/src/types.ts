@@ -110,7 +110,7 @@ const executionNodeSchema = executionTargetSchema.extend({
   accountScope: z.enum(["shared", "separate"]), peerBoardId: nonblankString.nullable(),
 });
 export type ExecutionNode = z.infer<typeof executionNodeSchema>;
-const nodeNetworkSchema = z.strictObject({
+export const nodeNetworkSchema = z.strictObject({
   configured: z.boolean(), state: z.enum(["online", "offline"]),
   boardId: nonblankString, relayId: nonblankString.nullable(), bridgeUrl: nonblankString.nullable(),
 });

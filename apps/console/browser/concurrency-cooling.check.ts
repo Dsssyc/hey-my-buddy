@@ -48,6 +48,7 @@ test.describe("concurrency and cooling writes", () => {
     await open(page, "#buddies/limits");
     await page.locator(cSidebar).getByRole("button", { name: /Codex subscription/ }).click();
     const shared = page.getByRole("region", { name: "Codex subscription", exact: true });
+    await page.locator(cSidebar).getByRole("checkbox", { name: /Show single-model defaults/ }).check();
     const destinationNav = page.locator(cSidebar).getByRole("button", { name: /DeepSeek Flash/ });
     const service = `${cMember}[data-member-node="${windows}"]`;
     await expect(shared.locator(cMember)).toHaveCount(2);
@@ -97,6 +98,28 @@ test.describe("concurrency and cooling writes", () => {
     await addDialog.getByRole("button", { name: /Select filtered/ }).click();
     await addDialog.getByRole("button", { name: "Move into group (1)" }).click();
     await expect(shared.locator(service)).toHaveCount(1);
+  });
+
+  test("reveals untouched default groups via search, the checkbox, and a stable deep link", async ({ page }) => {
+    await open(page, "#buddies/limits/concurrency");
+    const sidebar = page.locator(cSidebar);
+    const toggle = sidebar.getByRole("checkbox", { name: /Show single-model defaults/ });
+    const search = sidebar.getByRole("searchbox");
+    const flash = sidebar.getByRole("button", { name: /DeepSeek Flash/ });
+    await expect(toggle).not.toBeChecked();
+    await expect(flash).toHaveCount(0);
+    await search.fill("deepseek flash");
+    await expect(flash).toBeVisible();
+    const group = await flash.getAttribute("data-group-id");
+    await search.clear();
+    await expect(flash).toHaveCount(0);
+    await toggle.check();
+    await expect(flash).toBeVisible();
+    await toggle.uncheck();
+    await page.goto(`#buddies/limits/concurrency/${group}`);
+    await expect(flash).toHaveAttribute("aria-current", "true");
+    await expect(page.getByRole("region", { name: "DeepSeek Flash", exact: true })).toBeFocused();
+    await expect(toggle).not.toBeChecked();
   });
 
   test("creates, edits, deletes concurrency groups and manages cooling groups end-to-end", async ({ page }) => {
@@ -154,6 +177,12 @@ test.describe("concurrency and cooling writes", () => {
     const drawer = page.locator("[data-slot=model-drawer]");
     await expect(drawer.locator("[data-slot=model-concurrency-trigger]")).toContainText("Codex subscription");
     await expect(drawer.locator("[data-slot=model-cooling-trigger]")).toContainText("Standalone");
+
+    const limit = drawer.getByRole("spinbutton", { name: "Concurrency limit" });
+    await limit.fill("7");
+    await drawer.getByRole("button", { name: "Save limit" }).click();
+    await expect(drawer.getByRole("meter")).toHaveAttribute("aria-valuemax", "7");
+    await expect(page).toHaveURL(/#buddies\/models\//);
 
     // Assign to existing cooling group directly from Models drawer.
     await drawer.locator("[data-slot=model-cooling-trigger]").click();

@@ -4,6 +4,7 @@ import enBuddies from "./en/buddies";
 import enCommon from "./en/common";
 import enReasons from "./en/reasons";
 import enConsole from "./en/console";
+import enNodes from "./en/nodes";
 import enMacroHeader from "./en/macroHeader";
 import enShell from "./en/shell";
 import enSettings from "./en/settings";
@@ -14,6 +15,7 @@ import zhBuddies from "./zh/buddies";
 import zhCommon from "./zh/common";
 import zhReasons from "./zh/reasons";
 import zhConsole from "./zh/console";
+import zhNodes from "./zh/nodes";
 import zhMacroHeader from "./zh/macroHeader";
 import zhShell from "./zh/shell";
 import zhSettings from "./zh/settings";
@@ -24,9 +26,9 @@ import { tasks as zhTasks } from "./zh/tasks";
 /** One namespace per page, so that pages can be written independently. */
 const resources = {
   zh: { reasons: zhReasons, shell: zhShell, buddies: zhBuddies, taskDetail: zhTaskDetail, tasks: zhTasks,
-    macroHeader: zhMacroHeader, common: zhCommon, console: zhConsole, settingsStorage: zhSettingsStorage, settings: zhSettings },
+    macroHeader: zhMacroHeader, common: zhCommon, console: zhConsole, settingsStorage: zhSettingsStorage, settings: zhSettings, nodes: zhNodes },
   en: { reasons: enReasons, shell: enShell, buddies: enBuddies, taskDetail: enTaskDetail, tasks: enTasks,
-    macroHeader: enMacroHeader, common: enCommon, console: enConsole, settingsStorage: enSettingsStorage, settings: enSettings },
+    macroHeader: enMacroHeader, common: enCommon, console: enConsole, settingsStorage: enSettingsStorage, settings: enSettings, nodes: enNodes },
 };
 type Language = keyof typeof resources;
 export type LanguageChoice = "browser" | Language;

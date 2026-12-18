@@ -21,6 +21,9 @@
   --buddy-domain-2: #547e4b;
   --buddy-domain-3: #6b7939;
   --buddy-domain-4: #82712d;
+  /* Transport paths in the node topology. */
+  --mesh-p2p: #16827d;
+  --mesh-bridge: #a87900;
   --surface: #ffffff;
   --ruler-ground: #e5e2d8;
   --sunk: #f8f7f2;
@@ -75,6 +78,8 @@
   --buddy-domain-2: #9ddb8f;
   --buddy-domain-3: #bdd377;
   --buddy-domain-4: #e0c766;
+  --mesh-p2p: #54e0d8;
+  --mesh-bridge: #facb39;
   --surface: #16171a;
   --ruler-ground: #25282d;
   --sunk: #121315;

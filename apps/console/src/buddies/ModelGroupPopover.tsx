@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { Check, ChevronDown, Layers, Plus, Split } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -30,6 +30,31 @@ const DEFAULT_CONCURRENCY_LIMIT = 2;
 
 function groupCommand(api: ConsoleApi, csrfToken: string, operation: string, params: Record<string, unknown>) {
   return api.command(operation, { ...params, requestId: crypto.randomUUID() }, csrfToken);
+}
+
+function InlineConcurrencyLimit({ group, disabled, onSave }: {
+  group: ConcurrencyGroup; disabled: boolean; onSave: (limit: number | null) => Promise<boolean>;
+}) {
+  const { t } = useTranslation("buddies");
+  const id = useId();
+  const [draft, setDraft] = useState<string | null>(null);
+  const value = draft ?? (group.limit === null ? "" : String(group.limit));
+  const limit = value === "" ? null : Number(value);
+  const valid = limit === null || (/^\d+$/.test(value) && Number.isSafeInteger(limit) && limit > 0);
+  const dirty = limit !== group.limit;
+  return <form className="flex flex-wrap items-center gap-1.5" onSubmit={async event => {
+    event.preventDefault();
+    if (valid && dirty && await onSave(limit)) setDraft(null);
+  }}>
+    <label htmlFor={id} className="text-ink3">{t("limits.inline.limit")}</label>
+    <Input id={id} type="number" min={1} step={1} inputMode="numeric" value={value}
+      className="h-7 w-16 bg-card px-2 text-sm shadow-none tabular-nums"
+      placeholder={String(group.effectiveLimit)} disabled={disabled}
+      aria-invalid={!valid || undefined} aria-description={t("limits.inline.defaultLimit")}
+      onChange={event => setDraft(event.target.value)} />
+    <Button type="submit" variant="outline" size="sm" className="h-7 px-2 text-xs"
+      disabled={disabled || !valid || !dirty}>{t("limits.inline.saveLimit")}</Button>
+  </form>;
 }
 
 /**
@@ -66,6 +91,7 @@ export function ModelGroupControls({
   const [newCoolingName, setNewCoolingName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [limitError, setLimitError] = useState("");
   const sending = useRef(false);
   const navigating = useRef(false);
 
@@ -109,17 +135,19 @@ export function ModelGroupControls({
     ));
   }, [coolingQuery, coolingSummaries]);
 
-  async function mutate(run: () => Promise<unknown>, onSuccess?: () => void) {
-    if (!canWrite || sending.current) return;
+  async function mutate(run: () => Promise<unknown>, onSuccess?: () => void, report = setError) {
+    if (!canWrite || sending.current) return false;
     sending.current = true;
     setBusy(true);
-    setError("");
+    report("");
     try {
       await run();
       await refresh();
       onSuccess?.();
+      return true;
     } catch (failure) {
-      setError(errorText(failure));
+      report(errorText(failure));
+      return false;
     } finally {
       sending.current = false;
       setBusy(false);
@@ -221,6 +249,11 @@ export function ModelGroupControls({
       </Popover>
       <ConcurrencyUsage group={concurrencyGroup} className="w-10" />
       {concurrencyGroup.members.length > 1 && <span className="text-ink3">{t("limits.shared", { n: formatNumber(concurrencyGroup.members.length) })}</span>}
+      <InlineConcurrencyLimit key={concurrencyGroup.groupId} group={concurrencyGroup} disabled={disabled}
+        onSave={limit => mutate(() => groupCommand(api, snapshot.csrfToken, "concurrency_group_update", {
+          groupId: concurrencyGroup.groupId, concurrencyLimit: limit,
+        }), undefined, setLimitError)} />
+      {limitError && <p role="alert" className="basis-full text-fail">{limitError}</p>}
     </div>}
 
     <div className="flex flex-wrap items-center gap-2 text-xs">

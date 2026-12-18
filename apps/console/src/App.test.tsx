@@ -1,10 +1,11 @@
-import { nodeSnapshotFields } from "./node-fixtures";
+import { localNode, remoteNode, nodeSnapshotFields } from "./node-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "./App";
 import type { ConsoleApi } from "./api";
 import type { Snapshot } from "./types";
+import { liveMesh } from "./nodes/nodes.fixtures";
 import { modelFacts } from "./buddies/model-fixtures";
 import { levelSwitch, listed, pane, selectModel } from "./buddies/page.testing";
 
@@ -102,6 +103,30 @@ describe("console interactions", () => {
     await user.click(screen.getByRole("link", { name: "设置" }));
     await screen.findByRole("heading", { name: "主题" });
     expect(window.location.hash).toBe("#settings");
+    expect(api.command).not.toHaveBeenCalled();
+  });
+
+  it("marks incoming requests on the Nodes tab and opens Models scoped to the selected node", async () => {
+    const state = initial();
+    state.executionNodes = [localNode, remoteNode];
+    state.nodeNetwork = { ...state.nodeNetwork, configured: true, state: "online" };
+    const api = {
+      snapshot: vi.fn(async () => state), nodesLive: vi.fn(async () => liveMesh),
+      command: vi.fn(), macroTasks: vi.fn(async () => emptyMacroTasks()),
+    } as unknown as ConsoleApi;
+    window.location.hash = "#tasks";
+    const user = userEvent.setup();
+    render(<App suppliedApi={api} />);
+    const nav = await screen.findByRole("navigation", { name: "主要导航" });
+    expect(within(nav).getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(["#tasks", "#nodes", "#buddies", "#settings"]);
+    const nodes = await within(nav).findByRole("link", { name: /节点.*配对请求/ });
+    expect(nodes.querySelector("[data-slot=pending-pairings]")?.textContent).toBe("1");
+    await user.click(nodes);
+    expect(nodes.getAttribute("aria-current")).toBe("page");
+    await user.click(await screen.findByRole("button", { name: /Windows lab/ }));
+    await user.click(screen.getByRole("link", { name: "管理此节点的 Buddy" }));
+    await screen.findByRole("button", { name: /节点范围.*Windows lab/ });
+    expect(window.location.hash).toBe("#buddies/models/node/node-remote");
     expect(api.command).not.toHaveBeenCalled();
   });
 

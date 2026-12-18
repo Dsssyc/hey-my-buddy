@@ -111,7 +111,7 @@ uvx --from "$PWD/dist/hey_my_buddy-0.84.0-py3-none-any.whl" hey-my-buddy install
 - **0.x。** 版本号是 0.x 期间，契约可以在中间那位数字变动时改变；这样的升级会在一次明确的、先做备份的步骤里转换你的黑板。
 - **平台。** macOS、Linux 与 Windows 11（x64 与 ARM64）。
 - **Harness。** Worker 在 DeepSeek Harness、ZCode、Codex、Claude Code 或 Antigravity 的 CLI 里运行。各个 harness 支持什么、在各个平台上验证到哪一步，见[harness](docs/reference/harnesses.md)。
-- **执行节点。** 0.84.0 源码支持通过命令行显式选择已配对节点并操作个人网格。此前的独立进程实现已用测试替身在 macOS ARM64 与 Windows 11 x64 之间验证（[阶段 2 验收记录](docs/acceptance/adr038/phase2.md)）；现有记录尚未验证 0.84.0 统一服务、Windows 11 单进程三路 CRM Named Pipe 探针和真实跨机组网。计划中的节点拓扑页面尚未出现在这个检出中。仅经公网中继的路径、跨网漫游与远端真实模型回合仍待验证。见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
+- **执行节点。** 0.84.0 源码在每台设备上运行单进程统一的黑板与执行节点服务，可通过一级「节点（`#nodes`）」动态拓扑控制台或命令行配对受信任设备（`hmb-mesh://` 配合 6 位 SAS 确认，或 10 分钟单次 `hmb-pair://` 票据）。真实 `c4` 三节点双路径配对、Windows 11 x64 单进程三路 CRM Named Pipe 探针（`c4 0.9.0-rc.7`）、单源目录同步、`node-owner-stop` 跨板结算与无头 Chromium 拓扑检查均已通过；仅经公网中继的路径、跨网漫游与 0.84.0 统一服务上的真实跨机模型回合尚待实机验证。见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
 - **账户与条款。** hey-my-buddy 用的是你自己的 harness 账户与套餐。它怎样使用这些账户、任务的文字会发到哪里、哪些条款适用，见[账户与条款](docs/terms.zh-CN.md)。
 
 ## 文档

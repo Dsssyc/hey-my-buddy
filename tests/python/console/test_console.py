@@ -449,7 +449,12 @@ class ConsoleSecurityTests(ConsoleTestCase):
         status = {"configured": True, "running": True, "boardId": board_id, "relayId": "fixture-relay",
                   "bridgeUrl": "https://identity:private@bridge.synthetic.invalid:443/path?query=private",
                   "peers": [{"token": token}], "routes": []}
-        board.service.network = mock.Mock(network_status=lambda: status)
+        offline = {"configured": False, "running": False, "boardId": board_id, "relayId": None,
+                   "bridgeUrl": None, "peers": [], "routes": []}
+        board.service.network = mock.Mock(
+            network_status=lambda: status,
+            configure_network=mock.Mock(return_value=offline),
+        )
         board.service.nodes = mock.Mock()
         candidate = board.service.nodes.candidate.return_value
         candidate.call.return_value = {"ledgerId": "00000000-0000-4000-8000-000000000098",
@@ -493,7 +498,15 @@ class ConsoleSecurityTests(ConsoleTestCase):
                 self.assertNotIn(token.encode(), body)
                 reply = json.loads(body)["result"]
                 self.assertEqual(reply if operation == "node_network" else reply["network"], public)
-        refused, _, _ = browser.command("node_network", {"action": "disable"}, csrf=csrf)
+        accepted, _, body = browser.command("node_network", {"action": "disable"}, csrf=csrf)
+        self.assertEqual(accepted, 200, body)
+        self.assertNotIn(token.encode(), body)
+        self.assertEqual(json.loads(body)["result"], {
+            "configured": False, "state": "offline", "boardId": board_id, "relayId": None, "bridgeUrl": None,
+        })
+        board.service.network.configure_network.assert_called_once_with({"action": "disable"})
+        refused, _, _ = browser.command("node_network", {"action": "configure", "network": {
+            "bridge": "https://bridge.synthetic.invalid:443", "bridgeToken": "token"}}, csrf=csrf)
         self.assertEqual(refused, 403)
         refused, _, _ = browser.command("node_stop", {"nodeId": local["nodeId"], "requireIdle": True}, csrf=csrf)
         self.assertEqual(refused, 404)

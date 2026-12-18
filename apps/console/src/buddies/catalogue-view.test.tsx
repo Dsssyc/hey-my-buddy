@@ -181,7 +181,7 @@ describe("the selected model", () => {
     await selectModel(user, SONNET, "Claude Code");
     const drawer = within(pane());
     expect(drawer.getByText("2 个服务 · 共享")).toBeTruthy();
-    expect(drawer.queryByRole("spinbutton")).toBeNull();
+    expect(drawer.getByRole("spinbutton", { name: "并发上限" }).getAttribute("placeholder")).toBe("2");
     await user.click(drawer.getByRole("button", { name: "切换并发组" }));
     await user.click(await screen.findByRole("link", { name: "在并发与冷却中管理" }));
     const panel = await screen.findByRole("region", { name: group.name });

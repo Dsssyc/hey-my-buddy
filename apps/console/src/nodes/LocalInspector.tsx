@@ -1,0 +1,123 @@
+import { Copy } from "lucide-react";
+import { useId, useState, type FormEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { Button } from "../components/ui/button";
+import { Checkbox } from "../components/ui/checkbox";
+import { Input } from "../components/ui/input";
+import { CopyableIdentifier } from "../components/CopyableIdentifier";
+import { formatDateTime, formatNumber } from "../i18n/format";
+import type { ExecutionNode } from "../types";
+import { ConfirmNodeAction, Facts, InspectorSection } from "./InspectorParts";
+import type { MeshSharing } from "./use-mesh-sharing";
+import type { NodeActions } from "./use-node-actions";
+import { stopBinding, type InboundExecution, type NodesLive } from "./types";
+
+export function NodeAlias({ node, actions, quietLabel = false }: { node: ExecutionNode; actions: NodeActions; quietLabel?: boolean }) {
+  const { t } = useTranslation("nodes");
+  const id = useId();
+  const [draft, setDraft] = useState<string | null>(null);
+  const value = draft ?? node.userAlias ?? "";
+  const alias = value.trim() || null;
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (await actions.run("node_rename", { nodeId: node.nodeId, nodeAlias: alias }, { snapshot: true })) setDraft(null);
+  }
+  return <form className="node-inline-form" onSubmit={event => void save(event)}>
+    <div>
+      <label htmlFor={id} className={quietLabel ? "sr-only" : undefined}>{t("alias")}</label>
+      <Input id={id} value={value} maxLength={64} placeholder={node.nodeName} disabled={!actions.canWrite}
+        onChange={event => setDraft(event.target.value)} />
+    </div>
+    <Button size="sm" variant="outline" type="submit" disabled={!actions.canWrite || alias === node.userAlias}>{t("saveAlias")}</Button>
+  </form>;
+}
+
+export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, active }: {
+  node: ExecutionNode; live: NodesLive; nodes: ExecutionNode[]; actions: NodeActions; sharing: MeshSharing;
+  onSetup: () => void; active: boolean;
+}) {
+  const { t } = useTranslation("nodes");
+  const [stop, setStop] = useState<{ execution: InboundExecution; trigger: HTMLButtonElement } | null>(null);
+  const [showRecent, setShowRecent] = useState(false);
+  const bridged = Boolean(live.network.bridgeUrl);
+  const shareable = live.network.state === "online" && live.network.seedUrl !== null;
+  const executions = live.inboundExecutions.filter(execution => !execution.stopped || execution.status === "sealing");
+  const recent = live.inboundExecutions.length - executions.length;
+  const inbound = new Map(live.inboundPeers.map(peer => [peer.boardId, peer]));
+  const nameFor = (boardId: string) => {
+    const peer = inbound.get(boardId);
+    return nodes.find(remote => remote.peerBoardId === boardId || remote.nodeId === peer?.peerNodeId)?.alias
+      ?? peer?.peerNodeName;
+  };
+  const copyField = (label: string, value: string) => <div className="node-inline-form">
+    <Input className="font-mono" type="text" aria-label={label} value={value} readOnly
+      onFocus={event => event.currentTarget.select()} />
+    <Button type="button" variant="ghost" size="icon-sm" aria-label={t("copyLink", { label })}
+      onClick={() => void sharing.copy(value)}><Copy aria-hidden="true" /></Button>
+  </div>;
+  return <>
+    <InspectorSection title={t("identity")}>
+      <Facts rows={[
+        [t("nodeName"), node.nodeName], [t("nodeId"), <CopyableIdentifier value={node.nodeId} />],
+        [t("platform"), <code>{node.platform} / {node.arch}</code>],
+      ]} />
+      <NodeAlias node={node} actions={actions} />
+    </InspectorSection>
+    <InspectorSection title={t("inboundExecutions")}>
+      {executions.length === 0 && !showRecent && <p className="node-note">{t("noInboundExecutions")}</p>}
+      {(showRecent ? live.inboundExecutions : executions).length > 0 && <ul className="node-records">
+        {(showRecent ? live.inboundExecutions : executions).map(execution => <li key={JSON.stringify(stopBinding(execution))}>
+          <div className="node-record">
+            <strong>{nameFor(execution.boardId) ?? execution.sourceNodeName ?? execution.boardId}</strong>
+            <span>{execution.displayHarness ?? t("unknown")} / {execution.displayModel ?? t("unknown")}</span>
+            <span>{execution.cancelRequested && !execution.stopped ? t("stopRequested")
+              : execution.stopped && execution.terminationReason ? t("ownerStopped") : t(`execution.${execution.status}`)}</span>
+          </div>
+          {!execution.stopped && !execution.cancelRequested &&
+            <Button variant="outline" size="sm" className="node-danger" disabled={!actions.canWrite}
+              onClick={event => setStop({ execution, trigger: event.currentTarget })}>{t("stopExecution")}</Button>}
+        </li>)}
+      </ul>}
+      {recent > 0 && <label className="node-checkbox">
+        <Checkbox checked={showRecent} onCheckedChange={value => setShowRecent(value === true)} />
+        {t("showRecent", { n: formatNumber(recent) })}
+      </label>}
+    </InspectorSection>
+    <InspectorSection title={t("inboundPeers")}>
+      {live.inboundPeers.length === 0 ? <p className="node-note">{t("noInboundPeers")}</p> : <ul className="node-records">
+        {live.inboundPeers.map(peer => <li key={peer.boardId}>
+          <div className="node-record">
+            <strong>{nameFor(peer.boardId) ?? peer.boardId}</strong>
+            {peer.pairedAt && <time dateTime={peer.pairedAt}>{formatDateTime(Date.parse(peer.pairedAt))}</time>}
+            <span>{t(peer.state === "active" ? "allowed" : "draining")} · {t("activeExecutions", { n: formatNumber(peer.activeCount) })}</span>
+          </div>
+          {peer.state === "active" && <Button size="sm" variant="outline" className="node-danger" disabled={!actions.canWrite}
+            onClick={() => void actions.run("inbound_revoke", { boardId: peer.boardId })}>{t("revokeInbound")}</Button>}
+        </li>)}
+      </ul>}
+    </InspectorSection>
+    <InspectorSection title={t("share")}>
+      {shareable ? <>
+        <div className="node-actions">
+          {bridged && <Button size="sm" variant="outline" disabled={!actions.canWrite} onClick={() => void sharing.copyLink()}>{t("copyMesh")}</Button>}
+          <Button size="sm" disabled={!actions.canWrite} onClick={() => void sharing.makeTicket(bridged)}>{t("generateTicket")}</Button>
+        </div>
+        {bridged && <label className="node-checkbox">
+          <Checkbox checked={sharing.includeMesh} onCheckedChange={value => sharing.setIncludeMesh(value === true)} disabled={!actions.canWrite} />
+          {t("includeMesh")}
+        </label>}
+        {sharing.link && copyField(t("meshLink"), sharing.link)}
+        {sharing.ticket && <>
+          {copyField(t("pairTicket"), sharing.ticket.link)}
+          <p className="node-note">{t("singleUse")} · {t("expires", { date: formatDateTime(sharing.ticket.expiresAt * 1000) })}</p>
+        </>}
+        {sharing.feedback && <p className="node-note" role="status">{t(sharing.feedback === "copied" ? "copied" : "copyFailed")}</p>}
+      </> : <Button size="sm" variant="outline" className="self-start" onClick={onSetup}>{t("configure")}</Button>}
+    </InspectorSection>
+    {stop && <ConfirmNodeAction active={active} title={t("stopTitle")} description={t("stopDescription")} label={t("stopExecution")}
+      busy={actions.busy} canWrite={actions.canWrite} error={actions.error} trigger={stop.trigger} onCancel={() => setStop(null)}
+      onConfirm={async () => {
+        if (await actions.run("inbound_stop", stopBinding(stop.execution))) setStop(null);
+      }} />}
+  </>;
+}

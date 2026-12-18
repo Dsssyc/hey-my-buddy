@@ -77,6 +77,8 @@ export default {
   "savingOrReadingTheCatalogWaitBefore": "Saving or reading the catalog; wait before editing.",
   "theSaveResultIsUnknownCheckIt": "The save result is unknown; check it or retry the same save.",
   "settingsSavedButTheNewReadFailed": "Settings saved, but the new read failed. Retry the same save to confirm.",
+  remoteEnableOffline: "Enablement was skipped for {{name}} because the remote node is unreachable.",
+  remoteEnableFailed: "Enablement failed on {{name}}. {{error}}",
   "settingsSaved": "Settings saved",
   "theSaveResultIsUnknownAndMay2": "The save result is unknown and may have taken effect; retry the same save.",
   "readingTheCatalogOrSavingTryAgain": "Reading the catalog or saving; try again shortly.",

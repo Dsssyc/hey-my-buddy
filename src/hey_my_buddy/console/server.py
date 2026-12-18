@@ -46,7 +46,7 @@ ACCESS_OPERATIONS = frozenset({"console_access_set", "console_logout", "console_
 #: Commands whose service handler may perform remote node RPCs; the console
 #: lock is released after authentication and before the call.
 CONSOLE_NETWORK_OPERATIONS = frozenset({
-    "node_pair", "node_account_scope", "user_policy_publish", "model_catalog_refresh", "capabilities",
+    "node_network", "node_pair", "node_account_scope", "user_policy_publish", "model_catalog_refresh", "capabilities",
 })
 
 #: Conditional read responses are private to this browser and always revalidate:

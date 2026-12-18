@@ -27,6 +27,8 @@ export default {
   createReply: "服务未确认新分组的标识。",
   showDisabled: "显示未启用",
   concurrency: {
+    showDefaults: "显示单模型默认组（{{n}}）",
+    defaultsCollapsed: "单模型默认组已折叠。",
     groupCount: "并发组 {{n}}",
     enabledGroupCount: "已启用 {{n}}",
     sharedCount: "共享 {{n}}",
@@ -35,8 +37,6 @@ export default {
     search: "搜索模型、节点或并发组",
     empty: "还没有并发组。",
     noMatches: "没有匹配的模型或并发组。",
-    noMatchesHidden: "已启用并发组中无匹配。",
-    showHiddenMatches: "显示未启用（{{n}} 个匹配）",
     noMembers: "此并发组暂无模型服务。",
     newGroup: "新建并发组",
     edit: "编辑",
@@ -142,6 +142,9 @@ export default {
     selectBucket: "全选 {{name}}",
   },
   inline: {
+    limit: "并发上限",
+    defaultLimit: "清空后保存可恢复默认上限。",
+    saveLimit: "保存上限",
     concurrencyLabel: "并发组",
     coolingLabel: "冷却组",
     switchConcurrency: "切换并发组",

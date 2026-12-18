@@ -853,10 +853,12 @@ class BoardService(_BaseResource):
 
     def node_network(self, request_json: str) -> str:
         def handler(params):
+            action = params.get("action", "status")
             if workflow_module.console_authority_from_scope():
-                if params.get("action", "status") != "status":
-                    raise BoardError("FORBIDDEN", "Changing Board networking requires local service authority")
-                return self.network_status()
+                if action not in ("status", "disable"):
+                    raise BoardError("FORBIDDEN", "Use mesh_configure to change networking from the console")
+                if action == "status":
+                    return self.network_status()
             return self._require_node_network().configure_network(params)
         return self._guard("node.network", request_json, handler)
 

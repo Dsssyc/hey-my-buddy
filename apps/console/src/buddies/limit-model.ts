@@ -133,7 +133,7 @@ export function describeConcurrencyGroup(group: ConcurrencyGroup): ConcurrencyGr
   else if (isShared) badge = { kind: "shared", count: members.length };
 
   const isVisibleWhenEnabledOnly = hasEnabled || isActive || isEmpty;
-  const isFeatured = isShared || !isDefaultAutoName || isActive || isEmpty;
+  const isFeatured = isShared || group.limit !== null || !isDefaultAutoName || isActive || isEmpty;
 
   return {
     group,

@@ -8,6 +8,7 @@ const views = [
   { name: "tasks", hash: `#tasks/${macro}`, ready: "[data-slot=timeline-tracks]" },
   { name: "detail", hash: `#tasks/${macro}/preview-run-a3/3`, ready: "[data-slot=task-detail]" },
   { name: "buddies", hash: "#buddies", ready: "[data-slot=catalogue-controls]" },
+  { name: "nodes", hash: "#nodes", ready: "[data-slot=node-inspector]" },
   { name: "settings", hash: "#settings", ready: "[data-slot=settings-page]" },
   { name: "drawer", hash: "#buddies", ready: "[data-slot=catalogue-controls]" },
   { name: "dialog", hash: `#tasks/${macro}`, ready: "[data-slot=timeline-tracks]" },
@@ -47,7 +48,7 @@ for (const width of [1280, 390]) for (const theme of ["light", "dark"] as const)
         const css = getComputedStyle(node);
         if (css.visibility === "hidden" || !node.textContent?.trim()) return [];
         const size = parseFloat(css.fontSize);
-        if ([12, 14, 16, 18].includes(size) ||
+        if ([12, 14, 16, 18].includes(size) || node.closest(".mesh-canvas") ||
             size === 13 && node.closest('[data-slot="macro-entry"], [data-slot="macro-filter-tabs"]') ||
             size === 12.5 && node.closest('[data-slot="macro-group-more"]')) return [];
         return [`${node.tagName}: ${css.fontSize}`];
@@ -59,7 +60,7 @@ for (const width of [1280, 390]) for (const theme of ["light", "dark"] as const)
         .map(node => ({ text: node.textContent?.trim(), height: node.getBoundingClientRect().height }))
         .filter(({ height }) => height !== 28 && height !== 32));
       expect(heights, "controls use the two shared heights").toEqual([]);
-      const structuralRadii = await page.locator('[data-slot="macro-list"], [data-slot="timeline-tracks"], [data-slot="task-detail"], [data-slot="settings-page"]').evaluateAll(nodes => nodes
+      const structuralRadii = await page.locator('[data-slot="macro-list"], [data-slot="timeline-tracks"], [data-slot="task-detail"], [data-slot="settings-page"], [data-slot="nodes-workspace"], [data-slot="node-inspector"]').evaluateAll(nodes => nodes
         .filter(node => node.getClientRects().length)
         .map(node => ({ slot: node.getAttribute("data-slot"), radius: getComputedStyle(node).borderRadius }))
         .filter(({ radius }) => radius !== "0px"));

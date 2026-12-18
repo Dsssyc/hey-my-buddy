@@ -1,4 +1,4 @@
-import { test as base, expect, type Locator, type Page } from "@playwright/test";
+import { test as base, expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
 /** All browser captures stay inside the app's own test results, regardless of the runner's cwd. */
@@ -30,6 +30,20 @@ export async function open(page: Page, hash: string): Promise<void> {
   const startupError = page.locator('main > p[role="alert"]');
   await navigation.or(startupError).first().waitFor();
   if (await startupError.isVisible()) throw new Error(`Synthetic console startup failed: ${await startupError.innerText()}`);
+}
+
+/** Give the Nodes view its own synthetic mesh and verify that its live surface is in use. */
+export async function openNodes(page: Page, context: BrowserContext, caseId: string, configured: boolean) {
+  await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": `${configured ? "mesh" : "single"}-${caseId}` });
+  const read = page.waitForResponse(response => new URL(response.url()).pathname === "/api/nodes/live");
+  await open(page, "#nodes");
+  const response = await read;
+  expect(response.ok()).toBe(true);
+  expect(response.headers()["x-hey-my-buddy-preview"]).toBe("synthetic-fixture-data");
+  expect((await response.json()).network.configured).toBe(configured);
+  const inspector = page.locator('[data-slot="node-inspector"]');
+  await expect(inspector).toBeVisible();
+  return { inspector, canvas: page.locator(".mesh-canvas"), stage: page.locator('[data-slot="mesh-stage"]') };
 }
 
 /** Expand the detail's full timeline before interacting with its slices or ruler. */

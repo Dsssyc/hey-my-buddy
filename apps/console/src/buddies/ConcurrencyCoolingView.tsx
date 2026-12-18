@@ -117,6 +117,7 @@ export function ConcurrencyCoolingView({
   const target = location.target ?? null;
   const [concurrencyQuery, setConcurrencyQuery] = useState("");
   const [coolingQuery, setCoolingQuery] = useState("");
+  const [showDefaults, setShowDefaults] = useState(false);
   const [showDisabled, setShowDisabled, setShowDisabledForView] = useViewPreference("limits.showDisabled");
   const [selectedConcurrencyId, setSelectedConcurrencyId] = useState<string | null>(
     (location.limitSection ?? "concurrency") === "concurrency" ? target : null,
@@ -222,18 +223,12 @@ export function ConcurrencyCoolingView({
   const hasHiddenDisabled = concurrencySummaries.some(summary => !summary.isVisibleWhenEnabledOnly || summary.disabledMemberCount > 0);
   const effectiveShowDisabled = showDisabled || !hasEnabledOrActive;
 
-  const visibleConcurrencyPool = useMemo(
-    () => effectiveShowDisabled ? concurrencySummaries : concurrencySummaries.filter(summary => summary.isVisibleWhenEnabledOnly),
-    [concurrencySummaries, effectiveShowDisabled],
-  );
-  const filteredConcurrency = useMemo(
-    () => concurrencyNeedle ? visibleConcurrencyPool.filter(summary => matchesGroup(summary.group, concurrencyNeedle, nodesById)) : visibleConcurrencyPool,
-    [concurrencyNeedle, nodesById, visibleConcurrencyPool],
-  );
-  const hiddenConcurrencyMatchCount = useMemo(() => {
-    if (!concurrencyNeedle || effectiveShowDisabled) return 0;
-    return concurrencySummaries.filter(summary => !summary.isVisibleWhenEnabledOnly && matchesGroup(summary.group, concurrencyNeedle, nodesById)).length;
-  }, [concurrencyNeedle, concurrencySummaries, effectiveShowDisabled, nodesById]);
+  const defaultGroupCount = concurrencyGroups.filter(group => group.members.length === 1 && group.limit === null && group.active === 0).length;
+  const filteredConcurrency = useMemo(() => concurrencySummaries.filter(({ group }) => {
+    if (concurrencyNeedle) return matchesGroup(group, concurrencyNeedle, nodesById);
+    return group.groupId === target || group.members.length > 1 || group.limit !== null || group.active > 0
+      || (showDefaults && group.members.length === 1);
+  }), [concurrencyNeedle, concurrencySummaries, nodesById, showDefaults, target]);
 
   const visibleConcurrencyProviders = useMemo(() => visibleDefaultProviders(filteredConcurrency), [filteredConcurrency]);
   const featuredConcurrency = useMemo(() => filteredConcurrency.filter(summary => summary.isFeatured), [filteredConcurrency]);
@@ -530,6 +525,10 @@ export function ConcurrencyCoolingView({
           <Input type="search" value={concurrencyQuery} onChange={event => setConcurrencyQuery(event.target.value)}
             aria-label={t("limits.concurrency.search")} placeholder={t("limits.concurrency.search")}
             className="h-8 text-xs shadow-none" />
+          {defaultGroupCount > 0 && <label className="flex items-center gap-2 text-xs text-ink2">
+            <Checkbox checked={showDefaults} onCheckedChange={checked => setShowDefaults(checked === true)} />
+            {t("limits.concurrency.showDefaults", { n: formatNumber(defaultGroupCount) })}
+          </label>}
           {hasEnabledOrActive && hasHiddenDisabled && <div className="flex items-center justify-between gap-2 text-xs text-ink2">
             <label className="flex items-center gap-2">
               <Checkbox checked={showDisabled} onCheckedChange={checked => setShowDisabled(checked === true)} />
@@ -552,10 +551,8 @@ export function ConcurrencyCoolingView({
               {singleConcurrency.map(renderConcurrencyNavItem)}
             </div>}
             {!filteredConcurrency.length && <div className="space-y-2 px-4 py-6 text-center text-xs text-ink3">
-              <p>{t(hiddenConcurrencyMatchCount > 0 ? "limits.concurrency.noMatchesHidden" : concurrencyGroups.length ? "limits.concurrency.noMatches" : "limits.concurrency.empty")}</p>
-              {hiddenConcurrencyMatchCount > 0 && <Button type="button" variant="outline" size="sm" onClick={() => setShowDisabled(true)}>
-                {t("limits.concurrency.showHiddenMatches", { n: formatNumber(hiddenConcurrencyMatchCount) })}
-              </Button>}
+              <p>{t(concurrencyNeedle ? "limits.concurrency.noMatches" :
+                defaultGroupCount > 0 && !showDefaults ? "limits.concurrency.defaultsCollapsed" : "limits.concurrency.empty")}</p>
             </div>}
           </nav>
         </ScrollArea>

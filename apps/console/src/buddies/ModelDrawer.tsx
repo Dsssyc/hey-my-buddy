@@ -124,8 +124,8 @@ function BuddySettings({ chip, data, recorded, editor, modelAvailable, onNavigat
   </div>;
 }
 
-function EffortRow({ chip, selected, onSelect, editor }: {
-  chip: BuddyChip; selected: boolean; onSelect: () => void; editor: Editor;
+function EffortRow({ chip, selected, onSelect, editor, enableLock }: {
+  chip: BuddyChip; selected: boolean; onSelect: () => void; editor: Editor; enableLock?: string;
 }) {
   const { t } = useTranslation("buddies");
   const { buddy, effort } = chip;
@@ -133,11 +133,11 @@ function EffortRow({ chip, selected, onSelect, editor }: {
   const editing = editor.editing;
   const editingLock = !editor.sessionWritable ? t("pane.locked.session") : !editing ? t("pane.locked.saving") : undefined;
   // A retired buddy can be switched off, but cannot be switched on again.
-  const canToggle = editing && (buddy.available || buddy.enabled);
-  const enableLock = editingLock ?? (!canToggle ? t("pane.locked.retired") : undefined);
+  const canToggle = editing && !enableLock && (buddy.available || buddy.enabled);
+  const hint = editingLock ?? enableLock ?? (!canToggle ? t("pane.locked.retired") : undefined);
   return <div data-slot="buddy-choice" data-selected={selected}
     className={cn("relative transition-colors duration-150 motion-reduce:transition-none", selected ? "bg-past-wash" : "hover:bg-foreground/5")}>
-    <Hint text={enableLock}><Switch checked={buddy.enabled} aria-label={t("pane.enable", { effort })}
+    <Hint text={hint}><Switch checked={buddy.enabled} aria-label={t("pane.enable", { effort })}
       className="absolute top-1.5 left-2 z-10"
       aria-disabled={!canToggle || undefined} onCheckedChange={enabled => {
         if (canToggle) editor.update(draft => ({ ...draft, buddies: draft.buddies.map(entry => entry.buddyId === buddy.buddyId ? { ...entry, enabled } : entry) }));
@@ -154,10 +154,10 @@ function EffortRow({ chip, selected, onSelect, editor }: {
 /** A model's shared settings and one selected buddy, unfolded below its row. */
 export function ModelDrawer({
   row, coolingUntil, harnessState, data, recorded, editor, api, refresh, canWrite,
-  selectedBuddyId, onSelectBuddy, onNavigate, removalLock, onRemove,
+  selectedBuddyId, onSelectBuddy, onNavigate, removalLock, onRemove, enableLock,
 }: {
   row: ModelRow; coolingUntil: string | null; harnessState?: string; data: ConsoleView; recorded: Snapshot; editor: Editor;
-  api: ConsoleApi; refresh: () => Promise<Snapshot | null>; canWrite: boolean;
+  api: ConsoleApi; refresh: () => Promise<Snapshot | null>; canWrite: boolean; enableLock?: string;
   selectedBuddyId: string; onSelectBuddy: (id: string) => void;
   onNavigate: (location: BuddyLocation) => void;
   removalLock: string; onRemove: (chip: BuddyChip | null, trigger: HTMLButtonElement) => void;
@@ -233,7 +233,7 @@ export function ModelDrawer({
           viewportProps={{ ref: listViewport, "data-slot": "buddy-list-viewport", className: "[&>div]:block! max-[900px]:h-auto max-[900px]:overflow-visible!" }}>
           <div role="group" aria-label={t("models.columns.effort")}>
             {row.chips.map(chip => <EffortRow key={chip.buddy.buddyId} chip={chip} selected={chip.buddy.buddyId === selectedBuddyId}
-              editor={editor} onSelect={() => onSelectBuddy(chip.buddy.buddyId)} />)}
+              editor={editor} enableLock={enableLock} onSelect={() => onSelectBuddy(chip.buddy.buddyId)} />)}
           </div>
         </ScrollArea>
       </div>

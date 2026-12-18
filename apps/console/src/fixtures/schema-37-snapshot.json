@@ -34,6 +34,8 @@
     "userAlias": null,
     "alias": "local",
     "isLocal": true,
+    "accountScope": "shared",
+    "peerBoardId": null,
     "platform": "synthetic",
     "arch": "synthetic",
     "trustState": "active",

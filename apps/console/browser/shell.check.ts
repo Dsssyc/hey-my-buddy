@@ -2,8 +2,8 @@ import { expect } from "@playwright/test";
 import { contrastOf, expectNoSidewaysScroll, expectTextUncut, expectWholeAndApart, open, test } from "./preview";
 
 const languages = [
-  { locale: "zh-CN", tabs: ["任务", "Buddy", "设置"], pending: "等待 Host 决定的微任务" },
-  { locale: "en-US", tabs: ["Tasks", "Buddies", "Settings"], pending: "Micro tasks waiting for their Host's decision" },
+  { locale: "zh-CN", tabs: ["任务", "节点", "Buddy", "设置"], pending: "等待 Host 决定的微任务" },
+  { locale: "en-US", tabs: ["Tasks", "Nodes", "Buddies", "Settings"], pending: "Micro tasks waiting for their Host's decision" },
 ];
 
 for (const { locale, tabs, pending } of languages) for (const width of [1440, 390]) {
@@ -16,7 +16,7 @@ for (const { locale, tabs, pending } of languages) for (const width of [1440, 39
       await open(page, "#tasks");
       const bar = page.getByRole("banner").first();
       const links = bar.getByRole("navigation").getByRole("link");
-      await expect(links).toHaveCount(3);
+      await expect(links).toHaveCount(4);
       for (const [index, name] of tabs.entries()) await expect(links.nth(index)).toContainText(name);
       await expectWholeAndApart(bar, bar.locator(":scope > *"));
       await expectWholeAndApart(bar.getByRole("navigation"), links);

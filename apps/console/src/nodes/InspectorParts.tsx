@@ -1,0 +1,60 @@
+import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { errorText } from "../api";
+import { Button } from "../components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
+import { Segmented, SegmentedItem } from "../components/ui/segmented";
+import { sasDigits } from "./topology";
+import type { PairingDirection } from "./types";
+
+export function InspectorSection({ title, children }: { title: string; children: ReactNode }) {
+  return <section className="node-inspector-section">
+    <h3>{title}</h3>
+    {children}
+  </section>;
+}
+
+export function Facts({ rows }: { rows: [string, ReactNode][] }) {
+  return <dl className="node-facts">{rows.map(([label, value]) =>
+    <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
+}
+
+export function SasCode({ code }: { code: string }) {
+  const { t } = useTranslation("nodes");
+  return <div className="node-sas" data-slot="node-sas">
+    <p>{t("checkCode")}</p>
+    <strong>{sasDigits(code)}</strong>
+  </div>;
+}
+
+export function DirectionSelect({ value, onChange, disabled }: {
+  value: PairingDirection; onChange: (value: PairingDirection) => void; disabled: boolean;
+}) {
+  const { t } = useTranslation("nodes");
+  return <Segmented className="node-segments" value={value} onValueChange={next => onChange(next === "one-way" ? "one-way" : "bidirectional")}
+    aria-label={t("direction")} disabled={disabled}>
+    <SegmentedItem value="bidirectional">{t("bidirectional")}</SegmentedItem>
+    <SegmentedItem value="one-way">{t("one-way")}</SegmentedItem>
+  </Segmented>;
+}
+
+export function ConfirmNodeAction({ active, title, description, label, busy, canWrite, error, onCancel, onConfirm, trigger }: {
+  active: boolean; title: string; description: string; label: string; busy: boolean; canWrite: boolean;
+  onCancel: () => void; onConfirm: () => void; trigger: HTMLElement; error?: unknown;
+}) {
+  const { t } = useTranslation("nodes");
+  return <Dialog open={active} onOpenChange={open => { if (!open && !busy) onCancel(); }}>
+    <DialogContent onCloseAutoFocus={event => {
+      event.preventDefault();
+      if (trigger.isConnected && !trigger.matches(":disabled")) trigger.focus();
+      else trigger.closest("aside")?.focus();
+    }}>
+      <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{description}</DialogDescription></DialogHeader>
+      {error != null && <p role="alert" className="text-sm text-fail">{errorText(error)}</p>}
+      <DialogFooter>
+        <Button variant="outline" disabled={busy} onClick={onCancel}>{t("cancel")}</Button>
+        <Button variant="destructive" disabled={!canWrite} onClick={onConfirm}>{label}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}

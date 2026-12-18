@@ -75,6 +75,8 @@ export default {
   "savingOrReadingTheCatalogWaitBefore": "正在保存或读取目录；请稍后修改。",
   "theSaveResultIsUnknownCheckIt": "保存结果未知；请核对或重试同一保存。",
   "settingsSavedButTheNewReadFailed": "设置已保存，但重新读取失败；请重试同一保存确认。",
+  remoteEnableOffline: "无法连接远端节点 {{name}}，其启用状态未保存。",
+  remoteEnableFailed: "未能保存 {{name}} 的启用状态。{{error}}",
   "settingsSaved": "设置已保存",
   "theSaveResultIsUnknownAndMay2": "保存结果未知，可能已生效；请重试同一保存。",
   "readingTheCatalogOrSavingTryAgain": "正在读取目录或保存；请稍后重试。",

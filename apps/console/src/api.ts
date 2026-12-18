@@ -1,6 +1,7 @@
 import i18n from "i18next";
 import { z } from "zod";
 import { locale } from "./i18n";
+import { nodesLiveSchema } from "./nodes/types";
 import type { PublishedVersionInfo, RuntimeVersionInfo, Configuration, ConsoleAccess, ConsoleSession, ReminderSettings, RoutingHealth, Snapshot, Preference } from "./types";
 import type {
   MacroTaskFilter, MacroTaskPage, MacroTaskQuery, MacroTaskTimeline,
@@ -481,6 +482,11 @@ export function createApi(prefix: string, fetcher: typeof fetch = fetch) {
       const data = await request(`/macro-tasks/${encodeURIComponent(macroTaskId)}/goals`, { signal });
       const parsed = macroTaskGoalsSchema.safeParse(data);
       if (!parsed.success) throw new ApiError("INVALID_RESPONSE", () => i18n.t("macroHeader:goalInvalid"));
+      return parsed.data;
+    },
+    async nodesLive(signal?: AbortSignal) {
+      const parsed = nodesLiveSchema.safeParse(await request("/nodes/live", { signal }));
+      if (!parsed.success) throw new ApiError("INVALID_RESPONSE", () => i18n.t("nodes:invalidRead"));
       return parsed.data;
     },
     /** Version facts are read once by visible settings, independent of snapshots. */
