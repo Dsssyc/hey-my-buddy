@@ -80,7 +80,8 @@ class BoundaryTests(BoardTestCase):
         after = parse_boundary("2026-10-07T12:00:00.000Z")
         projection = {
             "buddies": [{"providerCooling": {"coolingUntil": "2026-10-07T12:30:00.000Z"}}],
-            "quotaGroups": [{"coolingUntil": "2026-10-07T12:25:00.000Z"}],
+            "standaloneCooling": [],
+            "coolingGroups": [{"coolingUntil": "2026-10-07T12:25:00.000Z"}],
             "harnessesByNode": {"local": [{"providers": [{"coolingUntil": "2026-10-07T12:20:00.000Z"}],
                                            "expiresAt": "2026-10-07T12:10:00.000Z",
                                            "scanAfter": "2026-10-07T12:02:00.000Z"}]},
@@ -96,7 +97,10 @@ class BoundaryTests(BoardTestCase):
         self.assertEqual(collect_deadline(projection, after=after), parse_boundary("2026-10-07T12:20:00.000Z"))
         projection["harnessesByNode"]["local"][0]["providers"] = []
         self.assertEqual(collect_deadline(projection, after=after), parse_boundary("2026-10-07T12:25:00.000Z"))
-        projection["quotaGroups"] = [{"coolingUntil": None}]
+        projection["coolingGroups"] = [{"coolingUntil": None}]
+        projection["standaloneCooling"] = [{"coolingUntil": "2026-10-07T12:27:00.000Z"}]
+        self.assertEqual(collect_deadline(projection, after=after), parse_boundary("2026-10-07T12:27:00.000Z"))
+        projection["standaloneCooling"] = []
         self.assertEqual(collect_deadline(projection, after=after), parse_boundary("2026-10-07T12:30:00.000Z"))
         projection["buddies"][0]["providerCooling"] = None
         self.assertEqual(collect_deadline(projection, after=after), float("inf"))
@@ -104,7 +108,8 @@ class BoundaryTests(BoardTestCase):
     def test_collect_deadline_ignores_foreign_nested_fields(self):
         projection = {
             "buddies": [{"providerCooling": None, "description": {"retryAt": False}}],
-            "quotaGroups": [{"coolingUntil": None, "extra": {"coolingUntil": "2026-10-07T12:00:01.000Z"}}],
+            "standaloneCooling": [],
+            "coolingGroups": [{"coolingUntil": None, "extra": {"coolingUntil": "2026-10-07T12:00:01.000Z"}}],
             "harnessesByNode": {"local": [{"providers": [], "expiresAt": None, "scanAfter": None,
                                            "discovery": {"expiresAt": "tomorrow", "coolingUntil": 123,
                                                          "skipUntil": {}, "retryAt": [], "scanAfter": "2026-10-07T12:00:01Z"}}]},

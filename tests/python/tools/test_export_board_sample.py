@@ -33,7 +33,7 @@ TOOL = Path(__file__).resolve().parents[3] / 'tools/export_board_sample.py'
 export_sample = runpy.run_path(str(TOOL))['export_sample']
 
 #: The catalog tables the sample must carry whole, mirroring the tool's own list.
-CATALOG_TABLES = ('execution_nodes', 'quota_groups', 'model_services', 'buddies', 'catalog_current', 'evaluation_catalog',
+CATALOG_TABLES = ('execution_nodes', 'quota_groups', 'concurrency_groups', 'cooling_groups', 'model_service_cooling', 'model_services', 'buddies', 'catalog_current', 'evaluation_catalog',
                   'catalog_observations', 'catalog_pending', 'model_service_concurrency',
                   'harness_health')
 
@@ -402,11 +402,11 @@ class ExportBoardSampleTests(WorkflowTestCase):
         board.store.db.close()
         before = files(board.directory)
         output = export_sample(board.directory, self.directory / 'catalog-sample')
-        inserted = {'execution_nodes', 'quota_groups', 'model_services', 'buddies', 'catalog_current', 'harness_health'}
+        inserted = {'execution_nodes', 'concurrency_groups', 'model_services', 'buddies', 'catalog_current', 'harness_health'}
         with closing(sqlite3.connect((board.directory / DB_FILE).as_uri() + '?mode=ro', uri=True)) as source, \
                 closing(sqlite3.connect(output / DB_FILE)) as sample:
             self.assertEqual({table for table in CATALOG_TABLES if source.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()}, inserted)
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()}, inserted | {'cooling_groups', 'model_service_cooling'})
             self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
             for table in CATALOG_TABLES:
                 exists = source.execute(
@@ -495,7 +495,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(dict(sample.execute("SELECT key,value FROM meta"))["schema_version"], "44")
             self.assertEqual(sample.execute("PRAGMA foreign_key_check").fetchall(), [])
 
-    def test_schema46_exports_keep_node_bindings_and_recount_failures(self):
+    def test_schema47_exports_keep_node_bindings_and_recount_failures(self):
         from hey_my_buddy.protocol.local_node import configure_local_node
 
         board = self.source_board()
@@ -522,10 +522,8 @@ class ExportBoardSampleTests(WorkflowTestCase):
                  ('catalog-on-remote', service[0], service[1], 'remote-model', service[3], now)],
             )
             group_id = seed_model_service(source, *service[:2], 'remote-model', node_id='sample-remote', limit=3)
-            source.execute(
-                'UPDATE quota_groups SET consecutive_rejections=1,cooling_until=?,last_rejected_at=? WHERE group_id=?',
-                (now, now, group_id),
-            )
+            from hey_my_buddy.blackboard.routing.cooling import record_rejection
+            record_rejection(source, *service[:2], {}, model='remote-model', node_id='sample-remote', now=now)
             source.execute("CREATE TABLE node_pairings(node_id TEXT PRIMARY KEY, private_key TEXT NOT NULL)")
             source.execute("INSERT INTO node_pairings VALUES('sample-remote','synthetic-private-key')")
             source_id = source.execute('SELECT board_id FROM board_identity').fetchone()[0]
@@ -539,11 +537,11 @@ class ExportBoardSampleTests(WorkflowTestCase):
         node = configure_local_node(board.directory, source_id, local_node, 'local', 1)
         node.client.close()
         before = files(board.directory)
-        output46 = export_sample(board.directory, self.directory / 'sample46')
-        self.assertFalse((output46 / 'local-node').exists())
-        with closing(sqlite3.connect(output46 / DB_FILE)) as sample:
+        output47 = export_sample(board.directory, self.directory / 'sample47')
+        self.assertFalse((output47 / 'local-node').exists())
+        with closing(sqlite3.connect(output47 / DB_FILE)) as sample:
             meta = dict(sample.execute('SELECT key,value FROM meta'))
-            self.assertEqual(meta['schema_version'], '46')
+            self.assertEqual(meta['schema_version'], '47')
             self.assertNotEqual(meta[SECRET_KEY], source_secret)
             [(sample_id,)] = sample.execute('SELECT board_id FROM board_identity')
             self.assertNotEqual(sample_id, source_id)
@@ -554,13 +552,14 @@ class ExportBoardSampleTests(WorkflowTestCase):
                 'SELECT node_id,trust_state,relay_route,ledger_id FROM execution_nodes ORDER BY is_local DESC',
             ).fetchall(), [(local_node, 'active', None, None), ('sample-remote', 'revoked', None, None)])
             self.assertEqual(sample.execute(
-                'SELECT quota_group_id FROM model_services WHERE node_id=? AND model=?',
+                'SELECT concurrency_group_id FROM model_services WHERE node_id=? AND model=?',
                 ('sample-remote', 'remote-model'),
             ).fetchall(), [(group_id,)])
             self.assertEqual(sample.execute(
-                'SELECT concurrency_limit,consecutive_rejections,cooling_until,last_rejected_at'
-                ' FROM quota_groups WHERE group_id=?', (group_id,),
-            ).fetchall(), [(3, 0, None, None)])
+                'SELECT g.concurrency_limit,c.consecutive_rejections,c.last_rejected_at'
+                ' FROM model_service_cooling c JOIN model_services m USING(node_id,harness,provider,model)'
+                ' JOIN concurrency_groups g ON m.concurrency_group_id=g.group_id WHERE c.model=?', ('remote-model',),
+            ).fetchall(), [(3, 1, now)])
             self.assertEqual(dict(sample.execute('SELECT run_id,target_node_id FROM workflow_runs')),
                              {run_id: local_node})
             self.assertEqual(dict(sample.execute('SELECT attempt_id,node_id FROM attempts')),
@@ -639,7 +638,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
         with closing(sqlite3.connect((source / DB_FILE).as_uri() + '?mode=ro', uri=True)) as origin, \
                 closing(sqlite3.connect(output / DB_FILE)) as sample:
             for table in CATALOG_TABLES:
-                if table in ('model_services', 'execution_nodes', 'quota_groups'):
+                if table in ('model_services', 'execution_nodes', 'quota_groups', 'concurrency_groups', 'cooling_groups', 'model_service_cooling'):
                     self.assertIsNone(sample.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
                     continue

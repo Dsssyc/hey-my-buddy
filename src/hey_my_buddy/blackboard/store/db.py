@@ -31,7 +31,7 @@ ROUTER_SETTINGS_DDL = """CREATE TABLE router_settings (
 , exploration_every INTEGER DEFAULT 5 CHECK (exploration_every IS NULL OR exploration_every >= 2)
 , profile_buddy_id TEXT REFERENCES buddies(buddy_id) ON DELETE RESTRICT);"""
 
-SCHEMA_VERSION = 46
+SCHEMA_VERSION = 47
 DB_FILE = "board.sqlite3"
 SECRET_KEY = "capability_secret"
 AGENT_TOKEN_VERSION = 1
@@ -523,12 +523,21 @@ CREATE TABLE IF NOT EXISTS decision_requests (
 );
 """
 
-QUOTA_GROUPS_DDL = """
-CREATE TABLE quota_groups (
+CONCURRENCY_GROUPS_DDL = """
+CREATE TABLE concurrency_groups (
     group_id TEXT PRIMARY KEY CHECK (length(trim(group_id)) > 0),
     name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
     default_key TEXT UNIQUE,
     concurrency_limit INTEGER CHECK (concurrency_limit >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+COOLING_GROUPS_DDL = """
+CREATE TABLE cooling_groups (
+    group_id TEXT PRIMARY KEY CHECK (length(trim(group_id)) > 0),
+    name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
     consecutive_rejections INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_rejections >= 0),
     cooling_until TEXT,
     last_rejected_at TEXT,
@@ -553,10 +562,27 @@ CREATE TABLE model_services (
     unavailable_content TEXT,
     pending_since TEXT,
     confirmed_absent_at TEXT,
-    quota_group_id TEXT NOT NULL REFERENCES quota_groups(group_id) ON DELETE RESTRICT,
+    concurrency_group_id TEXT NOT NULL REFERENCES concurrency_groups(group_id) ON DELETE RESTRICT,
+    cooling_group_id TEXT REFERENCES cooling_groups(group_id) ON DELETE SET NULL,
     source_sequence INTEGER,
     CHECK ((unavailable_code IS NULL) = (unavailable_params_json IS NULL)),
     PRIMARY KEY (node_id, harness, provider, model)
+);
+"""
+
+MODEL_SERVICE_COOLING_DDL = """
+CREATE TABLE model_service_cooling (
+    node_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    consecutive_rejections INTEGER NOT NULL CHECK (consecutive_rejections > 0),
+    cooling_until TEXT,
+    last_rejected_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (node_id, harness, provider, model),
+    FOREIGN KEY (node_id, harness, provider, model)
+        REFERENCES model_services(node_id, harness, provider, model) ON DELETE CASCADE
 );
 """
 
@@ -595,9 +621,12 @@ CREATE TABLE buddies (
     """
 CREATE INDEX buddies_harness_idx ON buddies(node_id, harness, buddy_id);
 """,
-    QUOTA_GROUPS_DDL,
+    CONCURRENCY_GROUPS_DDL,
+    COOLING_GROUPS_DDL,
     MODEL_SERVICES_DDL,
-    "CREATE INDEX model_services_quota_group_idx ON model_services(quota_group_id);",
+    MODEL_SERVICE_COOLING_DDL,
+    "CREATE INDEX model_services_concurrency_group_idx ON model_services(concurrency_group_id);",
+    "CREATE INDEX model_services_cooling_group_idx ON model_services(cooling_group_id) WHERE cooling_group_id IS NOT NULL;",
     """
 CREATE TABLE IF NOT EXISTS evaluation_preferences (
     buddy_id        TEXT PRIMARY KEY REFERENCES buddies(buddy_id) ON DELETE RESTRICT,

@@ -100,7 +100,7 @@ class InputFailureWorkflowTests(WorkflowTestCase):
         self.assertFalse(settled["workflow"].get("autoContinued", False))
         self.assertEqual(board.call("workflow_get", {"runId": submitted["runId"]})["state"], "awaiting-host")
         with board.store.db.read() as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM quota_groups WHERE consecutive_rejections>0").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM model_service_cooling").fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM events WHERE kind='workflow.auto_continued'").fetchone()[0], 0)
 
     def test_generic_native_error_keeps_diagnostics_without_input_attention(self):

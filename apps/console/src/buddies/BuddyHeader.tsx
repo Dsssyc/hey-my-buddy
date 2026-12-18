@@ -29,16 +29,18 @@ function ViewLink({ view, label, current, className, hint, onNavigate }: {
 }
 
 /** The Buddy page's directory, Router and evaluation sections. */
-export function BuddyHeader({ location, attention, onNavigate, harnessCount, enabled, total }: {
-  harnessCount: number; enabled: number; total: number; location: BuddyLocation; attention: BuddyAttention; onNavigate: (next: BuddyLocation) => void;
+export function BuddyHeader({ location, attention, onNavigate, harnessCount, enabled, total, coolingCount = 0 }: {
+  harnessCount: number; enabled: number; total: number; coolingCount?: number;
+  location: BuddyLocation; attention: BuddyAttention; onNavigate: (next: BuddyLocation) => void;
 }) {
   const { t } = useTranslation("buddies");
   const hints = attentionHints(attention, t);
+  const limitsHint = coolingCount > 0 ? t("limits.headerCoolingHint", { n: coolingCount }) : undefined;
   return <div data-slot="buddy-header" className="relative flex h-9 shrink-0 items-center justify-between gap-3 bg-card px-3 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-0 before:h-px before:bg-border sm:gap-6 sm:px-6"><UnderlineNav aria-label={t("sections.label")} className="relative z-10 flex h-full min-w-0 items-center gap-2.5 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-[22px]">
     <ViewLink view="harness" label={t("sections.harness")} current={location.view === "harness"} className={sectionClass} onNavigate={onNavigate} />
     <ViewLink view="models" label={t("sections.models")} current={location.view === "models"} className={sectionClass}
       onNavigate={onNavigate} />
-    <ViewLink view="quota" label={t("sections.quota")} current={location.view === "quota"} className={sectionClass} onNavigate={onNavigate} />
+    <ViewLink view="limits" label={t("sections.limits")} current={location.view === "limits"} className={sectionClass} hint={limitsHint} onNavigate={onNavigate} />
     <ViewLink view="router" label={t("sections.router")} current={location.view === "router"} className={sectionClass} hint={hints.roles} onNavigate={onNavigate} />
     <ViewLink view="evaluation" label={t("sections.evaluation")} current={location.view === "evaluation"} className={sectionClass} onNavigate={onNavigate} />
   </UnderlineNav><span className="max-sm:hidden whitespace-nowrap text-xs text-ink2 tabular-nums" role="status">{t("sections.summary", { n: harnessCount, enabled, total })}</span></div>;

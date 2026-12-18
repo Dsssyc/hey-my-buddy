@@ -3,7 +3,7 @@ import json
 
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.blackboard.evaluation.native_observations import provider_rejection_view, persist
-from hey_my_buddy.blackboard.routing.quota_routing import cooling
+from hey_my_buddy.blackboard.routing.cooling import cooling
 from blackboard.quota_support import provider_state, seed_model_service
 from hey_my_buddy.blackboard.service.harness_health import read_health
 from support import FIXTURE_NODE_ID
@@ -47,18 +47,18 @@ class NativeCoolingTests(BoardTestCase):
                    "model_harness": "codex", "model_provider": "openai", "model_model": "fixture-native",
                    "started_at": "2026-09-29T09:59:00.000Z"}
         with board.store.db.write() as db:
-            group_id = seed_model_service(db, "codex", "openai", "fixture-native")
+            seed_model_service(db, "codex", "openai", "fixture-native")
             persist(db, attempt, {"providerRejection": denial()}, status="failed",
                     shutdown_confirmed=True, now=T0)
             self.assertEqual(provider_state(db, "codex", "openai"), {
-                "provider": "openai", "groupId": group_id, "groupName": "codex / openai / fixture-native",
+                "scope": "service", "provider": "openai", "model": "fixture-native", "groupId": None, "groupName": None,
                 "coolingUntil": "2026-09-29T10:30:00.000Z",
                 "consecutiveRejections": 1})
             self.assertEqual(cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "codex", "model": "fixture-native", "provider": "openai"},
                                      now=T0)["provider"], "openai")
             self.assertIsNone(cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "codex", "model": "fixture-native", "provider": "another"}, now=T0))
             self.assertEqual(read_health(db, "codex")["providers"], [
-                {"provider": "openai", "groupId": group_id, "groupName": "codex / openai / fixture-native",
+                {"scope": "service", "provider": "openai", "model": "fixture-native", "groupId": None, "groupName": None,
                 "coolingUntil": "2026-09-29T10:30:00.000Z",
                  "consecutiveRejections": 1}])
 

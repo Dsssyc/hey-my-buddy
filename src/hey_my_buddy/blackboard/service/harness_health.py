@@ -62,7 +62,7 @@ def read_health(connection, harness, *, node_id=None):
                   'reason': _not_checked(), **manual}
         return {**record, 'providers': [], 'account': account, 'permissions': permissions,
                 'permissionsVerifiedVersion': PERMISSIONS_VERIFIED_VERSIONS[harness]}
-    from ..routing.quota_routing import providers
+    from ..routing.cooling import providers
     record = json.loads(row['record_json'])
     if node_id != local:
         record = remote_discovery_view(record)
@@ -375,7 +375,7 @@ class HarnessHealth:
         coordinate_catalog_reread(self.board.directory, name, reader=reader, wait=False, node_id=node_id)
 
     def _catalog_scan_due(self, name, now, *, node_id=None):
-        from ..routing.quota_routing import _time
+        from ..routing.cooling import _time
         with self.board.db.read() as db:
             node_id = local_node_id(db) if node_id is None else node_id
             row = db.execute('SELECT scan_after FROM harness_health WHERE node_id=? AND harness=?', (node_id, name)).fetchone()
@@ -399,7 +399,7 @@ class HarnessHealth:
         a harness with no completed reading has nothing stale to re-read. An unread reservation is not an observation and never starts the shelf clock.
         """
         from ..catalog.catalog import CATALOG_SHELF_SECONDS, catalog_read_at
-        from ..routing.quota_routing import _time
+        from ..routing.cooling import _time
         with self.board.db.read() as db:
             node_id = local_node_id(db) if node_id is None else node_id
             read_at = catalog_read_at(db, name, node_id=node_id)
@@ -418,7 +418,7 @@ class HarnessHealth:
             return
         if self._closed or self.board.upgrading():
             return
-        from ..routing.quota_routing import _time
+        from ..routing.cooling import _time
         with self.board.db.write() as db:
             node_id = local_node_id(db)
             row = db.execute("SELECT checked_at FROM harness_account_reads WHERE node_id=? AND harness='codex'", (node_id,)).fetchone()

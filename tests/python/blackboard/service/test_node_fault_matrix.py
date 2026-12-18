@@ -461,7 +461,7 @@ class NodeFaultMatrixTests(BoardTestCase):
                                           f"refs/hey-my-buddy/workspaces/{clean['workspaceId']}/",
                                           f"refs/hey-my-buddy/inputs/{clean['workspaceId']}/"), b"")
 
-    def test_offline_remote_holds_only_its_shared_quota_group(self):
+    def test_offline_remote_holds_only_its_shared_concurrency_group(self):
         with self.remote_node() as (node, fixture, (_local_state, executable), _other):
             remote = node.binding["nodeId"]
             with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
@@ -470,13 +470,13 @@ class NodeFaultMatrixTests(BoardTestCase):
             self.set_harness(local, executable)
             with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
                 groups = {(node_id, model): group for node_id, model, group in db.execute(
-                    "SELECT node_id,model,quota_group_id FROM model_services"
+                    "SELECT node_id,model,concurrency_group_id FROM model_services"
                     " WHERE harness='codex' AND provider='openai'")}
                 shared = groups[remote, "fixture-model"]
                 distinct = groups[local, "other-model"]
                 self.assertEqual(groups[local, "fixture-model"], shared)
                 self.assertNotEqual(distinct, shared)
-                db.executemany("UPDATE quota_groups SET concurrency_limit=1 WHERE group_id=?",
+                db.executemany("UPDATE concurrency_groups SET concurrency_limit=1 WHERE group_id=?",
                                [(shared,), (distinct,)])
 
             source = self.source()

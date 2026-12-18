@@ -45,7 +45,7 @@ def buddy_problem(connection, buddy_id: str, routing_mode: str, *, now=None) -> 
     health = read_health(connection, row["harness"], node_id=row["node_id"])
     if health["status"] != "ready":
         return unavailable("router-harness-unavailable", **({"cause": health["reason"]} if health.get("reason") else {}))
-    from .quota_routing import cooling
+    from .cooling import cooling
     cooldown = cooling(connection, row, now=now)
     if cooldown is not None:
         return unavailable("router-quota-exhausted", retryAt=cooldown["coolingUntil"])

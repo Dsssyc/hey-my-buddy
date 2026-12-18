@@ -32,31 +32,31 @@ describe("provider cooldown", () => {
 
   it.each([true, false])("reports cleared=%s from the flat reply and refreshes", async cleared => {
     const user = userEvent.setup();
-    const f = fixture({ harnesses: rows(), replies: { quota_redetect: () => reply(cleared) } });
+    const f = fixture({ harnesses: rows(), replies: { cooling_clear: () => reply(cleared) } });
     await openHarness(f, "#buddies/models");
     await user.click(clear());
     expect(await screen.findByText(cleared ? "已解除冷却" : "当前未在冷却")).toBeTruthy();
-    expect(f.command).toHaveBeenCalledWith("quota_redetect", expect.objectContaining({ harness: "dsh", provider: "zai", requestId: expect.any(String) }), "csrf");
+    expect(f.command).toHaveBeenCalledWith("cooling_clear", expect.objectContaining({ harness: "dsh", provider: "zai", requestId: expect.any(String) }), "csrf");
     expect(f.snapshotMock.mock.calls.length).toBeGreaterThan(1);
     expect(sessionStorage.length).toBe(0);
   });
 
   it.each([true, false])("retries from the header without changing expanded=%s", async expanded => {
     const user = userEvent.setup();
-    const f = fixture({ harnesses: rows(), replies: { quota_redetect: () => reply(true) } });
+    const f = fixture({ harnesses: rows(), replies: { cooling_clear: () => reply(true) } });
     await openHarness(f, "#buddies/models");
     const fold = foldHandle("DSH");
     if ((fold.getAttribute("aria-expanded") === "true") !== expanded) await user.click(fold);
     await user.click(clear());
     expect(fold.getAttribute("aria-expanded")).toBe(String(expanded));
     expect(document.querySelector("[data-slot=harness-card] #harness-title-dsh")?.closest("[data-slot=harness-card]")?.querySelector("[data-slot=harness-details]")).toBeTruthy();
-    expect(f.calls).toEqual([{ operation: "quota_redetect", params: expect.objectContaining({ harness: "dsh", provider: "zai" }) }]);
+    expect(f.calls).toEqual([{ operation: "cooling_clear", params: expect.objectContaining({ harness: "dsh", provider: "zai" }) }]);
   });
 
   it("replays the same request after a lost or invalid reply, including duplicate receipt", async () => {
     const user = userEvent.setup();
     const replies = [() => { throw new ApiError("NETWORK_ERROR", "回复未知"); }, () => ({}), () => reply(true, true)];
-    const f = fixture({ harnesses: rows(), replies: { quota_redetect: () => replies.shift()!() } });
+    const f = fixture({ harnesses: rows(), replies: { cooling_clear: () => replies.shift()!() } });
     await openHarness(f, "#buddies/models");
     await user.click(clear());
     await screen.findByRole("alert");
@@ -64,7 +64,7 @@ describe("provider cooldown", () => {
     await screen.findByText("解除冷却的结果未知；请重放此请求。");
     await user.click(clear());
     await screen.findByText("已解除冷却");
-    const calls = f.calls.filter(call => call.operation === "quota_redetect");
+    const calls = f.calls.filter(call => call.operation === "cooling_clear");
     expect(calls).toHaveLength(3);
     expect(new Set(calls.map(call => call.params.requestId)).size).toBe(1);
     expect(sessionStorage.length).toBe(0);
@@ -72,11 +72,11 @@ describe("provider cooldown", () => {
 
   it("retains request identity across an unmount until a known reply", async () => {
     const user = userEvent.setup();
-    const f = fixture({ harnesses: rows(), replies: { quota_redetect: () => { throw new ApiError("NETWORK_ERROR", "回复未知"); } } });
+    const f = fixture({ harnesses: rows(), replies: { cooling_clear: () => { throw new ApiError("NETWORK_ERROR", "回复未知"); } } });
     await openHarness(f, "#buddies/models"); await user.click(clear()); await screen.findByRole("alert");
     const id = f.calls[0].params.requestId;
     cleanup();
-    const next = fixture({ harnesses: rows(), replies: { quota_redetect: () => reply(false, true) } });
+    const next = fixture({ harnesses: rows(), replies: { cooling_clear: () => reply(false, true) } });
     await openHarness(next, "#buddies/models"); await user.click(clear()); await screen.findByText("当前未在冷却");
     expect(next.calls[0].params.requestId).toBe(id);
   });
@@ -93,7 +93,7 @@ describe("provider cooldown", () => {
   it("does not start a second action while clearing", async () => {
     const user = userEvent.setup();
     let finish!: (value: unknown) => void;
-    const f = fixture({ harnesses: rows(), replies: { quota_redetect: () => new Promise(resolve => { finish = resolve; }) } });
+    const f = fixture({ harnesses: rows(), replies: { cooling_clear: () => new Promise(resolve => { finish = resolve; }) } });
     await openHarness(f, "#buddies/models"); await user.click(clear()); await user.click(clear());
     expect(f.calls).toHaveLength(1);
     await act(async () => finish(reply(true)));

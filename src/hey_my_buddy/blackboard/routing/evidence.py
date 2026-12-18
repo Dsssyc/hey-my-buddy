@@ -131,12 +131,12 @@ def domain_statistics(connection, buddies) -> dict:
 
 def _loads(store, connection, services, *, now):
     groups = {
-        tuple(row[:4]): row["quota_group_id"]
-        for row in connection.execute("SELECT node_id,harness,provider,model,quota_group_id FROM model_services")
+        tuple(row[:4]): row["concurrency_group_id"]
+        for row in connection.execute("SELECT node_id,harness,provider,model,concurrency_group_id FROM model_services")
     }
     remaining = defaultdict(list)
     for row in connection.execute(
-        "SELECT m.quota_group_id,a.started_at,a.created_at,"
+        "SELECT m.concurrency_group_id,a.started_at,a.created_at,"
         " COALESCE(w.expected_seconds,json_extract(t.spec_json,'$.expectedSeconds')) AS duration"
         " FROM (SELECT * FROM attempts WHERE " + store.UNRESOLVED_SQL + ") a"
         " JOIN model_services m ON (m.node_id,m.harness,m.provider,m.model)="
@@ -145,7 +145,7 @@ def _loads(store, connection, services, *, now):
         " LEFT JOIN workflow_turns w ON w.attempt_id=a.attempt_id WHERE a.model_model IS NOT NULL"
     ):
         elapsed = (_time(now) - _time(row["started_at"] or row["created_at"])).total_seconds()
-        remaining[row["quota_group_id"]].append(row["duration"] - elapsed if row["duration"] is not None else None)
+        remaining[row["concurrency_group_id"]].append(row["duration"] - elapsed if row["duration"] is not None else None)
     queued = defaultdict(list)
     for row in connection.execute(
         "SELECT COALESCE(r.target_node_id,d.node_id,?) AS node_id,t.adapter AS harness," + store._QUEUED_MODEL_SERVICE_PROVIDER + " AS provider,"
@@ -167,7 +167,7 @@ def _loads(store, connection, services, *, now):
     group_loads = {}
     for capacity in store.model_capacity_rows(connection, services):
         service = _key(capacity, ("nodeId", "harness", "provider", "model"))
-        group_id = capacity["quotaGroupId"]
+        group_id = capacity["concurrencyGroupId"]
         if group_id in group_loads:
             loads[service] = group_loads[group_id]
             continue

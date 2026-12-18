@@ -259,7 +259,7 @@ class NativeFactConsistencyTests(unittest.TestCase):
                             facts, status=facts["status"], now=now,
                             shutdown_confirmed=facts["processState"]["shutdownConfirmed"])
                 with board.connect() as connection:
-                    rows = connection.execute("SELECT harness,provider,cooling_until FROM model_services JOIN quota_groups ON group_id=quota_group_id WHERE consecutive_rejections>0").fetchall()
+                    rows = connection.execute("SELECT harness,provider,cooling_until FROM model_services JOIN model_service_cooling USING(node_id,harness,provider,model) WHERE consecutive_rejections>0").fetchall()
                 if code == "quota-exceeded":
                     self.assertEqual(len(rows), 1)
                     row = rows[0]

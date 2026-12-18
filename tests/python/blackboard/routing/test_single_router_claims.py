@@ -125,7 +125,7 @@ class SingleRouterClaimTests(DecisionTestCase):
                         ('{"code":"harness.probe-failed","params":{"operation":"probe"}}',))
                     self.assert_unclaimed(board, request, 'router-harness-unavailable', frozen)
                 else:
-                    with patch('hey_my_buddy.blackboard.routing.quota_routing.cooling',
+                    with patch('hey_my_buddy.blackboard.routing.cooling.cooling',
                                return_value={'coolingUntil': '2026-01-01T00:30:00.000Z'}):
                         self.assert_unclaimed(board, request, 'router-quota-exhausted', frozen)
                 board.close()
@@ -144,7 +144,7 @@ class SingleRouterClaimTests(DecisionTestCase):
         board = self.board(max_concurrent=3)
         self.seed(board)
         with board.store.db.write() as connection:
-            connection.execute("UPDATE quota_groups SET concurrency_limit=1 WHERE group_id=(SELECT quota_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
+            connection.execute("UPDATE concurrency_groups SET concurrency_limit=1 WHERE group_id=(SELECT concurrency_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
                                (CATALOG_BUDDY['harness'], CATALOG_BUDDY['provider'], CATALOG_BUDDY['model']))
         first = self.request(board, request_id='one')
         second = self.request(board, request_id='two')
@@ -162,7 +162,7 @@ class SingleRouterClaimTests(DecisionTestCase):
             model_service = connection.execute('SELECT model_harness,model_provider,model_model,shutdown_confirmed FROM attempts').fetchone()
             self.assertEqual(tuple(model_service), ('dsh', 'deepseek-official', 'deepseek-flash', 0))
             group_id = connection.execute(
-                "SELECT quota_group_id FROM model_services WHERE node_id=? AND (harness,provider,model)=(?,?,?)",
+                "SELECT concurrency_group_id FROM model_services WHERE node_id=? AND (harness,provider,model)=(?,?,?)",
                 (FIXTURE_NODE_ID, *tuple(model_service)[:3]),
             ).fetchone()[0]
             self.assertEqual(board.store._model_active_counts(connection), {group_id: 1})
@@ -172,7 +172,7 @@ class SingleRouterClaimTests(DecisionTestCase):
         board = self.board(max_concurrent=3)
         self.seed(board)
         with board.store.db.write() as connection:
-            connection.execute("UPDATE quota_groups SET concurrency_limit=1 WHERE group_id=(SELECT quota_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
+            connection.execute("UPDATE concurrency_groups SET concurrency_limit=1 WHERE group_id=(SELECT concurrency_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
                                ('dsh', 'deepseek-official', 'deepseek-flash'))
         first = self.request(board, request_id='one')
         second = self.request(board, request_id='two')

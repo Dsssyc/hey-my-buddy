@@ -203,7 +203,7 @@ class SingleRouterRequestTests(BoardTestCase):
                 _, code, facts = router.buddy_problem(connection, BUDDY_ID, "review")
             self.assertEqual(code, "router-harness-unavailable")
             self.assertEqual(facts, {"cause": {"code": "harness.not-found", "params": {"operation": "probe"}}})
-            with patch("hey_my_buddy.blackboard.routing.quota_routing.cooling", return_value={"coolingUntil": "2026-01-01T00:30:00.000Z"}):
+            with patch("hey_my_buddy.blackboard.routing.cooling.cooling", return_value={"coolingUntil": "2026-01-01T00:30:00.000Z"}):
                 _, code, _ = router.buddy_problem(connection, BUDDY_ID, "review")
             self.assertEqual(code, "router-quota-exhausted")
             with patch.dict('hey_my_buddy.protocol.capabilities.PERMISSION_LEVELS', {'dsh': {'read': 'enforced', 'write': 'enforced', 'full': 'enforced'}}):

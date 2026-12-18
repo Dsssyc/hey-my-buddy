@@ -11,11 +11,11 @@ import type { ConsoleView } from "../types";
 import { modelIdentity, reasonTexts, pendingHint } from "./models";
 import type { ModelRow } from "./models";
 import type { BuddyLocation } from "./navigation";
-import { ModelQuota } from "./QuotaUsage";
+import { ModelConcurrencyCompact } from "./LimitUsage";
 
-/** The drawer trigger and its quota group share one model row. */
-export function ModelLine({ row, cooling, harnessState, data, expanded, onSelect, onNavigate, showProvider }: {
-  showProvider: boolean; row: ModelRow; cooling: boolean; harnessState: string | null; data: ConsoleView; expanded: boolean;
+/** The drawer trigger and its concurrency meter share one model row. */
+export function ModelLine({ row, coolingUntil, harnessState, data, expanded, onSelect, onNavigate, showProvider }: {
+  showProvider: boolean; row: ModelRow; coolingUntil: string | null; harnessState: string | null; data: ConsoleView; expanded: boolean;
   onSelect: () => void; onNavigate: (location: BuddyLocation) => void;
 }) {
   const { t } = useTranslation("buddies");
@@ -26,7 +26,7 @@ export function ModelLine({ row, cooling, harnessState, data, expanded, onSelect
   const modelId = data.modelCorrespondences.find(entry => modelServiceKey(entry) === row.key)?.modelId;
   const noProfile = enabled.length > 0 && !data.models.find(model => model.modelId === modelId)?.profile;
   return <div data-slot="model-row" className={cn("grid border-t transition-colors duration-150 motion-reduce:transition-none",
-    row.quotaGroup && "sm:grid-cols-[minmax(0,1fr)_minmax(7.75rem,auto)]", expanded && "bg-past-wash")}>
+    row.concurrencyGroup && "sm:grid-cols-[minmax(0,1fr)_minmax(7.75rem,auto)]", expanded && "bg-past-wash")}>
     <CollapsibleTrigger asChild>
       <button type="button" aria-label={modelIdentity(row.modelService)} aria-description={enabled.length > 0 ? t("models.enabled") : undefined} onClick={onSelect}
         className={cn("grid min-h-10 w-full cursor-pointer grid-cols-[20px_minmax(0,1fr)_max-content] items-center gap-x-2 gap-y-1 px-3 py-2 text-left outline-none transition-colors duration-150 aria-[expanded=true]:bg-transparent aria-[expanded=true]:transition-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none sm:grid-cols-[20px_minmax(0,1fr)_minmax(0,1.5fr)_max-content] sm:px-4", row.fresh && "row-fresh")}>
@@ -52,8 +52,8 @@ export function ModelLine({ row, cooling, harnessState, data, expanded, onSelect
         </span>
       </button>
     </CollapsibleTrigger>
-    {row.quotaGroup && <div className="flex min-w-0 items-center px-3 pb-2 pl-10 sm:border-l sm:px-3.5 sm:py-2">
-      <ModelQuota compact group={row.quotaGroup} cooling={cooling} onNavigate={onNavigate} />
+    {row.concurrencyGroup && <div className="flex min-w-0 items-center px-3 pb-2 pl-10 sm:border-l sm:px-3.5 sm:py-2">
+      <ModelConcurrencyCompact group={row.concurrencyGroup} coolingUntil={coolingUntil} onNavigate={onNavigate} />
     </div>}
   </div>;
 }

@@ -129,7 +129,7 @@ These top-level commands have separate `help operations` documentation. [Host op
 | `health` | Full service, persistence, routing and wait-capacity diagnostics; no parameters. | `"$HMB" health '{}'` |
 | `harnesses` | Read cached availability or refresh harnesses on the selected `nodeId` (local by default). | `"$HMB" harnesses '{"refresh":true,"harness":"codex"}'` |
 | `harness-set` | Select an absolute executable path on the local execution node or pass null to restore automatic detection. | `"$HMB" harness-set '{"harness":"codex","path":null}'` |
-| `quota-redetect` | Clear quota group cooldowns matching a local harness and provider using a replayable request ID. | `"$HMB" quota-redetect '{"harness":"dsh","provider":"deepseek-official","requestId":"clear-1"}'` |
+| `cooling-clear` | Clear a cooling group by `groupId`, or clear matching services by `harness` and `provider` with optional `model` and `nodeId`. Supply a replayable `requestId`. | `"$HMB" cooling-clear '{"harness":"dsh","provider":"deepseek-official","requestId":"clear-1"}'` |
 | `node-list` | Inspect the Board relay and its execution node directory. | `"$HMB" node-list '{}'` |
 | `node-network` | Inspect or configure the Board relay. | `"$HMB" node-network '{"action":"status"}'` |
 | `node-init`, `node-run` | Initialize a standalone execution node and run its daemon on that machine. | `"$HMB" node-run '{"stateDir":"/abs/node-state"}'` |
@@ -148,7 +148,7 @@ These top-level commands have separate `help operations` documentation. [Host op
 | `relocate` | Record a known marked Git project's new location using only cwd; no stop or cleanup. | `"$HMB" relocate '{"cwd":"/abs/moved-repo"}'` |
 
 
-[Execution node operations](operations.md#execution-nodes-and-networking) covers pairing, the relay and the Batch 2.6 hardware verification boundary. Use Quota groups in the console to set concurrency limits, assign members and clear a group's cooldown.
+[Execution node operations](operations.md#execution-nodes-and-networking) covers pairing, the relay and the Batch 2.6 hardware verification boundary. The console API lets users manage concurrency groups and cooling groups. The CLI can clear a cooling deadline.
 
 ```sh
 "$HMB" help operations storage-apply

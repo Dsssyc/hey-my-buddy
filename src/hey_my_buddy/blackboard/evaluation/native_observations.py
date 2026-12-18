@@ -1,11 +1,11 @@
-"""Quota-group cooling from structured execution results."""
+"""Cooling from structured execution results."""
 from ...protocol.usage import PROVIDER_REJECTION_CODES
 
 
 def persist(connection, attempt, result, *, status, shutdown_confirmed, now):
-    """Update quota-group cooling inside the committed result transaction."""
+    """Update model-service or cooling-group state inside the committed result transaction."""
     from ...protocol.harness_names import HARNESS_NAMES
-    from ..routing.quota_routing import clear_on_success, record_rejection
+    from ..routing.cooling import clear_on_success, record_rejection
 
     harness = attempt["model_harness"] or attempt["adapter"]
     if harness not in HARNESS_NAMES:

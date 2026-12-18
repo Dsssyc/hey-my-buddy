@@ -193,7 +193,7 @@ class GetBuddiesTests(WorkflowTestCase):
                                            "source": "synthetic/dsh-denial", "observedAt": self.clock(),
                                            "resetsAt": None, "rejectionPhase": "before-model"}},
                     status="failed", shutdown_confirmed=True, now=self.clock())
-        with patch("hey_my_buddy.blackboard.routing.quota_routing.utc_now", self.clock):
+        with patch("hey_my_buddy.blackboard.routing.cooling.utc_now", self.clock):
             reply = self.enabled_board.call("workflow_get", {"buddies": True})
         by_name = {entry["name"]: entry for entry in reply["buddies"]}
         self.assertEqual(by_name["local / dsh / deepseek-official / deepseek-v4-pro / high"],

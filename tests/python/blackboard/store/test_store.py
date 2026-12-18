@@ -100,7 +100,7 @@ class CurrentSchemaTests(BoardTestCase):
             columns,
             {"node_id", "harness", "provider", "model", "description", "context_window", "input_modalities_json",
              "unavailable_code", "unavailable_params_json", "unavailable_content", "pending_since",
-             "confirmed_absent_at", "quota_group_id", "source_sequence"},
+             "confirmed_absent_at", "concurrency_group_id", "cooling_group_id", "source_sequence"},
         )
         self.assertEqual(model_services, 0)
         self.assertTrue({"model_harness", "model_provider", "model_model"} <= attempt_columns)

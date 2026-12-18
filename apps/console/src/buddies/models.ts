@@ -7,7 +7,7 @@ import { matchesModelService, harnessGroups } from "../buddy-display";
 import { modelServiceKey, modelServicePending, modelServices } from "../console-data";
 import type { ModelServiceGroup } from "../console-data";
 import { effortText } from "../buddy-name";
-import type { ConsoleView, HarnessHealth, PreferenceMode, Buddy, QuotaGroup, Snapshot } from "../types";
+import type { ConsoleView, HarnessHealth, PreferenceMode, Buddy, ConcurrencyGroup, CoolingGroup, Snapshot } from "../types";
 
 /** One buddy on the reasoning-effort scale of one model. */
 export type BuddyChip = {
@@ -30,7 +30,8 @@ export type ModelRow = {
   pending: boolean;
   pendingSince: string | null;
   fresh: boolean;
-  quotaGroup: QuotaGroup | undefined;
+  concurrencyGroup: ConcurrencyGroup | undefined;
+  coolingGroup: CoolingGroup | undefined;
 };
 
 /** The rows of one harness, which fold into a single row. */
@@ -78,7 +79,8 @@ export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh
   listed: ModelServiceGroup[]; data: ConsoleView; recorded: Snapshot; harnesses: HarnessHealth[];
   folded: Record<string, boolean>; fresh: ReadonlySet<string>; unfoldReady?: boolean;
 }): HarnessBlock[] {
-  const quotas = new Map(recorded.quotaGroups.flatMap(group => group.members.map(member => [modelServiceKey(member), group] as const)));
+  const concurrencyByKey = new Map(recorded.concurrencyGroups.flatMap(group => group.members.map(member => [modelServiceKey(member), group] as const)));
+  const coolingByKey = new Map(recorded.coolingGroups.flatMap(group => group.members.map(member => [modelServiceKey(member), group] as const)));
   const blocks = harnessGroups(listed, data.buddies).map((group): HarnessBlock => {
     const health = harnesses.find(row => row.harness === group.harness);
     const models = group.modelServices.map((modelService): ModelRow => {
@@ -103,7 +105,8 @@ export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh
         pending: pending.pending,
         pendingSince: pending.since,
         fresh: fresh.has(modelService.key),
-        quotaGroup: quotas.get(modelService.key),
+        concurrencyGroup: concurrencyByKey.get(modelService.key),
+        coolingGroup: coolingByKey.get(modelService.key),
       };
     });
     const buddies = models.flatMap(model => model.chips);

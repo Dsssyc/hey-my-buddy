@@ -211,7 +211,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         status, headers, body = browser.get("/api/console")
         self.assertEqual(status, 200)
         snapshot = json.loads(body)
-        self.assertEqual(sorted(snapshot), sorted(["consoleSession", "consoleAccess", "quotaGroups", "reminderSettings", "harnesses", "harnessesByNode", "nodeNetwork", "csrfToken", "runtimeIdentity", "eventCursor", "executionNodes", "configuration", "buddies", "routingHealth", "unavailableBuddyCount", "models", "modelCorrespondences", "preferences", "decisions", "tasks", "capabilities", "maintenance", "domainNodes", "kindEvaluations"]))
+        self.assertEqual(sorted(snapshot), sorted(["consoleSession", "consoleAccess", "concurrencyGroups", "coolingGroups", "standaloneCooling", "reminderSettings", "harnesses", "harnessesByNode", "nodeNetwork", "csrfToken", "runtimeIdentity", "eventCursor", "executionNodes", "configuration", "buddies", "routingHealth", "unavailableBuddyCount", "models", "modelCorrespondences", "preferences", "decisions", "tasks", "capabilities", "maintenance", "domainNodes", "kindEvaluations"]))
         self.assertEqual(snapshot["runtimeIdentity"], board.control["runtime"])
         self.assertEqual(snapshot["reminderSettings"]["silenceSeconds"], 900)
         self.assertEqual(snapshot["routingHealth"], board.call("health", {})["routingHealth"])
@@ -500,7 +500,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         self.assertTrue(next(p for p in browser.bootstrap()["buddies"] if p["buddyId"] == BUDDY_ID)["enabled"])
         status, _headers, data = browser.get("/api/console")
         self.assertEqual(status, 200)
-        group = next(group for group in json.loads(data)["quotaGroups"] if
+        group = next(group for group in json.loads(data)["concurrencyGroups"] if
                      any(all(member[key] == value for key, value in model_service.items()) for member in group["members"]))
         self.assertEqual((group["limit"], group["effectiveLimit"], group["active"]), (4, 4, 0))
         self.assertEqual(group["members"], [{"nodeId": FIXTURE_NODE_ID, "nodeAlias": "local",

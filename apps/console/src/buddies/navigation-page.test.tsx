@@ -423,7 +423,7 @@ describe("a narrow viewport", () => {
     await listed(3, 4);
     await selectModel(user, SONNET, "Claude Code");
     await choosePreference(user, "medium", "优先");
-    expect(within(sectionsNav()).getAllByRole("link").map(link => link.firstChild?.textContent)).toEqual(["Harness", "模型", "额度组", "Router", "评价"]);
+    expect(within(sectionsNav()).getAllByRole("link").map(link => link.firstChild?.textContent)).toEqual(["Harness", "模型", "并发与冷却", "Router", "评价"]);
     await user.click(sectionLink(/^Router/));
     await screen.findByRole("region", { name: "Router" });
     await user.click(sectionLink(/^模型/));

@@ -5,7 +5,7 @@ import json
 
 from ...protocol import schemas
 from ...protocol.capabilities import buddy_capabilities
-from .quota_routing import cooling
+from .cooling import cooling
 from ..store.db import local_node_id
 
 

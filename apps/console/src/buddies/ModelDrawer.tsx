@@ -13,13 +13,14 @@ import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import { StateMark, UnsavedMark } from "@/components/ui/state-mark";
 import { Switch } from "@/components/ui/switch";
 import { formatDateTime } from "../i18n/format";
+import type { ConsoleApi } from "../api";
 import type { Reason } from "../reason";
 import type { ConsoleView, PreferenceMode, Snapshot } from "../types";
 import type { Editor } from "../use-editor";
 import { modelServiceKey } from "../console-data";
 import { buddyHash } from "./navigation";
 import type { BuddyLocation } from "./navigation";
-import { ModelQuota } from "./QuotaUsage";
+import { ModelGroupControls } from "./ModelGroupPopover";
 import { setPreference } from "../draft";
 import { modelIdentity, reasonTexts, pendingHint } from "./models";
 import type { BuddyChip, ModelRow } from "./models";
@@ -151,8 +152,12 @@ function EffortRow({ chip, selected, onSelect, editor }: {
 }
 
 /** A model's shared settings and one selected buddy, unfolded below its row. */
-export function ModelDrawer({ row, cooling, harnessState, data, recorded, editor, selectedBuddyId, onSelectBuddy, onNavigate, removalLock, onRemove }: {
-  row: ModelRow; cooling: boolean; harnessState?: string; data: ConsoleView; recorded: Snapshot; editor: Editor;
+export function ModelDrawer({
+  row, coolingUntil, harnessState, data, recorded, editor, api, refresh, canWrite,
+  selectedBuddyId, onSelectBuddy, onNavigate, removalLock, onRemove,
+}: {
+  row: ModelRow; coolingUntil: string | null; harnessState?: string; data: ConsoleView; recorded: Snapshot; editor: Editor;
+  api: ConsoleApi; refresh: () => Promise<Snapshot | null>; canWrite: boolean;
   selectedBuddyId: string; onSelectBuddy: (id: string) => void;
   onNavigate: (location: BuddyLocation) => void;
   removalLock: string; onRemove: (chip: BuddyChip | null, trigger: HTMLButtonElement) => void;
@@ -196,7 +201,23 @@ export function ModelDrawer({ row, cooling, harnessState, data, recorded, editor
           </span></Hint>
         </div>
         {row.pending && row.pendingSince && <div className="flex items-center gap-3"><span className="text-xs text-ink3">{t("pane.firstMissing")}</span><time className="text-sm tabular-nums" dateTime={row.pendingSince}>{formatDateTime(Date.parse(row.pendingSince))}</time></div>}
-        {row.quotaGroup && <ModelQuota group={row.quotaGroup} cooling={cooling} onNavigate={onNavigate} />}
+        {(row.concurrencyGroup || row.coolingGroup || coolingUntil) && <ModelGroupControls
+          member={{
+            nodeId: modelService.buddies[0].nodeId,
+            nodeAlias: modelService.buddies[0].nodeAlias,
+            harness: modelService.harness,
+            provider: modelService.provider,
+            model: modelService.buddies[0].model,
+            enabledEffortCount: row.chips.filter(chip => chip.buddy.enabled).length,
+          }}
+          concurrencyGroup={row.concurrencyGroup}
+          coolingGroup={row.coolingGroup}
+          coolingUntil={coolingUntil}
+          snapshot={recorded}
+          api={api}
+          refresh={refresh}
+          canWrite={canWrite}
+          onNavigate={onNavigate} />}
         {removeModel && <div className="ml-auto">
           <RemoveButton model lock={removalLock} blockers={modelBlockers} onClick={trigger => onRemove(null, trigger)} />
         </div>}

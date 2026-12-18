@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from blackboard.store.upgrade_fixture import (
-    FIXTURE, FIXTURE_ROOT_TOKEN, add_schema45_node_stock, load_fixture, load_schema36_model_stock, complete_fixture_cleanup,
+    FIXTURE, FIXTURE_ROOT_TOKEN, add_schema45_node_stock, add_schema46_cooling_stock, load_fixture, load_schema36_model_stock, complete_fixture_cleanup,
 )
 from hey_my_buddy.blackboard.store import schema_30_31, schema_32_33, schema_34_35, schema_35_36, upgrade
 from hey_my_buddy.blackboard.store.db import Database, SCHEMA_VERSION
@@ -418,7 +418,17 @@ class UpgradeChainTests(unittest.TestCase):
             step_44(db)
             add_schema45_node_stock(db)
 
-        with mock.patch.dict(upgrade.STEPS, {30: step_with_new_form, 44: step_with_remote_stock}):
+        step_45 = upgrade.STEPS[45]
+        cooling_stock = None
+
+        def step_with_cooling_stock(db):
+            nonlocal cooling_stock
+            step_45(db)
+            cooling_stock = add_schema46_cooling_stock(db)
+
+        with mock.patch.dict(upgrade.STEPS, {
+            30: step_with_new_form, 44: step_with_remote_stock, 45: step_with_cooling_stock,
+        }):
             self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 30, 'targetSchema': SCHEMA_VERSION})
         self.assertEqual(tuple(self.db.execute(
             "SELECT node_name,alias FROM execution_nodes WHERE is_local=0").fetchone()), ("Workshop", None))
@@ -426,6 +436,12 @@ class UpgradeChainTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM workspace_reservations w JOIN workflow_runs r"
                                         " ON r.run_id=w.holder_task_id WHERE w.state='held'"
                                         " AND r.state IN ('accepted','concluded')").fetchone()[0], 0)
+        nodes, identity, cooling_state = cooling_stock
+        self.assertEqual({tuple(row) for row in self.db.execute(
+            "SELECT node_id,consecutive_rejections,cooling_until,last_rejected_at,updated_at"
+            " FROM model_service_cooling WHERE (harness,provider,model)=(?,?,?)", identity,
+        )}, {(node_id, *cooling_state) for node_id in nodes})
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM cooling_groups").fetchone()[0], 0)
         self.assert_current_structure()
 
     def test_alias_step_uses_catalog_proof_and_rolls_back_on_failure(self):
@@ -469,11 +485,11 @@ class UpgradeChainTests(unittest.TestCase):
         self.assertIn('alias', columns)
         self.assertNotIn('label', columns)
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM buddies WHERE alias IS NOT NULL').fetchone()[0], 0)
-        self.assertEqual(self.db.execute("SELECT concurrency_limit FROM model_services JOIN quota_groups ON group_id=quota_group_id WHERE model='fixture-alpha'").fetchone()[0], 3)
+        self.assertEqual(self.db.execute("SELECT concurrency_limit FROM model_services JOIN concurrency_groups ON group_id=concurrency_group_id WHERE model='fixture-alpha'").fetchone()[0], 3)
         self.assertEqual(self.db.execute("SELECT source_sequence FROM model_services WHERE model='fixture-alpha'").fetchone()[0], 3)
         self.assertIsNone(self.db.execute("SELECT context_window FROM model_services WHERE model='fixture-alpha'").fetchone()[0])
         self.assertEqual(json.loads(self.db.execute("SELECT input_modalities_json FROM model_services WHERE model='fixture-alpha'").fetchone()[0]), ['text'])
-        self.assertEqual(self.db.execute("SELECT concurrency_limit FROM model_services JOIN quota_groups ON group_id=quota_group_id WHERE model='fixture-native'").fetchone()[0], 5)
+        self.assertEqual(self.db.execute("SELECT concurrency_limit FROM model_services JOIN concurrency_groups ON group_id=concurrency_group_id WHERE model='fixture-native'").fetchone()[0], 5)
         self.assertEqual(self.db.execute("SELECT unavailable_code FROM model_services WHERE model='fixture-native'").fetchone()[0], 'catalog.native-unavailable')
         self.assertIsNone(self.db.execute("SELECT unavailable_code FROM model_services WHERE model='fixture-absent'").fetchone()[0])
         self.assertEqual(self.db.execute("SELECT confirmed_absent_at FROM model_services WHERE model='fixture-absent'").fetchone()[0],
@@ -862,8 +878,8 @@ class UpgradeChainTests(unittest.TestCase):
         query = f'SELECT rowid,{columns} FROM harness_health ORDER BY rowid'
         previous = [tuple(row) for row in self.db.execute(query)]
         self.assertEqual(len(previous), 4)
-        self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 43, 'targetSchema': 46})
-        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '46')
+        self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 43, 'targetSchema': 47})
+        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '47')
         self.assertEqual([tuple(row) for row in self.db.execute(query)], previous)
         self.assert_current_structure()
 

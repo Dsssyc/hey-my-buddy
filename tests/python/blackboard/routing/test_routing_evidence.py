@@ -425,7 +425,7 @@ class RoutingEvidenceTests(WorkflowTestCase):
         self.assertEqual(self.facts()[0]["load"]["wait"], {"seconds": 30, "atLeast": True, "overdue": 1})
         # A reduced ceiling retains both occupancies until enough executions end.
         with self.board_.store.db.write() as db:
-            db.execute("UPDATE quota_groups SET concurrency_limit=? WHERE group_id=(SELECT quota_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
+            db.execute("UPDATE concurrency_groups SET concurrency_limit=? WHERE group_id=(SELECT concurrency_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
                        (1, BUDDY["harness"], BUDDY["provider"], BUDDY["model"]))
         self.assertEqual(self.facts()[0]["load"], {"active": 2, "limit": 1, "queued": 2,
                          "wait": {"seconds": 70, "atLeast": True, "overdue": 1}})

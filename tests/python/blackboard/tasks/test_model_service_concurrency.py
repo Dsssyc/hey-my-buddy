@@ -62,8 +62,8 @@ class ModelServiceConcurrencyTestCase(StoreConcurrencyTestCase):
         )
 
     def model_service_row(self, payload: dict, model_service: tuple[str, str, str]) -> dict:
-        if "quotaGroups" in payload:
-            group = next(group for group in payload["quotaGroups"] for member in group["members"]
+        if "concurrencyGroups" in payload:
+            group = next(group for group in payload["concurrencyGroups"] for member in group["members"]
                          if (member["harness"], member["provider"], member["model"]) == model_service)
             return {**group, "limit": group["effectiveLimit"]}
         rows = payload.get("modelServiceConcurrency", payload.get("models"))
@@ -80,9 +80,9 @@ class PublicationInterfaceTests(ModelServiceConcurrencyTestCase):
         self.board_ = self.board(max_concurrent=8)
         self.board_.call("model_catalog_refresh", {})
 
-    def test_snapshot_reports_default_quota_groups_and_service_members(self):
+    def test_snapshot_reports_default_concurrency_groups_and_service_members(self):
         snapshot = console_reads.console_snapshot_projection(self.board_.service)[0]
-        groups = snapshot["quotaGroups"]
+        groups = snapshot["concurrencyGroups"]
         self.assertEqual(
             {(member["harness"], member["provider"], member["model"])
              for group in groups for member in group["members"]}, {MODEL_SERVICE_A, MODEL_SERVICE_B},
@@ -95,7 +95,7 @@ class PublicationInterfaceTests(ModelServiceConcurrencyTestCase):
     def test_model_buddies_pages_carry_the_same_model_service_rows(self):
         first = self.board_.call("buddy_list", {"limit": 1})
         self.assertEqual(len(first["modelServiceConcurrency"]), 1)
-        self.assertEqual(set(first["modelServiceConcurrency"][0]), {"nodeId", "harness", "provider", "model", "limit", "active", "quotaGroupId", "quotaGroupName"})
+        self.assertEqual(set(first["modelServiceConcurrency"][0]), {"nodeId", "harness", "provider", "model", "limit", "active", "concurrencyGroupId", "concurrencyGroupName", "coolingGroupId", "coolingGroupName"})
         full = self.board_.call("buddy_list", {"limit": 200})
         self.assertEqual(
             {(row["harness"], row["provider"], row["model"]) for row in full["modelServiceConcurrency"]},
@@ -184,7 +184,7 @@ class PolicyPatchTests(ModelServiceConcurrencyTestCase):
             self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
         # Nothing was published by a rejected draft.
         with board.store.db.read() as connection:
-            count = connection.execute("SELECT COUNT(*) AS count FROM quota_groups WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
+            count = connection.execute("SELECT COUNT(*) AS count FROM concurrency_groups WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
         self.assertEqual(count, 0)
 
     def test_limits_are_positive_integers(self):
@@ -251,7 +251,7 @@ class PolicyPatchTests(ModelServiceConcurrencyTestCase):
         again = board.console_call("user_policy_publish", payload)
         self.assertTrue(again["duplicate"])
         with board.store.db.read() as connection:
-            count = connection.execute("SELECT COUNT(*) AS count FROM quota_groups WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
+            count = connection.execute("SELECT COUNT(*) AS count FROM concurrency_groups WHERE concurrency_limit IS NOT NULL").fetchone()["count"]
         self.assertEqual(count, 1)
 
     def test_a_setting_survives_discovery_marking_the_model_unavailable(self):
@@ -266,7 +266,7 @@ class PolicyPatchTests(ModelServiceConcurrencyTestCase):
         self.assertEqual(self.model_service_row(snapshot, MODEL_SERVICE_B)["limit"], 7)
         with board.store.db.read() as connection:
             row = connection.execute(
-                "SELECT concurrency_limit FROM quota_groups WHERE group_id=(SELECT quota_group_id FROM model_services WHERE model=?)", (MODEL_SERVICE_B[2],)
+                "SELECT concurrency_limit FROM concurrency_groups WHERE group_id=(SELECT concurrency_group_id FROM model_services WHERE model=?)", (MODEL_SERVICE_B[2],)
             ).fetchone()
         self.assertEqual(row["concurrency_limit"], 7)
 

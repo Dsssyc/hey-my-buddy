@@ -256,8 +256,9 @@ ALLOWED_OPERATIONS = (
     "selection_get", "selection_list", "buddy_list", "workflow_get", "message_list", "user_policy_publish",
     "model_catalog_refresh", "macro_task_pause", "macro_task_resume", "macro_task_end",
     "capabilities", "reminder_settings_set",
-    "macro_task_deletion_preview", "macro_task_delete", "quota_redetect", "profile_start",
-    "quota_group_create", "quota_group_update", "quota_group_assign", "quota_group_delete",
+    "macro_task_deletion_preview", "macro_task_delete", "cooling_clear", "profile_start",
+    "concurrency_group_create", "concurrency_group_update", "concurrency_group_assign", "concurrency_group_delete",
+    "cooling_group_create", "cooling_group_update", "cooling_group_assign", "cooling_group_delete",
     "node_network", "node_list", "node_rename", "node_pair", "node_stop", "node_revoke", "harness_set",
 )
 #: Operations the 0.15.1 read-only repair removed from the browser surface.
@@ -2663,7 +2664,7 @@ def buddy_views(state: PreviewState | None = None) -> list[dict]:
         remote = next(node for node in execution_nodes(state) if node["nodeId"] == REMOTE_NODE_ID)
         views.extend(remote_buddies(views, remote, settings))
     if state is not None and state.policy_db is not None:
-        from hey_my_buddy.blackboard.routing.quota_routing import cooling
+        from hey_my_buddy.blackboard.routing.cooling import cooling
         for buddy in views:
             buddy["providerCooling"] = cooling(state.policy_db, buddy, now=_cooling_clock.isoformat())
     # The four buddies the runs use come first, as the snapshot always listed them.
@@ -2780,17 +2781,25 @@ def policy_views(state: PreviewState | None = None) -> dict:
     }
 
 
-def quota_groups(state: PreviewState | None = None) -> list[dict]:
-    from hey_my_buddy.blackboard.evaluation.user_policy import quota_group_views
+def concurrency_and_cooling_views(state: PreviewState | None = None) -> dict:
+    from hey_my_buddy.blackboard.evaluation.user_policy import (
+        concurrency_group_views,
+        cooling_group_views,
+        standalone_cooling_views,
+    )
 
     def project(connection):
         active = {}
         for row in connection.execute(
-            "SELECT quota_group_id,COUNT(*) FROM model_services"
-            " WHERE model IN ('gpt-5-codex','claude-opus-5-5') GROUP BY quota_group_id"
+            "SELECT concurrency_group_id,COUNT(*) FROM model_services"
+            " WHERE model IN ('gpt-5-codex','claude-opus-5-5') GROUP BY concurrency_group_id"
         ):
             active[row[0]] = row[1]
-        return quota_group_views(connection, active)
+        return {
+            "concurrencyGroups": concurrency_group_views(connection, active),
+            "coolingGroups": cooling_group_views(connection),
+            "standaloneCooling": standalone_cooling_views(connection),
+        }
 
     if state is not None and state.policy_db is not None:
         return project(state.policy_db)
@@ -2850,7 +2859,7 @@ def harness_rows(state: PreviewState | None = None, node_id: str = EXECUTION_NOD
         row["nodeId"] = node_id
     if state is not None:
         if state.policy_db is not None:
-            from hey_my_buddy.blackboard.routing.quota_routing import providers
+            from hey_my_buddy.blackboard.routing.cooling import providers
             for row in rows:
                 row["providers"] = providers(state.policy_db, row["harness"], node_id=node_id)
         for row in rows:
@@ -2972,6 +2981,12 @@ def fixture_evaluation_db(domains: list[dict], *, multinode=False) -> sqlite3.Co
         if multinode:
             buddies.extend(remote_buddies(buddies, REMOTE_NODE, {}))
         services = {tuple(row[key] for key in SERVICE_FIELDS) for row in buddies}
+        deepseek_cooling_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "synthetic-preview:cooling:deepseek-official"))
+        connection.execute(
+            "INSERT INTO cooling_groups(group_id,name,consecutive_rejections,cooling_until,last_rejected_at,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?)",
+            (deepseek_cooling_id, "DeepSeek Official Pool", 2, COOLING_UNTIL, OBSERVED_AT, instant(0, 0), instant(0, 0)),
+        )
         for node, harness, provider, model in sorted(services):
             default_key = json.dumps((harness, provider, model), separators=(",", ":"))
             name = " / ".join((harness, provider, model))
@@ -2980,19 +2995,25 @@ def fixture_evaluation_db(domains: list[dict], *, multinode=False) -> sqlite3.Co
             elif (harness, model) == ("dsh", "deepseek-flash"):
                 name = "DeepSeek Flash" if provider == "deepseek-official" else name
             group_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"synthetic-preview:{default_key}"))
-            cooling = COOLING_UNTIL if (harness, provider, model) == ("dsh", "deepseek-official", "deepseek-flash") \
-                else "2020-01-01T00:00:00.000Z" if harness == "zcode" else None
-            rejections = 2 if cooling == COOLING_UNTIL else 1 if cooling or provider == "deepseek-partner" else 0
             connection.execute(
-                "INSERT INTO quota_groups(group_id,name,default_key,concurrency_limit,cooling_until,consecutive_rejections,last_rejected_at,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(group_id) DO NOTHING",
+                "INSERT INTO concurrency_groups(group_id,name,default_key,concurrency_limit,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?) ON CONFLICT(group_id) DO NOTHING",
                 (group_id, name, default_key, 1 if model == "deepseek-v4-pro" else None,
-                 cooling, rejections, OBSERVED_AT if rejections else None, instant(0, 0), instant(0, 0)),
+                 instant(0, 0), instant(0, 0)),
             )
+            cooling_group_id = deepseek_cooling_id if (harness, provider) == ("dsh", "deepseek-official") else None
             connection.execute(
-                "INSERT INTO model_services(node_id,harness,provider,model,quota_group_id) VALUES(?,?,?,?,?)",
-                (node, harness, provider, model, group_id),
+                "INSERT INTO model_services(node_id,harness,provider,model,concurrency_group_id,cooling_group_id) VALUES(?,?,?,?,?,?)",
+                (node, harness, provider, model, group_id, cooling_group_id),
             )
+            if cooling_group_id is None and (harness == "zcode" or provider == "deepseek-partner"):
+                connection.execute(
+                    "INSERT INTO model_service_cooling(node_id,harness,provider,model,consecutive_rejections,cooling_until,last_rejected_at,updated_at)"
+                    " VALUES(?,?,?,?,?,?,?,?)",
+                    (node, harness, provider, model, 1,
+                     "2020-01-01T00:00:00.000Z" if harness == "zcode" else None,
+                     OBSERVED_AT, instant(0, 0)),
+                )
         connection.executemany(
             "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort,enabled)"
             " VALUES(:nodeId,:buddyId,:harness,:provider,:model,:effort,:enabled)", buddies)
@@ -3153,7 +3174,7 @@ def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | No
         "consoleSession": {"id": SYNTHETIC_SESSION_ID},
         "configuration": configuration,
         "buddies": buddies,
-        "quotaGroups": quota_groups(state),
+        **concurrency_and_cooling_views(state),
         "harnesses": harnesses,
         "unavailableBuddyCount": sum(1 for buddy in buddies if not buddy["available"]),
         **policy_views(state), "decisions": [],
@@ -3368,9 +3389,9 @@ def preview_policy_db(state):
     return state.policy_db
 
 
-def preview_quota_command(operation, params, state):
+def preview_group_command(operation, params, state):
     from hey_my_buddy.blackboard.evaluation import user_policy
-    from hey_my_buddy.blackboard.routing.quota_routing import redetect
+    from hey_my_buddy.blackboard.routing.cooling import clear_cooling
     from hey_my_buddy.protocol.requests import dump_request, parse_request
 
     params = dump_request(parse_request(operation, params, audience="service"))
@@ -3379,13 +3400,14 @@ def preview_quota_command(operation, params, state):
     if previous is not None:
         request, reply = previous
         if request != params:
-            raise BoardError("CONFLICT", "requestId already belongs to a different quota change")
+            raise BoardError("CONFLICT", "requestId already belongs to a different group change")
         return {**reply, "duplicate": True}
     connection = preview_policy_db(state)
     with connection:
-        if operation == "quota_redetect":
-            reply = redetect(connection, params.get("harness"), params.get("provider"),
-                             group_id=params.get("groupId"), node_id=params.get("nodeId"))
+        if operation == "cooling_clear":
+            reply = clear_cooling(connection, params.get("harness"), params.get("provider"),
+                                  model=params.get("model"), group_id=params.get("groupId"),
+                                  node_id=params.get("nodeId"))
         else:
             reply = getattr(user_policy, operation)(connection, params)
     state.quota_receipts[key] = (params, reply)
@@ -3491,14 +3513,14 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
         if params["modelId"] not in MODEL_IDS.values():
             raise PreviewError("NOT_FOUND", "Unknown modelId")
         return {"status": "unavailable", "reason": PROFILE_UNAVAILABLE_REASON}
-    if operation.startswith(("quota_", "node_")) or operation == "harness_set":
+    if operation.startswith(("concurrency_group_", "cooling_", "node_")) or operation == "harness_set":
         if state is None:
             raise PreviewError("INVALID_ARGUMENT", "a server instance is required")
         if scenario == "error":
             raise PreviewError("SERVICE_UNAVAILABLE", ERROR_SCENARIO_MESSAGE)
         try:
-            if operation.startswith("quota_"):
-                return preview_quota_command(operation, params, state)
+            if operation.startswith(("concurrency_group_", "cooling_")):
+                return preview_group_command(operation, params, state)
             if operation.startswith("node_"):
                 return preview_node_command(operation, params, state)
             from hey_my_buddy.protocol.requests import dump_request, parse_request

@@ -2,8 +2,8 @@ import { expect } from "@playwright/test";
 import { TOOLBAR_ITEMS, expectNoSidewaysScroll, expectTextUncut, expectWholeAndApart, open, test } from "./preview";
 
 const languages = [
-  { locale: "zh-CN", sections: ["Harness", "模型", "额度组", "Router", "评价"], enabled: "启用" },
-  { locale: "en-US", sections: ["Harnesses", "Models", "Quota groups", "Router", "Evaluation"], enabled: "Enabled" },
+  { locale: "zh-CN", sections: ["Harness", "模型", "并发与冷却", "Router", "评价"], enabled: "启用" },
+  { locale: "en-US", sections: ["Harnesses", "Models", "Concurrency & Cooling", "Router", "Evaluation"], enabled: "Enabled" },
 ];
 
 for (const { locale, sections, enabled } of languages) {
@@ -25,7 +25,7 @@ for (const { locale, sections, enabled } of languages) {
       expect(baseline.y).toBe(banner.y + banner.height);
       expect(baseline.height).toBe(36);
       expect(baseline.width).toBe(1440);
-      const views = ["harness", "models", "quota", "router", "evaluation"];
+      const views = ["harness", "models", "limits", "router", "evaluation"];
       for (const [index, view] of views.entries()) {
         await links.nth(index).click();
         await expect(page).toHaveURL(new RegExp(`#buddies/${view}$`));

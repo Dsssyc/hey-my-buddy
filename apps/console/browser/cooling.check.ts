@@ -20,7 +20,7 @@ for (const width of [1280, 390]) for (const theme of ["light", "dark"] as const)
       const retries: unknown[] = [];
       await page.route("**/api/command", async route => {
         const command = route.request().postDataJSON();
-        if (command.operation !== "quota_redetect") return route.fallback();
+        if (command.operation !== "cooling_clear") return route.fallback();
         retries.push(command);
         await route.fulfill({ json: { ok: true, result: { harness: "dsh", provider: "deepseek-official", cleared: true, duplicate: false } } });
       });
@@ -32,7 +32,7 @@ for (const width of [1280, 390]) for (const theme of ["light", "dark"] as const)
         await expect(trigger).toHaveAttribute("aria-expanded", String(expanded));
         await expect(page.getByText("已解除冷却", { exact: true })).toBeVisible();
       }
-      expect(retries).toEqual([true, false].map(() => expect.objectContaining({ operation: "quota_redetect",
+      expect(retries).toEqual([true, false].map(() => expect.objectContaining({ operation: "cooling_clear",
         params: expect.objectContaining({ harness: "dsh", provider: "deepseek-official", requestId: expect.any(String) }) })));
       await page.locator('[data-slot="buddy-header"] a[href="#buddies/harness"]').click();
       const details = page.locator("[data-slot=harness-card]").filter({ has: page.locator("#harness-title-dsh") }).locator("[data-slot=harness-details]");

@@ -8,7 +8,7 @@ Only console history, its fixed session records, and inquiry journals belonging
 to selected attempts are exported, together with the catalog's current state:
 every row of each catalog table (buddies, model_services, catalog_current,
 evaluation_catalog, catalog_observations, catalog_pending,
-model_service_concurrency, harness_health, execution_nodes, quota_groups) that the source schema has, so buddy
+model_service_concurrency, harness_health, execution_nodes, and concurrency and cooling tables) that the source schema has, so buddy
 availability can be compared on real data across versions. No buddy travels
 enabled: a private service started on the sample launches no harness until
 someone enables a buddy there. Every model service the catalog names travels
@@ -61,7 +61,8 @@ MAX_TASKS = 100
 #: foreign key between these tables be satisfied as written: catalog_pending
 #: references catalog_current, and the buddies of a later schema reference
 #: model_services. A table the source schema does not have is not exported.
-CATALOG_TABLES = ('execution_nodes', 'quota_groups', 'model_services', 'buddies', 'catalog_observations',
+CATALOG_TABLES = ('execution_nodes', 'quota_groups', 'concurrency_groups', 'cooling_groups',
+                  'model_services', 'model_service_cooling', 'buddies', 'catalog_observations',
                   'catalog_current', 'catalog_pending', 'evaluation_catalog',
                   'model_service_concurrency', 'harness_health')
 

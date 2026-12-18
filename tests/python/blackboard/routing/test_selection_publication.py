@@ -34,9 +34,9 @@ class SelectionPublicationTests(RouterDispatchTestCase):
                 "preferenceChanges": [{"buddyId": buddy, "mode": "exclude", "note": "User exclusion"}],
             })
         elif kind == "quota":
-            from hey_my_buddy.blackboard.routing import quota_routing
+            from hey_my_buddy.blackboard.routing import cooling
             with self.board_.store.db.write() as db:
-                quota_routing.record_rejection(db, "dsh", "fixture-b", {
+                cooling.record_rejection(db, "dsh", "fixture-b", {
                     "code": "quota-exceeded", "nativeCode": "fixture-denied",
                     "source": "synthetic/selection", "observedAt": self.clock.value,
                     "resetsAt": None, "rejectionPhase": "before-model"}, now=self.clock.value)

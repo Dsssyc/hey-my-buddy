@@ -184,7 +184,7 @@ class ResolutionTests(CurrentRouterTestCase):
     def test_cooling_provider_is_skipped_until_its_deadline(self):
         self.add_buddy(A, model="alpha")
         self.add_buddy(B, provider="other")
-        from hey_my_buddy.blackboard.routing.quota_routing import record_rejection
+        from hey_my_buddy.blackboard.routing.cooling import record_rejection
         with self.board_.store.db.write() as db:
             record_rejection(db, "dsh", "fixture", {"code": "quota-exceeded",
                 "nativeCode": "fixture-denied", "source": "synthetic/test",

@@ -203,7 +203,7 @@ class NodeNetworkPairingTests(BoardTestCase):
                 self.assertNotIn(executable, json.dumps(health))
                 with store.db.read() as db:
                     catalog_before = [tuple(row) for row in db.execute(
-                        "SELECT node_id,quota_group_id,pending_since,confirmed_absent_at FROM model_services"
+                        "SELECT node_id,concurrency_group_id,pending_since,confirmed_absent_at FROM model_services"
                         " WHERE harness='codex' AND model='fixture-model' ORDER BY node_id")]
                     buddies_before = [tuple(row) for row in db.execute(
                         "SELECT * FROM buddies WHERE node_id=? ORDER BY buddy_id", (node_id,))]
@@ -236,7 +236,7 @@ class NodeNetworkPairingTests(BoardTestCase):
                 self.assertEqual(until(remote_probe_unknown)["status"], "ready")
                 with store.db.read() as db:
                     self.assertEqual(catalog_before, [tuple(row) for row in db.execute(
-                        "SELECT node_id,quota_group_id,pending_since,confirmed_absent_at FROM model_services"
+                        "SELECT node_id,concurrency_group_id,pending_since,confirmed_absent_at FROM model_services"
                         " WHERE harness='codex' AND model='fixture-model' ORDER BY node_id")])
                     self.assertEqual(buddies_before, [tuple(row) for row in db.execute(
                         "SELECT * FROM buddies WHERE node_id=? ORDER BY buddy_id", (node_id,))])

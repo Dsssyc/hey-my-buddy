@@ -97,6 +97,24 @@ class CreationRequestTests(unittest.TestCase):
         self.assertEqual(calls, [("create", {"cwd": str(self.root), "title": "Analysis", "goal": "Compare outputs"})])
         self.assertEqual(result["actions"], ["amend", "submit", "get"])
 
+    def test_cooling_clear_cli_accepts_exact_service_and_group_selectors(self):
+        group = {"requestId": "clear-group", "groupId": "group-id"}
+        service = {"requestId": "clear-model", "harness": "antigravity", "provider": "google",
+                   "nodeId": "node-id", "model": "Claude / Sonnet"}
+        self.assertEqual(transport.METHOD_MAP["cooling-clear"], "cooling_clear")
+        self.assertNotIn("quota-redetect", cli.METHODS)
+        with mock.patch.object(cli, "_call_service", return_value={"cleared": True}) as call:
+            for payload in (group, service):
+                status, reply = invoke("cooling-clear", payload)
+                self.assertEqual(status, 0, reply)
+                self.assertEqual(call.call_args.args[:2], ("cooling-clear", payload))
+            call.reset_mock()
+            for payload in (group | {"model": service["model"]}, {"requestId": "no-provider", "harness": "dsh"}):
+                status, reply = invoke("cooling-clear", payload)
+                self.assertEqual(status, 1, reply)
+                self.assertEqual(reply["error"]["code"], "INVALID_ARGUMENT")
+            call.assert_not_called()
+
     def test_relocate_sends_only_the_validated_cwd(self):
         response = {"project": {"id": "project", "kind": "git", "path": str(self.root), "label": self.root.name}}
         with mock.patch.object(cli, "_call_service", return_value=response) as service:

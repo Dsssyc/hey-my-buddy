@@ -8,7 +8,8 @@ import { CatalogView } from "./buddies/CatalogView";
 import { EvaluationView } from "./buddies/EvaluationView";
 import { HarnessView } from "./buddies/HarnessView";
 import { RouterView } from "./buddies/RouterView";
-import { QuotaGroupsView } from "./buddies/QuotaGroupsView";
+import { ConcurrencyCoolingView } from "./buddies/ConcurrencyCoolingView";
+import { useCooling } from "./buddies/cooling";
 import { buddyHash, buddyLocation } from "./buddies/navigation";
 import type { BuddyLocation } from "./buddies/navigation";
 import { useHarnessActions } from "./buddies/use-harness-actions";
@@ -39,6 +40,7 @@ export function BuddyConfig({ snapshot, editor, api, refresh, active = true, mut
     return counts;
   }, [editor.view.buddies, nodes]);
   const attention = buddyAttention(editor.view, snapshot);
+  const coolingCount = useCooling(snapshot.coolingGroups).length + useCooling(snapshot.standaloneCooling).length;
   const harnessActions = useHarnessActions({ snapshot, api, refresh, mutationsAvailable, sessionWritable: editor.sessionWritable });
   useEffect(() => {
     const changed = () => {
@@ -59,6 +61,7 @@ export function BuddyConfig({ snapshot, editor, api, refresh, active = true, mut
   const shared = { snapshot, location, onNavigate: navigate };
   return <div className="flex h-full min-h-0 flex-col">
     <BuddyHeader location={location} attention={attention} onNavigate={navigate}
+      coolingCount={coolingCount}
       harnessCount={new Set([...(snapshot.harnesses ?? []).map(row => row.harness), ...editor.view.buddies.map(buddy => buddy.harness)]).size}
       enabled={editor.view.buddies.filter(buddy => buddy.enabled).length} total={editor.view.buddies.length} />
     <HarnessView {...shared} nodes={nodes} nodeId={selectedNodeId} onNodeChange={setSelectedNode}
@@ -67,7 +70,7 @@ export function BuddyConfig({ snapshot, editor, api, refresh, active = true, mut
     <CatalogView {...shared} editor={editor} api={api} refresh={refresh} mutationsAvailable={mutationsAvailable} actions={harnessActions}
       nodeId={selectedNodeId} onNodeChange={setSelectedNode} enabledCountByNode={enabledCountByNode}
       active={active && location.view === "models"} hidden={location.view !== "models"} />
-    {location.view === "quota" && <QuotaGroupsView {...shared} api={api} refresh={refresh}
+    {location.view === "limits" && <ConcurrencyCoolingView {...shared} api={api} refresh={refresh}
       canWrite={mutationsAvailable && editor.sessionWritable} active={active} />}
     <RouterView {...shared} attention={attention} editor={editor} api={api} refresh={refresh} mutationsAvailable={mutationsAvailable} active={active && location.view === "router"} hidden={location.view !== "router"} />
     {evaluationVisited && <EvaluationView {...shared} editor={editor} api={api} refresh={refresh} mutationsAvailable={mutationsAvailable} hidden={location.view !== "evaluation"} />}

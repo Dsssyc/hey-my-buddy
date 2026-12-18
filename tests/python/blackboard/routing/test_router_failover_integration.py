@@ -658,10 +658,10 @@ class FailoverTests(RouterDispatchTestCase):
         self.assertEqual(len(self.tasks()), 1)
 
     def test_provider_cooling_added_after_dispatch_blocks_final_adoption(self):
-        from hey_my_buddy.blackboard.routing import quota_routing
+        from hey_my_buddy.blackboard.routing import cooling
         request, first = self.start()
         with self.board_.store.db.write() as db:
-            quota_routing.record_rejection(db, "dsh", "fixture", {
+            cooling.record_rejection(db, "dsh", "fixture", {
                 "code": "quota-exceeded", "nativeCode": "fixture-denied",
                 "source": "synthetic/final-adoption", "observedAt": T0,
                 "resetsAt": None, "rejectionPhase": "before-model"}, now=T0)
@@ -675,7 +675,7 @@ class FailoverTests(RouterDispatchTestCase):
             current = db.execute("SELECT task_id,attempt_id,generation,output_json,selected_json"
                                  " FROM decision_requests WHERE decision_id=?", (request["decisionId"],)).fetchone()
             self.assertEqual(tuple(current), (None, None, None, '{"code":"all-candidates-cooling"}', None))
-            self.assertIsNotNone(quota_routing.cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture", "model": "alpha"}, now=T0))
+            self.assertIsNotNone(cooling.cooling(db, {"node_id": FIXTURE_NODE_ID, "harness": "dsh", "provider": "fixture", "model": "alpha"}, now=T0))
 
 
     def test_reroute_with_no_available_router_records_its_preflight_walk(self):

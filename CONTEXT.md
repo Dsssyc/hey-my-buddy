@@ -1,6 +1,6 @@
 # hey-my-buddy
 
-Agent buddies share delegated work through one blackboard: a Host buddy delegates a micro task and accepts its result, a Router buddy may choose the Worker buddy for it, Worker buddies execute its turns, and every fact they exchange is recorded on the blackboard. [ADR-013](docs/decisions/013-buddy-roles-and-blackboard-terminology.md) records why these terms were chosen. [ADR-021](docs/decisions/021-router-buddy-planes-and-routing-evidence.md) adds a buddy's identity, the Router's three planes, the routing knowledge terms and the macro task and micro task terms; its status says how much of that is implemented. [ADR-026](docs/decisions/026-delegation-authority.md) adds the Lead buddy and delegation authority. [ADR-027](docs/decisions/027-model-catalog-trust.md) adds the model catalog and its pending state. [ADR-038](docs/decisions/038-execution-nodes-and-cross-machine-delegation.md) adds execution nodes, the five-part buddy identity, explicit execution targets and quota groups; its status says how much of that is implemented.
+Agent buddies share delegated work through one blackboard: a Host buddy delegates a micro task and accepts its result, a Router buddy may choose the Worker buddy for it, Worker buddies execute its turns, and every fact they exchange is recorded on the blackboard. [ADR-013](docs/decisions/013-buddy-roles-and-blackboard-terminology.md) records why these terms were chosen. [ADR-021](docs/decisions/021-router-buddy-planes-and-routing-evidence.md) adds a buddy's identity, the Router's three planes, the routing knowledge terms and the macro task and micro task terms; its status says how much of that is implemented. [ADR-026](docs/decisions/026-delegation-authority.md) adds the Lead buddy and delegation authority. [ADR-027](docs/decisions/027-model-catalog-trust.md) adds the model catalog and its pending state. [ADR-038](docs/decisions/038-execution-nodes-and-cross-machine-delegation.md) adds execution nodes, the five-part buddy identity, explicit execution targets, concurrency groups and cooling groups; its status says how much of that is implemented.
 
 ## Language
 
@@ -158,8 +158,11 @@ The blackboard's record of which model each model service's name stands for. Equ
 One provider's service of one model. The blackboard knows a provider only by the name a harness gives it, so it identifies a model service by `(nodeId, harness, provider, model)`, for example `local / dsh / deepseek-official / deepseek-flash`; a buddy is a model service used through that harness at one reasoning effort. Buddy kind evaluation and model profiles remain shared across execution nodes.
 _Avoid_: family, 模型家族 (a model family is commonly a series of several models); model (for one provider's service of it)
 
-**额度组 / quota group**:
-A user-managed group of one or more model services that share a provider account or concurrency allowance, or an empty group awaiting members. Each model service belongs to one group across all its effort levels. Members can run on different execution nodes. The blackboard counts unresolved attempts and records provider quota cooling for the group.
+**并发组 / concurrency group**:
+A user-managed group of one or more model services that share one concurrency limit, or an empty group awaiting members. Each model service belongs to one concurrency group across all its effort levels, and newly discovered services with the same `(harness, provider, model)` default to sharing a group across execution nodes so shared accounts do not silently exceed provider concurrency limits. The blackboard counts unresolved attempts against the group's limit and never attaches quota cooling to it.
+
+**冷却组 / cooling group**:
+An optional user-managed group of model services that share one provider quota bucket and therefore cool together on a quota rejection, or an empty group awaiting members. Membership is sparse: a model service belongs to at most one cooling group, and members may span models, providers, harnesses and execution nodes. When ungrouped, a model service cools only itself.
 
 **提供方 / provider**:
 Whoever serves models to a harness: a model's own vendor or another party. In a buddy's identity it is the name the harness gives that source.
@@ -186,8 +189,8 @@ A turn that does not start, or that its harness refuses, because its initial inp
 _Avoid_: input too long, overflow
 
 **冷却 / cooling**:
-The time a provider of one harness sits out automatic routing after a provider rejection for quota. It grows with consecutive rejections, ends by itself or when the user clears it, and a later success ends the sequence. It belongs to the provider in that harness, not to a model or a buddy, and never changes the user's enablement or preferences.
-_Avoid_: 额度耗尽 / exhausted (for the provider's state; a rejection that interrupts a turn is still reported as quota used up), quota window
+The time a cooling group, or an ungrouped model service, sits out automatic routing after a provider rejection for quota. It grows with consecutive rejections, ends by itself or when the user clears it, and a later success ends the sequence. Cooling applies only to the rejected model service's cooling group when it belongs to one, or to that model service alone across its effort levels when ungrouped, and never changes the user's enablement or preferences.
+_Avoid_: 额度耗尽 / exhausted (for the cooling state; a rejection that interrupts a turn is still reported as quota used up), quota window
 
 **会话记录 / session record**:
 What one execution showed while it ran, as the harness gave it: messages, the reasoning it supplied, tool calls and plans, kept for the console to display. It is not evidence of what happened: settlement, acceptance and stop decisions never read it. It is deleted with its macro task, or with its micro task when that belongs to no macro task.

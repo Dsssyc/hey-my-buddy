@@ -39,7 +39,7 @@ class EvaluationStore:
                 if row["available"] or row["buddy_id"] in configured_ids
             ]
             from ..service.harness_health import for_provider
-            from ..routing.quota_routing import cooling
+            from ..routing.cooling import cooling
             for buddy in buddies:
                 buddy["billing"] = for_provider(connection, buddy["harness"], buddy["provider"], node_id=buddy["nodeId"])
                 buddy['providerCooling'] = cooling(connection, buddy)
@@ -62,7 +62,9 @@ class EvaluationStore:
             ]
             unavailable_count = sum(not row["available"] for row in all_buddies)
             execution_nodes = [execution_node_view(row) for row in ordered_execution_nodes(connection)]
-            quota_groups = user_policy.quota_group_views(connection, self.board._model_active_counts(connection))
+            concurrency_groups = user_policy.concurrency_group_views(connection, self.board._model_active_counts(connection))
+            cooling_groups = user_policy.cooling_group_views(connection)
+            standalone_cooling = user_policy.standalone_cooling_views(connection)
             event_cursor = self.board._head_of(connection)
         return {
             "eventCursor": event_cursor,
@@ -72,7 +74,9 @@ class EvaluationStore:
                 "profileUnavailableReason": profile_problem,
             },
             "buddies": buddies,
-            "quotaGroups": quota_groups,
+            "concurrencyGroups": concurrency_groups,
+            "coolingGroups": cooling_groups,
+            "standaloneCooling": standalone_cooling,
             "unavailableBuddyCount": unavailable_count,
             **policy,
             "decisions": decisions,

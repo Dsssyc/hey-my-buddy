@@ -46,11 +46,15 @@ CONTROL_OPERATIONS = (
     "accounts",
     "harness_set",
     "harness_prepare",
-    "quota_redetect",
-    "quota_group_create",
-    "quota_group_update",
-    "quota_group_assign",
-    "quota_group_delete",
+    "cooling_clear",
+    "concurrency_group_create",
+    "concurrency_group_update",
+    "concurrency_group_assign",
+    "concurrency_group_delete",
+    "cooling_group_create",
+    "cooling_group_update",
+    "cooling_group_assign",
+    "cooling_group_delete",
     "node_network",
     "node_pair",
     "node_revoke",
@@ -146,11 +150,11 @@ class _BaseResource:
                 self.store.node_callback(params)
             workflow_module.set_request_scope(scope)
             try:
-                common_cli = {"health", "capabilities", "harness.set", "quota.redetect", "runtime.info", "storage.plan", "storage.apply", "project.relocate", "worker.sessions", "service.control", "console"}
+                common_cli = {"health", "capabilities", "harness.set", "cooling.clear", "runtime.info", "storage.plan", "storage.apply", "project.relocate", "worker.sessions", "service.control", "console"}
                 if (operation.startswith("node.") and scope["kind"] != workflow_module.SERVICE_KIND
                         and not (scope["kind"] == workflow_module.CONSOLE_KIND and operation in CONSOLE_NODE_OPERATIONS)):
                     raise BoardError("FORBIDDEN", "Node management requires local service authority")
-                if operation in common_cli or operation.startswith(("quota.group.", "node.")):
+                if operation in common_cli or operation.startswith(("concurrency.group.", "cooling.group.", "node.")):
                     from ...protocol.requests import parse_request, dump_request
                     params = dump_request(parse_request(operation.replace(".", "_"), params, audience="service"))
                 if self.store.upgrading():
@@ -628,38 +632,62 @@ class BoardService(_BaseResource):
             return response
         return self._guard('harness.prepare', request_json, handler)
 
-    def quota_redetect(self, request_json: str) -> str:
-        from ..routing.quota_routing import redetect
+    def cooling_clear(self, request_json: str) -> str:
+        from ..routing.cooling import clear_cooling
 
         def handler(db, params):
-            return redetect(db, params.get('harness'), params.get('provider'),
-                            group_id=params.get('groupId'), node_id=params.get('nodeId'))
+            return clear_cooling(db, params.get('harness'), params.get('provider'),
+                                 group_id=params.get('groupId'), model=params.get('model'), node_id=params.get('nodeId'))
 
-        return self._quota_operation('quota.redetect', 'harness.quota_redetect', request_json, handler)
+        return self._group_operation('cooling.clear', request_json, handler)
 
-    def quota_group_create(self, request_json: str) -> str:
-        from ..evaluation.user_policy import quota_group_create
+    def concurrency_group_create(self, request_json: str) -> str:
+        from ..evaluation.user_policy import concurrency_group_create
 
-        return self._quota_operation('quota.group.create', 'quota.group.create', request_json,
-                                     quota_group_create)
+        return self._group_operation('concurrency.group.create', request_json,
+                                     concurrency_group_create)
 
-    def quota_group_update(self, request_json: str) -> str:
-        from ..evaluation.user_policy import quota_group_update
+    def concurrency_group_update(self, request_json: str) -> str:
+        from ..evaluation.user_policy import concurrency_group_update
 
-        return self._quota_operation('quota.group.update', 'quota.group.update', request_json,
-                                     quota_group_update)
+        return self._group_operation('concurrency.group.update', request_json,
+                                     concurrency_group_update)
 
-    def quota_group_assign(self, request_json: str) -> str:
-        from ..evaluation.user_policy import quota_group_assign
+    def concurrency_group_assign(self, request_json: str) -> str:
+        from ..evaluation.user_policy import concurrency_group_assign
 
-        return self._quota_operation('quota.group.assign', 'quota.group.assign', request_json,
-                                     quota_group_assign)
+        return self._group_operation('concurrency.group.assign', request_json,
+                                     concurrency_group_assign)
 
-    def quota_group_delete(self, request_json: str) -> str:
-        from ..evaluation.user_policy import quota_group_delete
+    def concurrency_group_delete(self, request_json: str) -> str:
+        from ..evaluation.user_policy import concurrency_group_delete
 
-        return self._quota_operation('quota.group.delete', 'quota.group.delete', request_json,
-                                     quota_group_delete)
+        return self._group_operation('concurrency.group.delete', request_json,
+                                     concurrency_group_delete)
+
+    def cooling_group_create(self, request_json: str) -> str:
+        from ..evaluation.user_policy import cooling_group_create
+
+        return self._group_operation('cooling.group.create', request_json,
+                                     cooling_group_create)
+
+    def cooling_group_update(self, request_json: str) -> str:
+        from ..evaluation.user_policy import cooling_group_update
+
+        return self._group_operation('cooling.group.update', request_json,
+                                     cooling_group_update)
+
+    def cooling_group_assign(self, request_json: str) -> str:
+        from ..evaluation.user_policy import cooling_group_assign
+
+        return self._group_operation('cooling.group.assign', request_json,
+                                     cooling_group_assign)
+
+    def cooling_group_delete(self, request_json: str) -> str:
+        from ..evaluation.user_policy import cooling_group_delete
+
+        return self._group_operation('cooling.group.delete', request_json,
+                                     cooling_group_delete)
 
     def node_network(self, request_json: str) -> str:
         def handler(params):
@@ -754,19 +782,19 @@ class BoardService(_BaseResource):
         return self._guard("node.rename", request_json,
                            lambda params: self.store.rename_node(params["nodeId"], params["nodeAlias"]))
 
-    def _quota_operation(self, operation, event, request_json, mutate):
+    def _group_operation(self, operation, request_json, mutate):
         def handler(params):
-            if operation != 'quota.redetect':
+            if operation != 'cooling.clear':
                 from ..evaluation.user_policy import require_console
                 require_console()
             command_id = operation.replace('.', '-') + ':' + params.pop('requestId')
             with self.store.db.write() as db:
-                previous = self.store._receipt(db, command_id, operation, params, 'quota-control')
+                previous = self.store._receipt(db, command_id, operation, params, 'group-control')
                 if previous is not None:
                     return {**previous, 'duplicate': True}
                 response = {**mutate(db, params), 'duplicate': False}
-                self.store._append_event(db, event, payload=response)
-                self.store._store_receipt(db, command_id, operation, params, response, subject='quota-control')
+                self.store._append_event(db, operation, payload=response)
+                self.store._store_receipt(db, command_id, operation, params, response, subject='group-control')
                 head = self.store._head_of(db)
             self.store._notify(head)
             return response

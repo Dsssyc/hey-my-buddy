@@ -54,7 +54,7 @@ class LeadStopPreviewTests(unittest.TestCase):
     def test_catalogue_examples_include_default_groups_and_declared_versions(self):
         snapshot = preview.console_snapshot('normal', True)
         services = {(row['harness'], row['provider'], row['model'])
-                    for group in snapshot['quotaGroups'] for row in group['members']}
+                    for group in snapshot['concurrencyGroups'] for row in group['members']}
         self.assertEqual(services, {(row['harness'], row['provider'], row['model']) for row in snapshot['buddies']})
         harnesses = {row['harness']: row for row in snapshot['harnesses']}
         self.assertEqual(harnesses['dsh']['permissionsVerifiedVersion'], '0.2.2-rc.1')
@@ -70,7 +70,7 @@ class LeadStopPreviewTests(unittest.TestCase):
         for buddy in snapshot['buddies']:
             self.assertEqual((buddy['nodeId'], buddy['nodeAlias'], buddy['isLocal']),
                              (local['nodeId'], local['alias'], True))
-        for row in [member for group in snapshot['quotaGroups'] for member in group['members']] + snapshot['modelCorrespondences']:
+        for row in [member for group in snapshot['concurrencyGroups'] for member in group['members']] + snapshot['modelCorrespondences']:
             self.assertEqual(row['nodeId'], local['nodeId'])
         target = {key: local[key] for key in ('nodeId', 'alias', 'isLocal')}
         run = preview.task_view(preview.FIXTURES['runs']['preview-run-a1'])
@@ -84,7 +84,7 @@ class LeadStopPreviewTests(unittest.TestCase):
         self.assertEqual(nodes[preview.REMOTE_NODE_ID]['trustState'], 'active')
         self.assertEqual(nodes[preview.REVOKED_NODE_ID]['trustState'], 'revoked')
         self.assertEqual(set(snapshot['harnessesByNode']), {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID})
-        shared = next(group for group in snapshot['quotaGroups'] if group['name'] == 'Codex subscription')
+        shared = next(group for group in snapshot['concurrencyGroups'] if group['name'] == 'Codex subscription')
         self.assertEqual(shared['active'], 2)
         self.assertEqual({row['nodeId'] for row in shared['members']}, {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID})
         self.assertEqual(snapshot['nodeNetwork']['state'], 'online')
@@ -113,7 +113,7 @@ class LeadStopPreviewTests(unittest.TestCase):
         self.assertEqual((node['nodeId'], node['alias']), (rename['nodeId'], rename['alias']))
         self.assertEqual({row['nodeAlias'] for row in after['buddies']}, {rename['alias']})
         page = preview.command_result('normal', 'buddy_list', {}, state)
-        group = next(group for group in after['quotaGroups'] if
+        group = next(group for group in after['concurrencyGroups'] if
                      any(all(member[key] == value for key, value in service.items()) for member in group['members']))
         self.assertEqual(group['effectiveLimit'], 6)
         correspondence = next(row for row in page['modelCorrespondences'] if all(row[key] == value for key, value in service.items()))

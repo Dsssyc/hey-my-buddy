@@ -761,11 +761,11 @@ class BoardStore:
         ).fetchone()[0]
 
     def _model_active_counts(self, connection: sqlite3.Connection) -> dict[str, int]:
-        """Every unresolved attempt consumes a slot in its model service's current quota group."""
+        """Every unresolved attempt consumes a slot in its model service's current concurrency group."""
         return dict(connection.execute(
-            "SELECT m.quota_group_id,COUNT(*) FROM attempts a JOIN model_services m"
+            "SELECT m.concurrency_group_id,COUNT(*) FROM attempts a JOIN model_services m"
             " ON (a.node_id,a.model_harness,a.model_provider,a.model_model)=(m.node_id,m.harness,m.provider,m.model)"
-            f" WHERE {self.UNRESOLVED_SQL} GROUP BY m.quota_group_id"
+            f" WHERE {self.UNRESOLVED_SQL} GROUP BY m.concurrency_group_id"
         ))
 
     @staticmethod
@@ -773,8 +773,10 @@ class BoardStore:
         return {
             (row["node_id"], row["harness"], row["provider"], row["model"]): row
             for row in connection.execute(
-                "SELECT m.node_id,m.harness,m.provider,m.model,q.group_id,q.name,q.concurrency_limit"
-                " FROM model_services m JOIN quota_groups q ON q.group_id=m.quota_group_id"
+                "SELECT m.node_id,m.harness,m.provider,m.model,q.group_id,q.name,q.concurrency_limit,"
+                " c.group_id AS cooling_group_id,c.name AS cooling_group_name"
+                " FROM model_services m JOIN concurrency_groups q ON q.group_id=m.concurrency_group_id"
+                " LEFT JOIN cooling_groups c ON c.group_id=m.cooling_group_id"
             )
         }
 
@@ -796,7 +798,8 @@ class BoardStore:
                 "nodeId": node_id, "harness": harness, "provider": provider, "model": model,
                 "limit": group["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT,
                 "active": active.get(group["group_id"], 0),
-                "quotaGroupId": group["group_id"], "quotaGroupName": group["name"],
+                "concurrencyGroupId": group["group_id"], "concurrencyGroupName": group["name"],
+                "coolingGroupId": group["cooling_group_id"], "coolingGroupName": group["cooling_group_name"],
             })
         return rows
 
@@ -820,11 +823,11 @@ class BoardStore:
             model_services.add((local_node_id(connection), *self.decisions.selector_model_service(connection, json.loads(row[0]))))
         return model_services
 
-    def _full_quota_groups(self, connection: sqlite3.Connection) -> set[str]:
-        """Quota groups whose unresolved attempts already hold their effective limit."""
+    def _full_concurrency_groups(self, connection: sqlite3.Connection) -> set[str]:
+        """Concurrency groups whose unresolved attempts already hold their effective limit."""
         active = self._model_active_counts(connection)
         return {
-            row["group_id"] for row in connection.execute("SELECT group_id,concurrency_limit FROM quota_groups")
+            row["group_id"] for row in connection.execute("SELECT group_id,concurrency_limit FROM concurrency_groups")
             if active.get(row["group_id"], 0) >= (row["concurrency_limit"] or scheduling.MODEL_LIMIT_DEFAULT)
         }
 
@@ -891,7 +894,7 @@ class BoardStore:
     def _admission_blocker(self, connection: sqlite3.Connection, spec: dict, *, exclude_task: str | None = None, node_id=None) -> str | None:
         """Why this specification cannot start right now, or ``None`` when it can.
 
-        Check the node ceiling, shared quota-group capacity, and workspace overlap in order.
+        Check the node ceiling, shared concurrency group capacity, and workspace overlap in order.
         """
         if self.upgrading():
             raise BoardError('UPGRADE_IN_PROGRESS', 'Admission is fenced until the coordinated upgrade finishes')
@@ -902,7 +905,7 @@ class BoardStore:
         if self._node_at_capacity(connection, node_id):
             return scheduling.REASON_TOTAL_CAPACITY
         model_service = scheduling.model_service(spec)
-        if model_service is not None and self._quota_group_at_capacity(connection, (node_id, *model_service)):
+        if model_service is not None and self._concurrency_group_at_capacity(connection, (node_id, *model_service)):
             return scheduling.REASON_MODEL_CAPACITY
         return "cwd-overlap" if self._overlapping_claim(connection, spec["cwd"], exclude_task=exclude_task, node_id=node_id) else None
 
@@ -911,10 +914,10 @@ class BoardStore:
         # a dispatch. This board currently configures only the local ceiling.
         return node_id == local_node_id(connection) and self._total_active(connection, node_id) >= self.max_concurrent
 
-    def _quota_group_at_capacity(self, connection, model_service):
+    def _concurrency_group_at_capacity(self, connection, model_service):
         group = connection.execute(
             "SELECT q.group_id,q.concurrency_limit FROM model_services m"
-            " JOIN quota_groups q ON q.group_id=m.quota_group_id"
+            " JOIN concurrency_groups q ON q.group_id=m.concurrency_group_id"
             " WHERE (m.node_id,m.harness,m.provider,m.model)=(?,?,?,?)", model_service,
         ).fetchone()
         if group is None:
@@ -926,7 +929,7 @@ class BoardStore:
         """Check the resolved decision model service before committing its claim."""
         if self._node_at_capacity(connection, model_service[0]):
             return scheduling.REASON_TOTAL_CAPACITY
-        if self._quota_group_at_capacity(connection, model_service):
+        if self._concurrency_group_at_capacity(connection, model_service):
             return scheduling.REASON_MODEL_CAPACITY
         return None
 
@@ -946,7 +949,7 @@ class BoardStore:
         work instead of pretending the board is idle.
         """
         local = local_node_id(connection)
-        full_groups = self._full_quota_groups(connection)
+        full_groups = self._full_concurrency_groups(connection)
         full = {
             service for service, group in self._model_groups(connection).items()
             if group["group_id"] in full_groups and (not local_stopped or service[0] != local)
@@ -956,7 +959,7 @@ class BoardStore:
             "NOT EXISTS (SELECT 1 FROM model_services ms WHERE ms.node_id = COALESCE(r.target_node_id,?)"
             f" AND ms.harness = t.adapter AND ms.provider = {self._QUEUED_MODEL_SERVICE_PROVIDER}"
             f" AND ms.model = {self._QUEUED_MODEL_SERVICE_MODEL}"
-            " AND ms.quota_group_id IN (SELECT value FROM json_each(?)))"
+            " AND ms.concurrency_group_id IN (SELECT value FROM json_each(?)))"
         )
         model_service_values = (local, canonical_json(sorted(full_groups)))
         rows: list[sqlite3.Row] = []
@@ -1651,7 +1654,7 @@ class BoardStore:
                         continue
                 # The model service this attempt is frozen to. A routing task has no
                 # model service of its own in its specification: the current dispatch's
-                # Router resolves one here, its quota is checked before the claim
+                # Router resolves one here, its concurrency limit is checked before the claim
                 # commits, and the same tuple is frozen onto the attempt. Business
                 # work uses the effective specification's model service, which a micro-task
                 # run has already resolved and validated.

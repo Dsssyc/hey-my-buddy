@@ -29,4 +29,4 @@ Installing, health, storage and relocation are the user's operations ([operation
 
 A Lead (`delegationAuthority`) only at the user's explicit request, confirmed first ([usage](../../docs/reference/usage.md)).
 
-Preferences, enablement, quota groups and Router settings belong to the user in the console. A quota group shares its limit and cooling across its model services, including across nodes.
+Preferences, enablement, concurrency and cooling groups, and Router settings belong to the user in the console; ungrouped model services cool independently.

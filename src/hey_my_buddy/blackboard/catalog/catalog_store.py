@@ -149,25 +149,25 @@ def response(evaluation, *, node_id=None):
         return _response(db, applied=[], stale=[], node_id=local_node_id(db) if node_id is None else node_id)
 
 
-def default_quota_group(db, harness, provider, model, now):
+def default_concurrency_group(db, harness, provider, model, now):
     """Assign a newly discovered service to the preferred existing group."""
     identity = harness, provider, model
     member = db.execute(
-        "SELECT quota_group_id FROM model_services JOIN execution_nodes USING(node_id)"
-        " WHERE (harness,provider,model)=(?,?,?) ORDER BY is_local DESC,quota_group_id LIMIT 1", identity,
+        "SELECT concurrency_group_id FROM model_services JOIN execution_nodes USING(node_id)"
+        " WHERE (harness,provider,model)=(?,?,?) ORDER BY is_local DESC,concurrency_group_id LIMIT 1", identity,
     ).fetchone()
     if member is not None:
         return member[0]
     key = canonical_json(identity)
-    group = db.execute("SELECT group_id FROM quota_groups WHERE default_key=?", (key,)).fetchone()
+    group = db.execute("SELECT group_id FROM concurrency_groups WHERE default_key=?", (key,)).fetchone()
     if group is not None:
         return group[0]
     name = " / ".join(identity)
-    while db.execute("SELECT 1 FROM quota_groups WHERE name=?", (name,)).fetchone():
+    while db.execute("SELECT 1 FROM concurrency_groups WHERE name=?", (name,)).fetchone():
         name += f" ({uuid.uuid4().hex[:8]})"
     group_id = str(uuid.uuid4())
     db.execute(
-        "INSERT INTO quota_groups(group_id,name,default_key,created_at,updated_at) VALUES(?,?,?,?,?)",
+        "INSERT INTO concurrency_groups(group_id,name,default_key,created_at,updated_at) VALUES(?,?,?,?,?)",
         (group_id, name, key, now, now),
     )
     return group_id
@@ -278,10 +278,10 @@ def record(evaluation, discovered, sequence=None, *, health_generation=None, nod
                 if (old is None or old['source_sequence'] is None
                         or any(old[field] != value for field, value in facts.items())
                         or efforts != metadata['efforts']):
-                    group_id = (old['quota_group_id'] if old is not None
-                                else default_quota_group(db, name, provider, model, now))
+                    group_id = (old['concurrency_group_id'] if old is not None
+                                else default_concurrency_group(db, name, provider, model, now))
                     db.execute('INSERT INTO model_services(node_id,harness,provider,model,description,context_window,input_modalities_json,'
-                               'unavailable_code,unavailable_params_json,unavailable_content,pending_since,confirmed_absent_at,source_sequence,quota_group_id) '
+                               'unavailable_code,unavailable_params_json,unavailable_content,pending_since,confirmed_absent_at,source_sequence,concurrency_group_id) '
                                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) '
                                'ON CONFLICT(node_id,harness,provider,model) DO UPDATE SET description=excluded.description,context_window=excluded.context_window,'
                                'input_modalities_json=excluded.input_modalities_json,unavailable_code=excluded.unavailable_code,'
@@ -362,7 +362,7 @@ def buddies(evaluation, params):
         references = removal_references(db)
         values = [evaluation._buddy_view(row, references) for row in rows[:limit]]
         from ..service.harness_health import for_provider
-        from ..routing.quota_routing import cooling
+        from ..routing.cooling import cooling
         for value in values:
             value['billing'] = for_provider(db, value['harness'], value['provider'], node_id=value['nodeId'])
             value['providerCooling'] = cooling(db, value)

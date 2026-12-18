@@ -104,7 +104,7 @@ describe("the catalogue in English", () => {
     expect(chinese()).toEqual([]);
     const sectionNav = screen.getByRole("navigation", { name: "Sections of the Buddies page" });
     expect(within(sectionNav).getByRole("link", { name: "Harnesses" })).toBeTruthy();
-    expect(within(sectionNav).getAllByRole("link").map(link => link.firstChild?.textContent)).toEqual(["Harnesses", "Models", "Quota groups", "Router", "Evaluation"]);
+    expect(within(sectionNav).getAllByRole("link").map(link => link.firstChild?.textContent)).toEqual(["Harnesses", "Models", "Concurrency & Cooling", "Router", "Evaluation"]);
     // Every section's models are unfolded.
     for (const fold of [...catalog.querySelectorAll<HTMLElement>("[data-slot=fold-handle]")]) if (fold.getAttribute("aria-expanded") === "false") await user.click(fold);
     expect(chinese()).toEqual([]);

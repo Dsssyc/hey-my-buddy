@@ -23,7 +23,9 @@
     "id": "fixture-session"
   },
   "preferences": [],
-  "quotaGroups": [],
+  "concurrencyGroups": [],
+  "coolingGroups": [],
+  "standaloneCooling": [],
   "nodeNetwork": {"configured": false, "state": "offline", "boardId": "fixture-board", "relayId": null, "bridgeUrl": null},
   "harnessesByNode": {},
   "executionNodes": [{

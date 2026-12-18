@@ -6,13 +6,13 @@ import modelProfile from "./model-profile";
 import harness from "./buddies-harness";
 import roles from "./buddies-roles";
 import evaluation from "./evaluation";
-import quota from "./buddies-quota";
+import limits from "./buddies-limits";
 import maintenance from "./maintenance";
 
 /** The Buddy page: the catalogue of buddies and the roles they hold. */
 export default {
   routerWork, domainTree, routerProfiles, routerErrors,
-  maintenance, quota,
+  maintenance, limits,
   nodeScope: {
     label: "执行节点范围",
     revoked: "此执行节点的信任已撤销。",
@@ -30,7 +30,7 @@ export default {
     dataFlow: "构建画像时，模型名称与对应关系候选会发给画像 buddy 的模型提供方；画像 buddy 可以联网查找公开资料。",
   },
   sections: {
-    quota: "额度组",
+    limits: "并发与冷却",
     harness: "Harness",
     models: "模型",
     evaluation: "评价",

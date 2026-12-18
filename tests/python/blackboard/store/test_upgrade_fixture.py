@@ -757,7 +757,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         pending = {(row['harness'], row['provider'], row['model']): row['since']
                    for row in connection.execute('SELECT * FROM catalog_pending')}
         upgrade_state(fixture['state'])
-        services = {row['model']: dict(row) for row in connection.execute('SELECT m.*,q.concurrency_limit FROM model_services m JOIN quota_groups q ON q.group_id=m.quota_group_id')}
+        services = {row['model']: dict(row) for row in connection.execute('SELECT m.*,q.concurrency_limit FROM model_services m JOIN concurrency_groups q ON q.group_id=m.concurrency_group_id')}
         self.assertEqual(set(services), set(old))
         self.assertEqual(services['fixture-alpha']['description'], '')
         self.assertEqual(services['fixture-alpha']['concurrency_limit'], 3)
@@ -1044,8 +1044,8 @@ class UpgradeFixtureTests(unittest.TestCase):
     def test_base_contains_current_stored_forms_and_in_progress_deletion(self):
         fixture, connection = self.restored()
         cooling = connection.execute(
-            'SELECT m.harness,m.provider,m.model,q.consecutive_rejections,q.cooling_until'
-            ' FROM model_services m JOIN quota_groups q ON q.group_id=m.quota_group_id ORDER BY m.model',
+            'SELECT m.harness,m.provider,m.model,c.consecutive_rejections,c.cooling_until'
+            ' FROM model_services m JOIN model_service_cooling c USING(node_id,harness,provider,model) ORDER BY m.model',
         ).fetchall()
         self.assertEqual([tuple(row) for row in cooling],
                          [('codex', 'openai', model, 1, None)

@@ -1,4 +1,4 @@
-import { localNode, nodeSnapshotFields, quotaGroup, remoteNode } from "../node-fixtures";
+import { concurrencyGroup, localNode, nodeSnapshotFields, remoteNode } from "../node-fixtures";
 import { modelFacts } from "./model-fixtures";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -169,22 +169,23 @@ describe("the selected model", () => {
     await user.click(modelButton(SOL));
     expect(document.querySelector("[data-slot=model-drawer]")).toBeNull();
   });
-  it("links the catalog row and drawer to the owning quota group", async () => {
-    const group = quotaGroup("subscription", { name: "Shared subscription", active: 1,
+  it("links the catalog row and drawer to the owning concurrency group and supports in-place group controls", async () => {
+    const group = concurrencyGroup("subscription", { name: "Shared subscription", active: 1,
       members: [{ ...sonnet, nodeAlias: "local", enabledEffortCount: 1 }, { ...sol, nodeAlias: "local", enabledEffortCount: 0 }] });
     const user = userEvent.setup();
-    open(fixture(snapshot({ quotaGroups: [group] })));
+    open(fixture(snapshot({ concurrencyGroups: [group] })));
     await listed(1, 4);
     const row = within(modelRow(SONNET));
     expect(row.getByRole("meter").getAttribute("aria-valuetext")).toBe("占用 1 / 2");
-    expect(row.getByRole("link", { name: group.name }).getAttribute("href")).toBe("#buddies/quota/subscription");
+    expect(row.getByRole("link", { name: group.name }).getAttribute("href")).toBe("#buddies/limits/concurrency/subscription");
     await selectModel(user, SONNET, "Claude Code");
     const drawer = within(pane());
     expect(drawer.getByText("2 个服务 · 共享")).toBeTruthy();
     expect(drawer.queryByRole("spinbutton")).toBeNull();
-    await user.click(drawer.getByRole("link", { name: group.name }));
+    await user.click(drawer.getByRole("button", { name: "切换并发组" }));
+    await user.click(await screen.findByRole("link", { name: "在并发与冷却中管理" }));
     const panel = await screen.findByRole("region", { name: group.name });
-    expect(panel).toBe(document.activeElement);
+    await waitFor(() => expect(panel).toBe(document.activeElement));
   });
 });
 

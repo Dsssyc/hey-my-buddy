@@ -914,7 +914,7 @@ class WorkflowCoordinator:
         active_request = self._request_view(active, connection=connection, now=projection_now) if active is not None else None
         micro_task, micro_task_fingerprint = self._micro_task(connection, run_row["run_id"])
         state = run_row["state"]
-        from ..routing.quota_routing import cooling
+        from ..routing.cooling import cooling
         task_summary = self._task_summary(connection, task_row)
         current_turn = self._turn_view(connection, turns[0]) if turns else None
         activity = task_summary["activity"]

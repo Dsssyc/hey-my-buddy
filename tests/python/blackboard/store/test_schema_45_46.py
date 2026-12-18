@@ -25,7 +25,7 @@ class Schema45To46Tests(unittest.TestCase):
                 local_health, remote_health = [dict(db.execute(
                     "SELECT rowid,* FROM harness_health WHERE node_id=? AND harness='codex'", (node_id,)
                 ).fetchone()) for node_id in (local, remote)]
-                self.assertEqual(upgrade_state(state), {"sourceSchema": 45, "targetSchema": 46})
+                self.assertEqual(upgrade_state(state), {"sourceSchema": 45, "targetSchema": 47})
                 for row in before:
                     row["node_name"] = row["alias"]
                     row["alias"] = None

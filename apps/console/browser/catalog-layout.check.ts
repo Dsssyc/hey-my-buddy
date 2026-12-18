@@ -270,7 +270,7 @@ for (const theme of ["dark", "light"] as const) {
       expect(await page.locator("[data-slot=catalog-models] > [data-slot=scroll-area-viewport]").evaluate(node => node.scrollTop)).toBe(pageScroll);
     });
 
-    test("keeps the pending timestamp and quota link above the efforts", async ({ page }) => {
+    test("keeps the pending timestamp and concurrency controls above the efforts", async ({ page }) => {
       await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
       await open(page, "#buddies/models");
       await page.getByRole("button", { name: "local / zcode / zai / glm-5", exact: true }).click();
@@ -280,7 +280,7 @@ for (const theme of ["dark", "light"] as const) {
       const [timestamp, meter] = [await frame(line.locator("time")), await frame(line.getByRole("meter"))];
       expect(timestamp.y).toBeLessThan(meter.y + meter.height);
       expect(timestamp.y + timestamp.height).toBeGreaterThan(meter.y);
-      await expect(line.getByRole("link", { name: "zcode / zai / glm-5" })).toHaveAttribute("href", /^#buddies\/quota\//);
+      await expect(line.locator("[data-slot=model-concurrency-trigger]")).toContainText("glm-5");
       await expect(drawer.getByRole("spinbutton")).toHaveCount(0);
       expect((await frame(line)).y + (await frame(line)).height).toBeLessThanOrEqual((await frame(drawer.locator("[data-slot=buddy-list]"))).y);
     });

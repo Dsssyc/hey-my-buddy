@@ -104,7 +104,13 @@ export function CatalogView({
   }, [editor.view.buddies, enabledCountByNode, snapshot.executionNodes]);
 
   const harnesses = actions.rowsFor(nodeId);
-  const coolingGroups = new Set(useCooling(snapshot.quotaGroups).map(group => group.groupId));
+  const activeCoolingGroups = new Map(useCooling(snapshot.coolingGroups).map(group => [group.groupId, group.coolingUntil!]));
+  const activeStandaloneCooling = new Map(useCooling(snapshot.standaloneCooling).map(item => [modelServiceKey(item), item.coolingUntil!]));
+  const coolingUntilFor = (row: ModelRow) => (
+    (row.coolingGroup ? activeCoolingGroups.get(row.coolingGroup.groupId) : undefined)
+    ?? activeStandaloneCooling.get(row.key)
+    ?? null
+  );
   const sourceKey = historySourceKey(snapshot);
   const history = useBuddyHistory(api, snapshot.csrfToken, sourceKey,
     { query, harness: "", nodeId, enabled: active && showUnavailable, autoOpen: showUnavailable });
@@ -426,20 +432,25 @@ export function CatalogView({
                   onRetry={provider => void actions.run({ kind: "retry", harness: block.harness, provider, nodeId })}
                   onNavigate={onNavigate} />
                 <CollapsibleContent>
-                  {block.models.length > 0 ? block.models.map(row => <Collapsible key={row.key} open={selected === row.key}>
+                  {block.models.length > 0 ? block.models.map(row => {
+                    const rowCoolingUntil = coolingUntilFor(row);
+                    return <Collapsible key={row.key} open={selected === row.key}>
                     <ModelLine showProvider={block.providers.length > 1} row={row}
-                      cooling={!!row.quotaGroup && coolingGroups.has(row.quotaGroup.groupId)}
+                      coolingUntil={rowCoolingUntil}
                       harnessState={block.state} data={data} expanded={selected === row.key}
                       onSelect={() => selectModel(row)} onNavigate={onNavigate} />
                     <CollapsibleContent>
-                      {active && <ModelDrawer row={row} cooling={!!row.quotaGroup && coolingGroups.has(row.quotaGroup.groupId)}
-                        data={data} recorded={recorded} editor={editor} onNavigate={onNavigate}
+                      {active && <ModelDrawer row={row} coolingUntil={rowCoolingUntil}
+                        data={data} recorded={recorded} editor={editor} api={api} refresh={refresh}
+                        canWrite={mutationsAvailable && editor.sessionWritable && scopedNode?.trustState !== "revoked"}
+                        onNavigate={onNavigate}
                         harnessState={block.state ? `${block.name} ${harnessStateText(block.state, t)}` : undefined}
                         selectedBuddyId={(row.chips.find(chip => chip.buddy.buddyId === chosen[row.key]) ?? row.chips[0]).buddy.buddyId}
                         onSelectBuddy={buddyId => selectBuddy(row.key, buddyId)} removalLock={removalLock}
                         onRemove={(chip, trigger) => confirmRemoval(row, chip, trigger)} />}
                     </CollapsibleContent>
-                  </Collapsible>) : listed.length > 0 && block.modelCount > 0 && enabledOnly && !query.trim() && <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-xs text-ink3">
+                  </Collapsible>;
+                  }) : listed.length > 0 && block.modelCount > 0 && enabledOnly && !query.trim() && <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-xs text-ink3">
                     <span>{t("models.harnessAllDisabled", { n: formatNumber(block.modelCount) })}</span>
                     <Button type="button" variant="ghost" size="sm" onClick={() => toggleEnabledOnly(false)}>{t("models.showDisabledAction")}</Button>
                   </div>}

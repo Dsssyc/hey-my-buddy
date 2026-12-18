@@ -1,6 +1,6 @@
 import { expect, type Locator } from "@playwright/test";
 import type { Snapshot } from "../src/types";
-import { quotaGroup } from "../src/node-fixtures";
+import { concurrencyGroup } from "../src/node-fixtures";
 import { expectNoSidewaysScroll, expectTextUncut, open, test } from "./preview";
 
 /** Measure rendered label lines and the shared grid, including the help button. */
@@ -68,7 +68,7 @@ for (const theme of ["dark", "light"] as const) for (const locale of ["zh-CN", "
         const response = await route.fetch();
         const snapshot: Snapshot = await response.json();
         const nodeId = snapshot.executionNodes.find(node => node.isLocal)!.nodeId;
-        snapshot.quotaGroups = reported.map(({ active, limit, ...member }, index) => quotaGroup(`probe-${index}`, {
+        snapshot.concurrencyGroups = reported.map(({ active, limit, ...member }, index) => concurrencyGroup(`probe-${index}`, {
           active, limit, effectiveLimit: limit, members: [{ ...member, nodeId, nodeAlias: "local", enabledEffortCount: 1 }],
         }));
         await route.fulfill({ response, json: snapshot });
@@ -83,7 +83,7 @@ for (const theme of ["dark", "light"] as const) for (const locale of ["zh-CN", "
         await page.setViewportSize({ width, height: 1000 });
         for (const entry of reported) {
           const row = page.getByRole("button", { name: `local / ${entry.harness} / ${entry.provider} / ${entry.model}`, exact: true }).locator("..");
-          const quota = row.locator('[data-slot="model-quota"]');
+          const quota = row.locator('[data-slot="model-concurrency"]');
           await expect(quota).toContainText(`${entry.active} / ${entry.limit}`);
           const meter = quota.getByRole("meter");
           const geometry = await meter.evaluate(node => {

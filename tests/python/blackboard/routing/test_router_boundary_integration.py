@@ -248,7 +248,7 @@ class BoundaryReadingTests(RouterDispatchTestCase):
         self.assertEqual(boundary["routerTrials"][0]["outcome"], "answered")
 
     def test_provider_cooling_deadline_is_a_known_retry_time_without_a_new_fuse(self):
-        from hey_my_buddy.blackboard.routing.quota_routing import record_rejection
+        from hey_my_buddy.blackboard.routing.cooling import record_rejection
         self.add_buddy(C, model="charlie")
         self.add_buddy("dsh:fixture:delta:max", model="delta")
         with self.board_.store.db.write() as db:
@@ -261,7 +261,7 @@ class BoundaryReadingTests(RouterDispatchTestCase):
                 "nativeCode": "fixture-denied", "source": "synthetic/router",
                 "observedAt": T0, "resetsAt": "2026-01-01T00:20:00.000Z",
                 "rejectionPhase": "before-model"}, now=T0)
-        with patch("hey_my_buddy.blackboard.routing.quota_routing.utc_now", return_value=T0):
+        with patch("hey_my_buddy.blackboard.routing.cooling.utc_now", return_value=T0):
             request = self.request()
         boundary = self.boundary(request["decisionId"])
         self.assertEqual(boundary["retryAt"], "2026-01-01T00:20:00.000Z")
@@ -270,7 +270,7 @@ class BoundaryReadingTests(RouterDispatchTestCase):
         self.assertEqual(self.tasks(), [])
 
     def test_queued_dispatch_preflight_failure_keeps_its_own_outcome_and_recovery(self):
-        from hey_my_buddy.blackboard.routing.quota_routing import record_rejection
+        from hey_my_buddy.blackboard.routing.cooling import record_rejection
         with self.board_.store.db.write() as db:
             seed_model_service(db, 'dsh', 'other-router', 'bravo')
             db.execute("UPDATE buddies SET provider='other-router' WHERE buddy_id=?", (B,))
@@ -281,7 +281,7 @@ class BoundaryReadingTests(RouterDispatchTestCase):
                 "nativeCode": "fixture-denied", "source": "synthetic/router",
                 "observedAt": T0, "resetsAt": "2026-01-01T00:20:00.000Z",
                 "rejectionPhase": "before-model"}, now=T0)
-        with patch("hey_my_buddy.blackboard.routing.quota_routing.utc_now", return_value=T0):
+        with patch("hey_my_buddy.blackboard.routing.cooling.utc_now", return_value=T0):
             first = self.claim("preflight", task_id=request["runId"])
         self.assertIsNone(first["claim"])
         second = self.next_claim(request)
@@ -566,7 +566,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
         self.assertEqual(changed.exception.code, "CONFLICT")
 
     def test_zero_candidates_keep_the_request_and_allow_an_explicit_buddy(self):
-        from hey_my_buddy.blackboard.routing.quota_routing import record_rejection
+        from hey_my_buddy.blackboard.routing.cooling import record_rejection
         for mode in ("disabled", "cooling"):
             with self.subTest(mode=mode):
                 with self.board_.store.db.write() as db:
@@ -773,7 +773,7 @@ class MicroTaskBoundaryTests(WorkflowTestCase):
                 self.assertEqual(host["reason"], {"code": code, "params": params})
                 self.assertEqual(host["reason"], current["activeRequest"]["reason"])
     def test_candidate_gates_use_one_code_with_precise_bound_facts(self):
-        from hey_my_buddy.blackboard.routing.quota_routing import record_rejection
+        from hey_my_buddy.blackboard.routing.cooling import record_rejection
         view = self.routed()
         candidate = view["routing"]["routingBoundary"]["candidates"][1]
         cases = (

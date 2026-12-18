@@ -7,12 +7,12 @@ import type zh from "../zh/buddies";
 import harness from "./buddies-harness";
 import roles from "./buddies-roles";
 import evaluation from "./evaluation";
-import quota from "./buddies-quota";
+import limits from "./buddies-limits";
 import maintenance from "./maintenance";
 
 export default {
   routerWork, domainTree, routerProfiles, routerErrors,
-  maintenance, quota,
+  maintenance, limits,
   nodeScope: {
     label: "Execution node scope",
     revoked: "Trust for this execution node was revoked.",
@@ -30,7 +30,7 @@ export default {
     dataFlow: "Building a profile sends model names and correspondence candidates to the profile buddy's model provider; the buddy can search public web sources.",
   },
   sections: {
-    quota: "Quota groups",
+    limits: "Concurrency & Cooling",
     harness: "Harnesses",
     models: "Models",
     evaluation: "Evaluation",

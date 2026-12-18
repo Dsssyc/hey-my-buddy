@@ -298,15 +298,15 @@ class ExecutionTargetTests(WorkflowTestCase):
         self.assertIsNotNone(other_claim["claim"])
         self.finish_turn(self.board_, other_claim, seal=False, nonce="a" * 32)
 
-        group = self.board_.console_call("quota_group_create", {
+        group = self.board_.console_call("concurrency_group_create", {
             "requestId": "create-independent", "name": "Independent remote", "concurrencyLimit": 1,
         })["groupId"]
-        self.board_.console_call("quota_group_assign", {
+        self.board_.console_call("concurrency_group_assign", {
             "requestId": "split-remote", "groupId": group, "members": [{**service, "nodeId": REMOTE}],
         })
         self.assertIsNotNone(self.store.admit_execution("l" * 32, task_id=local["runId"])["claim"])
         with self.store.db.read() as db:
-            per_node = {row["nodeId"]: (row["quotaGroupId"], row["active"])
+            per_node = {row["nodeId"]: (row["concurrencyGroupId"], row["active"])
                         for row in self.store.model_capacity_rows(db, [(node, *service.values())
                                                                      for node in (FIXTURE_NODE_ID, REMOTE)])}
         self.assertEqual(per_node[REMOTE], (group, 1))
@@ -314,16 +314,21 @@ class ExecutionTargetTests(WorkflowTestCase):
         self.assertEqual(per_node[FIXTURE_NODE_ID][1], 1)
 
     def test_remote_cooling_excludes_local_routing_and_allows_explicit_continuation(self):
-        from hey_my_buddy.blackboard.routing import quota_routing
+        from hey_my_buddy.blackboard.routing import cooling
 
         task = self.submit_target(title="Local during remote cooling", buddy=NAME)
         first = self.claim(self.board_, run_id=task["runId"])
         self.finish_turn(self.board_, first, seal=False)
 
+        service = {key: BUDDY[key] for key in ("harness", "provider", "model")}
+        self.board_.console_call("cooling_group_create", {
+            "requestId": "share-local-remote-cooling", "name": "Shared subscription",
+            "members": [service | {"nodeId": node_id} for node_id in (FIXTURE_NODE_ID, REMOTE)],
+        })
         with self.store.db.write() as db:
-            quota_routing.record_rejection(db, BUDDY["harness"], BUDDY["provider"], {},
-                                           model=BUDDY["model"], node_id=REMOTE, now=self.store.now())
-            cooldown = quota_routing.cooling(db, BUDDY | {"nodeId": REMOTE}, now=self.store.now())
+            cooling.record_rejection(db, BUDDY["harness"], BUDDY["provider"], {},
+                                     model=BUDDY["model"], node_id=REMOTE, now=self.store.now())
+            cooldown = cooling.cooling(db, BUDDY | {"nodeId": REMOTE}, now=self.store.now())
 
         route = {"task": "Choose a local buddy", "expectedSeconds": 60}
         local_buddy = self.ids[FIXTURE_NODE_ID][0]
@@ -339,61 +344,58 @@ class ExecutionTargetTests(WorkflowTestCase):
         self.assertIsNotNone(resumed["claim"])
         self.assertEqual(resumed["claim"]["attempt"]["generation"], 2)
 
-        self.assertTrue(self.board_.console_call("quota_redetect", {
+        self.assertTrue(self.board_.console_call("cooling_clear", {
             "requestId": "clear-remote-cooling", "groupId": cooldown["groupId"],
         })["cleared"])
         selected = self.store.decisions.request_select(route | {"requestId": "after-cooling"})["decision"]
         self.assertEqual(selected["status"], "completed")
         self.assertEqual(selected["selectedBuddy"]["buddyId"], local_buddy)
 
-    def test_group_join_shares_quota_and_cooling_across_providers(self):
-        from hey_my_buddy.blackboard.routing import quota_routing
+    def test_cooling_crosses_harnesses_and_nodes_without_sharing_concurrency(self):
+        from blackboard.quota_support import seed_model_service
+        from hey_my_buddy.blackboard.routing import cooling
 
-        service = {key: BUDDY[key] for key in ("harness", "provider", "model")}
-        other = {**service, "provider": "isolated-provider", "model": "different-model"}
-        reading = {**self.reading, "providers": [
-            {**self.reading["providers"][0], "provider": other["provider"],
-             "models": [{**self.reading["providers"][0]["models"][0], "id": other["model"]}]},
-        ]}
-        self.board_.evaluation.record_catalog(reading, node_id=REMOTE)
-        remote_member = {**other, "nodeId": REMOTE}
+        local = {key: BUDDY[key] for key in ("harness", "provider", "model")} | {"nodeId": FIXTURE_NODE_ID}
+        remote = {"nodeId": REMOTE, "harness": "codex", "provider": "other-provider", "model": "different-model"}
+        identity = (REMOTE, remote["harness"], remote["provider"], remote["model"])
         with self.store.db.write() as db:
-            group = db.execute(
-                "SELECT quota_group_id FROM model_services WHERE (node_id,harness,provider,model)=(?,?,?,?)",
-                (FIXTURE_NODE_ID, *service.values()),
-            ).fetchone()[0]
-            quota_routing.record_rejection(db, service["harness"], service["provider"], {},
-                                           model=service["model"], now=self.store.now())
-            remote_buddy = {**service, "nodeId": REMOTE}
-            self.assertEqual(quota_routing.cooling(db, remote_buddy, now=self.store.now())["groupId"], group)
-            self.assertIsNone(quota_routing.cooling(db, remote_member, now=self.store.now()))
-        self.board_.console_call("quota_group_assign", {
-            "requestId": "combine-providers", "groupId": group, "members": [remote_member],
-        })
-        with self.store.db.read() as db:
-            self.assertEqual(quota_routing.cooling(db, remote_member, now=self.store.now())["groupId"], group)
-        self.assertTrue(self.board_.console_call("quota_redetect", {
-            "requestId": "clear-group", "groupId": group,
+            remote_concurrency = seed_model_service(db, *identity[1:], node_id=REMOTE, limit=1)
+            cooling.record_rejection(db, remote["harness"], remote["provider"], {},
+                                     model=remote["model"], node_id=REMOTE, now=self.store.now())
+            self.assertEqual(cooling.cooling(db, remote, now=self.store.now())["scope"], "service")
+        local_concurrency = self.board_.console_call("concurrency_group_create", {
+            "requestId": "local-concurrency", "name": "Local limit", "concurrencyLimit": 1, "members": [local],
+        })["groupId"]
+        group = self.board_.console_call("cooling_group_create", {
+            "requestId": "combine-providers", "name": "Shared quota", "members": [local, remote],
+        })["groupId"]
+        holder = self.submit_target(title="Local holder", buddy=NAME)
+        self.assertIsNotNone(self.store.admit_execution("l" * 32, task_id=holder["runId"])["claim"])
+        with self.store.db.write() as db:
+            self.assertIsNone(cooling.cooling(db, remote, now=self.store.now()))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM model_service_cooling").fetchone()[0], 0)
+            self.assertIsNone(self.store._model_service_admission_blocker(db, identity))
+            capacities = {row["nodeId"]: row for row in self.store.model_capacity_rows(
+                db, [(FIXTURE_NODE_ID, local["harness"], local["provider"], local["model"]), identity])}
+            self.assertEqual((capacities[FIXTURE_NODE_ID]["concurrencyGroupId"], capacities[FIXTURE_NODE_ID]["active"]),
+                             (local_concurrency, 1))
+            self.assertEqual((capacities[REMOTE]["concurrencyGroupId"], capacities[REMOTE]["active"]),
+                             (remote_concurrency, 0))
+            self.assertEqual({row["coolingGroupId"] for row in capacities.values()}, {group})
+            cooling.record_rejection(db, local["harness"], local["provider"], {},
+                                     model=local["model"], now=self.store.now())
+            self.assertEqual(cooling.cooling(db, remote, now=self.store.now())["groupId"], group)
+        self.assertTrue(self.board_.console_call("cooling_clear", {
+            "requestId": "clear-group-by-model", **remote,
         })["cleared"])
         with self.store.db.write() as db:
-            self.assertIsNone(quota_routing.cooling(db, remote_member, now=self.store.now()))
-            quota_routing.record_rejection(db, other["harness"], other["provider"], {},
-                                           model=other["model"], node_id=REMOTE, now=self.store.now())
-            self.assertEqual(quota_routing.cooling(db, remote_buddy, now=self.store.now())["consecutiveRejections"], 2)
-            quota_routing.clear_on_success(db, service["harness"], service["provider"],
-                                           model=service["model"], started_at="2099-01-01T00:00:00.000Z")
-            self.assertEqual(quota_routing.providers(db, other["harness"], node_id=REMOTE), [])
-        self.board_.console_call("quota_group_update", {
-            "requestId": "rename-combined", "groupId": group, "name": "Shared account", "concurrencyLimit": 1,
-        })
-        local = self.submit_target(title="Cross-provider holder", buddy=NAME)
-        self.assertIsNotNone(self.store.admit_execution("l" * 32, task_id=local["runId"])["claim"])
-        with self.store.db.read() as db:
-            blocker = self.store._model_service_admission_blocker(db, (REMOTE, *other.values()))
-            self.assertEqual(blocker, "model-capacity")
-        with self.assertRaises(BoardError) as caught:
-            self.board_.console_call("quota_group_delete", {"requestId": "occupied-group", "groupId": group})
-        self.assertEqual(caught.exception.code, "CONFLICT")
+            self.assertIsNone(cooling.cooling(db, local, now=self.store.now()))
+            cooling.record_rejection(db, remote["harness"], remote["provider"], {},
+                                     model=remote["model"], node_id=REMOTE, now=self.store.now())
+            self.assertEqual(cooling.cooling(db, local, now=self.store.now())["consecutiveRejections"], 2)
+            cooling.clear_on_success(db, local["harness"], local["provider"], model=local["model"],
+                                     started_at="2099-01-01T00:00:00.000Z")
+            self.assertEqual(cooling.providers(db, remote["harness"], node_id=REMOTE), [])
 
     def test_full_group_predicate_stays_scale_free_over_a_thousand_services(self):
         from blackboard.quota_support import seed_model_service
@@ -405,9 +407,9 @@ class ExecutionTargetTests(WorkflowTestCase):
             for index in range(1050):
                 seed_model_service(db, "dsh", f"deepseek-scale-{index}", "deepseek-flash")
             shared = db.execute(
-                "SELECT quota_group_id FROM model_services WHERE provider='deepseek-scale-0'").fetchone()[0]
-            db.execute("UPDATE model_services SET quota_group_id=? WHERE provider LIKE 'deepseek-scale-%'", (shared,))
-            db.execute("UPDATE quota_groups SET concurrency_limit=1 WHERE group_id=?", (shared,))
+                "SELECT concurrency_group_id FROM model_services WHERE provider='deepseek-scale-0'").fetchone()[0]
+            db.execute("UPDATE model_services SET concurrency_group_id=? WHERE provider LIKE 'deepseek-scale-%'", (shared,))
+            db.execute("UPDATE concurrency_groups SET concurrency_limit=1 WHERE group_id=?", (shared,))
         holder = self.submit_target(title="Scale holder", buddy=NAME)
         claim = self.store.admit_execution("s" * 32, task_id=holder["runId"])["claim"]
         with self.store.db.write() as db:

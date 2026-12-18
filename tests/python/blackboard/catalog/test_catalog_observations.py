@@ -410,18 +410,19 @@ class CatalogObservationTests(BoardTestCase):
         self.assertNotIn('quotaExhausted', before)
         self.assertNotIn('quotaRetry', before)
         with self.e.db.write() as db:
-            db.execute("UPDATE quota_groups SET consecutive_rejections=3,cooling_until=?,last_rejected_at=?",
-                       ('2026-01-01T00:30:00.000Z', self.clock.value))
-            group = db.execute("SELECT group_id,name FROM quota_groups").fetchone()
-        with patch('hey_my_buddy.blackboard.routing.quota_routing.utc_now', self.clock):
+            db.execute("INSERT INTO model_service_cooling SELECT node_id,harness,provider,model,3,?,?,?"
+                       " FROM model_services",
+                       ('2026-01-01T00:30:00.000Z', self.clock.value, self.clock.value))
+        with patch('hey_my_buddy.blackboard.routing.cooling.utc_now', self.clock):
             active = catalog_store.buddies(self.e, {'includeUnavailable': True})['buddies'][0]
-            self.assertEqual(active['providerCooling'], {'provider': 'fixture', 'groupId': group['group_id'], 'groupName': group['name'],
+            self.assertEqual(active['providerCooling'], {'scope': 'service', 'provider': 'fixture', 'groupId': None, 'groupName': None,
+                             'model': before['model'],
                              'coolingUntil': '2026-01-01T00:30:00.000Z', 'consecutiveRejections': 3})
             self.clock.advance(1800)
             expired = catalog_store.buddies(self.e, {'includeUnavailable': True})['buddies'][0]
             self.assertIsNone(expired['providerCooling'])
         with self.e.db.read() as db:
-            self.assertEqual(db.execute('SELECT consecutive_rejections FROM quota_groups').fetchone()[0], 3)
+            self.assertEqual(db.execute('SELECT consecutive_rejections FROM model_service_cooling').fetchone()[0], 3)
 
     def test_history_search_filters_before_paging_and_treats_wildcards_literally(self):
         self.record(catalog(models=('a', 'b', 'needle')))

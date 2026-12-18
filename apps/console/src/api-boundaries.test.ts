@@ -1,4 +1,4 @@
-import { nodeSnapshotFields, quotaGroup } from "./node-fixtures";
+import { concurrencyGroup, coolingGroup, nodeSnapshotFields, standaloneCooling } from "./node-fixtures";
 import i18n from "i18next";
 import { describe, expect, it } from "vitest";
 import {
@@ -58,24 +58,26 @@ describe("authenticated snapshot read boundaries", () => {
         code: "INVALID_RESPONSE", message: i18n.t(`common:error.${error}`),
       });
     }
-    for (const key of ["eventCursor", "csrfToken", "configuration", "executionNodes", "buddies", "preferences", "models", "modelCorrespondences", "quotaGroups", "nodeNetwork", "harnessesByNode", "tasks"]) {
+    for (const key of ["eventCursor", "csrfToken", "configuration", "executionNodes", "buddies", "preferences", "models", "modelCorrespondences", "concurrencyGroups", "coolingGroups", "standaloneCooling", "nodeNetwork", "harnessesByNode", "tasks"]) {
       await expect(apiFor(without(snapshot, key)).snapshot()).rejects.toMatchObject({
         code: "INVALID_RESPONSE", message: i18n.t("common:error.snapshot"),
       });
     }
   });
-  it("checks safe snapshot counts and quota group limits", async () => {
+  it("checks safe snapshot counts, concurrency limits, and cooling groups", async () => {
     for (const count of [-1, 0.5, unsafe, NaN, Infinity, "0", null, undefined]) {
       await expect(apiFor({ ...snapshot, eventCursor: count }).snapshot()).rejects.toHaveProperty("code", "INVALID_RESPONSE");
       await expect(apiFor({ ...snapshot, tasks: { pendingCount: count } }).snapshot()).rejects.toHaveProperty("code", "INVALID_RESPONSE");
     }
-    const entry = quotaGroup("group", { active: 1, effectiveLimit: 100 });
+    const entry = concurrencyGroup("group", { active: 1, effectiveLimit: 100 });
     for (const effectiveLimit of [0, -2, 1.5, "33", null]) {
-      await expect(apiFor({ ...snapshot, quotaGroups: [{ ...entry, effectiveLimit }] }).snapshot())
+      await expect(apiFor({ ...snapshot, concurrencyGroups: [{ ...entry, effectiveLimit }] }).snapshot())
         .rejects.toHaveProperty("code", "INVALID_RESPONSE");
     }
+    const cool = coolingGroup("cool-1", { consecutiveRejections: 2, coolingUntil: "2026-12-01T00:00:00Z" });
+    const solo = standaloneCooling({ coolingUntil: "2026-12-01T00:00:00Z", consecutiveRejections: 1 });
     const value = { ...snapshot, eventCursor: Number.MAX_SAFE_INTEGER, buddies: [],
-      quotaGroups: [entry], tasks: { pendingCount: Number.MAX_SAFE_INTEGER } };
+      concurrencyGroups: [entry], coolingGroups: [cool], standaloneCooling: [solo], tasks: { pendingCount: Number.MAX_SAFE_INTEGER } };
     await expect(apiFor(value).snapshot()).resolves.toMatchObject(value);
   });
 

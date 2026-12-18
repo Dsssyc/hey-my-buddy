@@ -70,16 +70,16 @@ test.describe("configured network", () => {
     const model = (node: string) => models.getByRole("button", { name: `${node} / codex / openai / gpt-5-codex`, exact: true });
     await expect(model("local")).toBeVisible();
     await expect(model("Windows lab")).toHaveCount(0);
-    // Compact model row keeps only occupancy meter on the right, without verbose quota group name text.
+    // Compact model row keeps only occupancy meter on the right, without verbose concurrency group name text.
     const localRow = model("local").locator("..");
-    await expect(localRow.locator("[data-slot=model-quota]")).not.toContainText("Codex subscription");
+    await expect(localRow.locator("[data-slot=model-concurrency]")).not.toContainText("Codex subscription");
     await models.getByRole("button", { name: "Execution node scope: local" }).click();
     await page.getByRole("option", { name: /Windows lab/ }).click();
     await expect(model("local")).toHaveCount(0);
     await expect(model("Windows lab")).toBeVisible();
     await model("Windows lab").click();
     await expect(models.getByRole("region", { name: "Windows lab / codex / openai / gpt-5-codex", exact: true })
-      .getByRole("link", { name: "Codex subscription" })).toHaveAttribute("href", /#buddies\/quota\//);
+      .locator("[data-slot=model-concurrency-trigger]")).toContainText("Codex subscription");
 
     // Selected node persists when switching to Harnesses.
     await page.goto("#buddies/harness");

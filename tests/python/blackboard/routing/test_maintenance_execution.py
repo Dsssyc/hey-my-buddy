@@ -1087,7 +1087,7 @@ class MaintenanceExecutionTests(WorkflowTestCase):
         self.board_.store.max_concurrent = 8
         with self.board_.store.db.write() as db:
             buddy_id = ":".join(BUDDY[key] for key in ("harness", "provider", "model", "effort"))
-            db.execute("UPDATE quota_groups SET concurrency_limit=1 WHERE group_id=(SELECT quota_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
+            db.execute("UPDATE concurrency_groups SET concurrency_limit=1 WHERE group_id=(SELECT concurrency_group_id FROM model_services WHERE harness=? AND provider=? AND model=?)",
                        tuple(BUDDY[key] for key in ("harness", "provider", "model")))
         work = self.submit(self.board_, request_id="same-service-worker", task="Occupy a model slot",
                            cwd=str(self.workdir("same-service-worker")), kind="worktree")

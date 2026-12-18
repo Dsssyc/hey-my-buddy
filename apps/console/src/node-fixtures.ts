@@ -1,4 +1,4 @@
-import type { ExecutionNode, NodeNetwork, QuotaGroup, Snapshot } from "./types";
+import type { ConcurrencyGroup, CoolingGroup, ExecutionNode, NodeNetwork, Snapshot, StandaloneCooling } from "./types";
 
 export const localNode: ExecutionNode = {
   nodeId: "node-local", nodeName: "local", userAlias: null, alias: "local", isLocal: true, platform: "Darwin", arch: "arm64",
@@ -11,11 +11,24 @@ export const remoteNode: ExecutionNode = {
 export const offlineNetwork: NodeNetwork = {
   configured: false, state: "offline", boardId: "fixture-board", relayId: null, bridgeUrl: null,
 };
-export const nodeSnapshotFields: Pick<Snapshot, "executionNodes" | "nodeNetwork" | "harnessesByNode" | "quotaGroups"> = {
-  executionNodes: [], nodeNetwork: offlineNetwork, harnessesByNode: {}, quotaGroups: [],
+export const nodeSnapshotFields: Pick<
+  Snapshot,
+  "executionNodes" | "nodeNetwork" | "harnessesByNode" | "concurrencyGroups" | "coolingGroups" | "standaloneCooling"
+> = {
+  executionNodes: [], nodeNetwork: offlineNetwork, harnessesByNode: {}, concurrencyGroups: [], coolingGroups: [], standaloneCooling: [],
 };
 
-export function quotaGroup(groupId: string, fields: Partial<QuotaGroup> = {}): QuotaGroup {
-  return { groupId, name: groupId, active: 0, limit: null, effectiveLimit: 2, consecutiveRejections: 0,
-    coolingUntil: null, members: [], ...fields };
+export function concurrencyGroup(groupId: string, fields: Partial<ConcurrencyGroup> = {}): ConcurrencyGroup {
+  return { groupId, name: groupId, active: 0, limit: null, effectiveLimit: 2, members: [], ...fields };
+}
+
+export function coolingGroup(groupId: string, fields: Partial<CoolingGroup> = {}): CoolingGroup {
+  return { groupId, name: groupId, coolingUntil: null, consecutiveRejections: 0, members: [], ...fields };
+}
+
+export function standaloneCooling(fields: Partial<StandaloneCooling> = {}): StandaloneCooling {
+  return {
+    nodeId: localNode.nodeId, nodeAlias: localNode.alias, harness: "dsh", provider: "deepseek-official",
+    model: "deepseek-flash", enabledEffortCount: 1, coolingUntil: null, consecutiveRejections: 1, ...fields,
+  };
 }

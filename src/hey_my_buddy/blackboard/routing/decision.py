@@ -136,7 +136,7 @@ class DecisionCoordinator:
     @staticmethod
     def _scan_candidates(connection: sqlite3.Connection, required_capabilities: list[str], *, constraints: dict | None = None, coding_only: bool = False, now: str | None = None, overloaded_model_services: list[dict] | None = None, target_node_id=None) -> tuple[list[sqlite3.Row], list[dict]]:
         """Freeze eligible candidates and the otherwise eligible buddies cooling down."""
-        from .quota_routing import cooling
+        from .cooling import cooling
         target_node_id = local_node_id(connection) if target_node_id is None else target_node_id
         request = {"targetNodeId": target_node_id, "requiredCapabilities": required_capabilities, "constraints": constraints or {},
                    "codingOnly": coding_only, "routingBasis": {"overloadedModelServices": overloaded_model_services or []}}

@@ -76,9 +76,15 @@ const recordedTokenUsageSchema = z.object({
   coverage: z.enum(["native-root-session", "native-root-thread", "native-attempt"]).optional(),
 }).refine(usage => usage.inputBasis === "excludes-cached" || usage.inputTokens === null || usage.cachedInputTokens === null || usage.cachedInputTokens <= usage.inputTokens);
 
-/** A provider's retained cooling record; only a future deadline is active. */
+/** A provider, cooling group, or standalone model service's retained cooling record; only a future deadline is active. */
 export const providerCoolingSchema = z.looseObject({
-  provider: nonblankString, coolingUntil: dateString.nullable(), consecutiveRejections: integer.positive(),
+  scope: z.enum(["group", "service"]).optional(),
+  groupId: nonblankString.nullable().optional(),
+  groupName: nonblankString.nullable().optional(),
+  provider: nonblankString,
+  model: nonblankString.nullable().optional(),
+  coolingUntil: dateString.nullable(),
+  consecutiveRejections: integer.positive(),
 });
 export type ProviderCooling = z.infer<typeof providerCoolingSchema>;
 
@@ -375,13 +381,22 @@ type Shutdown = {
  * Effort variants share one model service and never enter the key.
  */
 export type ModelService = { nodeId: string; harness: string; provider: string; model: string };
-const quotaMemberSchema = modelServiceSchema.extend({ nodeAlias: nonblankString, enabledEffortCount: safeCount });
-export type QuotaMember = z.infer<typeof quotaMemberSchema>;
-const quotaGroupSchema = z.object({
+const groupMemberSchema = modelServiceSchema.extend({ nodeAlias: nonblankString, enabledEffortCount: safeCount });
+export type GroupMember = z.infer<typeof groupMemberSchema>;
+const concurrencyGroupSchema = z.object({
   groupId: nonblankString, name: nonblankString, limit: integer.positive().nullable(), effectiveLimit: integer.positive(),
-  active: safeCount, coolingUntil: dateString.nullable(), consecutiveRejections: safeCount, members: z.array(quotaMemberSchema),
+  active: safeCount, members: z.array(groupMemberSchema),
 });
-export type QuotaGroup = z.infer<typeof quotaGroupSchema>;
+export type ConcurrencyGroup = z.infer<typeof concurrencyGroupSchema>;
+const coolingGroupSchema = z.object({
+  groupId: nonblankString, name: nonblankString, coolingUntil: dateString.nullable(), consecutiveRejections: safeCount,
+  members: z.array(groupMemberSchema),
+});
+export type CoolingGroup = z.infer<typeof coolingGroupSchema>;
+const standaloneCoolingSchema = groupMemberSchema.extend({
+  coolingUntil: dateString.nullable(), consecutiveRejections: integer.positive(),
+});
+export type StandaloneCooling = z.infer<typeof standaloneCoolingSchema>;
 const routingMode = z.enum(["fast", "review"]);
 export type RoutingMode = z.infer<typeof routingMode>;
 /** The current Router settings and service observation fields. */
@@ -476,7 +491,9 @@ export const snapshotReadSchema = z.object({
   buddies: z.array(buddyReadSchema), preferences: preferencesSchema,
   models: z.array(modelSchema),
   modelCorrespondences: z.array(modelCorrespondenceSchema),
-  quotaGroups: z.array(quotaGroupSchema),
+  concurrencyGroups: z.array(concurrencyGroupSchema),
+  coolingGroups: z.array(coolingGroupSchema),
+  standaloneCooling: z.array(standaloneCoolingSchema),
   tasks: z.object({ pendingCount: safeCount }),
   maintenance: maintenanceSchema.optional(), domainNodes: z.array(domainNodeSchema).optional(), kindEvaluations: z.array(kindEvaluationSchema).optional(),
   // Drafts share this field's nullable type; a server read still requires settings.

@@ -425,50 +425,64 @@ class HarnessSetRequest(Request):
     nullable_fields: ClassVar[frozenset[str]] = frozenset({"path"})
 
 
-class QuotaRedetectRequest(Request):
-    """Clear one provider cooling state with an explicit operation identity."""
-    requestId: RunId
-    harness: Harness
-    provider: Annotated[str, Field(pattern=r"^[A-Za-z0-9._:/-]{1,64}$")]
+GroupName = Annotated[str, AfterValidator(lambda value: _bounded(value, 256).strip())]
+ConcurrencyLimit = Annotated[int, Field(ge=1, le=2**63 - 1)]
+ServiceName = Annotated[str, AfterValidator(lambda value: _bounded(value, 256))]
 
 
-class QuotaRedetectWireRequest(Request):
+class CoolingClearRequest(Request):
+    """Clear the deadline for a cooling group or matching model services."""
+    rules = ("Either groupId alone, or harness and provider with optional model and nodeId.",)
     requestId: RunId
     harness: Harness | None = None
-    provider: Annotated[str, Field(pattern=r"^[A-Za-z0-9._:/-]{1,64}$")] | None = None
+    provider: ServiceName | None = None
+    model: ServiceName | None = None
     groupId: RunId | None = None
     nodeId: RunId | None = None
 
     @model_validator(mode="after")
     def _selector(self):
         if self.groupId is not None:
-            if self.model_fields_set & {"harness", "provider", "nodeId"}:
-                raise ValueError("groupId cannot be combined with harness, provider or nodeId")
+            if self.model_fields_set & {"harness", "provider", "model", "nodeId"}:
+                raise ValueError("groupId cannot be combined with harness, provider, model or nodeId")
         elif self.harness is None or self.provider is None:
             raise ValueError("harness and provider are required when groupId is omitted")
         return self
 
 
-QuotaName = Annotated[str, AfterValidator(lambda value: _bounded(value, 256).strip())]
-QuotaLimit = Annotated[int, Field(ge=1, le=2**63 - 1)]
-ServiceName = Annotated[str, AfterValidator(lambda value: _bounded(value, 256))]
+class ModelServiceMember(Request):
+    nodeId: RunId
+    harness: Harness
+    provider: ServiceName
+    model: ServiceName
 
 
-class QuotaGroupCreateRequest(Request):
+GroupMembers = Annotated[list[ModelServiceMember], Field(min_length=1, max_length=2000)]
+
+
+class CoolingGroupCreateRequest(Request):
     requestId: RunId
-    name: QuotaName
-    concurrencyLimit: QuotaLimit | None = None
+    name: GroupName
+    members: GroupMembers | None = None
+
+
+class ConcurrencyGroupCreateRequest(CoolingGroupCreateRequest):
+    concurrencyLimit: ConcurrencyLimit | None = None
     nullable_fields: ClassVar[frozenset[str]] = frozenset({"concurrencyLimit"})
 
 
-class QuotaGroupDeleteRequest(Request):
+class GroupRequest(Request):
     requestId: RunId
     groupId: RunId
 
 
-class QuotaGroupUpdateRequest(QuotaGroupDeleteRequest):
-    name: QuotaName | None = None
-    concurrencyLimit: QuotaLimit | None = None
+class ConcurrencyGroupDeleteRequest(GroupRequest):
+    pass
+
+
+class ConcurrencyGroupUpdateRequest(GroupRequest):
+    name: GroupName | None = None
+    concurrencyLimit: ConcurrencyLimit | None = None
     nullable_fields: ClassVar[frozenset[str]] = frozenset({"concurrencyLimit"})
 
     @model_validator(mode="after")
@@ -478,23 +492,34 @@ class QuotaGroupUpdateRequest(QuotaGroupDeleteRequest):
         return self
 
 
-class QuotaGroupMember(Request):
-    nodeId: RunId
-    harness: Harness
-    provider: ServiceName
-    model: ServiceName
+class ConcurrencyGroupAssignRequest(GroupRequest):
+    members: GroupMembers
 
 
-class QuotaGroupAssignRequest(QuotaGroupDeleteRequest):
-    members: Annotated[list[QuotaGroupMember], Field(min_length=1, max_length=256)]
+class CoolingGroupDeleteRequest(GroupRequest):
+    pass
 
 
-QUOTA_WIRE_REQUESTS = {
-    "quota-redetect": QuotaRedetectWireRequest,
-    "quota_group_create": QuotaGroupCreateRequest,
-    "quota_group_update": QuotaGroupUpdateRequest,
-    "quota_group_assign": QuotaGroupAssignRequest,
-    "quota_group_delete": QuotaGroupDeleteRequest,
+class CoolingGroupUpdateRequest(GroupRequest):
+    name: GroupName
+
+
+class CoolingGroupAssignRequest(Request):
+    requestId: RunId
+    groupId: RunId | None
+    members: GroupMembers
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"groupId"})
+
+
+GROUP_WIRE_REQUESTS = {
+    "concurrency_group_create": ConcurrencyGroupCreateRequest,
+    "concurrency_group_update": ConcurrencyGroupUpdateRequest,
+    "concurrency_group_assign": ConcurrencyGroupAssignRequest,
+    "concurrency_group_delete": ConcurrencyGroupDeleteRequest,
+    "cooling_group_create": CoolingGroupCreateRequest,
+    "cooling_group_update": CoolingGroupUpdateRequest,
+    "cooling_group_assign": CoolingGroupAssignRequest,
+    "cooling_group_delete": CoolingGroupDeleteRequest,
 }
 
 
@@ -664,7 +689,7 @@ HOST_REQUESTS: dict[str, type[Request]] = {
 }
 OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "health": EmptyRequest, "harnesses": HarnessesRequest,
-    "harness-set": HarnessSetRequest, "quota-redetect": QuotaRedetectRequest,
+    "harness-set": HarnessSetRequest, "cooling-clear": CoolingClearRequest,
     "runtime": RuntimeRequest, "install": EmptyRequest, "paths": EmptyRequest,
     "storage-plan": EmptyRequest, "storage-apply": StorageApplyRequest,
     "worker-sessions": EmptyRequest,
@@ -713,7 +738,7 @@ OPERATION_TO_METHOD = {
     "workflow_get": "get", "workflow_continue": "continue", "workflow_accept": "accept",
     "workflow_conclude": "conclude", "workflow_cancel": "cancel",
     "inquiry_observe": "inquire", "workflow_suggest": "suggest", "task_list": "list",
-    "capabilities": "harnesses", "harness_set": "harness-set", "quota_redetect": "quota-redetect",
+    "capabilities": "harnesses", "harness_set": "harness-set", "cooling_clear": "cooling-clear",
     "runtime_info": "runtime", "storage_plan": "storage-plan", "storage_apply": "storage-apply",
     "worker_sessions": "worker-sessions",
     "project_relocate": "relocate",
@@ -731,8 +756,8 @@ def request_model(name: str, *, audience: Literal["host", "operations", "role", 
     normalized_name = name.replace(".", "_")
     method = OPERATION_TO_METHOD.get(normalized_name, normalized_name)
     if audience == "service":
-        if method in QUOTA_WIRE_REQUESTS:
-            return QUOTA_WIRE_REQUESTS[method]
+        if method in GROUP_WIRE_REQUESTS:
+            return GROUP_WIRE_REQUESTS[method]
         if method == "conclude":
             return ConcludeWireRequest
         if method == "node-pair":

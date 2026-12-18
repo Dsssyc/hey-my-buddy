@@ -5,13 +5,13 @@ import { ApiError } from "../api";
 const liveT = i18n.getFixedT(null, "buddies");
 
 type ClearOutcome = "cleared" | "none";
-type Reply = { harness: string; provider: string; cleared: boolean; duplicate: boolean };
+type Reply = { harness: string; provider: string; model?: string; cleared: boolean; duplicate: boolean };
 
 /** Retain the request until a known reply so an unknown result can be replayed. */
 export async function clearCooldown(
-  api: ConsoleApi, csrfToken: string, harness: string, provider: string, nodeId?: string,
+  api: ConsoleApi, csrfToken: string, harness: string, provider: string, nodeId?: string, model?: string,
 ): Promise<ClearOutcome> {
-  const intentKey = `hey-my-buddy-quota-redetect:${nodeId ? `${nodeId}:` : ""}${harness}:${provider}`;
+  const intentKey = `hey-my-buddy-cooling-clear:${nodeId ? `${nodeId}:` : ""}${harness}:${provider}${model ? `:${model}` : ""}`;
   let requestId: string;
   try {
     const retained = sessionStorage.getItem(intentKey);
@@ -20,7 +20,11 @@ export async function clearCooldown(
   } catch {
     throw new ApiError("REQUEST_STORAGE_UNAVAILABLE", () => liveT("harness.cooling.storageUnavailable"));
   }
-  const reply = await api.command<Reply>("quota_redetect", { harness, provider, requestId, ...(nodeId ? { nodeId } : {}) }, csrfToken);
+  const reply = await api.command<Reply>("cooling_clear", {
+    harness, provider, requestId,
+    ...(nodeId ? { nodeId } : {}),
+    ...(model ? { model } : {}),
+  }, csrfToken);
   if (!reply || reply.harness !== harness || reply.provider !== provider || typeof reply.cleared !== "boolean" || typeof reply.duplicate !== "boolean") {
     throw new ApiError("INVALID_RESPONSE", () => liveT("harness.cooling.unknownResult"));
   }

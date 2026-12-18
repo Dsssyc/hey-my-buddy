@@ -209,8 +209,8 @@ def publish(evaluation, connection, *, now: str, params: dict) -> dict:
         models.delete_unreferenced(connection, lost_references)
     for entry in model_limits:
         updated = connection.execute(
-            'UPDATE quota_groups SET concurrency_limit=?,updated_at=? WHERE group_id=('
-            ' SELECT quota_group_id FROM model_services WHERE (node_id,harness,provider,model)=(?,?,?,?))',
+            'UPDATE concurrency_groups SET concurrency_limit=?,updated_at=? WHERE group_id=('
+            ' SELECT concurrency_group_id FROM model_services WHERE (node_id,harness,provider,model)=(?,?,?,?))',
             (entry['limit'], now, entry['nodeId'], entry['harness'], entry['provider'], entry['model']),
         )
         if updated.rowcount == 0:
@@ -253,89 +253,171 @@ def publish(evaluation, connection, *, now: str, params: dict) -> dict:
     return {'counts': counts}
 
 
-def quota_group_views(connection, active):
-    """Read group controls, observed occupancy and model service membership."""
-    groups = {}
-    for row in connection.execute("SELECT * FROM quota_groups ORDER BY name,group_id"):
-        group_id = row["group_id"]
-        groups[group_id] = {
-            "groupId": group_id, "name": row["name"], "limit": row["concurrency_limit"],
-            "effectiveLimit": row["concurrency_limit"] or MODEL_LIMIT_DEFAULT,
-            "active": active.get(group_id, 0), "coolingUntil": row["cooling_until"],
-            "consecutiveRejections": row["consecutive_rejections"], "members": [],
-        }
-    for row in connection.execute(
-        "SELECT m.quota_group_id,m.node_id AS nodeId,COALESCE(n.alias, n.node_name) AS nodeAlias,m.harness,m.provider,m.model,"
-        " COALESCE(SUM(CASE WHEN b.enabled = 1 AND b.retired = 0 AND m.confirmed_absent_at IS NULL AND m.unavailable_code IS NULL THEN 1 ELSE 0 END),0) AS enabledEffortCount"
-        " FROM model_services m JOIN execution_nodes n USING(node_id)"
-        " LEFT JOIN buddies b USING(node_id,harness,provider,model)"
-        " GROUP BY m.node_id,m.harness,m.provider,m.model"
-        " ORDER BY COALESCE(n.alias, n.node_name),m.harness,m.provider,m.model"
-    ):
+_SERVICE_KEY = "(node_id,harness,provider,model)"
+_MEMBER_ROWS = """
+    SELECT m.concurrency_group_id,m.cooling_group_id,m.node_id AS nodeId,
+           COALESCE(n.alias,n.node_name) AS nodeAlias,m.harness,m.provider,m.model,
+           (SELECT COUNT(*) FROM buddies b
+            WHERE (b.node_id,b.harness,b.provider,b.model)=(m.node_id,m.harness,m.provider,m.model)
+              AND b.enabled=1 AND b.retired=0
+              AND m.confirmed_absent_at IS NULL AND m.unavailable_code IS NULL) AS enabledEffortCount
+    FROM model_services m JOIN execution_nodes n USING(node_id)
+"""
+_MEMBER_ORDER = " ORDER BY nodeAlias,m.harness,m.provider,m.model,m.node_id"
+
+
+def _add_members(connection, groups, group_column):
+    for row in connection.execute(_MEMBER_ROWS + f" WHERE m.{group_column} IS NOT NULL" + _MEMBER_ORDER):
         member = dict(row)
-        groups[member.pop("quota_group_id")]["members"].append(member)
+        group_id = member[group_column]
+        del member["concurrency_group_id"], member["cooling_group_id"]
+        groups[group_id]["members"].append(member)
     return list(groups.values())
 
-def _quota_name_available(connection, name, group_id):
-    if connection.execute('SELECT 1 FROM quota_groups WHERE name=? AND group_id<>?', (name, group_id)).fetchone():
-        raise BoardError('CONFLICT', 'Quota group name is already in use', name=name)
+
+def concurrency_group_views(connection, active):
+    groups = {
+        row["group_id"]: {
+            "groupId": row["group_id"], "name": row["name"], "limit": row["concurrency_limit"],
+            "effectiveLimit": row["concurrency_limit"] or MODEL_LIMIT_DEFAULT,
+            "active": active.get(row["group_id"], 0), "members": [],
+        }
+        for row in connection.execute("SELECT * FROM concurrency_groups ORDER BY name,group_id")
+    }
+    return _add_members(connection, groups, "concurrency_group_id")
 
 
-def _quota_group(connection, group_id):
-    row = connection.execute('SELECT * FROM quota_groups WHERE group_id=?', (group_id,)).fetchone()
+def cooling_group_views(connection):
+    groups = {
+        row["group_id"]: {
+            "groupId": row["group_id"], "name": row["name"], "coolingUntil": row["cooling_until"],
+            "consecutiveRejections": row["consecutive_rejections"], "members": [],
+        }
+        for row in connection.execute("SELECT * FROM cooling_groups ORDER BY name,group_id")
+    }
+    return _add_members(connection, groups, "cooling_group_id")
+
+
+def standalone_cooling_views(connection):
+    rows = connection.execute(
+        "SELECT s.nodeId,s.nodeAlias,s.harness,s.provider,s.model,s.enabledEffortCount,"
+        " c.cooling_until AS coolingUntil,c.consecutive_rejections AS consecutiveRejections"
+        f" FROM ({_MEMBER_ROWS}) s JOIN model_service_cooling c"
+        " ON (s.nodeId,s.harness,s.provider,s.model)=(c.node_id,c.harness,c.provider,c.model)"
+        " WHERE s.cooling_group_id IS NULL ORDER BY s.nodeAlias,s.harness,s.provider,s.model,s.nodeId"
+    )
+    return [dict(row) for row in rows]
+
+
+def _check_group_name(connection, table, name, group_id):
+    if connection.execute(f"SELECT 1 FROM {table} WHERE name=? AND group_id<>?", (name, group_id)).fetchone():
+        raise BoardError("CONFLICT", "Group name is already in use", name=name)
+
+
+def _get_group(connection, table, group_id):
+    row = connection.execute(f"SELECT * FROM {table} WHERE group_id=?", (group_id,)).fetchone()
     if row is None:
-        raise BoardError('NOT_FOUND', 'Unknown quota group', groupId=group_id)
+        raise BoardError("NOT_FOUND", "Unknown group", groupId=group_id)
     return row
 
 
-def quota_group_create(connection, params):
-
-    group_id = str(uuid.uuid4())
-    name = params['name']
-    _quota_name_available(connection, name, group_id)
-    now = utc_now()
-    connection.execute(
-        'INSERT INTO quota_groups(group_id,name,concurrency_limit,created_at,updated_at) VALUES(?,?,?,?,?)',
-        (group_id, name, params.get('concurrencyLimit'), now, now),
-    )
-    return {'groupId': group_id}
-
-
-def quota_group_update(connection, params):
-
-    group_id = params['groupId']
-    row = _quota_group(connection, group_id)
-    name = params.get('name', row['name'])
-    _quota_name_available(connection, name, group_id)
-    connection.execute(
-        'UPDATE quota_groups SET name=?,concurrency_limit=?,updated_at=? WHERE group_id=?',
-        (name, params.get('concurrencyLimit', row['concurrency_limit']), utc_now(), group_id),
-    )
-    return {'groupId': group_id}
-
-
-def quota_group_assign(connection, params):
-
-    group_id = params['groupId']
-    _quota_group(connection, group_id)
-    now = utc_now()
-    members = params['members']
+def _assign_members(connection, group_column, group_id, members):
     for member in members:
-        identity = tuple(member[key] for key in ('nodeId', 'harness', 'provider', 'model'))
+        identity = tuple(member[key] for key in ("nodeId", "harness", "provider", "model"))
         changed = connection.execute(
-            'UPDATE model_services SET quota_group_id=? WHERE (node_id,harness,provider,model)=(?,?,?,?)',
+            f"UPDATE model_services SET {group_column}=? WHERE {_SERVICE_KEY}=(?,?,?,?)",
             (group_id, *identity),
         )
         if changed.rowcount == 0:
-            raise BoardError('NOT_FOUND', 'Unknown model service', **member)
-    connection.execute('UPDATE quota_groups SET updated_at=? WHERE group_id=?', (now, group_id))
-    return {'groupId': group_id, 'members': members}
+            raise BoardError("NOT_FOUND", "Unknown model service", **member)
+        if group_column == "cooling_group_id" and group_id is not None:
+            connection.execute(f"DELETE FROM model_service_cooling WHERE {_SERVICE_KEY}=(?,?,?,?)", identity)
 
 
-def quota_group_delete(connection, params):
-    group_id = params['groupId']
-    if connection.execute('SELECT 1 FROM model_services WHERE quota_group_id=? LIMIT 1', (group_id,)).fetchone():
-        raise BoardError('CONFLICT', 'Quota group still has model services', groupId=group_id)
-    if connection.execute('DELETE FROM quota_groups WHERE group_id=?', (group_id,)).rowcount == 0:
-        raise BoardError('NOT_FOUND', 'Unknown quota group', groupId=group_id)
-    return {'groupId': group_id}
+def concurrency_group_create(connection, params):
+    group_id = str(uuid.uuid4())
+    name = params["name"]
+    _check_group_name(connection, "concurrency_groups", name, group_id)
+    now = utc_now()
+    connection.execute(
+        "INSERT INTO concurrency_groups(group_id,name,concurrency_limit,created_at,updated_at) VALUES(?,?,?,?,?)",
+        (group_id, name, params.get("concurrencyLimit"), now, now),
+    )
+    _assign_members(connection, "concurrency_group_id", group_id, params.get("members", ()))
+    return {"groupId": group_id}
+
+
+def concurrency_group_update(connection, params):
+    group_id = params["groupId"]
+    row = _get_group(connection, "concurrency_groups", group_id)
+    name = params.get("name", row["name"])
+    if "name" in params:
+        _check_group_name(connection, "concurrency_groups", name, group_id)
+    connection.execute(
+        "UPDATE concurrency_groups SET name=?,concurrency_limit=?,updated_at=? WHERE group_id=?",
+        (name, params.get("concurrencyLimit", row["concurrency_limit"]), utc_now(), group_id),
+    )
+    return {"groupId": group_id}
+
+
+def concurrency_group_assign(connection, params):
+    group_id = params["groupId"]
+    _get_group(connection, "concurrency_groups", group_id)
+    members = params["members"]
+    _assign_members(connection, "concurrency_group_id", group_id, members)
+    connection.execute("UPDATE concurrency_groups SET updated_at=? WHERE group_id=?", (utc_now(), group_id))
+    return {"groupId": group_id, "members": members}
+
+
+def concurrency_group_delete(connection, params):
+    group_id = params["groupId"]
+    if connection.execute("SELECT 1 FROM model_services WHERE concurrency_group_id=? LIMIT 1", (group_id,)).fetchone():
+        raise BoardError("CONFLICT", "Concurrency group still has model services", groupId=group_id)
+    if connection.execute("DELETE FROM concurrency_groups WHERE group_id=?", (group_id,)).rowcount == 0:
+        raise BoardError("NOT_FOUND", "Unknown concurrency group", groupId=group_id)
+    return {"groupId": group_id}
+
+
+def cooling_group_create(connection, params):
+    group_id = str(uuid.uuid4())
+    name = params["name"]
+    _check_group_name(connection, "cooling_groups", name, group_id)
+    now = utc_now()
+    connection.execute(
+        "INSERT INTO cooling_groups(group_id,name,created_at,updated_at) VALUES(?,?,?,?)",
+        (group_id, name, now, now),
+    )
+    _assign_members(connection, "cooling_group_id", group_id, params.get("members", ()))
+    return {"groupId": group_id}
+
+
+def cooling_group_update(connection, params):
+    group_id = params["groupId"]
+    _get_group(connection, "cooling_groups", group_id)
+    name = params["name"]
+    _check_group_name(connection, "cooling_groups", name, group_id)
+    connection.execute(
+        "UPDATE cooling_groups SET name=?,updated_at=? WHERE group_id=?", (name, utc_now(), group_id),
+    )
+    return {"groupId": group_id}
+
+
+def cooling_group_assign(connection, params):
+    group_id = params["groupId"]
+    if group_id is not None:
+        _get_group(connection, "cooling_groups", group_id)
+    members = params["members"]
+    _assign_members(connection, "cooling_group_id", group_id, members)
+    if group_id is not None:
+        connection.execute("UPDATE cooling_groups SET updated_at=? WHERE group_id=?", (utc_now(), group_id))
+    return {"groupId": group_id, "members": members}
+
+
+def cooling_group_delete(connection, params):
+    group_id = params["groupId"]
+    count = connection.execute(
+        "SELECT COUNT(*) FROM model_services WHERE cooling_group_id=?", (group_id,),
+    ).fetchone()[0]
+    if connection.execute("DELETE FROM cooling_groups WHERE group_id=?", (group_id,)).rowcount == 0:
+        raise BoardError("NOT_FOUND", "Unknown cooling group", groupId=group_id)
+    return {"groupId": group_id, "unassignedCount": count}

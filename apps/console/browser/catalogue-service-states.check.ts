@@ -27,7 +27,7 @@ for (const theme of ["light", "dark"]) for (const locale of ["zh-CN", "en-US"]) 
       const mini = page.getByRole("button", { name: "local / codex / openai / gpt-5-mini", exact: true });
       await expect(mini.locator("[data-slot=usage-mark]")).toHaveAttribute("aria-label", zh ? "已启用；尚未构建画像。" : "Enabled; no model profile yet.");
       await expect(mini.locator("..").getByRole("meter")).toHaveAttribute("aria-valuenow", "0");
-      await expect(mini.locator("..").getByRole("link", { name: "codex / openai / gpt-5-mini" })).toHaveAttribute("href", /^#buddies\/quota\//);
+      await expect(mini.locator("..").getByRole("link", { name: "codex / openai / gpt-5-mini" })).toHaveAttribute("href", /^#buddies\/limits\/concurrency\//);
       const dsh = page.getByRole("region", { name: "DSH", exact: true });
       await expect(dsh.locator("[data-slot=model-provider]")).toHaveText(["deepseek-official", "deepseek-partner", "deepseek-official"]);
       await expect(dsh.locator("[data-slot=harness-header] [data-slot=cooling-status]")).toHaveCount(1);
@@ -43,7 +43,8 @@ for (const theme of ["light", "dark"]) for (const locale of ["zh-CN", "en-US"]) 
       await expect(drawer.locator("[data-slot=buddy-choice] [role=switch]")).toHaveCount(await drawer.locator("[data-slot=buddy-stop]").count());
       await capture("drawer");
       await expect(drawer.getByRole("spinbutton")).toHaveCount(0);
-      await drawer.getByRole("link", { name: "Codex subscription" }).click();
+      await drawer.locator("[data-slot=model-concurrency-trigger]").click();
+      await page.getByRole("link", { name: zh ? "在并发与冷却中管理" : "Manage in Concurrency & Cooling" }).click();
       await expect(page.getByRole("region", { name: "Codex subscription", exact: true })).toBeFocused();
 
       await page.locator('[data-slot="buddy-header"] a[href="#buddies/harness"]').click();

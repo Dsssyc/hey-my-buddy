@@ -855,3 +855,30 @@ def add_schema45_node_stock(connection):
         (remote, local),
     )
     return local, remote
+
+
+def add_schema46_cooling_stock(connection):
+    """Give a migrated local group an active cooldown and a remote member.
+
+    The local service comes from the floor's catalog writers. The new member
+    derives from that service, as a schema-46 discovery on the remote node
+    would assign the same quota group to the same harness, provider and model.
+    """
+    local, remote = [row[0] for row in connection.execute(
+        "SELECT node_id FROM execution_nodes ORDER BY is_local DESC",
+    )]
+    service = connection.execute(
+        "SELECT harness,provider,model,quota_group_id FROM model_services WHERE node_id=? ORDER BY rowid LIMIT 1",
+        (local,),
+    ).fetchone()
+    connection.execute(
+        "INSERT INTO model_services(node_id,harness,provider,model,quota_group_id) VALUES(?,?,?,?,?)",
+        (remote, *service),
+    )
+    rejected = "2026-12-01T12:00:00.000Z"
+    deadline = "2026-12-01T12:30:00.000Z"
+    connection.execute(
+        "UPDATE quota_groups SET consecutive_rejections=1,cooling_until=?,last_rejected_at=?,updated_at=?"
+        " WHERE group_id=?", (deadline, rejected, rejected, service[3]),
+    )
+    return (local, remote), tuple(service[:3]), (1, deadline, rejected, rejected)
