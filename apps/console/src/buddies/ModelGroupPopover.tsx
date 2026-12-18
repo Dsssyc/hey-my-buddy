@@ -148,7 +148,10 @@ export function ModelGroupControls({
             if (navigating.current) { event.preventDefault(); navigating.current = false; }
           }}>
           <div className="space-y-2 border-b p-2.5">
-            <p className="text-xs font-medium text-foreground">{t("limits.inline.switchConcurrency")}</p>
+            <div className="space-y-0.5">
+              <p className="text-xs font-medium text-foreground">{t("limits.inline.switchConcurrency")}</p>
+              <p className="text-xs text-ink3">{t("limits.inline.concurrencyHint")}</p>
+            </div>
             {(concurrencySummaries.length > 5 || concurrencyQuery) && <Input type="search" value={concurrencyQuery}
               onChange={event => setConcurrencyQuery(event.target.value)}
               aria-label={t("limits.inline.searchConcurrency")} placeholder={t("limits.inline.searchConcurrency")}
@@ -241,7 +244,10 @@ export function ModelGroupControls({
             if (navigating.current) { event.preventDefault(); navigating.current = false; }
           }}>
           <div className="space-y-2 border-b p-2.5">
-            <p className="text-xs font-medium text-foreground">{t("limits.inline.switchCooling")}</p>
+            <div className="space-y-0.5">
+              <p className="text-xs font-medium text-foreground">{t("limits.inline.switchCooling")}</p>
+              <p className="text-xs text-ink3">{t("limits.inline.coolingHint")}</p>
+            </div>
             {(coolingSummaries.length > 5 || coolingQuery) && <Input type="search" value={coolingQuery}
               onChange={event => setCoolingQuery(event.target.value)}
               aria-label={t("limits.inline.searchCooling")} placeholder={t("limits.inline.searchCooling")}

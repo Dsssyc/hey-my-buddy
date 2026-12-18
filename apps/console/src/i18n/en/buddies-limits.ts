@@ -6,6 +6,14 @@ export default {
     concurrency: "Concurrency groups",
     cooling: "Cooling groups",
   },
+  help: {
+    label: "About concurrency and cooling groups",
+    concurrencyTitle: "Concurrency groups",
+    concurrencyBody: "Limit how many tasks run at the same time across member model services. Every model service belongs to exactly one concurrency group—shared by default across nodes for the same harness, provider, and model—and can be merged or split to match your actual limits.",
+    coolingTitle: "Cooling groups (optional)",
+    coolingBody: "Control linked cooldown when quota runs out. Ungrouped services cool only themselves on quota exhaustion without affecting sibling models under the same provider; grouping services that share one quota bucket cools the whole group together.",
+    orthogonal: "Both are orthogonal: concurrency groups cap simultaneous runs, while cooling groups link quota-exhausted cooldowns.",
+  },
   headerCoolingHint: "{{n}} cooling",
   occupancy: "Concurrency group occupancy",
   inUse: "{{active}} of {{limit}} in use",
@@ -147,6 +155,8 @@ export default {
     createCoolingPlaceholder: "New cooling group name",
     createAndJoin: "Create & join",
     manageAll: "Manage in Concurrency & Cooling",
+    concurrencyHint: "Caps simultaneous runs for members; each model service belongs to one group.",
+    coolingHint: "Optional; cools the whole group when any member hits quota, or cools alone if ungrouped.",
     standaloneHint: "Cools only this model service",
   },
 } satisfies typeof zh;

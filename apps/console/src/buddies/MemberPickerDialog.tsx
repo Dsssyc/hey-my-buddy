@@ -203,9 +203,9 @@ export function MemberPicker({
       {facetNodes.length > 1 && <div className="ml-auto">
         <Segmented value={groupBy} aria-label={t("limits.grouping.label")}
           onValueChange={value => { if (value === "harness" || value === "node") setGroupBy(value); }}
-          className="bg-card">
-          <SegmentedItem value="harness" className="h-6 px-2 text-xs">{t("limits.grouping.harness")}</SegmentedItem>
-          <SegmentedItem value="node" className="h-6 px-2 text-xs">{t("limits.grouping.node")}</SegmentedItem>
+          className="h-6 bg-card">
+          <SegmentedItem value="harness" className="px-2 text-xs">{t("limits.grouping.harness")}</SegmentedItem>
+          <SegmentedItem value="node" className="px-2 text-xs">{t("limits.grouping.node")}</SegmentedItem>
         </Segmented>
       </div>}
     </div>}

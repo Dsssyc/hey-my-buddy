@@ -180,10 +180,10 @@ export function CoolingDetailPane({
         <div className="flex flex-wrap items-center gap-2">
           {showGroupingToggle && <Segmented value={effectiveGrouping} aria-label={t("limits.grouping.label")}
             onValueChange={value => { if (value === "flat" || value === "node" || value === "harness") setGrouping(value); }}
-            className="bg-card">
-            <SegmentedItem value="flat" className="h-7 px-2 text-xs">{t("limits.grouping.flat")}</SegmentedItem>
-            {distinctNodes > 1 && <SegmentedItem value="node" className="h-7 px-2 text-xs">{t("limits.grouping.node")}</SegmentedItem>}
-            {(distinctHarnesses > 1 || distinctProviders > 1) && <SegmentedItem value="harness" className="h-7 px-2 text-xs">{t("limits.grouping.harness")}</SegmentedItem>}
+            className="h-7 bg-card">
+            <SegmentedItem value="flat" className="px-2 text-xs">{t("limits.grouping.flat")}</SegmentedItem>
+            {distinctNodes > 1 && <SegmentedItem value="node" className="px-2 text-xs">{t("limits.grouping.node")}</SegmentedItem>}
+            {(distinctHarnesses > 1 || distinctProviders > 1) && <SegmentedItem value="harness" className="px-2 text-xs">{t("limits.grouping.harness")}</SegmentedItem>}
           </Segmented>}
           {sortedMembers.length > 1 && <Button type="button" variant={batchMode ? "secondary" : "ghost"} size="sm" disabled={disabled}
             onClick={() => {

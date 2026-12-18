@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes } from "react";
 import { cn } from "cn";
-import { ArrowDownToLine, Layers, Plus } from "lucide-react";
+import { ArrowDownToLine, CircleHelp, Layers, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import { StateMark } from "@/components/ui/state-mark";
@@ -467,19 +468,40 @@ export function ConcurrencyCoolingView({
   return <section aria-label={t("sections.limits")} className="view-presence flex min-h-0 min-w-0 flex-1 flex-col bg-card">
     <div data-slot="limits-toolbar" className="shrink-0 border-b bg-card px-4 py-2 sm:px-6">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Segmented value={section} aria-label={t("limits.tabs.label")} onValueChange={switchSection} className="bg-sunk">
-          <SegmentedItem value="concurrency" className="h-7 px-3 text-xs">{t("limits.tabs.concurrency")}</SegmentedItem>
-          <SegmentedItem value="cooling" className="h-7 px-3 text-xs">
-            <span className="inline-flex items-center gap-1.5">
-              <span>{t("limits.tabs.cooling")}</span>
-              {activeCoolingTotal > 0 && <span data-slot="cooling-tab-badge" className={cn("inline-flex items-center gap-1 font-medium tabular-nums",
-                section === "cooling" ? "opacity-90" : "text-hand")}>
-                <span className="size-1.5 rounded-full bg-hand-mark" aria-hidden="true" />
-                {formatNumber(activeCoolingTotal)}
-              </span>}
-            </span>
-          </SegmentedItem>
-        </Segmented>
+        <div className="flex items-center gap-1.5">
+          <Segmented value={section} aria-label={t("limits.tabs.label")} onValueChange={switchSection} className="h-7 bg-sunk">
+            <SegmentedItem value="concurrency" className="px-3 text-xs">{t("limits.tabs.concurrency")}</SegmentedItem>
+            <SegmentedItem value="cooling" className="px-3 text-xs">
+              <span className="inline-flex items-center gap-1.5">
+                <span>{t("limits.tabs.cooling")}</span>
+                {activeCoolingTotal > 0 && <span data-slot="cooling-tab-badge" className={cn("inline-flex items-center gap-1 font-medium tabular-nums",
+                  section === "cooling" ? "opacity-90" : "text-hand")}>
+                  <span className="size-1.5 rounded-full bg-hand-mark" aria-hidden="true" />
+                  {formatNumber(activeCoolingTotal)}
+                </span>}
+              </span>
+            </SegmentedItem>
+          </Segmented>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button type="button" variant="ghost" size="icon-sm" data-slot="limits-help" aria-label={t("limits.help.label")}>
+                <CircleHelp aria-hidden="true" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent role="dialog" aria-label={t("limits.help.label")} side="bottom" align="start" sideOffset={8} collisionPadding={16}
+              className="w-96 max-w-[calc(100vw-2rem)] space-y-3 text-sm leading-relaxed">
+              <div className="space-y-1">
+                <p className="font-semibold text-foreground">{t("limits.help.concurrencyTitle")}</p>
+                <p className="text-ink2">{t("limits.help.concurrencyBody")}</p>
+              </div>
+              <div className="space-y-1 border-t pt-2.5">
+                <p className="font-semibold text-foreground">{t("limits.help.coolingTitle")}</p>
+                <p className="text-ink2">{t("limits.help.coolingBody")}</p>
+              </div>
+              <p className="border-t pt-2.5 text-xs text-ink3">{t("limits.help.orthogonal")}</p>
+            </PopoverContent>
+          </Popover>
+        </div>
 
         {section === "concurrency" ? <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink2 tabular-nums sm:text-sm" role="status">
           <span>{t("limits.concurrency.groupCount", { n: formatNumber(concurrencyGroups.length) })}</span>

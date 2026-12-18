@@ -4,6 +4,14 @@ export default {
     concurrency: "并发组",
     cooling: "冷却组",
   },
+  help: {
+    label: "并发组与冷却组说明",
+    concurrencyTitle: "并发组",
+    concurrencyBody: "限制组内模型服务同时运行的任务总数。每个模型服务必属且仅属一个并发组；默认按同 Harness、提供方与模型跨节点共享同一组，可按实际账号或并发额度自由合并与拆出。",
+    coolingTitle: "冷却组（可选）",
+    coolingBody: "控制额度耗尽时的联动冷却。未入组的模型额度用尽时只冷却自身，不影响同提供方的其他模型；将共用同一配额池的模型编入同一冷却组后，任一成员额度耗尽会联动冷却整组，避免反复撞限。",
+    orthogonal: "两者互不绑定：并发组决定“最多同时跑几个”，冷却组决定“额度耗尽时谁一起暂停”。",
+  },
   headerCoolingHint: "{{n}} 项冷却中",
   occupancy: "并发组占用",
   inUse: "占用 {{active}} / {{limit}}",
@@ -145,6 +153,8 @@ export default {
     createCoolingPlaceholder: "输入新冷却组名称",
     createAndJoin: "创建并加入",
     manageAll: "在并发与冷却中管理",
+    concurrencyHint: "限制组内服务同时运行的任务上限；每个模型服务仅属一个并发组。",
+    coolingHint: "可选；同组任一成员额度耗尽时联动冷却整组，未入组则仅冷却自身。",
     standaloneHint: "仅冷却此模型服务本身",
   },
 };

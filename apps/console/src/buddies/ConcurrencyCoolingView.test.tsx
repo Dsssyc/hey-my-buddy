@@ -289,3 +289,14 @@ it("shows a provider subtitle in concurrency sidebar only when two visible defau
   expect(both.map(button => button.textContent).join(" ")).toContain("bigmodel-api-2");
   expect(both.map(button => button.textContent).join(" ")).toContain("bigmodel-standard-api");
 });
+
+it("explains concurrency groups and cooling groups via the toolbar help popover", async () => {
+  open();
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "并发组与冷却组说明" }));
+  const help = screen.getByRole("dialog", { name: "并发组与冷却组说明" });
+  expect(help.textContent).toContain("同时运行的任务总数");
+  expect(help.textContent).toContain("只冷却自身");
+  expect(help.textContent).toContain("互不绑定");
+});

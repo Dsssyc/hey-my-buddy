@@ -1,5 +1,31 @@
-import { expect } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
 import { contrastOf, expectNoSidewaysScroll, expectTextUncut, open, test } from "./preview";
+
+async function expectSegmentedItemsFlush(scope: Locator) {
+  const groups = await scope.locator("[data-slot=segmented]").all();
+  expect(groups.length).toBeGreaterThan(0);
+  for (const group of groups) {
+    if (!(await group.isVisible())) continue;
+    const metrics = await group.evaluate(root => {
+      const style = getComputedStyle(root);
+      const rootRect = root.getBoundingClientRect();
+      const topBorder = parseFloat(style.borderTopWidth) || 0;
+      const bottomBorder = parseFloat(style.borderBottomWidth) || 0;
+      const innerTop = rootRect.top + topBorder;
+      const innerHeight = rootRect.height - topBorder - bottomBorder;
+      const items = [...root.querySelectorAll<HTMLElement>("[data-slot=segmented-item]")].map(item => {
+        const rect = item.getBoundingClientRect();
+        return { text: item.textContent?.trim() ?? "", top: rect.top, height: rect.height };
+      });
+      return { innerTop, innerHeight, items };
+    });
+    expect(metrics.items.length).toBeGreaterThan(0);
+    for (const item of metrics.items) {
+      expect(Math.abs(item.height - metrics.innerHeight), `segmented item "${item.text}" height mismatch (${item.height} vs ${metrics.innerHeight})`).toBeLessThanOrEqual(1);
+      expect(Math.abs(item.top - metrics.innerTop), `segmented item "${item.text}" top mismatch (${item.top} vs ${metrics.innerTop})`).toBeLessThanOrEqual(1);
+    }
+  }
+}
 
 const toolbar = "[data-slot=limits-toolbar]";
 const cSidebar = "[data-slot=concurrency-sidebar]";
@@ -66,6 +92,7 @@ test.describe("concurrency and cooling writes", () => {
     await page.locator(cSidebar).getByRole("button", { name: /Codex subscription/ }).click();
     await shared.getByRole("button", { name: "Add services" }).click();
     const addDialog = page.getByRole("dialog", { name: /Add model services/ });
+    await expectSegmentedItemsFlush(addDialog);
     await addDialog.getByRole("button", { name: "Windows lab" }).click();
     await addDialog.getByRole("button", { name: /Select filtered/ }).click();
     await addDialog.getByRole("button", { name: "Move into group (1)" }).click();
@@ -162,6 +189,18 @@ for (const theme of ["dark", "light"] as const) for (const width of [390, 1280])
         await expect(row).toHaveCSS("border-radius", "0px");
       }
       await expectTextUncut(page.locator(`${cPanel} h2, ${cPanel} [data-slot=limit-node-badge]`));
+      await expectSegmentedItemsFlush(page.locator("main"));
+      const helpTrigger = page.locator("[data-slot=limits-help]");
+      await helpTrigger.click();
+      const helpPopover = page.getByRole("dialog", { name: "About concurrency and cooling groups" });
+      await expect(helpPopover).toBeVisible();
+      const helpBox = await helpPopover.boundingBox();
+      expect(helpBox).not.toBeNull();
+      expect(helpBox!.x).toBeGreaterThanOrEqual(0);
+      expect(helpBox!.x + helpBox!.width).toBeLessThanOrEqual(width + 1);
+      await page.keyboard.press("Escape");
+      await expect(helpPopover).toHaveCount(0);
+
       const shared = page.getByRole("region", { name: "Codex subscription", exact: true });
       expect(await contrastOf(shared.getByRole("heading", { level: 2 }))).toBeGreaterThan(4.5);
       const meter = shared.getByRole("meter");
@@ -177,6 +216,7 @@ for (const theme of ["dark", "light"] as const) for (const width of [390, 1280])
       // Switch to Cooling groups tab and check layout & contrast too.
       await page.locator(toolbar).getByRole("radio", { name: /Cooling groups/ }).click();
       await expect(page.locator(kPanel)).toBeVisible();
+      await expectSegmentedItemsFlush(page.locator("main"));
       await expect(page.locator("select")).toHaveCount(0);
       await expectNoSidewaysScroll(page);
     });
