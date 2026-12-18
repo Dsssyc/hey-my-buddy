@@ -1,11 +1,12 @@
 """Run the real node with one deterministic attempt's live execution boundary."""
 from hashlib import sha256
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 from hey_my_buddy.buddy.node.archive import attempt_material
 from hey_my_buddy.buddy.node.supervisor import Supervisor
-from hey_my_buddy.cli.main import main
+from buddy.node.fixture_daemon import run_node
 from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.private_files import publish_bytes
 from hey_my_buddy.protocol.run_identity import RunIdentity
@@ -43,4 +44,4 @@ def live_endpoint_or_fixture(self, key):
 if __name__ == "__main__":
     Supervisor.tick = tick_except_fixture
     Supervisor.live_endpoint = live_endpoint_or_fixture
-    raise SystemExit(main())
+    run_node(Path(sys.argv[1]))

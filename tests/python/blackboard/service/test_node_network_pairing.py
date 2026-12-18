@@ -21,7 +21,7 @@ from hey_my_buddy.blackboard.service.node_pool import NodePool
 from hey_my_buddy.blackboard.store.store import BoardStore
 from hey_my_buddy.blackboard.tasks import macro_task_deletion
 from hey_my_buddy.blackboard.tasks.inquiry import NodeInquiryChannel
-from hey_my_buddy.buddy.node.cli import node_init, node_rotate_key
+from buddy.node.fixture_daemon import configure_peer
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.private_files import publish_bytes
@@ -31,7 +31,6 @@ from hey_my_buddy.protocol.node_client import (
 )
 from hey_my_buddy.protocol.node_control import dispatch_request_digest
 from hey_my_buddy.protocol.live import InquiryPayload, LiveRequest
-from hey_my_buddy.protocol.local_node import attach_local_node
 from hey_my_buddy.protocol.transport import call_service
 from protocol.test_c4_relay import bridge, test_binary, until
 from support import BoardTestCase
@@ -50,6 +49,65 @@ class NodeNetworkPairingTests(BoardTestCase):
             self.assertTrue(result["nodes"][0]["isLocal"])
             self.assertFalse(result["network"]["configured"])
             self.assertFalse((self.directory / "network").exists())
+
+    def test_unified_stop_preserves_an_inbound_dispatch_until_its_board_cancels(self):
+        binary = test_binary(self)
+        with bridge(self.directory, binary) as mesh, self.daemon() as process:
+            network = self.call("node-network", action="configure", network=mesh)
+            health = self.call("health")
+            info = health["localNode"]
+            self.assertEqual(health["pid"], info["pid"])
+            root = self.directory / "local-node"
+            for path in (root / "board-ipc", root / "node-owner.lock", self.directory / "board-input.json"):
+                self.assertFalse(path.exists(), path)
+            inbound_board = str(uuid.uuid4())
+            config_path = root / "node-config.json"
+            config = read_private_json(config_path)
+            token = "b" * 64
+            config["boards"].update({inbound_board: token, network["boardId"]: "a" * 64})
+            from hey_my_buddy.protocol.c4_relay import write_private_json
+            write_private_json(config_path, config)
+
+            def client(board, auth):
+                def endpoint():
+                    relay = read_private_json(self.directory / "network" / "relay.json")
+                    return NodeEndpoint(info["nodeId"], relay["url"], relay["ipcRoot"],
+                                        f"hmb-node-{info['nodeId']}")
+                result = NodeClient(board, {info["nodeId"]: NodeTarget(auth, endpoint)})
+                self.addCleanup(result.close)
+                return result
+
+            spoof = client(network["boardId"], "a" * 64)
+            with self.assertRaises(AdmissionDenied) as denied:
+                spoof.call("node_info", {"boardId": network["boardId"], "nodeId": info["nodeId"]})
+            self.assertEqual(denied.exception.code, 724)
+
+            inbound = client(inbound_board, token)
+            binding = {"boardId": inbound_board, "nodeId": info["nodeId"], "taskId": str(uuid.uuid4()),
+                       "attemptId": str(uuid.uuid4()), "generation": 1}
+            launch = binding | {"executionInput": {"sha256": "b" * 64, "sizeBytes": 12}}
+            self.assertEqual(inbound.dispatch_attempt(launch | {
+                "ledgerId": info["ledgerId"], "requestSha256": dispatch_request_digest(launch),
+            })["status"], "accepted")
+            try:
+                stop = self.call("stop", drainSeconds=0)
+                self.assertFalse(stop["stopped"])
+                self.assertEqual(stop["unresolvedAttempts"], [])
+                self.assertEqual([row["attemptId"] for row in stop["unresolvedInboundAttempts"]],
+                                 [binding["attemptId"]])
+                self.assertIsNone(process.poll())
+                self.assertEqual(self.call("health")["pid"], health["pid"])
+                self.assertTrue(self.call("console", action="status")["running"])
+                self.assertFalse(inbound.query_attempt(binding)["cancelRequested"])
+                new_work = launch | {"attemptId": str(uuid.uuid4())}
+                self.assertEqual(inbound.dispatch_attempt(new_work | {
+                    "ledgerId": info["ledgerId"], "requestSha256": dispatch_request_digest(new_work),
+                })["status"], "busy")
+            finally:
+                inbound.call("cancel_attempt", binding | {"ledgerId": info["ledgerId"], "force": True})
+                until(lambda: inbound.query_attempt(binding)["stopped"])
+            self.assertTrue(self.call("stop", drainSeconds=1)["stopped"])
+            self.assertEqual(process.wait(timeout=15), 0)
 
     def test_node_operations_without_a_daemon_report_offline_status(self):
         board = self.board()
@@ -100,7 +158,7 @@ class NodeNetworkPairingTests(BoardTestCase):
             network = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
             board_id = network["boardId"]
             remote_state = self.directory / "remote"
-            init = node_init({"stateDir": str(remote_state), "nodeName": "remote", "boardId": board_id,
+            init = configure_peer({"stateDir": str(remote_state), "nodeName": "remote", "boardId": board_id,
                               "network": mesh | {"relayId": "remote", "seeds": [network["seedUrl"]]}})
             node_id = init["nodeId"]
             node_publication = remote_state / "network" / "relay.json"
@@ -108,8 +166,7 @@ class NodeNetworkPairingTests(BoardTestCase):
             def start_remote():
                 fixture = Path(__file__).parent / "fixtures" / "node_with_live_boundary.py"
                 with (self.directory / "remote.log").open("ab") as log:
-                    return subprocess.Popen([sys.executable, str(fixture), "node-run",
-                                             json.dumps({"stateDir": str(remote_state)})], stdin=subprocess.DEVNULL,
+                    return subprocess.Popen([sys.executable, str(fixture), str(remote_state)], stdin=subprocess.DEVNULL,
                                             stdout=log, stderr=subprocess.STDOUT,
                                             env=self.child_environment({"HMB_CODEX_CLI": executable,
                                                                         "PATH": str(Path(executable).parent) + os.pathsep
@@ -210,9 +267,6 @@ class NodeNetworkPairingTests(BoardTestCase):
                 self.assertEqual({row[0] for row in catalog_before}, {local["nodeId"], node_id})
                 self.assertEqual(len({row[1] for row in catalog_before}), 1)
                 self.assertTrue(buddies_before)
-                # Keep the local scheduler from picking up the synthetic attempt.
-                local_stop = self.call("node-stop", nodeId=local["nodeId"], requireIdle=True)
-                self.assertTrue(local_stop["accepted"])
                 fact, content = self.frozen_input(store, board_id, node_id)
                 try:
                     self.exercise_pairing(store, init, fact, content, input_endpoint, node_client,
@@ -221,11 +275,14 @@ class NodeNetworkPairingTests(BoardTestCase):
                     # The test input cannot launch an execution. Release the synthetic Board claim after the assertion.
                     store.release_execution(fact["attemptId"], reason="fixture-input-cannot-launch")
                 target = self.settled_macro_with_session(store, node_id)
-                store.local_node = attach_local_node(self.directory)
+                store.local_node = SimpleNamespace(board_id=board_id, node_id=local["nodeId"])
                 store.node_pool = NodePool(store, store.local_node, relay=lambda: SimpleNamespace(
                     endpoint=lambda: read_private_json(board_publication)))
                 # An explicit request can still drain and stop a node after it is paired again.
-                self.assertTrue(self.call("node-stop", nodeId=node_id, requireIdle=True)["accepted"])
+                with self.assertRaises(BoardError) as denied:
+                    self.call("node-stop", nodeId=node_id, requireIdle=True)
+                self.assertEqual(denied.exception.code, "FORBIDDEN")
+                (remote_state / "close-fixture").touch()
                 self.assertEqual(child.wait(timeout=15), 0)
                 self.assertFalse(node_publication.exists())
                 def remote_probe_unknown():
@@ -256,11 +313,14 @@ class NodeNetworkPairingTests(BoardTestCase):
                     return last if last["state"] == "deleted" else None
 
                 try:
-                    done = until(retry_deletion)
+                    done = until(retry_deletion, timeout=60)
                 except AssertionError as error:
                     raise AssertionError(last) from error
                 self.assertEqual(done["deletionId"], pending["deletionId"])
-                self.assertTrue(self.call("node-stop", nodeId=node_id, requireIdle=True)["accepted"])
+                with self.assertRaises(BoardError) as denied:
+                    self.call("node-stop", nodeId=node_id, requireIdle=True)
+                self.assertEqual(denied.exception.code, "FORBIDDEN")
+                (remote_state / "close-fixture").touch()
                 self.assertEqual(child.wait(timeout=15), 0)
                 disabled = self.call("node-network", action="disable")
                 self.assertFalse(disabled["configured"])
@@ -271,15 +331,7 @@ class NodeNetworkPairingTests(BoardTestCase):
                     store.node_pool.close()
                 store.db.close()
                 if child.poll() is None:
-                    # Prefer the normal stop path so the owner can reap its relay.
-                    if os.name != "nt":
-                        child.send_signal(signal.SIGTERM)
-                    else:
-                        config = read_private_json(remote_state / "node-config.json")
-                        try:
-                            node_client(config["boards"][board_id]).call("node_stop", {"boardId": board_id, "nodeId": node_id})
-                        except (BoardError, cc.error.CCBaseError, OSError):
-                            child.terminate()
+                    (remote_state / "close-fixture").touch()
                     child.wait(timeout=15)
 
     def settled_macro_with_session(self, store, node_id):
@@ -347,7 +399,7 @@ class NodeNetworkPairingTests(BoardTestCase):
         sessions = [{"harness": "codex", "sessionId": identifier}
                     for identifier in ("owned-session", "another-boards-session")]
         response = client.call("delete_sessions", {"boardId": binding["boardId"], "nodeId": binding["nodeId"],
-                                                   "sessions": sessions})
+                                                   "sessions": sessions}, timeout=30)
         self.assertEqual(response["deleted"], sessions[:1])
 
     def frozen_input(self, store, board_id, node_id):
@@ -414,7 +466,8 @@ class NodeNetworkPairingTests(BoardTestCase):
         download = attempt_directory(self.directory / "remote", key) / "input.download"
         self.assertEqual(download.read_bytes(), content)
         self.exercise_inquiry_and_cleanup(old, key, self.directory / "remote")
-        rotated = node_rotate_key({"stateDir": str(self.directory / "remote"), "boardId": board_id})["token"]
+        rotated = configure_peer({"stateDir": str(self.directory / "remote"), "nodeName": "remote",
+                                  "boardId": board_id})["token"]
         denied(lambda: old.call("node_info", binding))
         denied(lambda: pull(rotated))
         self.call("node-pair", **(init | {"token": rotated, "nodeAlias": "laptop"}))

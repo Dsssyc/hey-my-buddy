@@ -90,15 +90,12 @@ def attempt_session(root, key, result):
     raise BoardError("NODE_SESSION_UNBOUND", "Native session does not belong to a harness attempt")
 
 
-def stage_execution_artifacts(material, directory, binding, report, *, redactor=None):
+def stage_execution_artifacts(material, directory, binding, report, *, redactor):
     """Bind the attempt's ordinary evidence and sealed output to its receipt."""
     from ...protocol.workspace_manifest import read_record_reference
 
     state = Path(material["stateDir"])
-    remote = material.get("remote")
-    if remote and redactor is None:
-        files = Attempt.from_fact(binding).directory(state.parent.parent) / "files"
-        redactor = execution_redactor(material, files)
+    remote = redactor is not None
     task_id, attempt_id = binding['taskId'], binding['attemptId']
     evidence = state / 'attempts' / task_id / attempt_id
     private = attempt_root(state, private_adapter(material["claim"]), task_id, attempt_id)
@@ -130,7 +127,7 @@ def stage_execution_artifacts(material, directory, binding, report, *, redactor=
         if name not in result:
             continue
         reference = result[name]
-        if material.get("remote") and reference.get("kind") == "portable-git-seal.v1":
+        if remote and reference.get("kind") == "portable-git-seal.v1":
             from .workspace import portable_members
 
             portable.update(portable_members(state, material["executionWorkspace"]["workspaceId"], task_id, attempt_id,
@@ -189,11 +186,14 @@ def _add_bytes(archive, name, data):
 
 
 class Archives:
-    def __init__(self, root, ledger, *, board_state=None):
+    def __init__(self, root, ledger, *, local_board_id=None):
         self.root = root
         self.ledger = ledger
-        self.board_state = board_state
+        self.local_board_id = local_board_id
         self._locks = [Lock() for _ in range(64)]
+
+    def is_local_board(self, board_id):
+        return self.local_board_id is not None and board_id == self.local_board_id
 
     def recover(self):
         # The lifetime lock is held and the sink is still unpublished.
@@ -262,10 +262,10 @@ class Archives:
                     raise BoardError("NODE_ARCHIVE_PATH", "Execution credential cannot be archived")
                 inputs.append((path, {"path": path.relative_to(source).as_posix(),
                                       "sha256": reference["sha256"],
-                                      "source": (path.relative_to(source).as_posix() if self.board_state is None
+                                      "source": (path.relative_to(source).as_posix() if not self.is_local_board(key.board_id)
                                                  else str(path))}))
             if material is not None:
-                redactor = execution_redactor(material, source) if material.get("remote") else None
+                redactor = None if self.is_local_board(key.board_id) else execution_redactor(material, source)
                 inputs.extend(stage_execution_artifacts(material, staging, key.fact(), report, redactor=redactor))
             paths = {fact["path"] for _, fact in inputs}
             if len(paths) != len(inputs) or len(inputs) > 1025:
@@ -410,7 +410,7 @@ class Archives:
                 (path / "result.tar").unlink(missing_ok=True)
                 (path / "archive.ready").unlink(missing_ok=True)
                 path.rmdir()
-            if self.board_state is None:
+            if not self.is_local_board(key.board_id):
                 # A shared node copied the attempt's logs and outputs into the
                 # archive the Board already imported; its own copy is now spent.
                 attempt = private_node_path(

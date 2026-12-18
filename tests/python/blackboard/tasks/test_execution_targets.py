@@ -82,14 +82,14 @@ class ExecutionTargetTests(WorkflowTestCase):
                 self.submit_target(buddy=name)
             self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
 
-    def test_stopped_local_node_does_not_fence_remote_admission(self):
+    def test_unified_stop_fences_local_and_remote_admission(self):
         remote = self.submit_target(title="Remote to validate", executionTarget=REMOTE,
                                     buddy="remote / " + NAME.removeprefix("local / "))
         local = self.submit_target(title="Local to validate", buddy=NAME)
-        self.board_.service.control["local_node_stop_requested"] = True
-        self.assertIsNone(self.board_.service.admit_execution(task_id=local["runId"])["claim"])
-        claim = self.board_.service.admit_execution()["claim"]
-        self.assertEqual(claim["attempt"]["taskId"], remote["runId"])
+        self.board_.service.control["stopping"] = True
+        for run in (local, remote):
+            self.assertEqual(self.board_.service.admit_execution(task_id=run["runId"]),
+                             {"claim": None, "reason": "service-stopping"})
 
     def test_cancelled_input_preparation_settles_without_calling_the_node(self):
         run = self.submit_target(executionTarget=REMOTE, buddy="remote / " + NAME.removeprefix("local / "))

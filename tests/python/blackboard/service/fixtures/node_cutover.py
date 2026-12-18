@@ -7,16 +7,16 @@ import time
 
 from c_two.error import ResourceClosed
 
-from hey_my_buddy.blackboard.service.daemon import main
+from hey_my_buddy.cli import daemon
+from hey_my_buddy.protocol.execution import fsync_json
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
-from hey_my_buddy.protocol.node_client import NodeClient
 
 
 def install_cutpoints(state):
     dispatch = ExecutionScheduler._dispatch
-    call = NodeClient.call
-    query = NodeClient.query_attempt
-    pull = NodeClient.pull_archive
+    call = daemon.LocalNode.call
+    query = daemon.LocalNode.query_attempt
+    pull = daemon.LocalNode.pull_archive
 
     def wait_before_dispatch(self, row, binding):
         if (state / "hold-dispatch").exists():
@@ -28,7 +28,7 @@ def install_cutpoints(state):
                 time.sleep(0.02)
         return dispatch(self, row, binding)
 
-    def lose_cleanup_reply(self, method, fact, **kwargs):
+    def lose_cleanup_reply(self, method, fact=None, **kwargs):
         reply = call(self, method, fact, **kwargs)
         if method == "cleanup_archive" and (state / "lose-cleanup-reply").exists():
             (state / "cleanup-reply-lost").touch()
@@ -43,6 +43,14 @@ def install_cutpoints(state):
         return reply
 
     def stale_pull(self, fact, destination, **kwargs):
+        capture = state / "copy-old-archive"
+        if fact["generation"] == 1 and capture.exists():
+            result = pull(self, fact, destination, **kwargs)
+            reply = query(self, fact)
+            shutil.copyfile(destination, state / "old-archive.tar")
+            fsync_json(state / "replay-old-archive.json",
+                       {name: reply[name] for name in ("archiveSha256", "receiptSha256")})
+            return result
         old = state / "replay-old-archive.json"
         if fact['generation'] == 2 and old.exists():
             # The recorded old archive was pulled and hashed over the real Node
@@ -53,11 +61,18 @@ def install_cutpoints(state):
         return pull(self, fact, destination, **kwargs)
 
     ExecutionScheduler._dispatch = wait_before_dispatch
-    NodeClient.call = lose_cleanup_reply
-    NodeClient.query_attempt = stale_query
-    NodeClient.pull_archive = stale_pull
+    daemon.LocalNode.call = lose_cleanup_reply
+    daemon.LocalNode.query_attempt = stale_query
+    daemon.LocalNode.pull_archive = stale_pull
 
 
 if __name__ == "__main__":
     install_cutpoints(Path(os.environ["HMB_STATE_DIR"]))
-    raise SystemExit(main())
+    if capacity := os.environ.get("HMB_TEST_NODE_CAPACITY"):
+        start_node = daemon.start_node
+        def start_with_shared_capacity(service, board_id, local):
+            node = start_node(service, board_id, local)
+            node.runtime.node_identity["capacity"] = int(capacity)
+            return node
+        daemon.start_node = start_with_shared_capacity
+    raise SystemExit(daemon.main())

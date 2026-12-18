@@ -28,6 +28,8 @@ from hey_my_buddy.errors import BoardError
 from hey_my_buddy.install import upgrade
 from hey_my_buddy.paths import native_path
 
+from support import write_runtime_entries
+
 FROZEN_GENERATOR_SHA256 = 'e6eec5e82d9b8f82aa7ff93c76940a43280973de1ed35e35d3aa23c639a99fd9'
 SCHEMA_39_GENERATOR_SHA256 = '51f1b6efb15c0008cacd2f4920b203f150515fe637f33f9825716c8cbefcd051'
 
@@ -35,10 +37,9 @@ SCHEMA_39_GENERATOR_SHA256 = '51f1b6efb15c0008cacd2f4920b203f150515fe637f33f9825
 class UpgradeFixtureTests(unittest.TestCase):
     def test_schema45_local_node_config_round_trips_when_installation_rolls_back(self):
         from hey_my_buddy.protocol.c4_relay import read_private_json, write_private_json
-        from hey_my_buddy.protocol.local_node import node_root
 
         state = self.root / 'local-config'
-        path = node_root(state) / 'node-config.json'
+        path = (state / "local-node") / 'node-config.json'
         original = {'nodeId': 'node', 'nodeAlias': 'Workshop', 'capacity': 4, 'boards': {'board': 'test-token'}}
         write_private_json(path, original)
         upgrade._rename_local_node_config_field(state, 'nodeAlias', 'nodeName')
@@ -914,6 +915,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         complete_fixture_cleanup(connection)
         before = upgrade.idle_snapshot(fixture['state'])
         target = self.root / 'runtimes' / ('b' * 32)
+        write_runtime_entries(target, legacy=True)
         health = {'runtimeContentId': target.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION}
         self.assertTrue(upgrade.verify_started(fixture['state'], target, health, before)['retainedDataFingerprints'])
         for table, column in (('workflow_runs', 'title'), ('workflow_requests', 'payload_json'),
@@ -1220,6 +1222,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         complete_fixture_cleanup(connection)
         before = upgrade.idle_snapshot(fixture['state'])
         target = self.root / 'runtimes' / ('b' * 32)
+        write_runtime_entries(target, legacy=True)
         health = {'runtimeContentId': target.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION}
         for kind in ('attempt.activity', 'router.claimed', 'workflow.scope_conflict'):
             with self.subTest(kind=kind):
@@ -1239,6 +1242,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         complete_fixture_cleanup(connection)
         before = upgrade.idle_snapshot(fixture['state'])
         target = self.root / 'runtimes' / ('b' * 32)
+        write_runtime_entries(target, legacy=True)
         health = {'runtimeContentId': target.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION}
         for table, column, predicate in (
                 ('messages', 'delivery_json', 'delivery_json IS NOT NULL'),
@@ -1260,6 +1264,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         complete_fixture_cleanup(connection)
         before = upgrade.idle_snapshot(fixture['state'])
         target = self.root / 'runtimes' / ('b' * 32)
+        write_runtime_entries(target, legacy=True)
         health = {'runtimeContentId': target.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION}
         with mock.patch.object(upgrade, 'command', return_value={'leaks': []}):
             self.assertTrue(upgrade.verify_started(fixture['state'], target, health, before)['retainedDataFingerprints'])

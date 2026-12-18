@@ -16,7 +16,7 @@ import c_two as cc
 from c_two import error as rpc_error
 
 from hey_my_buddy import workspace
-from hey_my_buddy.buddy.node.daemon import NodeDaemon
+from hey_my_buddy.buddy.node.daemon import NodeRuntime
 from hey_my_buddy.buddy.node.ledger import Attempt
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.json_codec import decode_strict_json
@@ -53,10 +53,8 @@ class LocalNodeTests(unittest.TestCase):
         if capacity is not None:
             fsync_json(self.root / "node-config.json", {"nodeId": NODE_ID, "nodeName": "local test node",
                        "capacity": capacity, "boards": TOKENS})
-        module = "buddy.node.fixture_daemon" if fixture else "hey_my_buddy.buddy.node.daemon"
-        args = [str(self.root)] if fixture else ["--state-dir", str(self.root)]
-        if not fixture and not remote:
-            args.extend(("--board-state", str(self.root)))
+        module = "buddy.node.fixture_daemon"
+        args = [str(self.root), "--remote" if remote else str(self.root)]
         with (self.root / "daemon.log").open("ab") as log:
             self.process = subprocess.Popen([sys.executable, "-m", module, *args],
                                             stdout=log, stderr=log, stdin=subprocess.DEVNULL,
@@ -98,25 +96,13 @@ class LocalNodeTests(unittest.TestCase):
             except psutil.NoSuchProcess:
                 real = None
         if self.process.poll() is None:
-            if os.name == "nt":
-                if not kill:
-                    client = NodeClient(BOARD_A, {NODE_ID: NodeTarget(
-                        TOKENS[BOARD_A], lambda: NodeEndpoint.read_local(self.root / "node.json"))}, timeout=3)
-                    try:
-                        client.call("node_stop", {"boardId": BOARD_A, "nodeId": NODE_ID, "requireIdle": False})
-                    except (BoardError, rpc_error.CCBaseError, FileNotFoundError, OSError):
-                        kill = True
-                    finally:
-                        client.close()
-                if kill:
-                    if real is not None:
-                        try:
-                            real.kill()
-                        except Exception:
-                            pass
+            if kill:
+                if real is not None and real.pid != self.process.pid:
+                    real.kill()
+                else:
                     self.process.kill()
             else:
-                self.process.kill() if kill else self.process.terminate()
+                (self.root / "close-fixture").touch()
         self.process.wait(timeout=15)
         if real is not None:
             try:
@@ -217,6 +203,7 @@ class LocalNodeTests(unittest.TestCase):
         self.assertTrue((native_path(self.directory(key).parent) / "execution.stdout.log").exists())
         self.assertFalse((self.directory(key).parent / "spawn.intent").exists())
         self.stop_node(kill=True)
+        (self.root / "block-admission").unlink()
         self.start_node()
         self.client = self.make_client()
         spawn = self.started(key)
@@ -356,12 +343,11 @@ class LocalNodeTests(unittest.TestCase):
         self.assertTrue(view["archiveSha256"])
         self.assertEqual(self.started(key), before)
 
-    def test_07b_authenticated_stop_detaches_the_running_child(self):
+    def test_07b_runtime_close_detaches_the_running_child(self):
         key = self.key()
         self.dispatch(key)
         before = self.started(key)
-        self.assertTrue(self.client.call("node_stop", {"boardId": BOARD_A, "nodeId": NODE_ID})["accepted"])
-        self.assertEqual(self.process.wait(timeout=10), 0)
+        self.stop_node()
         self.start_node()
         self.client = self.make_client()
         self.assertEqual(self.started(key), before)
@@ -419,6 +405,7 @@ class LocalNodeTests(unittest.TestCase):
         pending = self.await_state(key, "sealing", stopped=True)
         self.assertNotIn("archiveSha256", pending)
         self.stop_node(kill=True)
+        (self.root / "block-seal").unlink()
         self.start_node()
         self.client = self.make_client()
         state = self.await_state(key, "archived", stopped=True)
@@ -452,27 +439,23 @@ class LocalNodeTests(unittest.TestCase):
         stop = board | {"requireIdle": True}
         self.assertEqual(self.client.call("cleanup_workspace", cleanup), {"accepted": False, "cleaned": False})
         self.assertTrue(checkout.is_dir())
-        self.assertEqual(self.client.call("node_stop", stop),
-                         {"accepted": False, "stopped": False, "activeCount": 1})
-        other = self.make_client(BOARD_B)
-        self.assertEqual(other.call("node_stop", stop | {"boardId": BOARD_B}),
-                         {"accepted": False, "stopped": False, "activeCount": 0})
+        with self.assertRaisesRegex(rpc_error.ResourceExecutionError, "local service control"):
+            self.client.call("node_stop", stop)
 
         (self.root / "release-seal").touch()
         self.await_state(key, "archived", stopped=True)
         self.assertEqual(self.client.call("cleanup_workspace", cleanup), {"accepted": True, "cleaned": True})
         self.assertFalse(checkout.exists())
-        self.assertTrue(self.client.call("node_stop", stop)["accepted"])
-        self.assertEqual(self.process.wait(timeout=10), 0)
+        self.stop_node()
         self.attempts.remove(key)
 
-    def test_require_idle_counts_all_boards_without_revealing_the_other_board(self):
+    def test_remote_stop_cannot_detach_another_boards_execution(self):
         key = self.key(BOARD_B)
         other = self.make_client(BOARD_B)
         self.dispatch(key, client=other)
         local = {"boardId": BOARD_A, "nodeId": NODE_ID, "requireIdle": True}
-        self.assertEqual(self.client.call("node_stop", local),
-                         {"accepted": False, "stopped": False, "activeCount": 0})
+        with self.assertRaisesRegex(rpc_error.ResourceExecutionError, "local service control"):
+            self.client.call("node_stop", local)
         self.assertFalse(other.query_attempt(key)["stopped"])
 
     def test_remote_mode_requires_structured_input_and_refuses_search_path(self):
@@ -486,9 +469,7 @@ class LocalNodeTests(unittest.TestCase):
         with self.assertRaises(BoardError) as refused:
             self.client.discover_harnesses({"boardId": BOARD_A, "nodeId": NODE_ID, "searchPath": "custom"})
         self.assertEqual(refused.exception.code, "NODE_DISCOVERY_STREAM")
-        self.assertTrue(self.client.call("node_stop", {"boardId": BOARD_A, "nodeId": NODE_ID,
-                                                       "requireIdle": True})["accepted"])
-        self.assertEqual(self.process.wait(timeout=10), 0)
+        self.stop_node()
         self.attempts.remove(key)
 
     def test_cancel_grace_expires_on_node_even_if_child_ignores_it(self):
@@ -546,7 +527,7 @@ class LocalNodeTests(unittest.TestCase):
                 client.pull_archive(wrong, self.root / "wrong.tar")
         self.assertFalse((self.root / "wrong.tar").exists())
         self.assertFalse(self.client.query_attempt(first)["cancelRequested"])
-        self.assertEqual(self.client.query_attempt(later)["status"], "running")
+        self.await_state(later, "running", stopped=False)
         info = other.call("node_info", {"boardId": BOARD_B, "nodeId": NODE_ID})
         self.assertEqual(info["activeCount"], 0)
 
@@ -623,7 +604,7 @@ class LedgerIdentityTests(unittest.TestCase):
             root = Path(temp)
             config = root / "node-config.json"
             fsync_json(config, {"nodeId": NODE_ID, "nodeName": "node", "capacity": 1, "boards": TOKENS})
-            node = NodeDaemon(root)
+            node = NodeRuntime(root)
             node._load()
             node.ledger.close()
             path = root / "node.sqlite3"

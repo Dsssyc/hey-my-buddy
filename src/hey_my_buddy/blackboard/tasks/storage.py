@@ -105,7 +105,7 @@ def process_inventory(state: Path) -> tuple[list[dict], list[str], bool]:
             if startup:
                 path = Path(startup)
                 observed_state = next((str(parent.parent) for parent in path.parents
-                                       if parent.name == 'harnesses'), None)
+                                       if parent.name in {'local-node', 'harnesses'}), None)
         # Daemon argv can omit its state root. Control identity provides one exact
         # positive match, but no missing PID is interpreted as stopped.
         try:

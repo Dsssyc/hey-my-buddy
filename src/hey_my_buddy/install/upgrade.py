@@ -20,7 +20,6 @@ from ..paths import native_path, resolved_path
 from . import runtime
 from .launcher import write_active_runtime
 from ..protocol.contracts import CONTRACT_VERSION
-from ..protocol.local_node import attach_local_node, node_owner_lock, node_root, node_running
 from ..protocol.service_process import independent_service_popen
 from ..blackboard.store.db import SCHEMA_VERSION, utc_now
 from ..blackboard.store.upgrade import supported_schema, upgrade_state
@@ -77,13 +76,63 @@ def _idle_board(connection: sqlite3.Connection) -> int:
     return version
 
 
+def _node_root(state: Path) -> Path:
+    return state / 'local-node'
+
+
+def _legacy_node_lock(state: Path) -> Path:
+    return _node_root(state) / 'node-owner.lock'
+
+
+def _legacy_node_running(state: Path) -> bool:
+    try:
+        descriptor = private_dirs.open_lock_fd(_legacy_node_lock(state), blocking=False, create=False)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    os.close(descriptor)
+    return False
+
+
+def _idle_node(state: Path) -> None:
+    root = _node_root(state)
+    try:
+        config = _read_json(root / 'node-config.json')
+    except FileNotFoundError:
+        config = {}
+    path = root / 'node.sqlite3'
+    if not native_path(path).exists():
+        if 'ledgerId' in config:
+            raise BoardError('NODE_LEDGER_MISSING', 'The bound dispatch ledger is missing')
+        return
+    try:
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as connection:
+            connection.execute('BEGIN')
+            identity = connection.execute('SELECT node_id,ledger_id FROM node_identity WHERE id=1').fetchone()
+            if (identity is None or config.get('nodeId', identity[0]) != identity[0]
+                    or config.get('ledgerId', identity[1]) != identity[1]):
+                raise BoardError('NODE_LEDGER_MISMATCH', 'Dispatch ledger identity differs from its configuration')
+            unresolved = connection.execute(
+                "SELECT board_id,node_id,task_id,attempt_id,generation FROM dispatches"
+                " WHERE stopped=0 OR status IN ('sealing','cleaning') LIMIT 20").fetchall()
+    except sqlite3.DatabaseError as error:
+        raise BoardError('NODE_LEDGER_MISMATCH', 'The dispatch ledger could not be verified') from error
+    if unresolved:
+        fields = ('boardId', 'nodeId', 'taskId', 'attemptId', 'generation')
+        raise BoardError('UPGRADE_NOT_IDLE', 'Upgrade requires all node dispatches to settle',
+                         unresolvedInboundAttempts=[dict(zip(fields, row, strict=True)) for row in unresolved])
+
+
 def ensure_idle(state: Path) -> int:
+    _idle_node(state)
     with closing(sqlite3.connect((state / 'board.sqlite3').as_uri() + '?mode=ro', uri=True)) as connection:
         connection.execute('BEGIN')
         return _idle_board(connection)
 
 
 def idle_snapshot(state: Path, *, event_head: int | None = None) -> dict:
+    _idle_node(state)
     with closing(sqlite3.connect((state / 'board.sqlite3').as_uri() + '?mode=ro', uri=True)) as connection:
         connection.execute('BEGIN')
         schema = _idle_board(connection)
@@ -186,7 +235,7 @@ def probe(state: Path, target: Path) -> dict | None:
 
 
 def _detach_node(state: Path, target: Path, *, require_idle: bool) -> None:
-    if not node_running(state):
+    if not _legacy_node_running(state):
         return
     # Address the node with the runtime that registered its named contract.
     script = ("import sys; from pathlib import Path; "
@@ -199,12 +248,12 @@ def _detach_node(state: Path, target: Path, *, require_idle: bool) -> None:
                                 timeout=OWNER_LOCK_TIMEOUT_SECONDS + 8)
     except (OSError, subprocess.SubprocessError) as error:
         raise BoardError('UPGRADE_NODE_STOP_FAILED', 'Execution Node shutdown could not be confirmed') from error
-    if result.returncode or node_running(state):
+    if result.returncode or _legacy_node_running(state):
         raise BoardError('UPGRADE_NODE_STOP_FAILED', 'Execution Node shutdown could not be confirmed',
                          reason=result.stderr.strip().splitlines()[-1:] or ['Node ownership lock is held'])
 
 
-def detach(state: Path, target: Path, *, require_idle: bool) -> None:
+def detach(state: Path, target: Path, *, require_idle: bool, previous: Path | None = None) -> None:
     if (state / 'control.json').exists():
         try:
             command(state, target, 'restart', {'drainSeconds': 0})
@@ -215,7 +264,7 @@ def detach(state: Path, target: Path, *, require_idle: bool) -> None:
     # The old daemon must release both ownership locks before cutover proceeds.
     with file_lock(state / 'control-daemon.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS), \
          file_lock(state / 'board-owner.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS):
-        _detach_node(state, target, require_idle=require_idle)
+        _detach_node(state, previous if previous is not None else target, require_idle=require_idle)
 
 
 @contextmanager
@@ -224,16 +273,16 @@ def stopped_owners(state):
     with ExitStack() as locks:
         for name in ('control-daemon.lock', 'board-owner.lock'):
             locks.enter_context(file_lock(state / name, timeout=OWNER_LOCK_TIMEOUT_SECONDS))
-        if node_root(state).exists():
-            locks.enter_context(file_lock(node_root(state) / 'node-start.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS))
-            locks.enter_context(file_lock(node_owner_lock(state), timeout=OWNER_LOCK_TIMEOUT_SECONDS))
+        for path in (_node_root(state) / 'node-start.lock', _legacy_node_lock(state)):
+            if native_path(path).exists():
+                locks.enter_context(file_lock(path, timeout=OWNER_LOCK_TIMEOUT_SECONDS))
         yield
 
 
 def _rename_local_node_config_field(state, old_field, new_field):
     from ..protocol.c4_relay import read_private_json, write_private_json
 
-    path = node_root(state) / 'node-config.json'
+    path = _node_root(state) / 'node-config.json'
     try:
         config = read_private_json(path)
     except FileNotFoundError:
@@ -244,11 +293,11 @@ def _rename_local_node_config_field(state, old_field, new_field):
 
 
 def _restore_node_state(state, schema):
-    root = node_root(state)
+    root = _node_root(state)
     if schema < FIRST_NODE_SCHEMA and root.exists():
         # The restored board predates the identity used to create this node.
         # Keep the ownership fences held by the caller throughout the restore.
-        keep = frozenset({node_owner_lock(state), root / 'node-start.lock'})
+        keep = frozenset({_legacy_node_lock(state), root / 'node-start.lock'})
         private_dirs.remove_tree(root, keep=keep)
         private_files.sync_directory(root)
     elif schema == 45:
@@ -442,14 +491,15 @@ def verify_started(state: Path, target: Path, health: dict, before: dict, *, con
     settings = before.get('runtimeSettings', {})
     if any(health.get(key) != value for key, value in settings.items()):
         raise BoardError('UPGRADE_VERIFY_FAILED', 'Configured runtime capacity changed')
-    if health.get('contractVersion') == CONTRACT_VERSION:
-        node = attach_local_node(state)
-        try:
-            info = node.call('node_info')
-        finally:
-            node.client.close()
-        if info.get('runtime') != 'runtime:' + target.name:
-            raise BoardError('UPGRADE_VERIFY_FAILED', 'Replacement Execution Node runtime identity did not match')
+    from .launcher import entry_modules
+    if entry_modules(target)['daemon'] == 'hey_my_buddy.cli.daemon':
+        info = health.get('localNode', {})
+        local = _read_json(_node_root(state) / 'node-config.json')
+        with closing(sqlite3.connect((state / 'board.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
+            node_id, = db.execute('SELECT node_id FROM execution_nodes WHERE is_local=1').fetchone()
+        if (info.get('pid') != health.get('pid') or info.get('runtime') != 'runtime:' + target.name
+                or info.get('nodeId') != node_id or info.get('ledgerId') != local['ledgerId']):
+            raise BoardError('UPGRADE_VERIFY_FAILED', 'Unified service node identity did not match')
     if contract_changed:
         actual = idle_snapshot(state, event_head=before.get('eventHead'))
         expected_tables = set(before['tables'])
@@ -707,7 +757,7 @@ def upgrade(state: Path, *, skill_source: Path | None = None, skill_target: Path
                             error.setdefault('details', {})['reason'] = reason
                             return {'upgraded':False, 'error':error}
                     if active == target and detached:
-                        detach(state, active, require_idle=contract_changed)
+                        detach(state, active, require_idle=contract_changed, previous=previous)
                     if backed_up is not None:
                         with stopped_owners(state):
                             ensure_idle(state)
@@ -767,6 +817,7 @@ def recover(state: Path, root: Path) -> dict:
     target_health = probe(state, target)
     previous_health = probe(state, previous)
     if journal.get('phase') == 'verified' and target_health is not None:
+        _detach_node(state, previous, require_idle=contract_changed)
         evidence = verify_started(state, target, target_health, journal['expected'],
                                   contract_changed=contract_changed)
         _verify_skill_generation(skill_paths, target, target_health)
@@ -791,7 +842,7 @@ def recover(state: Path, root: Path) -> dict:
     if journal.get('phase') == 'preflight' or (contract_changed and 'backup' not in journal):
         if target_health is not None:
             raise BoardError('UPGRADE_RECOVERY_REQUIRED', 'Unexpected target owner before a recorded cutover')
-        if previous_health is None:
+        if previous_health is None or _legacy_node_running(state):
             detach(state, previous, require_idle=False)
             # No backup/cutover happened: preserve old workers and any work that
             # raced the old-version preflight rather than attempting to retire it.
@@ -804,14 +855,14 @@ def recover(state: Path, root: Path) -> dict:
         _restore_skill(journal, skill_paths)
         clear_journal(marker)
         return {'upgraded':False, 'recoveredJournal':True, 'rollback':evidence}
-    if contract_changed and (target_health is not None or previous_health is not None):
+    if contract_changed:
         ensure_idle(state)
     if target_health is not None:
-        detach(state, target, require_idle=contract_changed)
+        detach(state, target, require_idle=contract_changed, previous=previous)
     elif previous_health is not None:
         detach(state, previous, require_idle=contract_changed)
     else:
-        detach(state, target, require_idle=contract_changed)
+        detach(state, target, require_idle=contract_changed, previous=previous)
     with stopped_owners(state):
         if contract_changed:
             ensure_idle(state)

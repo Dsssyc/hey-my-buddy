@@ -163,6 +163,8 @@ class ColdStartEnvironmentTests(unittest.TestCase):
                     mock.patch("hey_my_buddy.install.runtime.launch_target", return_value=target), \
                     mock.patch.object(transport, "_healthy", return_value={"pid": 4242}), \
                     mock.patch("hey_my_buddy.install.launcher.write_active_runtime"), \
+                    mock.patch("hey_my_buddy.install.launcher.entry_modules",
+                               return_value={"daemon": "hey_my_buddy.cli.daemon"}), \
                     mock.patch.object(transport.subprocess, "Popen") as spawn:
                 spawn.return_value.poll.return_value = None
                 endpoint = transport.ensure_service(state)

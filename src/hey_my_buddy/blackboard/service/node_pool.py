@@ -10,13 +10,12 @@ from ...protocol.node_client import NodeClient, NodeEndpoint, NodeTarget
 
 
 class _NodeHandle:
-    def __init__(self, board_id, node_id, client, *, local=None):
+    def __init__(self, board_id, node_id, client):
         self.board_id = board_id
         self.node_id = node_id
         self.client = client
-        self.is_local = local is not None
+        self.is_local = False
         self.binding = {"boardId": board_id, "nodeId": node_id}
-        self._local = local
 
     def call(self, method, *, timeout=None, **fields):
         try:
@@ -29,18 +28,15 @@ class _NodeHandle:
         fields = {"harness": harness, "refresh": refresh, "includeCatalog": include_catalog}
         if manual_path is not None:
             fields["manualPath"] = manual_path
-        if self.is_local and search_path:
+        if search_path:
             fields["searchPath"] = search_path
         return self.client.discover_harnesses(self.binding | fields)["details"][harness]
-
-    def ensure(self, *, timeout):
-        self._local.ensure(timeout=timeout)
 
 
 class NodePool:
     def __init__(self, store, local, *, relay):
         self.store = store
-        self.local = _NodeHandle(local.board_id, local.node_id, local.client, local=local)
+        self.local = local
         self._relay = relay
         self._lock = Lock()
         self._remotes = {}
@@ -114,7 +110,6 @@ class NodePool:
     def close(self):
         with self._lock:
             self._closed = True
-        self._retire(self.local.client)
         self.reset_network()
 
     @staticmethod

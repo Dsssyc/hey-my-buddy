@@ -609,23 +609,6 @@ class RelayNetwork(Request):
         return self
 
 
-class NodeRunRequest(Request):
-    """Run the standalone execution node in the foreground."""
-    stateDir: Cwd
-
-
-class NodeRotateRequest(NodeRunRequest):
-    """Rotate one Board's authentication token at the execution node."""
-    boardId: NodeId
-
-
-class NodeInitRequest(NodeRotateRequest):
-    """Initialize a standalone node and generate pairing credentials."""
-    nodeName: NetworkText
-    capacity: Annotated[int, Field(ge=1, le=256)] | None = None
-    network: RelayNetwork | None = None
-
-
 class NodeNetworkRequest(Request):
     """Configure, inspect or disable networking, or retire a peer relay."""
     action: Literal["configure", "status", "disable", "force-leave"] = "status"
@@ -696,7 +679,6 @@ OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "worker-sessions": EmptyRequest,
     "restart": ServiceControlRequest, "stop": ServiceControlRequest,
     "relocate": RelocateRequest,
-    "node-init": NodeInitRequest, "node-run": NodeRunRequest, "node-rotate-key": NodeRotateRequest,
     "node-network": NodeNetworkRequest, "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
     "node-stop": NodeStopRequest, "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
 }

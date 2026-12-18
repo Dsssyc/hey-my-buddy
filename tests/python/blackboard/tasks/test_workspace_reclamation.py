@@ -196,7 +196,8 @@ class ReclamationTests(LifecycleTestCase):
 
     def maintain(self, board):
         from hey_my_buddy.blackboard.service.daemon import Daemon
-        daemon = Daemon(board.directory)
+        from hey_my_buddy.cli.daemon import start_node
+        daemon = Daemon(board.directory, start_node=start_node)
         daemon.store.db.close()
         daemon.store = board.store
         daemon._reclaim_storage()

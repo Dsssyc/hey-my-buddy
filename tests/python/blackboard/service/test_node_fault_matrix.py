@@ -20,19 +20,16 @@ from protocol.test_c4_relay import bridge, test_binary, until
 from support import BoardTestCase
 
 from hey_my_buddy import workspace
-from hey_my_buddy.blackboard.service.daemon import _BoardInput
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
 from hey_my_buddy.blackboard.service.node_pool import NodePool
 from hey_my_buddy.blackboard.store.db import board_id, local_node_id
-from hey_my_buddy.buddy.node.cli import node_init
+from buddy.node.fixture_daemon import configure_peer
 from hey_my_buddy.buddy.node.workspace import repository_path
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.protocol.c4_relay import read_private_json
 from hey_my_buddy.protocol.execution import RECEIPT, fsync_json
-from hey_my_buddy.protocol.local_node import configure_local_node
 from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, attempt_directory
-from hey_my_buddy.protocol.node_control import BoardInput, MAX_CHUNK_BYTES
 from hey_my_buddy.protocol.transport import call_service
 
 
@@ -87,9 +84,7 @@ class NodeProcess:
                 except psutil.NoSuchProcess:
                     pass
         else:
-            response = self.client.call("node_stop", self.binding | {"requireIdle": False})
-            if not response["accepted"]:
-                raise AssertionError(response)
+            (self.root / "close-fixture").touch()
             if self.child.wait(timeout=15) != 0:
                 raise AssertionError((self.root / "matrix-node.log").read_text(errors="replace"))
         self.process = self.relay = None
@@ -142,21 +137,20 @@ class NodeFaultMatrixTests(BoardTestCase):
     def local_execution(self, mode):
         board = self.board()
         store = board.store
+        root = ensure_private_dir(self.directory / "local-node")
+        from types import SimpleNamespace
         with store.db.read() as db:
-            local = configure_local_node(self.directory, board_id(db), local_node_id(db), "local", 2)
-        node = NodeProcess(local.root, self.child_environment({"HMB_FAULT_EXECUTION_MODE": mode}),
+            identity, node_id = board_id(db), local_node_id(db)
+        binding = {"boardId": identity, "nodeId": node_id}
+        token = "a" * 64
+        fsync_json(root / "node-config.json", {"nodeId": node_id, "nodeName": "fixture", "capacity": 2,
+                                              "boards": {identity: token}})
+        client = NodeClient(identity, {node_id: NodeTarget(token, lambda: NodeEndpoint.read_local(root / "node.json"))})
+        local = SimpleNamespace(client=client, binding=binding, board_id=identity, node_id=node_id, is_local=True)
+        node = NodeProcess(root, self.child_environment({"HMB_FAULT_EXECUTION_MODE": mode}),
                            str(self.directory), local.client, local.binding)
         self.addCleanup(node.close)
         node.start()
-
-        resource = _BoardInput(store, local.board_id, {local.node_id: local.token})
-        ipc_root = None if os.name == "nt" else str(ensure_private_dir(self.directory / "input-ipc"))
-        runtime = cc.Runtime(inherit_env=False)
-        self.addCleanup(runtime.shutdown, timeout=5)
-        runtime.set_local_endpoint(root=ipc_root)
-        runtime.set_server(admission_hook=resource.admit, max_payload_size=2 * MAX_CHUNK_BYTES)
-        runtime.register(BoardInput, resource, name=BoardInput.__name__)
-        fsync_json(self.directory / "board-input.json", {"address": runtime.server_address(), "ipcRoot": ipc_root})
 
         task = board.submit_execution(requestId="matrix-receipt", task="Matrix receipt", adapter="command",
                                       cwd=str(self.workdir()), argv=[sys.executable, "-c", "pass"],
@@ -299,13 +293,13 @@ class NodeFaultMatrixTests(BoardTestCase):
         with bridge(self.directory, test_binary(self)) as mesh, self.daemon(env=options):
             board = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
             root = self.directory / "remote"
-            init = node_init({"stateDir": str(root), "nodeName": "matrix", "boardId": board["boardId"],
+            init = configure_peer({"stateDir": str(root), "nodeName": "matrix", "boardId": board["boardId"],
                               "network": mesh | {"relayId": "matrix", "seeds": [board["seedUrl"]]}})
             second = None
             if other_board:
                 other = self.board(directory=ensure_private_dir(self.directory / "other-board"))
                 with other.store.db.read() as db:
-                    second = node_init({"stateDir": str(root), "nodeName": "matrix", "boardId": board_id(db)})
+                    second = configure_peer({"stateDir": str(root), "nodeName": "matrix", "boardId": board_id(db)})
             node_id = init["nodeId"]
 
             def endpoint():
@@ -450,7 +444,7 @@ class NodeFaultMatrixTests(BoardTestCase):
             self.assertEqual(workspace._git(cache, "show-ref"), refs)
             self.assertEqual(workspace._git(cache, "worktree", "list", "--porcelain"), worktrees)
 
-            self.assertEqual(node.client.call("delete_sessions", node.binding | {"sessions": [session]}),
+            self.assertEqual(node.client.call("delete_sessions", node.binding | {"sessions": [session]}, timeout=30),
                              {"deleted": [session]})
             self.assertFalse(session_file.exists())
             self.assertEqual(node.client.call("cleanup_workspace", node.binding | clean),

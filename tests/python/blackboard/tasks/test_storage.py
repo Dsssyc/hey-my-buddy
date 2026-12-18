@@ -917,10 +917,10 @@ class ProcessInventoryServiceTests(BoardTestCase):
         fixtures = [
             process(101, ['/usr/bin/python3', '-P', '-m', 'buddy.daemon', '--state-dir', str(foreign)]),
             process(102, ['/usr/bin/python3', '-m', 'buddy.worker.supervisor', '--worker-id', 'old-0', '--state-dir', str(foreign)]),
-            process(103, [python, '-P', '-m', 'hey_my_buddy.blackboard.service.daemon'],
+            process(103, [python, '-P', '-m', 'hey_my_buddy.cli.daemon'],
                     files=[foreign / 'board-owner.lock']),
             process(104, [python, '-m', 'hey_my_buddy.buddy.runtime.execution', '--startup',
-                          str(foreign / 'harnesses/dsh/micro-tasks/t/attempts/a/execution-start.json')]),
+                          str(foreign / 'local-node/attempts/attempt-key/files/execution-input.json')]),
             *[process(pid, ['/usr/bin/python3', '-m', module, '--state-dir', str(foreign)])
               for pid, module in enumerate([
                   'buddy.daemonization', 'xbuddy.daemon', 'hey_my_buddy.buddy.runtime.supervisord',
@@ -943,7 +943,7 @@ class ProcessInventoryServiceTests(BoardTestCase):
         foreign = self.directory / '另一个 execution-start.json board'
         foreign.mkdir()
         execution = process(104, ['/usr/bin/python3', '-m', 'hey_my_buddy.buddy.runtime.execution',
-                                  '--startup', str(foreign / 'harnesses/dsh/micro-tasks/t/attempts/a/execution-start.json')])
+                                  '--startup', str(foreign / 'local-node/attempts/attempt-key/files/execution-input.json')])
         with processes(execution):
             orphans, _, known = storage.process_inventory(state)
         execution.open_files.assert_not_called()
@@ -977,7 +977,7 @@ class ProcessInventoryServiceTests(BoardTestCase):
             self.assertTrue(storage.process_inventory(self.directory)[2])
 
     def test_unreadable_service_files_keep_state_and_runtime_usage_unknown(self):
-        fixture = process(104, ['python', '-m', 'hey_my_buddy.blackboard.service.daemon'])
+        fixture = process(104, ['python', '-m', 'hey_my_buddy.cli.daemon'])
         fixture.open_files.side_effect = storage.psutil.AccessDenied(104)
         with processes(fixture):
             orphans, _, known = storage.process_inventory(self.directory)
@@ -988,7 +988,7 @@ class ProcessInventoryServiceTests(BoardTestCase):
         for phase in ('cmdline', 'open_files'):
             for error in (storage.psutil.NoSuchProcess(104), storage.psutil.ZombieProcess(104)):
                 with self.subTest(phase=phase, error=type(error).__name__):
-                    fixture = process(104, ['python', '-m', 'hey_my_buddy.blackboard.service.daemon'])
+                    fixture = process(104, ['python', '-m', 'hey_my_buddy.cli.daemon'])
                     getattr(fixture, phase).side_effect = error
                     with processes(fixture):
                         orphans, commands, known = storage.process_inventory(self.directory)

@@ -30,7 +30,7 @@ from hey_my_buddy.protocol.contracts import BuddyControl, CONTROL_NAME, Executio
 from hey_my_buddy.protocol.process_identity import inspect_process_identity
 from hey_my_buddy.buddy.node.ledger import Attempt
 from hey_my_buddy.buddy.node.supervisor import read_marker
-from hey_my_buddy.protocol.local_node import attach_local_node
+from support import NodeEvidence
 from hey_my_buddy.protocol.transport import _read_endpoint, _request
 from protocol.fixtures.ctwo_controller import BUDDY, SELF, exchange, join_exchanges, read_execution_material
 
@@ -284,8 +284,7 @@ class CTwoIntegrationTests(unittest.TestCase):
             query = canonical_json({"token": self.service_endpoint["token"], "runId": self.run_id})
             before = json.loads(peer.task_get(query))["task"]
             attempt = before["selectedAttempt"]
-            node = attach_local_node(self.state)
-            self.addCleanup(node.client.close)
+            node = NodeEvidence(self.state)
             binding = node.binding | {"taskId": self.run_id, "attemptId": attempt["attemptId"],
                                       "generation": attempt["generation"]}
             key = Attempt.from_fact(binding)

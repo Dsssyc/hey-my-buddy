@@ -330,7 +330,7 @@ class PrivateDaemonDispatchTests(BoardTestCase):
                 self.assertEqual(reply["cancelRequested"], 1)
                 self.assertFalse(reply["stopped"])
                 self.assertTrue(reply["unresolvedAttempts"])
-                first.wait(timeout=20)
+                self.assertIsNone(first.poll())
                 self.assertTrue(wait_for(lambda: self.native_stopped(int((self.directory / "zero-drain.pid").read_text(encoding="utf-8"))),
                                          timeout=12), "zero-drain stop never reached the running command")
             finally:

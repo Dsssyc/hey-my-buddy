@@ -12,12 +12,13 @@ from urllib.parse import urlsplit
 
 from blackboard.service.fixtures.daemon_with_catalog import service
 from hey_my_buddy.blackboard.service.daemon import Daemon
+from hey_my_buddy.cli.daemon import start_node
 from hey_my_buddy.blackboard.service.execution_scheduler import NodeScheduler
 from hey_my_buddy.console import reads
 
 
 def main():
-    daemon = Daemon(Path(os.environ["HMB_STATE_DIR"]))
+    daemon = Daemon(Path(os.environ["HMB_STATE_DIR"]), start_node=start_node)
     started, reading, release, observed, closed = (threading.Event() for _ in range(5))
     failures, responses = [], []
     # The same instrumented lock also runs against the pre-fix Database, whose

@@ -21,7 +21,7 @@ from hey_my_buddy.blackboard.tasks import storage
 from hey_my_buddy.install import upgrade
 from hey_my_buddy.install import launcher, skill_install
 from hey_my_buddy.errors import BoardError
-from support import BoardTestCase
+from support import BoardTestCase, write_runtime_entries
 
 class UpgradeTests(BoardTestCase):
     def test_windows_replacement_and_rollback_use_independent_service_flags(self):
@@ -30,7 +30,7 @@ class UpgradeTests(BoardTestCase):
         for name in ('replacement-runtime', 'rollback-runtime'):
             with self.subTest(name=name):
                 target = self.directory / name
-                (target / 'src' / 'hey_my_buddy').mkdir(parents=True)
+                write_runtime_entries(target, legacy=name.startswith('rollback'))
                 child = mock.Mock(pid=4321)
                 child.poll.return_value = None
                 health = {'status': 'ok', 'runtimeContentId': target.name, 'runtimeStable': True}
@@ -50,7 +50,7 @@ class UpgradeTests(BoardTestCase):
         state = self.directory / 'state'
         state.mkdir()
         target = self.directory / 'runtime-target'
-        (target / 'src' / 'hey_my_buddy').mkdir(parents=True)
+        write_runtime_entries(target)
         child = mock.Mock(pid=4321)
         child.poll.return_value = 2
         # The record even carries the spawned child's pid: only the pre-spawn
@@ -69,7 +69,7 @@ class UpgradeTests(BoardTestCase):
         state = self.directory / 'state'
         state.mkdir()
         target = self.directory / 'runtime-target'
-        (target / 'src' / 'hey_my_buddy').mkdir(parents=True)
+        write_runtime_entries(target)
         child = mock.Mock(pid=4321)
         child.poll.return_value = 2
 
@@ -179,6 +179,7 @@ class UpgradeTests(BoardTestCase):
 
     def test_verification_uses_health_runtime_stability_without_a_second_request(self):
         target = self.directory / 'runtimes' / ('a' * 32)
+        write_runtime_entries(target, legacy=True)
         health = {'runtimeContentId': target.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION}
         with mock.patch.object(upgrade, 'command', side_effect=AssertionError('extra runtime request')):
             self.assertEqual(upgrade.verify_started(self.directory, target, health, {"schema": SCHEMA_VERSION}, contract_changed=False),
@@ -206,9 +207,8 @@ class UpgradeTests(BoardTestCase):
         health = {'serviceId': 'owner', 'pid': 123, 'maxConcurrent': 1, 'waitCapacity': 32,
                   'runtimeContentId': target.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION,
                   'contractVersion': CONTRACT_VERSION}
+        write_runtime_entries(target, legacy=True)
         remove = upgrade.shutil.rmtree
-        node = mock.Mock()
-        node.call.return_value = {'runtime': 'runtime:' + target.name}
 
         def refuse_previous(path, *args, **kwargs):
             if path.name.startswith('.hey-my-buddy-upgrade-previous-'):
@@ -221,7 +221,6 @@ class UpgradeTests(BoardTestCase):
              mock.patch.object(upgrade.runtime, 'materialize', return_value={'runtimeDir': str(target)}), \
              mock.patch.object(upgrade, 'probe', return_value=health), \
              mock.patch.object(upgrade, 'detach'), \
-             mock.patch.object(upgrade, 'attach_local_node', return_value=node), \
              mock.patch.object(upgrade, 'start', return_value=health) as start, \
              mock.patch.object(upgrade, 'retain_runtimes', return_value={'complete': True}), \
              mock.patch('hey_my_buddy.install.skill_install._link_harnesses', return_value={'status': 'already-linked'}), \
@@ -573,6 +572,68 @@ class UpgradeTests(BoardTestCase):
         self.assertEqual(caught.exception.code, 'UPGRADE_IN_PROGRESS')
         self.assertEqual(board.store.count_tasks(), 0)
 
+    def test_upgrade_preflight_covers_the_whole_node_ledger(self):
+        from uuid import uuid4
+        from hey_my_buddy.buddy.node.ledger import Attempt, Ledger
+        from hey_my_buddy.protocol.c4_relay import write_private_json
+
+        board = self.board()
+        root = board.directory / 'local-node'
+        root.mkdir()
+        node = str(uuid4())
+        path = root / 'node.sqlite3'
+        ledger = Ledger(path, node, capacity=2)
+        self.addCleanup(ledger.close)
+        config = root / 'node-config.json'
+        write_private_json(config, {'nodeId': node, 'ledgerId': ledger.ledger_id})
+        foreign = Attempt(str(uuid4()), node, str(uuid4()), str(uuid4()), 1)
+        ledger.dispatch(foreign, foreign.fact() | {'requestSha256': 'a' * 64}, draining=Event())
+        for status, stopped in (('accepted', 0), ('sealing', 1), ('cleaning', 1)):
+            with self.subTest(status=status):
+                with ledger.write() as db:
+                    db.execute('UPDATE dispatches SET status=?, stopped=?', (status, stopped))
+                with self.assertRaises(BoardError) as caught:
+                    upgrade.preflight(board.directory, contract_changed=True)
+                self.assertEqual(caught.exception.code, 'UPGRADE_NOT_IDLE')
+                self.assertEqual(caught.exception.details['unresolvedInboundAttempts'], [foreign.fact()])
+
+        with ledger.write() as db:
+            db.execute("UPDATE dispatches SET status='archived', stopped=1")
+        self.assertEqual(upgrade.preflight(board.directory, contract_changed=True), {'schema': SCHEMA_VERSION})
+        write_private_json(config, {'nodeId': node, 'ledgerId': str(uuid4())})
+        with self.assertRaises(BoardError) as mismatch:
+            upgrade.ensure_idle(board.directory)
+        self.assertEqual(mismatch.exception.code, 'NODE_LEDGER_MISMATCH')
+        ledger.close()
+        path.unlink()
+        with self.assertRaises(BoardError) as missing:
+            upgrade.ensure_idle(board.directory)
+        self.assertEqual(missing.exception.code, 'NODE_LEDGER_MISSING')
+
+    def test_recovery_with_no_health_detaches_legacy_node_using_previous_runtime(self):
+        board = self.board()
+        state, root = board.directory, self.directory / 'runtimes'
+        previous, target = root / ('a' * 32), root / ('b' * 32)
+        write_runtime_entries(previous, legacy=True)
+        write_runtime_entries(target)
+        upgrade.write_journal(state / 'upgrade.json', {
+            'previous': str(previous), 'target': str(target), 'phase': 'prepared',
+            'contractChanged': False, 'before': {'schema': SCHEMA_VERSION},
+        })
+        health = {'runtimeContentId': previous.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION}
+        root = root.resolve()
+        with mock.patch.object(upgrade.runtime, 'is_ready', return_value=True), \
+             mock.patch.object(upgrade, 'probe', return_value=None), \
+             mock.patch.object(upgrade, '_legacy_node_running', side_effect=[True, False]), \
+             mock.patch.object(upgrade, '_environment', return_value={}), \
+             mock.patch.object(upgrade.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as stop, \
+             mock.patch.object(upgrade, 'start', return_value=health) as start:
+            result = upgrade.recover(state, root)
+        self.assertFalse(result['upgraded'])
+        self.assertEqual(stop.call_args.kwargs['cwd'], previous)
+        self.assertIn('protocol.local_node import stop_local_node', stop.call_args.args[0][2])
+        start.assert_called_once_with(state, previous)
+
     def test_nonidle_preflight_refuses_without_cancelling(self):
         board=self.board()
         run=board.submit_execution(**{'requestId':'busy', 'task':'protected work', 'cwd':str(self.workdir()), 'adapter':'command', 'argv':['/bin/echo','ok'],
@@ -768,7 +829,7 @@ class UpgradeTests(BoardTestCase):
         board=self.board()
         child=mock.Mock()
         child.poll.return_value=None
-        (self.directory/'runtime-target'/'src'/'hey_my_buddy').mkdir(parents=True)
+        write_runtime_entries(self.directory / 'runtime-target')
         with mock.patch('hey_my_buddy.install.upgrade.subprocess.Popen',return_value=child), \
              mock.patch.object(upgrade, 'probe', return_value=None), \
              mock.patch('hey_my_buddy.install.upgrade.time.monotonic',side_effect=[0,46]):
@@ -813,7 +874,7 @@ class UpgradeTests(BoardTestCase):
         previous = self.directory / 'runtimes' / ('a' * 32)
         target = self.directory / 'runtimes' / ('b' * 32)
         for path in (previous, target):
-            (path / 'src' / 'hey_my_buddy').mkdir(parents=True)
+            write_runtime_entries(path, legacy=path == previous)
         launcher.write_private(state / 'launch-settings.json',
                                {'environment': {'HMB_MAX_CONCURRENT': '5', 'HMB_WAIT_CAPACITY': '32'}})
         previous_settings = upgrade._read_upgrade_launch_defaults(state)

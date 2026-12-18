@@ -457,11 +457,8 @@ class ConsoleSecurityTests(ConsoleTestCase):
         self.assertEqual(refused, 403)
         refused, _, _ = browser.command("node_stop", {"nodeId": local["nodeId"], "requireIdle": True}, csrf=csrf)
         self.assertEqual(refused, 403)
-        handle = board.service.nodes.get.return_value
-        handle.call.return_value = {"accepted": True, "stopped": False, "activeCount": 0}
-        accepted, _, body = browser.command("node_stop", {"nodeId": node_id, "requireIdle": True}, csrf=csrf)
-        self.assertEqual(accepted, 200, body)
-        handle.call.assert_called_once_with("node_stop", requireIdle=True, drainSeconds=0)
+        refused, _, _ = browser.command("node_stop", {"nodeId": node_id, "requireIdle": True}, csrf=csrf)
+        self.assertEqual(refused, 403)
         accepted, _, body = browser.command("node_revoke", {"nodeId": node_id}, csrf=csrf)
         self.assertEqual(accepted, 200, body)
         revoked = browser.bootstrap()

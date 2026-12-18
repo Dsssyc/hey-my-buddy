@@ -8,7 +8,7 @@ import sqlite3
 from unittest import mock
 
 from hey_my_buddy.protocol.contracts import CONTRACT_VERSION
-from support import BoardTestCase
+from support import BoardTestCase, write_runtime_entries
 from blackboard.store.upgrade_fixture import (
     FIXTURE, complete_fixture_cleanup, load_fixture, load_helper_retirement_stock,
     upgrade_fixture_board_to_41,
@@ -58,12 +58,12 @@ class UpgradeCutoverTests(BoardTestCase):
         self.original_history = dict(self.history)
         self.runtime_root = self.directory / "runtimes"
         self.previous = self.runtime_root / ("a" * 32)
-        self.previous.mkdir(parents=True)
+        write_runtime_entries(self.previous, legacy=True)
         self.started_runtimes = []
 
     def cutover(self, previous: Path, target: Path, *, fail_target=False,
                 fail_backup=False, fail_migration=False, interrupt_target=False):
-        target.mkdir(parents=True, exist_ok=True)
+        write_runtime_entries(target, legacy=True)
         endpoint = {"runtimeIdentity": "runtime:" + previous.name,
                     "serviceId": "private-old", "pid": 123, "contractVersion": "fixture-contract"}
         native_path(self.state / "control.json").write_text(json.dumps(endpoint), encoding="utf-8", newline="\n")
@@ -228,7 +228,7 @@ class UpgradeCutoverTests(BoardTestCase):
         self.original_board = native_path(self.state / 'board.sqlite3').read_bytes()
         self.before = upgrade.idle_snapshot(self.state)
         target = self.runtime_root / ('b' * 32)
-        target.mkdir()
+        write_runtime_entries(target, legacy=True)
         journal = {'phase': 'verified', 'contractChanged': True,
                    'previous': str(self.previous), 'target': str(target),
                    'before': self.before, 'expected': self.before,

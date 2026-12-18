@@ -16,7 +16,7 @@ import uuid
 from c_two.error import ResourceExecutionError
 
 from hey_my_buddy.buddy.node.archive import Archives, publish_fact
-from hey_my_buddy.buddy.node.daemon import NodeDaemon, _BoardControl
+from hey_my_buddy.buddy.node.daemon import NodeRuntime, _BoardControl
 from hey_my_buddy.buddy.node.ledger import Attempt
 from hey_my_buddy.buddy.node.supervisor import Supervisor
 from hey_my_buddy.errors import BoardError
@@ -38,7 +38,7 @@ class NodeFactsTests(unittest.TestCase):
             'nodeId': NODE, 'nodeName': 'fixture', 'capacity': 4,
             'boards': {BOARD_A: 'a' * 64, BOARD_B: 'b' * 64},
         })
-        self.node = NodeDaemon(self.root)
+        self.node = NodeRuntime(self.root)
         self.node._load()
         self.addCleanup(self.node.ledger.close)
         self.node.archives = Archives(self.root, self.node.ledger)
@@ -52,8 +52,11 @@ class NodeFactsTests(unittest.TestCase):
         files = ensure_private_dir(key.directory(self.root) / 'files')
         state = ensure_private_dir(self.root / 'boards' / board)
         fsync_json(files / 'execution-input.json', {
-            'stateDir': str(state), 'claim': {'task': {'spec': {'adapter': 'codex'}},
-                                            'turn': {'turnId': 't'}},
+            'stateDir': str(state), 'remote': True, 'claim': {'task': {'spec': {'adapter': 'codex'}},
+                                            'turn': {'turnId': 't', 'input': {
+                                                'version': 1, 'context': {},
+                                                'executionWorkspace': {'kind': 'none', 'path': str(state)},
+                                            }}},
         })
         return key, files, state
 
@@ -188,7 +191,7 @@ class NodeFactsTests(unittest.TestCase):
         self.assertTrue(self.node.ledger.owns_session(BOARD_A, 'codex', 'owned-session'))
 
     def test_a_dedicated_local_node_trusts_its_boards_proven_session_list(self):
-        local = NodeDaemon(self.root, board_state=self.root / 'boards' / BOARD_A)
+        local = NodeRuntime(self.root, local_board_id=BOARD_A, board_state=self.root / 'boards' / BOARD_A)
         local._load()
         self.addCleanup(local.ledger.close)
         sessions = [{'harness': 'codex', 'sessionId': 'pre-upgrade-session'}]
@@ -310,3 +313,150 @@ class NodeFactsTests(unittest.TestCase):
                 report = json.load(receipt)['report']
         self.assertEqual(report['status'], 'failed')
         self.assertEqual(report['result']['interruptionEvidence'], {'kind': 'job-empty'})
+
+
+class UnifiedNodeIsolationTests(unittest.TestCase):
+    def test_two_boards_with_the_same_attempt_keep_evidence_and_sessions_after_restart(self):
+        import c_two as cc
+        from contextlib import ExitStack
+        from hey_my_buddy.buddy.node.daemon import _ExecutionSink
+        from hey_my_buddy.cli.daemon import LocalNode
+        from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget
+        from hey_my_buddy.protocol.node_control import NodeControl, dispatch_request_digest
+
+        parent = Path(self.enterContext(TemporaryDirectory(dir=os.environ["HMB_CHECKS_TMPDIR"]))).resolve()
+        root = ensure_private_dir(parent / "local-node")
+        state = ensure_private_dir(root / "private-local-board")
+        other_state = ensure_private_dir(root / "boards" / BOARD_B)
+        tokens = {BOARD_A: "a" * 64, BOARD_B: "b" * 64}
+        fsync_json(root / "node-config.json", {"nodeId": NODE, "nodeName": "fixture",
+                                             "capacity": 2, "boards": tokens})
+        task_id, attempt_id = str(uuid.uuid4()), str(uuid.uuid4())
+        local_key = Attempt(BOARD_A, NODE, task_id, attempt_id, 1)
+        remote_key = Attempt(BOARD_B, NODE, task_id, attempt_id, 1)
+        local_session = {"harness": "codex", "sessionId": "local-native"}
+        remote_session = {"harness": "codex", "sessionId": "remote-native"}
+        local_callback = Mock(return_value={"accepted": True})
+        updating = False
+
+        def start(stack):
+            runtime = NodeRuntime(root, local_board_id=BOARD_A, board_state=state,
+                                  execution_operations={"maintenance_answer": local_callback},
+                                  upgrading=lambda: updating)
+            runtime.start()
+            stack.callback(runtime.close)
+            _, endpoint = runtime._register(stack, NodeControl, runtime.control, "test-ipc", runtime._board_admission)
+            def client(board):
+                endpoint_factory = lambda: NodeEndpoint(NODE, endpoint["address"], endpoint["ipcRoot"], endpoint["name"])
+                proxy = NodeClient(board, {NODE: NodeTarget(tokens[board], endpoint_factory)})
+                stack.callback(proxy.close)
+                return proxy
+            return runtime, LocalNode(runtime, NODE), client(BOARD_B), client(BOARD_A)
+
+        def prepare(key, directory, *, remote, session):
+            files = ensure_private_dir(key.directory(root) / "files")
+            fsync_json(files / "execution-input.json", {
+                "stateDir": str(directory), "remote": remote,
+                "claim": {"task": {"spec": {"adapter": "codex"}},
+                          "turn": {"turnId": "t", "input": {"version": 1, "executionWorkspace": {}}}},
+            })
+            log_dir = ensure_private_dir(directory / "attempts" / task_id / attempt_id)
+            (log_dir / "execution.stdout.log").write_text(str(state / "only-local-visible"), encoding="utf-8")
+            fsync_json(files / RECEIPT, {
+                "version": 2, "taskId": task_id, "attemptId": attempt_id, "generation": 1,
+                "createdAt": "2000-01-01T00:00:00Z",
+                "report": {"status": "ok", "result": {"sessionId": session["sessionId"]}},
+            })
+            return files
+
+        reference = {"sha256": "b" * 64, "sizeBytes": 1}
+        launch_local = local_key.fact() | {"executionInput": reference}
+        launch_remote = remote_key.fact() | {"executionInput": reference}
+        # The test controls the attempt's execution boundary. The real ledger,
+        # RPC admission, archive publication and shutdown/reopen paths run here.
+        with patch.object(Supervisor, "tick"):
+            with ExitStack() as first:
+                node, local, remote, spoof = start(first)
+                ledger = node.ledger.ledger_id
+                with self.assertRaises(cc.error.AdmissionDenied) as denied:
+                    spoof.call("node_info", local.binding)
+                self.assertEqual(denied.exception.code, 724)
+                updating = True
+                with self.assertRaises(cc.error.ResourceExecutionError) as fenced:
+                    remote.dispatch_attempt(launch_remote | {"requestSha256": dispatch_request_digest(launch_remote),
+                                                             "ledgerId": ledger})
+                self.assertEqual(fenced.exception.details["error_code"], "UPGRADE_IN_PROGRESS")
+                updating = False
+                for client, launch in ((local, launch_local), (remote, launch_remote)):
+                    self.assertEqual(client.dispatch_attempt(launch | {"requestSha256": dispatch_request_digest(launch),
+                                                                       "ledgerId": ledger})["status"], "accepted")
+                local_files = prepare(local_key, state, remote=False, session=local_session)
+                remote_files = prepare(remote_key, other_state, remote=True, session=remote_session)
+                node.ledger.progress(local_key, {"identityConfirmed": True})
+                node.archives.submit(local_key, receipt_reference(local_files), [])
+                remote.call("cancel_attempt", remote_key.fact() | {"force": True, "ledgerId": ledger})
+                self.assertFalse(local.query_attempt(local_key.fact())["cancelRequested"])
+                self.assertTrue(remote.query_attempt(remote_key.fact())["cancelRequested"])
+
+            with ExitStack() as second:
+                node, local, remote, _ = start(second)
+                self.assertEqual(node.ledger.ledger_id, ledger)
+                self.assertTrue(remote.query_attempt(remote_key.fact())["cancelRequested"])
+                self.assertFalse(local.query_attempt(local_key.fact())["cancelRequested"])
+                self.assertNotEqual(local_key.directory(root), remote_key.directory(root))
+                node.ledger.progress(remote_key, {"identityConfirmed": True})
+                node.archives.submit(remote_key, receipt_reference(remote_files), [])
+                for key in (local_key, remote_key):
+                    node.archives.observe_stop(key, "identity-absent", 0)
+
+                downloads = {}
+                for client, key in ((local, local_key), (remote, remote_key)):
+                    view = client.query_attempt(key.fact())
+                    self.assertEqual((view["status"], view["stopped"]), ("archived", True))
+                    payload = client.pull_archive(key.fact() | {"archiveSha256": view["archiveSha256"]},
+                                                  parent / f"{key.board_id}.tar").read_bytes()
+                    downloads[key.board_id] = payload
+                    self.assertIn(key.board_id.encode(), payload)
+                self.assertIn(str(state).encode(), downloads[BOARD_A])
+                self.assertNotIn(str(state).encode(), downloads[BOARD_B])
+                self.assertNotIn(str(other_state).encode(), downloads[BOARD_B])
+                self.assertNotIn(BOARD_A.encode(), downloads[BOARD_B])
+                foreign_archive = remote_key.fact() | {
+                    "archiveSha256": remote.query_attempt(remote_key.fact())["archiveSha256"],
+                }
+                with self.assertRaisesRegex(ValueError, "another board"):
+                    local.pull_archive(foreign_archive, parent / "foreign.tar")
+
+                sink = _ExecutionSink(node)
+                with patch.object(sink, "_decode", return_value=(remote_key, remote_key.fact())):
+                    with sink.maintenance_answer(None) as response:
+                        self.assertEqual(decode_envelope(response)["error"]["code"], "NODE_EXECUTION_OPERATION_UNBOUND")
+                local_callback.assert_not_called()
+                with patch.object(sink, "_decode", return_value=(local_key, local_key.fact())):
+                    with sink.maintenance_answer(None) as response:
+                        self.assertTrue(decode_envelope(response)["accepted"])
+                local_callback.assert_called_once()
+
+                def remove(identifiers, *, state_dir):
+                    for identifier in identifiers:
+                        (state_dir / identifier).unlink()
+                    return dict.fromkeys(identifiers, "deleted")
+                (state / local_session["sessionId"]).touch()
+                (other_state / remote_session["sessionId"]).touch()
+                adapter = Mock()
+                adapter.delete_sessions.side_effect = remove
+                with patch("hey_my_buddy.buddy.node.daemon.registry.adapter", return_value=adapter):
+                    self.assertEqual(remote.call("delete_sessions", {
+                        "boardId": BOARD_B, "nodeId": NODE, "sessions": [local_session, remote_session],
+                    })["deleted"], [remote_session])
+                    self.assertTrue((state / local_session["sessionId"]).exists())
+                    self.assertFalse((other_state / remote_session["sessionId"]).exists())
+                    self.assertEqual(local.call("delete_sessions", sessions=[local_session])["deleted"], [local_session])
+
+                view = remote.query_attempt(remote_key.fact())
+                self.assertTrue(remote.call("cleanup_archive", remote_key.fact() | {
+                    "archiveSha256": view["archiveSha256"],
+                })["accepted"])
+                self.assertEqual(local.query_attempt(local_key.fact())["status"], "archived")
+                self.assertTrue(local_files.exists())
+                self.assertFalse(remote_files.exists())

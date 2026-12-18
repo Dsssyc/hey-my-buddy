@@ -49,7 +49,7 @@ def run_path_case(name, work):
     spawn = subprocess.Popen
 
     def collect(command, **kwargs):
-        if '-m' in command and command[-1] == 'hey_my_buddy.blackboard.service.daemon':
+        if '-m' in command and command[-1] == 'hey_my_buddy.cli.daemon':
             command = prepare_daemon_spawn(command, kwargs, state)
         child = spawn(command, **kwargs)
         handles.append(child)
@@ -207,9 +207,10 @@ class PathStateTests(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'POSIX state mode repair')
     def test_path03_daemon_run_repairs_before_rpc_configuration(self):
         from hey_my_buddy.blackboard.service.daemon import Daemon
+        from hey_my_buddy.cli.daemon import start_node
         self.state.mkdir(mode=0o755)
         self.state.chmod(0o755)
-        daemon = Daemon(self.state)
+        daemon = Daemon(self.state, start_node=start_node)
         stop = RuntimeError('stop before local registration')
         with patch.object(rpc_config, 'configure_server', side_effect=stop):
             with self.assertRaises(RuntimeError) as caught:
@@ -219,11 +220,12 @@ class PathStateTests(unittest.TestCase):
 
     def test_path03_both_owner_entries_create_before_rpc_configuration(self):
         from hey_my_buddy.blackboard.service.daemon import Daemon
+        from hey_my_buddy.cli.daemon import start_node
         for owner in ('preflight', 'daemon'):
             with self.subTest(owner=owner):
                 selected = self.work / owner
                 stop = RuntimeError('stop before local registration')
-                operation = (lambda: transport._cold_start_preflight(selected)) if owner == 'preflight' else Daemon(selected).run
+                operation = (lambda: transport._cold_start_preflight(selected)) if owner == 'preflight' else Daemon(selected, start_node=start_node).run
                 boundary = 'configure_local_endpoint' if owner == 'preflight' else 'configure_server'
                 with patch.object(rpc_config, boundary, side_effect=stop):
                     with self.assertRaises(Exception) as caught:

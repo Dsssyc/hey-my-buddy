@@ -4,6 +4,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from hey_my_buddy.blackboard.service.daemon import Daemon
+from hey_my_buddy.cli.daemon import start_node
 from hey_my_buddy.blackboard.store import backup
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.install import upgrade
@@ -13,7 +14,7 @@ from support import request_private_service_stop
 
 class MicroTaskServiceStopTests(WorkflowTestCase):
     def stop_daemon(self, note="test stop"):
-        daemon = Daemon(self.directory)
+        daemon = Daemon(self.directory, start_node=start_node)
         self.addCleanup(daemon.store.db.close)
         with patch.object(daemon.store, "task_cancel", wraps=daemon.store.task_cancel) as cancel:
             reply = daemon.on_stop({"note": note, "drainSeconds": 0})
@@ -73,7 +74,7 @@ class MicroTaskServiceStopTests(WorkflowTestCase):
         self.assertEqual({task["runId"] for task in caught.exception.details["active"]},
                          {runs["recorded"], runs["queued"], runs["executing"], ordinary})
 
-        daemon = Daemon(self.directory)
+        daemon = Daemon(self.directory, start_node=start_node)
         self.addCleanup(daemon.store.db.close)
         with patch.object(daemon.store, "task_cancel", wraps=daemon.store.task_cancel) as cancel:
             reply = daemon.on_stop({"note": "test stop", "drainSeconds": 0})

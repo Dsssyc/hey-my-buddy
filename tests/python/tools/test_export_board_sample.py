@@ -497,7 +497,6 @@ class ExportBoardSampleTests(WorkflowTestCase):
 
     def test_schema48_exports_keep_node_bindings_and_recount_failures(self):
         from hey_my_buddy.protocol.c4_relay import write_private_json
-        from hey_my_buddy.protocol.local_node import configure_local_node
 
         board = self.source_board()
         run, attempt = self.accepted(board, 'node-sample', kind='none')
@@ -537,8 +536,9 @@ class ExportBoardSampleTests(WorkflowTestCase):
             buddy_id = source.execute(
                 'SELECT buddy_id FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=?',
                 (local_node, *service[:3])).fetchone()[0]
-        node = configure_local_node(board.directory, source_id, local_node, 'local', 1)
-        node.client.close()
+        write_private_json(board.directory / "local-node" / "node-config.json",
+                           {"nodeId": local_node, "nodeName": "local", "capacity": 1,
+                            "boards": {source_id: "a" * 64}})
         private_files = {
             'network/known-peers.json': {'seed': 'private-seed'},
             'network/config.json': {'clusterSecret': 'private-mesh-secret'},

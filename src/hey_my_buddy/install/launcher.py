@@ -186,22 +186,25 @@ def write_active_runtime(state: Path, target: Path, settings: dict[str, str] | N
 
 
 def entry_modules(target: Path) -> dict[str, str]:
-    """The entry modules of a materialized runtime's *own* package layout.
-
-    The lookup reads only the target's shipped ``src`` tree, so a coordinator
-    addresses only the current package layout. An unrecognized target fails
-    explicitly. This runs in the
-    system-Python bootstrap, so the shared table is imported lazily: the module
-    top level stays stdlib-only and works when the launcher is executed
-    directly as a script, before any package dependency exists.
-    """
+    """Read the target runtime's literal entry table without importing it."""
+    import ast
     from hey_my_buddy.errors import BoardError
-    from hey_my_buddy.install.entrypoints import COORDINATED_ROLES, ENTRY_MODULES
-    if not (target / 'src' / 'hey_my_buddy').is_dir():
-        raise BoardError('RUNTIME_LAYOUT_UNKNOWN',
-                         'The runtime ships no single package layout this coordinator can address',
-                         runtimeDir=str(target), known=sorted(ENTRY_MODULES))
-    return {role: ENTRY_MODULES['hey_my_buddy'][role] for role in COORDINATED_ROLES}
+
+    path = target / 'src' / 'hey_my_buddy' / 'install' / 'entrypoints.py'
+    try:
+        tree = ast.parse(path.read_bytes())
+        assignment, = (statement for statement in tree.body if isinstance(statement, ast.Assign)
+                       and any(isinstance(name, ast.Name) and name.id == 'ENTRY_MODULES'
+                               for name in statement.targets))
+        modules = ast.literal_eval(assignment.value)['hey_my_buddy']
+        selected = {role: modules[role] for role in ('client', 'daemon', 'cli')}
+        if not all(isinstance(module, str) and all(part.isidentifier() for part in module.split('.'))
+                   for module in selected.values()):
+            raise ValueError('invalid module name')
+        return selected
+    except (OSError, SyntaxError, KeyError, TypeError, ValueError) as error:
+        raise BoardError('RUNTIME_LAYOUT_UNKNOWN', 'Runtime entry modules could not be read',
+                         runtimeDir=str(target)) from error
 
 
 def selected_runtime(state: Path, *, allow_overrides: bool = True) -> Path | None:

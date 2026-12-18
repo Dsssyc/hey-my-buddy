@@ -217,7 +217,7 @@ class StateBoundaryTests(unittest.TestCase):
         home = self.root / "home"
         home.mkdir(mode=private_dirs.directory_mode())
         environment.update(HOME=str(home), USERPROFILE=str(home))
-        for module, arguments in (("blackboard.service.daemon", []),
+        for module, arguments in (("cli.daemon", []),
                                   ("buddy.runtime.execution", ["--startup", str(self.root / "absent-startup")]),
                                   ("buddy.roles.run_controller", ["--control", str(self.root / "absent-control")])):
             with self.subTest(module=module):

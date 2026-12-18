@@ -171,35 +171,34 @@ class FixtureCleanupTests(unittest.TestCase):
             root = Path(temporary).resolve()
             confirmed = root / "confirmed"
             unconfirmed = root / "unconfirmed"
-            node_busy = root / "node-busy"
-            for state in (confirmed, unconfirmed, node_busy):
+            board_busy = root / "board-busy"
+            for state in (confirmed, unconfirmed, board_busy):
                 state.mkdir()
                 (state / "control-daemon.lock").touch()
-            (node_busy / "local-node").mkdir()
-            (node_busy / "local-node" / "node-owner.lock").touch()
+            (board_busy / "board-owner.lock").touch()
             blocked = OSError("mapped extension still unloading")
             blocked.winerror = 5
             checks.mark_fixture_stop_confirmed(confirmed)
-            checks.mark_fixture_stop_confirmed(node_busy)
+            checks.mark_fixture_stop_confirmed(board_busy)
             try:
                 with (patch.object(checks, "_fixture_temp_root", root),
                       patch.object(checks, "os", wraps=os) as native,
                       patch.object(checks, "remove_private_test_root", side_effect=blocked),
                       patch.object(checks, "lock_is_held",
-                                   side_effect=lambda p: p == node_busy / "local-node" / "node-owner.lock"),
+                                   side_effect=lambda p: p == board_busy / "board-owner.lock"),
                       redirect_stderr(io.StringIO())):
                     native.name = "nt"
                     checks.cleanup_fixture_tree(confirmed)
                     checks.cleanup_fixture_tree(unconfirmed)
-                    checks.cleanup_fixture_tree(node_busy)
+                    checks.cleanup_fixture_tree(board_busy)
                 self.assertFalse((confirmed / "control-daemon.lock").exists())
                 self.assertTrue((unconfirmed / "control-daemon.lock").exists())
-                self.assertTrue((node_busy / "control-daemon.lock").exists())
+                self.assertTrue((board_busy / "control-daemon.lock").exists())
             finally:
                 checks._confirmed_fixture_stops.discard(confirmed)
-                checks._confirmed_fixture_stops.discard(node_busy)
+                checks._confirmed_fixture_stops.discard(board_busy)
 
-    def test_stop_private_node_refuses_exited_node_with_unstopped_dispatches(self):
+    def test_teardown_refuses_unstopped_dispatches_after_daemon_exit(self):
         from hey_my_buddy.buddy.node.ledger import Attempt, Ledger
         from hey_my_buddy.cli import checks
         import threading
@@ -216,7 +215,7 @@ class FixtureCleanupTests(unittest.TestCase):
             finally:
                 ledger.close()
             with self.assertRaisesRegex(RuntimeError, "1 unstopped dispatch"):
-                checks.stop_private_node(state)
+                checks._assert_node_dispatches_stopped(state)
 
     def test_windows_released_locks_do_not_replace_an_unconfirmed_drain(self):
         from hey_my_buddy.protocol.transport import ServiceError
@@ -495,6 +494,7 @@ class FixtureCleanupTests(unittest.TestCase):
     def test_r05_catalog_daemon_fixture_binds_capabilities_without_native_discovery(self):
         """Exercise the existing daemon fixture without binding a socket."""
         from hey_my_buddy.blackboard.service.daemon import Daemon
+        from hey_my_buddy.cli.daemon import start_node
         from hey_my_buddy.blackboard.service.service import call_operation
 
         with private_state_dir() as directory:
@@ -505,7 +505,7 @@ class FixtureCleanupTests(unittest.TestCase):
                 "hey_my_buddy.harness_locations.candidate_snapshot",
                 side_effect=AssertionError("R-05: native discovery forbidden"),
             ) as native:
-                daemon = Daemon(directory)
+                daemon = Daemon(directory, start_node=start_node)
                 try:
                     daemon.store.initialize()
                     service = fixture["service"](daemon)

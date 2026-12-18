@@ -255,7 +255,6 @@ class BoardService(_BaseResource):
         self.network = network
         self.nodes = nodes
         self._node_settings_lock = threading.Lock()
-        self._local_node_stop_lock = threading.Lock()
         self.on_restart = on_restart
         self.console_factory = console_factory
         self.runtime_directory = runtime_directory
@@ -328,6 +327,7 @@ class BoardService(_BaseResource):
                 "serviceIssues": self.store.service_issues(),
                 "integrity": self.store.integrity(),
                 "activeWork": len(self.store.active_work()["attempts"]),
+                **({"localNode": self.node.call("node_info")} if self.node is not None else {}),
             }
 
         return self._guard("health", request_json, handler)
@@ -747,31 +747,9 @@ class BoardService(_BaseResource):
         return self._guard("node.revoke", request_json, handler)
 
     def node_stop(self, request_json: str) -> str:
-        def handler(params):
-            node_id = params["nodeId"]
-            fields = {"requireIdle": params.get("requireIdle", False), "drainSeconds": params.get("drainSeconds", 0)}
-            row = self.store.node_record(node_id)
-            if row["trust_state"] != "active":
-                raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=node_id)
-            if row["is_local"]:
-                if workflow_module.console_authority_from_scope():
-                    raise BoardError("FORBIDDEN", "Stopping the local execution node requires local service authority")
-                if self.node is None:
-                    raise BoardError("NODE_CONTROL_UNAVAILABLE", "Local execution node is unavailable", nodeId=node_id)
-                with self._local_node_stop_lock:
-                    with self._admission_lock:
-                        self.control["local_node_stop_requested"] = True
-                    accepted = False
-                    try:
-                        reply = self.node.call("node_stop", **fields)
-                        accepted = reply["accepted"]
-                    finally:
-                        if not accepted:
-                            self.control["local_node_stop_requested"] = False
-            else:
-                self._require_node_network()
-                reply = self.nodes.get(node_id).call("node_stop", **fields)
-            return {"nodeId": node_id, **reply}
+        def handler(_params):
+            raise BoardError("FORBIDDEN", "Use local service control to stop the unified daemon")
+
         return self._guard("node.stop", request_json, handler)
 
     def node_list(self, request_json: str) -> str:
@@ -1052,7 +1030,7 @@ class BoardService(_BaseResource):
 
     # -- executions ---------------------------------------------------------
     def admit_execution(self, nonce: str | None = None, task_id: str | None = None) -> dict:
-        if self.automatic_discovery and not self.control.get("local_node_stop_requested"):
+        if self.automatic_discovery and not self.control.get("stopping"):
             # Refresh the queued harness before admission freezes its continuation.
             with self.store.db.read() as db:
                 names = {row[0] for row in db.execute(
@@ -1064,12 +1042,12 @@ class BoardService(_BaseResource):
                 self.harnesses.refresh(name, preflight=True)
         params = {"taskId": task_id} if task_id else {}
         self.store.workflow.prepare_continuation_workspace(params)
-        self.store.workflow.prepare_dispatch(params, local_stopped=bool(self.control.get("local_node_stop_requested")))
+        self.store.workflow.prepare_dispatch(params)
         with self._admission_lock:
             if self.control.get("stopping") or self.control.get("restart_requested"):
                 return {"claim": None, "reason": "service-stopping"}
             return self.store.admit_execution(
-                nonce, task_id=task_id, local_stopped=bool(self.control.get("local_node_stop_requested")),
+                nonce, task_id=task_id,
                 dispatch_prepared=True)
 
     def execution_profile(self, request_json: str) -> str:

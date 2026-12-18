@@ -42,13 +42,19 @@ class LauncherSelectionTests(BoardTestCase):
 
 
 class TargetEntryModuleTests(BoardTestCase):
-    def test_entry_modules_require_the_current_layout(self):
-        target = self.directory / 'runtime' / ('b' * 32)
-        (target / 'src' / 'hey_my_buddy').mkdir(parents=True)
-        self.assertEqual(launcher.entry_modules(target),
-                         {'client': 'hey_my_buddy.protocol.client',
-                          'daemon': 'hey_my_buddy.blackboard.service.daemon',
-                          'cli': 'hey_my_buddy.cli.main'})
+    def write_entrypoints(self, target, daemon):
+        path = target / 'src' / 'hey_my_buddy' / 'install' / 'entrypoints.py'
+        path.parent.mkdir(parents=True)
+        modules = {'client': 'hey_my_buddy.protocol.client', 'daemon': daemon,
+                   'cli': 'hey_my_buddy.cli.main'}
+        path.write_text(f"ENTRY_MODULES = {{'hey_my_buddy': {modules!r}}}\n", encoding='utf-8')
+        return modules
+
+    def test_entry_modules_address_the_target_runtime(self):
+        for index, daemon in enumerate(('hey_my_buddy.blackboard.service.daemon', 'hey_my_buddy.cli.daemon')):
+            target = self.directory / 'runtime' / (str(index) * 32)
+            modules = self.write_entrypoints(target, daemon)
+            self.assertEqual(launcher.entry_modules(target), modules)
         old = self.directory / 'runtime' / ('a' * 32)
         (old / 'src' / 'buddy').mkdir(parents=True)
         with self.assertRaises(BoardError) as caught:
@@ -57,7 +63,7 @@ class TargetEntryModuleTests(BoardTestCase):
 
     def test_the_launcher_execs_the_current_cli_module(self):
         target = self.directory / 'runtime' / ('f' * 32)
-        (target / 'src' / 'hey_my_buddy').mkdir(parents=True)
+        self.write_entrypoints(target, 'hey_my_buddy.cli.daemon')
         with mock.patch.dict(os.environ, {'HMB_STATE_DIR': str(self.directory)}, clear=True), \
                 mock.patch('hey_my_buddy.install.launcher.selected_runtime', return_value=target), \
                 mock.patch('hey_my_buddy.install.launcher._exec_runtime', side_effect=SystemExit(0)) as execute:

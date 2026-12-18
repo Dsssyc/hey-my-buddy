@@ -46,12 +46,13 @@ def read_marker(directory: Path, key: Attempt):
 
 
 class Supervisor:
-    def __init__(self, root, ledger, archives, draining, *, board_state=None, fetch_input=None, wake=lambda: None):
+    def __init__(self, root, ledger, archives, draining, *, board_state=None, local_board_id=None, fetch_input=None, wake=lambda: None):
         self.root = root
         self.ledger = ledger
         self.archives = archives
         self.draining = draining
         self.board_state = board_state
+        self.local_board_id = local_board_id
         self.fetch_input = fetch_input
         self.wake = wake
         self._files = ThreadPoolExecutor(max_workers=min(4, ledger.capacity), thread_name_prefix="node-files")
@@ -320,6 +321,8 @@ class Supervisor:
                         or not isinstance(value, str) or "\0" in value for name, value in extras.items()):
                     raise ValueError("invalid envFile environment")
                 environment.update(extras)
+            if production:
+                environment["HMB_STATE_DIR"] = str(self.attempt_state(key))
         except (OSError, ValueError, KeyError, BoardError, tarfile.TarError) as error:
             _LOG.warning("Launch material for %s was refused: %s", key.attempt_id, error)
             self.archives.observe_stop(key, "launch-material-invalid", None)
@@ -420,12 +423,15 @@ class Supervisor:
             _LOG.warning("Launch material for %s was refused: %s", key.attempt_id, error)
             self.archives.observe_stop(key, "launch-material-invalid", None)
 
+    def is_local_board(self, board_id):
+        return self.local_board_id is not None and board_id == self.local_board_id
+
     def attempt_state(self, key):
-        return self.board_state or self.root / "boards" / key.board_id
+        return self.board_state if self.is_local_board(key.board_id) else self.root / "boards" / key.board_id
 
     def _prepare_input(self, key, download):
         state = self.attempt_state(key)
-        if self.board_state is None:
+        if not self.is_local_board(key.board_id):
             from .workspace import prepare_input
 
             return prepare_input(key, state, download)

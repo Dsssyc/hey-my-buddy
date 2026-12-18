@@ -869,7 +869,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         root = self.workdir("remote-material")
         ledger = Ledger(root / "node.sqlite3", remote, capacity=1)
         self.addCleanup(ledger.close)
-        control = _BoardControl(SimpleNamespace(root=root, ledger=ledger, board_state=None))
+        control = _BoardControl(SimpleNamespace(root=root, ledger=ledger, is_local_board=lambda board: False,
+                                            attempt_state=lambda board: root / "boards" / board))
         now = board.store.now()
         with board.store.db.write() as db:
             owner = board_id(db)

@@ -255,7 +255,7 @@ def request_private_service_stop(directory: Path, call, **params) -> dict:
     endpoint = _read_endpoint(directory)
     generation = _service_generation(endpoint) if endpoint is not None else None
     reply = call("service_control", {"action": "stop", **params})
-    if not reply.get("stopped") or reply.get("unresolvedAttempts"):
+    if not reply.get("stopped") or reply.get("unresolvedAttempts") or reply.get("unresolvedInboundAttempts"):
         raise AssertionError(f"Test service shutdown unconfirmed; preserved {directory}: {reply}")
     if generation is not None:
         _confirmed_private_stops[directory] = generation
@@ -265,7 +265,7 @@ def request_private_service_stop(directory: Path, call, **params) -> dict:
 def stop_private_service(directory: Path, timeout: float = 35.0) -> None:
     """Stop the daemon attached to this exact test directory and await its locks."""
     from hey_my_buddy.protocol.transport import ServiceError, _read_endpoint, _request
-    from hey_my_buddy.cli.checks import mark_fixture_stop_confirmed, stop_private_node
+    from hey_my_buddy.cli.checks import _assert_node_dispatches_stopped, mark_fixture_stop_confirmed
 
     directory = Path(directory).resolve()
     deadline = time.monotonic() + timeout
@@ -278,7 +278,7 @@ def stop_private_service(directory: Path, timeout: float = 35.0) -> None:
             if os.name == "nt" and observed_running and not requested:
                 raise AssertionError(f"Test service stop reply unconfirmed; preserved {directory}")
             confirmed = _confirmed_private_stops.pop(directory, None) is not None or requested
-            stop_private_node(directory, timeout=max(0.1, deadline - time.monotonic()))
+            _assert_node_dispatches_stopped(directory)
             if confirmed:
                 mark_fixture_stop_confirmed(directory)
             return
@@ -822,7 +822,7 @@ class BoardTestCase(unittest.TestCase):
         _confirmed_private_stops.pop(self.directory.resolve(), None)
         environment = self.child_environment(env)
         log = open(self.directory / "test-daemon.log", "ab")
-        command = [sys.executable, '-m', 'hey_my_buddy.blackboard.service.daemon']
+        command = [sys.executable, '-m', 'hey_my_buddy.cli.daemon']
         if fixture or environment.get('HMB_MODEL_CATALOG_FILE'):
             script = fixture or 'blackboard/service/fixtures/daemon_with_catalog.py'
             command = [sys.executable, str(Path(__file__).parent / script)]
@@ -961,3 +961,37 @@ def seed_buddy(db, *, buddy_id: str, harness: str, provider: str, model: str,
         "INSERT INTO buddies(node_id,buddy_id,harness,provider,model,effort,retired,enabled) VALUES(?,?,?,?,?,?,?,?)",
         (node_id, buddy_id, harness, provider, model, effort, int(not available and unavailable_reason is None), enabled))
     ensure_model_service(db, harness, provider, model, now, node_id=node_id)
+
+
+class NodeEvidence:
+    """Read a test board's local dispatch evidence without a control endpoint."""
+    def __init__(self, state):
+        from contextlib import closing
+        import sqlite3
+        from hey_my_buddy.blackboard.store.db import board_id, local_node_id
+
+        self.root = state / "local-node"
+        with closing(sqlite3.connect((state / "board.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            self.binding = {"boardId": board_id(db), "nodeId": local_node_id(db)}
+
+    def query_attempt(self, fact):
+        from contextlib import closing
+        import sqlite3
+        from hey_my_buddy.buddy.node.ledger import Attempt, archive_view, stop_view
+
+        key = Attempt.from_fact(fact)
+        with closing(sqlite3.connect((self.root / "node.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute("SELECT * FROM dispatches WHERE "
+                             "(board_id,node_id,task_id,attempt_id,generation)=(?,?,?,?,?)", key.values).fetchone()
+        if row is None:
+            return {"status": "unknown", "stopped": False}
+        return stop_view(row) | archive_view(row)
+
+def write_runtime_entries(target, *, legacy=False):
+    path = target / 'src' / 'hey_my_buddy' / 'install' / 'entrypoints.py'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    daemon = 'hey_my_buddy.blackboard.service.daemon' if legacy else 'hey_my_buddy.cli.daemon'
+    modules = {'client': 'hey_my_buddy.protocol.client', 'daemon': daemon, 'cli': 'hey_my_buddy.cli.main'}
+    path.write_text(f"ENTRY_MODULES = {{'hey_my_buddy': {modules!r}}}\n", encoding='utf-8')

@@ -14,6 +14,7 @@ import c_two as cc
 from c_two import error as rpc_error
 
 from hey_my_buddy.blackboard.service.daemon import Daemon
+from hey_my_buddy.cli.daemon import start_node
 from hey_my_buddy.buddy.node.daemon import _BoardControl
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.c4_relay import (
@@ -110,7 +111,7 @@ class RelayTests(BoardTestCase):
                         self.assertIn(version, failure.exception.message)
 
     def test_bridge_configuration_generates_and_reuses_one_secret(self):
-        daemon = Daemon(self.directory)
+        daemon = Daemon(self.directory, start_node=start_node)
         self.addCleanup(daemon.store.db.close)
         daemon.node = SimpleNamespace(board_id="board", node_id="node")
         params = dump_request(NodeNetworkRequest(action="configure", network={
@@ -129,7 +130,7 @@ class RelayTests(BoardTestCase):
             NodeNetworkRequest(action="configure", network={"bridgeToken": "token"})
 
     def test_legacy_relay_is_retired_before_reconfiguration(self):
-        daemon = Daemon(self.directory)
+        daemon = Daemon(self.directory, start_node=start_node)
         self.addCleanup(daemon.store.db.close)
         daemon.node = SimpleNamespace(board_id="board", node_id="node")
         config_path = network_config_path(self.directory)
@@ -259,10 +260,10 @@ class RelayTests(BoardTestCase):
         def node_ready(url, root):
             runtime = board_ready(url, root)
             runtime.set_server(admission_hook=lambda context: cc.AdmissionDecision.allow(
-                extension=(context.metadata[BOARD_ID_METADATA], False)))
+                extension=context.metadata[BOARD_ID_METADATA]))
             ledger = SimpleNamespace(ledger_id=ledger_id, capacity=4, active_count=lambda _: 0)
             node = SimpleNamespace(node_id=node_id, name="remote", ledger=ledger, runtime=None,
-                                   runtime_id=ledger_id, board_state=None)
+                                   runtime_id=ledger_id)
             runtime.register(NodeControl, _BoardControl(node), name=route)
             registrations.append(runtime)
             return SimpleNamespace(connection_events=lambda: ObserveEvents(runtime.connection_events()),

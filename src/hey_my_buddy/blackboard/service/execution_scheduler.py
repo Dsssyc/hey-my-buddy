@@ -19,7 +19,6 @@ from ...json_codec import canonical_json, decode_strict_json
 from ...private_dirs import attempt_root, ensure_private_dir, cleanup_attempt_credentials, session_record_path
 from ...private_files import open_read, read_bytes
 from ...protocol.execution import RECEIPT, fsync_json, read_execution_receipt
-from ...protocol.local_node import node_running
 from ...protocol.node_control import node_transport_failed
 from ...protocol.remote_redaction import redact_remote_report
 from ...protocol.node_client import (
@@ -176,15 +175,7 @@ class ExecutionScheduler:
             while not self._stopping.is_set():
                 self._wake.clear()
                 try:
-                    stopping_node = self.node.is_local and self.service.control.get("local_node_stop_requested")
-                    if self._stopping.is_set():
-                        break
-                    if self.node.is_local and not stopping_node:
-                        self.node.ensure(timeout=2)
-                    if self._stopping.is_set():
-                        break
-                    if not stopping_node or node_running(self.store.directory):
-                        self._reconcile()
+                    self._reconcile()
                     if self._stopping.is_set():
                         break
                     self.store.clear_service_issue(stage)
@@ -193,7 +184,7 @@ class ExecutionScheduler:
                         self._issue(stage, error)
                 if self._stopping.is_set():
                     break
-                if self.node.is_local and self._admitting(for_admission=True):
+                if self.node.is_local and self._admitting():
                     try:
                         self._admit_available()
                         self.store.clear_service_issue("admission")
@@ -213,14 +204,13 @@ class ExecutionScheduler:
         except (BoardError, OSError, sqlite3.OperationalError):
             logging.exception("Could not record %s for execution %s: %s", stage, attempt_id, error)
 
-    def _admitting(self, *, for_admission=False):
+    def _admitting(self):
         return not (self._stopping.is_set() or self.service.control.get("stopping")
                     or self.service.control.get("restart_requested")
-                    or (not for_admission and self.node.is_local and self.service.control.get("local_node_stop_requested"))
                     or self.store.upgrading())
 
     def _admit_available(self):
-        while self._admitting(for_admission=True):
+        while self._admitting():
             try:
                 result = self.service.admit_execution()
             except BoardError as error:
@@ -614,5 +604,6 @@ class ExecutionScheduler:
         self.store.discard_node_input(binding, portable=not self.node.is_local)
         self._unbind(attempt_id)
         self._stops_sent.pop(attempt_id, None)
-        self.client.forget_attempt(binding)
+        if not self.node.is_local:
+            self.client.forget_attempt(binding)
         self.store.complete_execution_cleanup(attempt_id)

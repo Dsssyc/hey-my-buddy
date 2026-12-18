@@ -17,7 +17,7 @@ from protocol.test_c4_relay import bridge, test_binary, until
 from support import BoardTestCase
 
 from hey_my_buddy import workspace
-from hey_my_buddy.buddy.node.cli import node_init
+from buddy.node.fixture_daemon import configure_peer
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import remove_tree
 from hey_my_buddy.protocol.c4_relay import read_private_json
@@ -101,11 +101,11 @@ class PortableWorkspaceTests(BoardTestCase):
             node = None
             network = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
             remote = self.directory / "portable-node"
-            init = node_init({"stateDir": str(remote), "nodeName": "portable", "boardId": network["boardId"],
+            init = configure_peer({"stateDir": str(remote), "nodeName": "portable", "boardId": network["boardId"],
                               "network": mesh | {"relayId": "portable", "seeds": [network["seedUrl"]]}})
             with (self.directory / "portable-node.log").open("wb") as log:
-                child = subprocess.Popen([sys.executable, "-m", "hey_my_buddy.cli.main", "node-run",
-                                          json.dumps({"stateDir": str(remote)})], stdin=subprocess.DEVNULL,
+                child = subprocess.Popen([sys.executable, "-m", "buddy.node.fixture_daemon",
+                                          str(remote), "--remote"], stdin=subprocess.DEVNULL,
                                          stdout=log, stderr=subprocess.STDOUT, env=self.child_environment(options | {"PATH": str(Path(executable).parent) + os.pathsep + os.environ["PATH"]}))
             try:
                 until(lambda: read_private_json(remote / "network" / "relay.json"))
@@ -201,7 +201,7 @@ class PortableWorkspaceTests(BoardTestCase):
                 until(lambda: self.row(scoped).get("shutdown_confirmed"))
                 conflict = self.view(scoped)
                 self.assertEqual(conflict["workspaceConflicts"][0]["blockingPaths"], ["output.txt"])
-                self.assertTrue(self.call("node-stop", nodeId=node, requireIdle=True)["accepted"])
+                (remote / "close-fixture").touch()
                 self.assertEqual(child.wait(timeout=15), 0)
                 remove_tree(remote)
                 self.assertFalse(native_path(remote).exists())
@@ -231,10 +231,12 @@ class PortableWorkspaceTests(BoardTestCase):
             finally:
                 # A failure must never leave the remote node, its execution or
                 # the Windows c4 relay behind.
-                if node is not None and child.poll() is None:
+                if child.poll() is None:
+                    (self.directory / "portable-release").touch()
+                    (remote / "close-fixture").touch()
                     try:
-                        self.call("node-stop", nodeId=node, requireIdle=False)
-                    except Exception:
+                        child.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
                         pass
                 if child.poll() is None:
                     try:
