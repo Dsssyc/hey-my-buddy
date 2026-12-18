@@ -14,7 +14,7 @@ connection, so waiting clients occupy no server callback threads.
 import c_two as cc
 
 # Patch releases share the software's major/minor contract (major.minor.0).
-CONTRACT_VERSION = "0.83.0"
+CONTRACT_VERSION = "0.84.0"
 CONTROL_NAME = "hey-my-buddy-control"
 
 
@@ -78,13 +78,49 @@ class BuddyControl:
     def node_revoke(self, request_json: str) -> str:
         ...
 
-    def node_stop(self, request_json: str) -> str:
-        ...
-
     def node_list(self, request_json: str) -> str:
         ...
 
     def node_rename(self, request_json: str) -> str:
+        ...
+
+    def mesh_configure(self, request_json: str) -> str:
+        ...
+
+    def mesh_link(self, request_json: str) -> str:
+        ...
+
+    def mesh_join(self, request_json: str) -> str:
+        ...
+
+    def mesh_invite(self, request_json: str) -> str:
+        ...
+
+    def mesh_pair(self, request_json: str) -> str:
+        ...
+
+    def mesh_complete(self, request_json: str) -> str:
+        ...
+
+    def mesh_requests(self, request_json: str) -> str:
+        ...
+
+    def mesh_approve(self, request_json: str) -> str:
+        ...
+
+    def mesh_reject(self, request_json: str) -> str:
+        ...
+
+    def mesh_discover(self, request_json: str) -> str:
+        ...
+
+    def inbound_list(self, request_json: str) -> str:
+        ...
+
+    def inbound_stop(self, request_json: str) -> str:
+        ...
+
+    def inbound_revoke(self, request_json: str) -> str:
         ...
 
     def service_control(self, request_json: str) -> str:

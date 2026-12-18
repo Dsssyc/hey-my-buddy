@@ -256,7 +256,7 @@ CREATE TABLE attempts (
     result_form         TEXT CHECK (result_form IN ('archived-report-v1','current-report-v2')),
     shutdown_confirmed  INTEGER NOT NULL DEFAULT 0,
     cancel_requested_at TEXT,
-    stop_initiator      TEXT CHECK (stop_initiator IN ('host','lead','console','service','unknown')),
+    stop_initiator      TEXT CHECK (stop_initiator IN ('host','lead','console','service','unknown','node-owner')),
     stop_purpose        TEXT CHECK (stop_purpose IN ('pause','end')),
     grace_deadline      TEXT,
     force_reason        TEXT,

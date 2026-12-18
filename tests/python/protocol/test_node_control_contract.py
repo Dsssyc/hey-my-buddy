@@ -251,7 +251,8 @@ class _Node:
         self.dispatches = 0
 
     def node_info(self, request):
-        return nc.encode_envelope({**_incoming("node_info", request), "nodeName": "测试节点", "capacity": 1, "ledgerId": LEDGER})
+        return nc.encode_envelope({**_incoming("node_info", request), "nodeBoardId": OTHER_BOARD_ID,
+                                   "nodeName": "测试节点", "capacity": 1, "ledgerId": LEDGER})
 
     def dispatch_attempt(self, request):
         fact = _incoming("dispatch_attempt", request)
@@ -267,7 +268,7 @@ class _Node:
     def _unused(self, request):
         raise AssertionError("unexpected operation")
 
-    node_stop = query_attempt = cancel_attempt = send_inquiry = _unused
+    query_attempt = cancel_attempt = send_inquiry = _unused
     cleanup_archive = delete_sessions = repo_refs = cleanup_workspace = _unused
 
     def discover_harnesses(self, request):
@@ -332,7 +333,8 @@ class NodeLocalIPCTests(unittest.TestCase):
         with nc.encode_envelope(NODE) as request:
             with client.node_info(request) as response:
                 self.assertEqual(nc.decode_response("node_info", response),
-                                 {**NODE, "nodeName": "测试节点", "capacity": 1, "ledgerId": LEDGER})
+                                 {**NODE, "nodeBoardId": OTHER_BOARD_ID,
+                                  "nodeName": "测试节点", "capacity": 1, "ledgerId": LEDGER})
 
         key = f"{BOARD_ID}_dispatch"
         dispatch = cc.with_call_id(client.dispatch_attempt, key)

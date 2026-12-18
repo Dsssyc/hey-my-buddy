@@ -8,6 +8,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 import uuid
@@ -18,6 +19,7 @@ from c_two.error import AdmissionDenied
 
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
 from hey_my_buddy.blackboard.service.node_pool import NodePool
+from hey_my_buddy.blackboard.service.mesh_pairing import MeshPairing
 from hey_my_buddy.blackboard.store.store import BoardStore
 from hey_my_buddy.blackboard.tasks import macro_task_deletion
 from hey_my_buddy.blackboard.tasks.inquiry import NodeInquiryChannel
@@ -25,7 +27,9 @@ from buddy.node.fixture_daemon import configure_peer
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.private_files import publish_bytes
-from hey_my_buddy.protocol.c4_relay import network_config_path, node_credential_path, read_private_json
+from hey_my_buddy.protocol.c4_relay import (C4RelaySupervisor, network_config_path, node_credential_path,
+                                            read_private_json, write_private_json)
+from hey_my_buddy.protocol.mesh_link import decode_link
 from hey_my_buddy.protocol.node_client import (
     NodeClient, NodeEndpoint, NodeTarget, attempt_binding, attempt_directory, dispatch_input_path, pull_board_input,
 )
@@ -154,8 +158,10 @@ class NodeNetworkPairingTests(BoardTestCase):
         binary = test_binary(self)
         native = Path(__file__).parent / "fixtures" / "node_catalog_codex.py"
         executable = str(make_fake_executable(self.directory / "node-fixture-bin", "codex", source=native))
-        with bridge(self.directory, binary) as mesh, self.daemon(env={"HMB_CODEX_CLI": executable}):
-            network = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
+        with bridge(self.directory, binary) as mesh, self.daemon(
+                env={"HMB_CODEX_CLI": executable},
+                fixture="blackboard/service/fixtures/daemon_for_network_pairing.py"):
+            network = self.call("node-network", action="configure", network=mesh)
             board_id = network["boardId"]
             remote_state = self.directory / "remote"
             init = configure_peer({"stateDir": str(remote_state), "nodeName": "remote", "boardId": board_id,
@@ -278,10 +284,6 @@ class NodeNetworkPairingTests(BoardTestCase):
                 store.local_node = SimpleNamespace(board_id=board_id, node_id=local["nodeId"])
                 store.node_pool = NodePool(store, store.local_node, relay=lambda: SimpleNamespace(
                     endpoint=lambda: read_private_json(board_publication)))
-                # An explicit request can still drain and stop a node after it is paired again.
-                with self.assertRaises(BoardError) as denied:
-                    self.call("node-stop", nodeId=node_id, requireIdle=True)
-                self.assertEqual(denied.exception.code, "FORBIDDEN")
                 (remote_state / "close-fixture").touch()
                 self.assertEqual(child.wait(timeout=15), 0)
                 self.assertFalse(node_publication.exists())
@@ -317,9 +319,6 @@ class NodeNetworkPairingTests(BoardTestCase):
                 except AssertionError as error:
                     raise AssertionError(last) from error
                 self.assertEqual(done["deletionId"], pending["deletionId"])
-                with self.assertRaises(BoardError) as denied:
-                    self.call("node-stop", nodeId=node_id, requireIdle=True)
-                self.assertEqual(denied.exception.code, "FORBIDDEN")
                 (remote_state / "close-fixture").touch()
                 self.assertEqual(child.wait(timeout=15), 0)
                 disabled = self.call("node-network", action="disable")
@@ -506,3 +505,137 @@ class NodeNetworkPairingTests(BoardTestCase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class ThreeNodeMeshPairingTests(BoardTestCase):
+    def test_real_c4_pairing_approval_rejection_timeout_recovery_and_invite_replay(self):
+        binary = test_binary(self)
+        ids = [str(uuid.uuid4()) for _ in range(3)]
+        boards = [str(uuid.uuid4()) for _ in range(3)]
+        ledgers = [str(uuid.uuid4()) for _ in range(3)]
+        roots = [self.directory / f"mesh-node-{index}" for index in range(3)]
+        grants = [{} for _ in range(3)]
+        commits = [{} for _ in range(3)]
+        fail_once = set()
+        meshes = []
+        relays = []
+        infos = [{"nodeId": ids[i], "nodeBoardId": boards[i], "nodeName": f"node-{i}",
+                  "ledgerId": ledgers[i], "platform": sys.platform, "arch": "test"} for i in range(3)]
+        index_by_id = {node_id: index for index, node_id in enumerate(ids)}
+
+        def make_pairing(index):
+            def grant(record):
+                previous = grants[index].get(record["boardId"])
+                if previous is not None and previous != record:
+                    raise BoardError("NODE_INBOUND_CONFLICT", "Inbound grant changed")
+                grants[index][record["boardId"]] = record.copy()
+                return record
+
+            def verify(node_id, token, expected_board_id):
+                peer = index_by_id[node_id]
+                if (boards[peer] != expected_board_id or
+                        grants[peer].get(boards[index], {}).get("token") != token):
+                    raise BoardError("NODE_AUTH_FAILED", "NodeControl.node_info rejected pairing token")
+                return infos[peer].copy()
+
+            def commit(params, info):
+                key = (index, params["nodeId"])
+                if key in fail_once:
+                    fail_once.remove(key)
+                    raise BoardError("PAIRING_COMMIT_FAILED", "Injected durable commit interruption")
+                previous = commits[index].get(params["nodeId"])
+                if previous is not None and previous["token"] != params["token"]:
+                    raise BoardError("PAIRING_CONFLICT", "Credential rotated on retry")
+                commits[index][params["nodeId"]] = params.copy()
+                return params
+
+            return MeshPairing(roots[index], node_id=ids[index], board_id=boards[index],
+                               node_name=lambda: infos[index]["nodeName"],
+                               network_status=lambda: relays[index].status(),
+                               configure_network=lambda network: network,
+                               grant_inbound=grant, verify_node=verify, commit_outbound=commit,
+                               upgrading=lambda: False, local_info=lambda: infos[index].copy())
+
+        with bridge(self.directory, binary) as network:
+            for index in range(3):
+                meshes.append(make_pairing(index))
+                config = network | {"relayId": f"hmb-node-{ids[index]}"}
+                if index:
+                    config["seeds"] = [relays[0].endpoint()["seedUrl"]]
+                write_private_json(network_config_path(roots[index]), config)
+                relay = C4RelaySupervisor(roots[index] / "network", config, meshes[index].register_relay,
+                                          routes=(f"hmb-pair-{ids[index]}",))
+                relays.append(relay)
+                relay.start()
+            try:
+                def visible():
+                    result = meshes[0].discover()["discoveredPeers"]
+                    return result if {peer["nodeId"] for peer in result} == {ids[1], ids[2]} else None
+
+                self.assertEqual(len(until(visible, timeout=30)), 2)
+                interactive = meshes[0].pair(f"hmb-pair-{ids[1]}")
+                self.assertEqual(interactive["status"], "pending")
+                self.assertRegex(interactive["sas"], r"^[0-9]{6}$")
+                pending = meshes[1].requests()["pairingRequests"]
+                self.assertEqual(pending[0]["sas"], interactive["sas"])
+                self.assertNotIn(boards[0], grants[1])
+                self.assertEqual(meshes[0].complete(interactive["requestId"])["status"], "pending")
+                meshes[1].approve(interactive["requestId"])
+                self.assertNotIn(boards[0], grants[1])
+                self.assertEqual(meshes[0].complete(interactive["requestId"])["status"], "complete")
+                self.assertEqual(commits[0][ids[1]]["token"], grants[1][boards[0]]["token"])
+
+                rejected = meshes[1].pair(f"hmb-pair-{ids[0]}")
+                meshes[0].reject(rejected["requestId"])
+                self.assertEqual(meshes[1].complete(rejected["requestId"])["status"], "rejected")
+                expired = meshes[1].pair(f"hmb-pair-{ids[0]}")
+                with meshes[0]._lock:
+                    meshes[0]._state["incoming"][expired["requestId"]]["expiresAt"] = int(time.time()) - 1
+                    meshes[0]._save()
+                self.assertEqual(meshes[1].complete(expired["requestId"])["status"], "expired")
+                with self.assertRaises(BoardError) as approval:
+                    meshes[0].approve(expired["requestId"])
+                self.assertEqual(approval.exception.code, "PAIRING_NOT_APPROVED")
+
+                reciprocal = meshes[2].pair(f"hmb-pair-{ids[1]}", direction="bidirectional")
+                meshes[1].approve(reciprocal["requestId"])
+                fail_once.add((1, ids[2]))
+                with self.assertRaises(BoardError) as interrupted:
+                    meshes[2].complete(reciprocal["requestId"])
+                self.assertEqual(interrupted.exception.code, "PAIRING_COMMIT_FAILED")
+                first_token = grants[1][boards[2]]["token"]
+                self.assertEqual(meshes[2].complete(reciprocal["requestId"])["status"], "complete")
+                self.assertEqual(grants[1][boards[2]]["token"], first_token)
+                self.assertEqual(commits[1][ids[2]]["token"], grants[2][boards[1]]["token"])
+                self.assertEqual(commits[2][ids[1]]["token"], first_token)
+
+                ticket = meshes[2].invite()["link"]
+                ticket_fact = decode_link(ticket, "hmb-pair")
+                joined = meshes[0].pair(ticket)
+                self.assertEqual(joined["status"], "complete")
+                sent = meshes[0]._outgoing(joined["requestId"])
+                replay = {"inviteId": ticket_fact["inviteId"], "inviteSecret": ticket_fact["inviteSecret"],
+                          "initiatorNodeId": ids[0], "initiatorBoardId": boards[0],
+                          "initiatorNodeName": sent["initiatorNodeName"],
+                          "initiatorPlatform": sent["initiatorPlatform"], "initiatorArch": sent["initiatorArch"],
+                          "bidirectional": False, "contractVersion": sent["peer"]["contractVersion"]}
+                original = grants[2][boards[0]]["token"]
+                self.assertEqual(meshes[0]._rpc(ticket_fact["pairRoute"], "claim_invite", replay)["token"], original)
+                with meshes[2]._lock:
+                    meshes[2]._state["invites"][ticket_fact["inviteId"]]["expiresAt"] = int(time.time()) - 1
+                    meshes[2]._save()
+                self.assertEqual(meshes[0]._rpc(ticket_fact["pairRoute"], "claim_invite", replay)["token"], original)
+                with self.assertRaises(BoardError) as rival:
+                    meshes[1]._rpc(ticket_fact["pairRoute"], "claim_invite", replay | {
+                        "initiatorNodeId": ids[1], "initiatorBoardId": boards[1],
+                        "initiatorNodeName": infos[1]["nodeName"]})
+                self.assertEqual(rival.exception.code, "PAIRING_INVITE_CLAIMED")
+                with meshes[2]._lock:
+                    meshes[2]._state["invites"][ticket_fact["inviteId"]]["claimAt"] -= 61
+                    meshes[2]._save()
+                with self.assertRaises(BoardError) as too_late:
+                    meshes[0]._rpc(ticket_fact["pairRoute"], "claim_invite", replay)
+                self.assertEqual(too_late.exception.code, "PAIRING_INVITE_EXPIRED")
+            finally:
+                for relay in reversed(relays):
+                    relay.stop()

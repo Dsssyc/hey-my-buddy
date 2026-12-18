@@ -113,7 +113,10 @@ class NodeCutoverIntegrationTests(BoardTestCase):
             self.client.cancel(runId=third, note='cancel during node capacity backoff')
             cancelled = self.finished(third)
             node = self.node()
-            self.assertEqual(node.query_attempt(self.binding(node, cancelled))['status'], 'tombstoned')
+            tombstone = node.query_attempt(self.binding(node, cancelled))
+            self.assertEqual(tombstone['status'], 'cleaned')
+            self.assertTrue(tombstone['stopped'])
+            self.assertIn(tombstone['stopReason'], ('tombstoned', 'spawn-not-started'))
             self.assertFalse(third_starts.exists())
             self.restart(process)
         with self.start_board():
@@ -140,7 +143,8 @@ class NodeCutoverIntegrationTests(BoardTestCase):
             node = self.node()
             observation = node.query_attempt(self.binding(node, done))
             self.assertTrue(observation["stopped"])
-            self.assertEqual(observation["status"], "tombstoned")
+            self.assertEqual(observation["status"], "cleaned")
+            self.assertIn(observation["stopReason"], ("tombstoned", "spawn-not-started"))
             self.assertEqual(json.loads(done["result_json"])["status"], "cancelled")
             self.assertFalse(starts.exists())
 

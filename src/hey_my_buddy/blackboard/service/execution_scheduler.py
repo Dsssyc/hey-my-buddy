@@ -363,6 +363,8 @@ class ExecutionScheduler:
 
         observation = self.client.query_attempt(binding)
         self._require_same_ledger(row, observation)
+        if any(observation.get(field) != value for field, value in binding.items()):
+            raise BoardError("NODE_RESPONSE_BINDING", "Execution Node observation belongs to a different attempt")
         status = observation["status"]
         if status == "unknown":
             if state == "inflight-unknown":
@@ -580,7 +582,9 @@ class ExecutionScheduler:
     def _stop_evidence(binding, observation):
         return binding | {"kind": "execution-node", "ledgerId": observation["ledgerId"],
                           "stopped": observation["stopped"], "cancelRequested": observation.get("cancelRequested", False),
-                          "execution": observation.get("stopReason"), "exitCode": observation.get("exitCode")}
+                          "execution": observation.get("stopReason"), "exitCode": observation.get("exitCode"),
+                          "stopInitiator": observation.get("stopInitiator"),
+                          "terminationReason": observation.get("terminationReason")}
 
     def _settle_stop(self, row, binding, observation):
         status = observation["status"]
@@ -591,15 +595,19 @@ class ExecutionScheduler:
         settled = self.store.recover_executions(row["attempt_id"], stopped_evidence={
             **self._stop_evidence(binding, observation), "status": status, "requestSha256": row["request_sha256"]})
         if settled:
-            self._cleanup(row, binding)
+            self._cleanup(row, binding, tombstone=True)
 
-    def _cleanup(self, row, binding):
+    def _cleanup(self, row, binding, *, tombstone=False):
         attempt_id = row["attempt_id"]
         if row["archive_sha256"] is not None:
             self.store.require_archive_cleanup(binding, row["archive_sha256"])
             reply = self.client.call("cleanup_archive", binding | {"archiveSha256": row["archive_sha256"]})
             if not reply["accepted"]:
                 raise BoardError("NODE_CLEANUP_REFUSED", "Execution Node did not confirm archive cleanup")
+        elif tombstone or row["dispatch_state"] == "accepted" and row["execution_state"] == "finished":
+            reply = self.client.call("cleanup_archive", binding)
+            if not reply["accepted"]:
+                raise BoardError("NODE_CLEANUP_REFUSED", "Execution Node did not confirm tombstone cleanup")
         cleanup_attempt_credentials(self.store.directory, attempt_private_adapter(row), row["task_id"], attempt_id)
         self.store.discard_node_input(binding, portable=not self.node.is_local)
         self._unbind(attempt_id)

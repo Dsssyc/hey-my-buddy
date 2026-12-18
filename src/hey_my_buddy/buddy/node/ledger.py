@@ -1,6 +1,7 @@
 """Durable dispatch admission and stop facts owned by an execution node."""
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import secrets
@@ -60,6 +61,11 @@ CREATE TABLE IF NOT EXISTS dispatches (
     archive_sha256 TEXT,
     archive_bytes INTEGER,
     archive_kind TEXT CHECK(archive_kind IN ('normal', 'interrupted')),
+    accepted_at TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    display_harness TEXT CHECK(display_harness IS NULL OR length(display_harness) <= 128),
+    display_model TEXT CHECK(display_model IS NULL OR length(display_model) <= 256),
     PRIMARY KEY (board_id, node_id, task_id, attempt_id, generation)
 );
 CREATE INDEX IF NOT EXISTS dispatch_unstopped ON dispatches (stopped)
@@ -141,6 +147,20 @@ class Ledger:
             if identity is None or identity["node_id"] != node_id or ledger_id not in (None, identity["ledger_id"]):
                 raise BoardError("NODE_LEDGER_MISMATCH", "Dispatch ledger identity differs from the configured node")
             self.ledger_id = identity["ledger_id"]
+            # The node ledger has no version marker. Extend existing ledgers in
+            # place before any reader can use the new display projection.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(dispatches)")}
+            additions = {
+                "accepted_at": "TEXT", "started_at": "TEXT", "finished_at": "TEXT",
+                "display_harness": "TEXT CHECK(display_harness IS NULL OR length(display_harness) <= 128)",
+                "display_model": "TEXT CHECK(display_model IS NULL OR length(display_model) <= 256)",
+            }
+            if missing := additions.keys() - columns:
+                db.execute("BEGIN IMMEDIATE")
+                with db:
+                    for name in additions:
+                        if name in missing:
+                            db.execute(f"ALTER TABLE dispatches ADD COLUMN {name} {additions[name]}")
             db.execute("PRAGMA foreign_keys=ON")
         except BaseException:
             db.close()
@@ -201,6 +221,38 @@ class Ledger:
                                           force_at, force, stop_initiator, stop_purpose, archive_sha256, launch FROM dispatches
                                    WHERE stopped = 0 OR status IN ('sealing','cleaning')""").fetchall()
 
+    def inbound(self, local_board_id: str, *, limit: int = 100):
+        with self.connection() as db:
+            where = "board_id != ? AND " if local_board_id is not None else ""
+            params = (local_board_id,) if local_board_id is not None else ()
+            # Every live attempt remains visible even after many newer results.
+            live = db.execute(f"""SELECT * FROM dispatches WHERE {where}
+                               (stopped=0 OR status IN ('sealing','cleaning'))
+                               ORDER BY rowid DESC""", params).fetchall()
+            recent = db.execute(f"""SELECT * FROM dispatches WHERE {where}
+                                 stopped=1 AND status NOT IN ('sealing','cleaning')
+                                 ORDER BY rowid DESC LIMIT ?""", (*params, limit)).fetchall()
+            return live + recent
+
+    def inbound_pending(self, board_id: str) -> bool:
+        with self.connection() as db:
+            return db.execute("""SELECT 1 FROM dispatches WHERE board_id=?
+                                 AND (stopped=0 OR status IN ('sealing','cleaning','archived','tombstoned')) LIMIT 1""",
+                              (board_id,)).fetchone() is not None
+
+    def acknowledge_tombstone(self, key: Attempt):
+        with self.write() as db:
+            row = self._row(db, key)
+            if row is None or row["archive_sha256"] is not None or row["status"] not in ("tombstoned", "cleaned"):
+                raise BoardError("NODE_STOP_BINDING", "Only a stopped, unarchived tombstone can be acknowledged")
+            if row["status"] == "cleaned":
+                return {"accepted": True, "status": "cleaned", "alreadyCleaned": True}
+            if not row["stopped"]:
+                raise BoardError("NODE_STOP_BINDING", "A live attempt cannot be acknowledged")
+            db.execute(f"UPDATE dispatches SET status='cleaned' WHERE {_KEY}", key.values)
+            self.changed(db)
+            return {"accepted": True, "status": "cleaned", "alreadyCleaned": False}
+
     @staticmethod
     def _count(db, board_id=None):
         query = "SELECT count(*) FROM dispatches WHERE (stopped = 0 OR status = 'sealing')"
@@ -228,9 +280,10 @@ class Ledger:
             if draining.is_set() or workspace_cleanup or self._count(db) >= self.capacity:
                 return {**key.fact(), "requestSha256": digest, "status": "busy",
                         "errorCode": "NODE_CAPACITY_BUSY", "retryAfterMs": 250}
-            db.execute(f"""INSERT INTO dispatches ({_COLUMNS}, request_sha256, launch, token, status)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'accepted')""",
-                       (*key.values, digest, canonical_json(fact), secrets.token_hex(32)))
+            db.execute(f"""INSERT INTO dispatches ({_COLUMNS}, request_sha256, launch, token, status, accepted_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?)""",
+                       (*key.values, digest, canonical_json(fact), secrets.token_hex(32),
+                        datetime.now(timezone.utc).isoformat()))
             self.changed(db)
         return {**key.fact(), "requestSha256": digest, "status": "accepted", "stopped": False}
 
@@ -246,22 +299,32 @@ class Ledger:
                 self.changed(db)
                 return {"accepted": True, "status": "tombstoned", "stopped": True,
                         "stopReason": "tombstoned", "tombstoned": True}
-            if not row["stopped"] and (not row["cancel_requested"] or force and not row["force"]):
+            owner_stop = fact.get("stopInitiator") == "node-owner"
+            if not row["stopped"] and (not row["cancel_requested"] or force and not row["force"] or owner_stop):
                 first = not row["cancel_requested"]
                 db.execute(f"""UPDATE dispatches SET cancel_requested = 1, force = ?, force_at = ?,
                                cancel_reason = ?, stop_initiator = ?, stop_purpose = ?
                                WHERE {_KEY}""",
                            (int(force), deadline,
-                            fact.get("reason") if first else row["cancel_reason"],
-                            fact.get("stopInitiator") if first else row["stop_initiator"],
-                            fact.get("stopPurpose") if first else row["stop_purpose"], *key.values))
+                            fact.get("reason") if first or owner_stop else row["cancel_reason"],
+                            fact.get("stopInitiator") if first or owner_stop else row["stop_initiator"],
+                            fact.get("stopPurpose") if first or owner_stop else row["stop_purpose"], *key.values))
                 self.changed(db)
+            row = self._row(db, key)
             return {"accepted": True, **stop_view(row), "tombstoned": row["status"] == "tombstoned"}
 
     def mark_running(self, key: Attempt):
         with self.write() as db:
-            if db.execute(f"UPDATE dispatches SET status = 'running' WHERE {_KEY} AND status = 'accepted'",
-                          key.values).rowcount:
+            if db.execute(f"UPDATE dispatches SET status = 'running', started_at=COALESCE(started_at,?)"
+                          f" WHERE {_KEY} AND status = 'accepted'",
+                          (datetime.now(timezone.utc).isoformat(), *key.values)).rowcount:
+                self.changed(db)
+
+    def record_display(self, key: Attempt, harness: str | None, model: str | None):
+        with self.write() as db:
+            if db.execute(f"""UPDATE dispatches SET display_harness=COALESCE(display_harness,?),
+                              display_model=COALESCE(display_model,?) WHERE {_KEY} AND stopped=0""",
+                          (harness, model, *key.values)).rowcount:
                 self.changed(db)
 
     def record_force(self, key: Attempt):
@@ -344,8 +407,8 @@ class Ledger:
             else:
                 status = "sealing"
             db.execute(f"""UPDATE dispatches SET status = ?, stopped = 1, stop_reason = ?,
-                           probe_unknown = 0, exit_code = ? WHERE {_KEY}""",
-                       (status, reason, exit_code, *key.values))
+                           probe_unknown = 0, exit_code = ?, finished_at=COALESCE(finished_at,?) WHERE {_KEY}""",
+                       (status, reason, exit_code, datetime.now(timezone.utc).isoformat(), *key.values))
             self.changed(db)
 
     def harness_preparation(self, key, command_id, request):

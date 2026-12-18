@@ -11,6 +11,7 @@ import json
 import os
 import socket
 import sys
+import threading
 from support import FIXTURE_NODE_ID
 import unittest
 from unittest import mock
@@ -158,6 +159,38 @@ class ConsoleTestCase(BoardTestCase):
 
 
 class ConsoleSecurityTests(ConsoleTestCase):
+    def test_pairing_does_not_block_console_reads(self):
+        board = self.board()
+        _, browser = self.open_console(board)
+        csrf = browser.bootstrap()["csrfToken"]
+        entered = threading.Event()
+        release = threading.Event()
+        replies = []
+
+        def pair(*_args, **_kwargs):
+            entered.set()
+            if not release.wait(10):
+                raise RuntimeError("pairing fixture was not released")
+            return {"requestId": "fixture"}
+
+        board.service.network = mock.Mock()
+        board.service.network.mesh.pair.side_effect = pair
+        board.service.network.network_status.return_value = {
+            "configured": False, "running": False, "relayId": None, "bridgeUrl": None,
+        }
+        thread = threading.Thread(target=lambda: replies.append(
+            browser.command("mesh_pair", {"target": "example-node"}, csrf=csrf)), daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(5))
+            status, _, body = browser.command("selection_list", {}, csrf=csrf)
+            self.assertEqual(status, 200, body)
+        finally:
+            release.set()
+            thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(replies[0][0], 200, replies[0][2])
+
     def test_console_starts_without_reverse_dns(self):
         board = self.board()
         with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("reverse DNS")):
@@ -420,7 +453,8 @@ class ConsoleSecurityTests(ConsoleTestCase):
         board.service.nodes = mock.Mock()
         candidate = board.service.nodes.candidate.return_value
         candidate.call.return_value = {"ledgerId": "00000000-0000-4000-8000-000000000098",
-                                       "nodeName": "Remote host", "platform": "Windows", "arch": "AMD64"}
+                                       "nodeName": "Remote host", "platform": "Windows", "arch": "AMD64",
+                                       "nodeBoardId": peer_board_id}
         params = {"nodeId": node_id, "nodeName": "Remote host", "nodeAlias": "Windows lab", "relayRoute": route,
                   "token": token, "accountScope": "separate", "peerBoardId": peer_board_id}
         rejected, _, _ = browser.command("node_pair", params, csrf="invalid")
@@ -430,6 +464,12 @@ class ConsoleSecurityTests(ConsoleTestCase):
             rejected, _, body = browser.command("node_pair", params, csrf=csrf)
             self.assertNotEqual(rejected, 200)
             self.assertNotIn(token.encode(), body)
+        wrong_board = candidate.call.return_value | {"nodeBoardId": "00000000-0000-4000-8000-000000000096"}
+        with mock.patch.object(candidate, "call", return_value=wrong_board):
+            rejected, _, body = browser.command("node_pair", params, csrf=csrf)
+            self.assertEqual(rejected, 400, body)
+            self.assertNotIn(token.encode(), body)
+            self.assertEqual(len(board.store.list_nodes()), 1)
         accepted, _, body = browser.command("node_pair", params, csrf=csrf)
         self.assertEqual(accepted, 200, body)
         self.assertNotIn(token.encode(), body)
@@ -456,9 +496,9 @@ class ConsoleSecurityTests(ConsoleTestCase):
         refused, _, _ = browser.command("node_network", {"action": "disable"}, csrf=csrf)
         self.assertEqual(refused, 403)
         refused, _, _ = browser.command("node_stop", {"nodeId": local["nodeId"], "requireIdle": True}, csrf=csrf)
-        self.assertEqual(refused, 403)
+        self.assertEqual(refused, 404)
         refused, _, _ = browser.command("node_stop", {"nodeId": node_id, "requireIdle": True}, csrf=csrf)
-        self.assertEqual(refused, 403)
+        self.assertEqual(refused, 404)
         accepted, _, body = browser.command("node_revoke", {"nodeId": node_id}, csrf=csrf)
         self.assertEqual(accepted, 200, body)
         revoked = browser.bootstrap()

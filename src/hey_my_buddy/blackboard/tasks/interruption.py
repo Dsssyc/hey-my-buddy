@@ -55,11 +55,15 @@ def recover(board, *, attempt_id: str, stopped_evidence: dict) -> list[dict]:
             return []
         if stopped_evidence.get("kind") != "execution-node" or stopped_evidence.get("status") != "tombstoned":
             raise BoardError("NODE_STOP_BINDING", "A started attempt requires the execution node's archive")
-    if attempt['stop_purpose'] == 'pause':
+    node_owner_stop = (stopped_evidence.get('stopInitiator') == 'node-owner'
+                       and stopped_evidence.get('terminationReason') == 'node-owner-stop')
+    if attempt['stop_purpose'] == 'pause' and not node_owner_stop:
         return [board.release_execution(attempt_id, reason='execution-process-not-created',
                                         stop_evidence=stopped_evidence)]
 
-    reason = _stop_reason(attempt)
+    # The settlement transaction validates the node's complete binding and
+    # adopts its stop fact with the cancelled result.
+    reason = 'node-owner-stop' if node_owner_stop else _stop_reason(attempt)
     report = {"attemptId": attempt_id, "status": "cancelled", "shutdownConfirmed": True,
               "result": {"interruptionEvidence": {"kind": stopped_evidence["execution"]}},
               "artifacts": [], "error": "Execution stopped before process creation",

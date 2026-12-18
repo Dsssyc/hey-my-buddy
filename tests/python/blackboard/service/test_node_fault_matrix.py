@@ -291,7 +291,7 @@ class NodeFaultMatrixTests(BoardTestCase):
         local_fixture, local_codex = self.harness("local-codex")
         options = {"HMB_CODEX_CLI": local_codex, "HMB_MAX_CONCURRENT": "4"}
         with bridge(self.directory, test_binary(self)) as mesh, self.daemon(env=options):
-            board = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
+            board = self.call("node-network", action="configure", network=mesh)
             root = self.directory / "remote"
             init = configure_peer({"stateDir": str(root), "nodeName": "matrix", "boardId": board["boardId"],
                               "network": mesh | {"relayId": "matrix", "seeds": [board["seedUrl"]]}})

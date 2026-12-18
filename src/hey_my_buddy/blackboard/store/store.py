@@ -2523,6 +2523,9 @@ class BoardStore:
                     or dispatch["archive_sha256"] is not None or dispatch["receipt_sha256"] is not None
                     or attempt["identity_confirmed_at"] is not None):
                 raise BoardError("NODE_STOP_BINDING", "Unstarted cancellation requires an empty dispatch tombstone")
+            if ((evidence.get("stopInitiator") == "node-owner")
+                    != (evidence.get("terminationReason") == "node-owner-stop")):
+                raise BoardError("NODE_STOP_BINDING", "Node owner tombstone has inconsistent stop facts")
             return
         received = connection.execute("SELECT sha256 FROM attempt_received_receipts WHERE attempt_id=?",
                                       (attempt["attempt_id"],)).fetchone()
@@ -2535,6 +2538,10 @@ class BoardStore:
                 or evidence.get("execution") not in ("identity-absent", "boot-changed", "job-empty",
                                                      "spawn-unpublished", "spawn-failed", "launch-material-invalid")):
             raise BoardError("NODE_STOP_BINDING", "Archive does not carry usable execution stop evidence")
+        owner = evidence.get("stopInitiator") == "node-owner"
+        owner_reason = evidence.get("terminationReason") == "node-owner-stop"
+        if owner_reason != (owner and evidence["archiveKind"] == "interrupted"):
+            raise BoardError("NODE_STOP_BINDING", "Node owner stop does not match the interrupted archive")
 
     def require_archive_cleanup(self, binding, archive_sha256):
         with self.db.read() as connection:
@@ -2662,6 +2669,19 @@ class BoardStore:
             attempt = self._attempt_row(connection, attempt_id_param)
             if (completion_evidence or {}).get("kind") == "execution-node":
                 self._require_node_settlement(connection, attempt, completion_evidence)
+            node_owner_stop = termination_reason == "node-owner-stop"
+            if node_owner_stop:
+                proof = completion_evidence or {}
+                interrupted = proof.get("archiveKind") == "interrupted" or proof.get("status") == "tombstoned"
+                if (status != "cancelled" or completion_evidence is None
+                        or not interrupted or proof.get("stopInitiator") != "node-owner"
+                        or proof.get("terminationReason") != "node-owner-stop"
+                        or proof.get("cancelRequested") is not True):
+                    raise BoardError("NODE_STOP_BINDING", "Node owner stop requires a bound interrupted cancellation")
+            elif ((completion_evidence or {}).get("stopInitiator") == "node-owner"
+                  and ((completion_evidence or {}).get("archiveKind") == "interrupted"
+                       or (completion_evidence or {}).get("status") == "tombstoned")):
+                raise BoardError("NODE_STOP_BINDING", "Interrupted node owner stop requires its cancelled receipt")
             if isinstance(result, dict) and isinstance(result.get("inputFailure"), dict):
                 harness = attempt["model_harness"] or attempt["adapter"]
                 if result["inputFailure"]["harness"]["name"] != harness:
@@ -2776,7 +2796,10 @@ class BoardStore:
             cursor = connection.execute(
                 "UPDATE attempts SET execution_state=?, result_json=?, result_form=COALESCE(result_form,'current-report-v2'),"
                 " shutdown_confirmed=?, runtime_identity=COALESCE(?, runtime_identity),"
-                " stop_initiator=COALESCE(stop_initiator,?), finished_at=?, connection_reason=NULL,"
+                " stop_initiator=CASE WHEN ? THEN 'node-owner' ELSE COALESCE(stop_initiator,?) END,"
+                " stop_purpose=CASE WHEN ? THEN 'end' ELSE stop_purpose END,"
+                " cancel_requested_at=CASE WHEN ? THEN COALESCE(cancel_requested_at,?) ELSE cancel_requested_at END,"
+                " finished_at=?, connection_reason=NULL,"
                 " probe_unknown=0, waiting_reason=NULL, updated_at=?, revision=revision+1"
                 " WHERE attempt_id=? AND revision=?",
                 (
@@ -2784,8 +2807,12 @@ class BoardStore:
                     canonical_json(payload),
                     1 if shutdown_confirmed else 0,
                     request["runtimeIdentity"],
+                    int(node_owner_stop),
                     "unknown" if (termination_reason == "unknown-stop"
                                   or (shutdown_evidence or {}).get("terminationReason") == "unknown-stop") else None,
+                    int(node_owner_stop),
+                    int(node_owner_stop),
+                    now,
                     now,
                     now,
                     attempt["attempt_id"],
@@ -3021,6 +3048,7 @@ class BoardStore:
                 raise BoardError("CONFLICT", "An acknowledged execution must be settled from process evidence")
             if (stop_evidence or {}).get("kind") == "execution-node":
                 self._require_node_settlement(connection, attempt, stop_evidence)
+            node_owner_stop = (stop_evidence or {}).get("terminationReason") == "node-owner-stop"
             if (stop_evidence or {}).get("kind") == "board-input-not-dispatched":
                 dispatch = self.attempt_dispatch(connection, attempt_id)
                 if (dispatch is None or dispatch["dispatch_state"] != "preparing-input"
@@ -3030,8 +3058,12 @@ class BoardStore:
             self._transition_attempt(connection, attempt, "finished")
             connection.execute(
                 "UPDATE attempts SET finished_at=?, updated_at=?, shutdown_confirmed=1,"
+                " stop_initiator=CASE WHEN ? THEN 'node-owner' ELSE stop_initiator END,"
+                " stop_purpose=CASE WHEN ? THEN 'end' ELSE stop_purpose END,"
+                " cancel_requested_at=CASE WHEN ? THEN COALESCE(cancel_requested_at,?) ELSE cancel_requested_at END,"
                 " revision=revision+1 WHERE attempt_id=?",
-                (now, now, attempt["attempt_id"]),
+                (now, now, int(node_owner_stop), int(node_owner_stop), int(node_owner_stop), now,
+                 attempt["attempt_id"]),
             )
             proof = stop_evidence or {"kind": "process-not-created"}
             connection.execute("INSERT INTO attempt_shutdown_evidence VALUES(?,?,?,?)",
@@ -3039,6 +3071,7 @@ class BoardStore:
             task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
             micro_task = self.workflow._run_optional(connection, task["task_id"])
             cancelled = (task["state"] == "cancelling" or attempt["cancel_requested_at"] is not None
+                         or node_owner_stop
                          or micro_task is not None and micro_task["state"] == "cancelled")
             self._transition_task(connection, task, "cancelled" if cancelled else "failed")
             connection.execute(

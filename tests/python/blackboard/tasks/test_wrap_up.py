@@ -157,7 +157,7 @@ class WrapUpStopTests(WorkflowTestCase):
     def test_stop_reasons_require_confirmed_shutdown_and_durable_matching_facts(self):
         self.assertEqual(set(TERMINATION_REASONS), {
             "completed", "pause", "wrap-up", "grace-expired", "forced-stop", "console-stop",
-            "service-stop", "unknown-stop", "deadline", "harness-error", "transport-error", "interrupted",
+            "service-stop", "node-owner-stop", "unknown-stop", "deadline", "harness-error", "transport-error", "interrupted",
             "workspace-error",
         })
         board = self.board()

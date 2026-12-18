@@ -58,15 +58,23 @@ class Schema47To48Tests(BoardTestCase):
                         db.execute("UPDATE execution_nodes SET node_name=?,platform=?,alias=? WHERE is_local=1",
                                    (old_name, platform, alias))
                     expected = [dict(row) for row in db.execute(_NODES)]
+                    attempts = [dict(row) for row in db.execute("SELECT rowid,* FROM attempts ORDER BY rowid")]
+                    self.assertTrue(attempts)
                     for row in expected:
                         row.update(account_scope="shared", peer_board_id=None)
                         if row["is_local"]:
                             row.update(node_name=f"{prefix}-{local_id[:4].lower()}", alias=alias or "local")
                     self.assertEqual(upgrade_state(state), {"sourceSchema": 47, "targetSchema": 48})
                     self.assertEqual([dict(row) for row in db.execute(_NODES)], expected)
+                    self.assertEqual([dict(row) for row in db.execute("SELECT rowid,* FROM attempts ORDER BY rowid")], attempts)
                     self.assertEqual(resolve_execution_target(db, "local")["node_id"], local_id)
                     self.assertEqual(list(map(tuple, db.execute(_SCHEMA))), current_schema)
                     self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                    with db:
+                        db.execute("UPDATE attempts SET stop_initiator='node-owner' WHERE rowid=?",
+                                   (attempts[0]["rowid"],))
+                    self.assertEqual(db.execute("SELECT stop_initiator FROM attempts WHERE rowid=?",
+                                                (attempts[0]["rowid"],)).fetchone()[0], "node-owner")
 
     def test_constraints_apply_after_rebuild(self):
         state = self.directory / "constraints"

@@ -24,7 +24,7 @@ CONTRACT_SOURCE = ROOT / "src/hey_my_buddy/protocol/contracts.py"
 NODE_SOURCE = CONTRACT_SOURCE.with_name("node_control.py")
 SIGNATURE_FIXTURE = Path(__file__).with_name("contract_signatures.json")
 RESOURCE_NAMES = ("BuddyControl", "ExecutionLive")
-NODE_RESOURCE_NAMES = ("NodeControl", "NodeExecutionSink", "BoardInput")
+NODE_RESOURCE_NAMES = ("NodePairing", "NodeControl", "NodeExecutionSink", "BoardInput")
 PAYLOAD_SPEC_NAMES = ("ENVELOPE_SPEC", "CHUNK_SPEC", "HINT_SPEC")
 
 
@@ -57,9 +57,10 @@ def _parsed_spec(spec: dict) -> dict:
         return json.loads(compiled.canonical_json())
 
 
-def _fact_digest(schemas: dict) -> str:
+def _fact_digest(schemas: dict, pairing_schemas: dict | None = None) -> str:
     return _digest({
         "methods": schemas,
+        "pairingMethods": node_control.PAIRING_FACT_SCHEMAS if pairing_schemas is None else pairing_schemas,
         "callIdPattern": node_control.CALL_ID_PATTERN,
         "callIdSeparator": node_control.CALL_ID_SEPARATOR,
         "boardIdMetadata": node_control.BOARD_ID_METADATA,
@@ -71,6 +72,7 @@ def _fact_digest(schemas: dict) -> str:
         "inquiryIdPattern": node_control.INQUIRY_ID_PATTERN.pattern,
         "maxQuestionBytes": node_control.MAX_QUESTION_BYTES,
         "maxControlBytes": node_control.MAX_CONTROL_BYTES,
+        "maxPairingBytes": node_control.MAX_PAIRING_BYTES,
         "maxChunkBytes": node_control.MAX_CHUNK_BYTES,
         "maxDiscoveryBytes": node_control.MAX_DISCOVERY_BYTES,
         "maxInputBytes": node_control.MAX_INPUT_BYTES,
@@ -113,7 +115,7 @@ class ContractVersionTests(unittest.TestCase):
 
         names = set(vars(BuddyControl))
         self.assertEqual({name for name in names if name.startswith("node_")}, {
-            "node_network", "node_pair", "node_revoke", "node_stop", "node_list", "node_rename",
+            "node_network", "node_pair", "node_revoke", "node_list", "node_rename",
         })
 
     def test_bare_imports_do_not_load_fastdb_or_numpy(self):
@@ -144,7 +146,8 @@ class ContractVersionTests(unittest.TestCase):
 
     def test_node_decorator_changes_ast_and_descriptor_digests(self):
         source = NODE_SOURCE.read_text(encoding="utf-8")
-        changed = source.replace("    @cc.read\n", "", 1)
+        class_start = source.index("class NodeControl:")
+        changed = source[:class_start] + source[class_start:].replace("    @cc.read\n", "", 1)
         self.assertNotEqual(
             contract_signature_digest(changed, NODE_RESOURCE_NAMES, include_class_decorators=True),
             contract_signature_digest(source, NODE_RESOURCE_NAMES, include_class_decorators=True),
@@ -166,5 +169,11 @@ class ContractVersionTests(unittest.TestCase):
 
     def test_node_fact_field_changes_the_fact_digest(self):
         changed = deepcopy(node_control.NODE_FACT_SCHEMAS)
-        changed["cleanup_archive"]["request"]["required"].pop("archiveSha256")
+        changed["cleanup_archive"]["request"]["optional"].pop("archiveSha256")
         self.assertNotEqual(_fact_digest(changed), _fact_digest(node_control.NODE_FACT_SCHEMAS))
+
+    def test_pairing_fact_field_changes_the_fact_digest(self):
+        changed = deepcopy(node_control.PAIRING_FACT_SCHEMAS)
+        changed["complete_pair"]["request"]["required"].pop("challengeSecret")
+        self.assertNotEqual(_fact_digest(node_control.NODE_FACT_SCHEMAS, changed),
+                            _fact_digest(node_control.NODE_FACT_SCHEMAS))

@@ -47,7 +47,8 @@ def pull_board_input(endpoint, token, fact, destination):
     runtime = cc.Runtime(inherit_env=False)
     with ExitStack() as resources:
         resources.callback(runtime.shutdown, timeout=2)
-        runtime.set_local_endpoint(root=endpoint["ipcRoot"])
+        if endpoint["ipcRoot"] is not None:
+            runtime.set_local_endpoint(root=endpoint["ipcRoot"])
         proxy = runtime.connect(BoardInput, address=endpoint["address"],
                                 name=endpoint.get("name", BoardInput.__name__), timeout=5)
         resources.callback(cc.close, proxy)
@@ -376,7 +377,8 @@ class _Target:
             if endpoint.node_id != self.node_id:
                 raise BoardError("NODE_IDENTITY_MISMATCH", "Endpoint belongs to a different execution node")
             if not self.configured:
-                self.runtime.set_local_endpoint(root=endpoint.ipc_root)
+                if endpoint.ipc_root is not None:
+                    self.runtime.set_local_endpoint(root=endpoint.ipc_root)
                 self.endpoint_root = endpoint.ipc_root
                 self.configured = True
             elif self.endpoint_root != endpoint.ipc_root:

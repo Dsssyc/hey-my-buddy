@@ -34,7 +34,10 @@ from .live_registry import LiveRegistry
 PROTOCOL_VERSION = 2
 
 CONSOLE_NODE_OPERATIONS = frozenset({
-    "node.network", "node.pair", "node.revoke", "node.stop", "node.list", "node.rename",
+    "node.network", "node.pair", "node.revoke", "node.list", "node.rename",
+    "mesh.configure", "mesh.link", "mesh.join", "mesh.invite", "mesh.pair", "mesh.complete",
+    "mesh.requests", "mesh.approve", "mesh.reject", "mesh.discover",
+    "inbound.list", "inbound.stop", "inbound.revoke",
 })
 
 #: Operations exposed on ``BuddyControl``. Used for capability reporting and to
@@ -58,9 +61,21 @@ CONTROL_OPERATIONS = (
     "node_network",
     "node_pair",
     "node_revoke",
-    "node_stop",
     "node_list",
     "node_rename",
+    "mesh_configure",
+    "mesh_link",
+    "mesh_join",
+    "mesh_invite",
+    "mesh_pair",
+    "mesh_complete",
+    "mesh_requests",
+    "mesh_approve",
+    "mesh_reject",
+    "mesh_discover",
+    "inbound_list",
+    "inbound_stop",
+    "inbound_revoke",
     "service_control",
     "console",
     "reminder_settings_set",
@@ -151,10 +166,10 @@ class _BaseResource:
             workflow_module.set_request_scope(scope)
             try:
                 common_cli = {"health", "capabilities", "harness.set", "cooling.clear", "runtime.info", "storage.plan", "storage.apply", "project.relocate", "worker.sessions", "service.control", "console"}
-                if (operation.startswith("node.") and scope["kind"] != workflow_module.SERVICE_KIND
+                if (operation.startswith(("node.", "mesh.", "inbound.")) and scope["kind"] != workflow_module.SERVICE_KIND
                         and not (scope["kind"] == workflow_module.CONSOLE_KIND and operation in CONSOLE_NODE_OPERATIONS)):
                     raise BoardError("FORBIDDEN", "Node management requires local service authority")
-                if operation in common_cli or operation.startswith(("concurrency.group.", "cooling.group.", "node.")):
+                if operation in common_cli or operation.startswith(("concurrency.group.", "cooling.group.", "node.", "mesh.", "inbound.")):
                     from ...protocol.requests import parse_request, dump_request
                     params = dump_request(parse_request(operation.replace(".", "_"), params, audience="service"))
                 if self.store.upgrading():
@@ -171,7 +186,7 @@ class _BaseResource:
                     health is not None
                     and getattr(self, 'automatic_discovery', False)
                     and operation not in PURE_OBSERVATION_OPERATIONS
-                    and not operation.startswith("node.")
+                    and not operation.startswith(("node.", "mesh.", "inbound."))
                 )
                 with bound(health.all()) if bind_harnesses else nullcontext():
                     result = handler(params)
@@ -183,7 +198,7 @@ class _BaseResource:
         except RecursionError:
             return schemas.encode({"error": {"code": "INVALID_ARGUMENT", "message": "Request is too deeply nested"}})
         except Exception as error:
-            if operation == "node.pair":
+            if operation == "node.pair" or operation.startswith("mesh."):
                 # Neither exception text nor a traceback from the credential exchange is public.
                 logging.error("node.pair failed inside the service (%s)", type(error).__name__)
                 return schemas.encode({"error": {"code": "INTERNAL_ERROR", "message": "Node pairing failed inside the service"}})
@@ -730,27 +745,32 @@ class BoardService(_BaseResource):
                 raise BoardError(error.code, "Could not verify the execution node for pairing", nodeId=node_id) from None
             if params.get("ledgerId") not in (None, info["ledgerId"]):
                 raise BoardError("NODE_LEDGER_MISMATCH", "Pairing credentials name a different dispatch ledger")
+            peer_board_id = info["nodeBoardId"]
+            if peer_board_id == identity or params.get("peerBoardId", peer_board_id) != peer_board_id:
+                raise BoardError("INVALID_ARGUMENT", "Pairing credentials name a different peer Board")
+            params["peerBoardId"] = peer_board_id
             with self._node_settings_lock:
                 result = self.store.pair_node(params, info)
                 self.nodes.forget(node_id, current=(params["relayRoute"], params["token"]))
-                return result
+            relay = getattr(self.network, "relay", None)
+            if relay is not None:
+                relay.allow_peer(params["relayRoute"])
+            return result
         return self._guard("node.pair", request_json, handler)
 
     def node_revoke(self, request_json: str) -> str:
         def handler(params):
             with self._node_settings_lock:
                 try:
-                    return self.store.revoke_node(params["nodeId"])
+                    result = self.store.revoke_node(params["nodeId"])
                 finally:
                     if self.nodes is not None:
                         self.nodes.forget(params["nodeId"])
+            relay = getattr(self.network, "relay", None)
+            if relay is not None:
+                relay.forget_peer(f"hmb-node-{params['nodeId']}")
+            return result
         return self._guard("node.revoke", request_json, handler)
-
-    def node_stop(self, request_json: str) -> str:
-        def handler(_params):
-            raise BoardError("FORBIDDEN", "Use local service control to stop the unified daemon")
-
-        return self._guard("node.stop", request_json, handler)
 
     def node_list(self, request_json: str) -> str:
         return self._guard("node.list", request_json,
@@ -759,6 +779,73 @@ class BoardService(_BaseResource):
     def node_rename(self, request_json: str) -> str:
         return self._guard("node.rename", request_json,
                            lambda params: self.store.rename_node(params["nodeId"], params["nodeAlias"]))
+
+    def _require_mesh(self):
+        mesh = getattr(self._require_node_network(), "mesh", None)
+        if mesh is None:
+            raise BoardError("C4_UNAVAILABLE", "Personal mesh is unavailable")
+        return mesh
+
+    def mesh_configure(self, request_json: str) -> str:
+        return self._guard("mesh.configure", request_json,
+                           lambda params: self._require_mesh().configure(params["network"]))
+
+    def mesh_link(self, request_json: str) -> str:
+        return self._guard("mesh.link", request_json, lambda _: self._require_mesh().link())
+
+    def mesh_join(self, request_json: str) -> str:
+        return self._guard("mesh.join", request_json, lambda params: self._require_mesh().join(params["link"]))
+
+    def mesh_invite(self, request_json: str) -> str:
+        return self._guard("mesh.invite", request_json,
+                           lambda params: self._require_mesh().invite(include_mesh=params.get("includeMesh", False)))
+
+    def mesh_pair(self, request_json: str) -> str:
+        return self._guard("mesh.pair", request_json,
+                           lambda params: self._require_mesh().pair(
+                               params["target"], direction="bidirectional" if params.get("bidirectional", False) else "one-way"))
+
+    def mesh_complete(self, request_json: str) -> str:
+        return self._guard("mesh.complete", request_json,
+                           lambda params: self._require_mesh().complete(params["requestId"]))
+
+    def mesh_requests(self, request_json: str) -> str:
+        return self._guard("mesh.requests", request_json, lambda _: self._require_mesh().requests())
+
+    def mesh_approve(self, request_json: str) -> str:
+        return self._guard("mesh.approve", request_json,
+                           lambda params: self._require_mesh().approve(params["requestId"]))
+
+    def mesh_reject(self, request_json: str) -> str:
+        return self._guard("mesh.reject", request_json,
+                           lambda params: self._require_mesh().reject(params["requestId"]))
+
+    def mesh_discover(self, request_json: str) -> str:
+        return self._guard("mesh.discover", request_json, lambda _: self._require_mesh().discover())
+
+    def _require_local_node(self):
+        if self.node is None:
+            raise BoardError("C4_UNAVAILABLE", "The local execution node is unavailable")
+        return self.node
+
+    def inbound_list(self, request_json: str) -> str:
+        return self._guard("inbound.list", request_json,
+                           lambda _: {"attempts": self._require_local_node().list_inbound_attempts()})
+
+    def inbound_stop(self, request_json: str) -> str:
+        def handler(params):
+            binding = {key: params[key] for key in ("boardId", "nodeId", "taskId", "attemptId", "generation")}
+            return self._require_local_node().stop_inbound_attempt(binding, ledger_id=params["ledgerId"])
+        return self._guard("inbound.stop", request_json, handler)
+
+    def inbound_revoke(self, request_json: str) -> str:
+        def handler(params):
+            result = self._require_local_node().revoke_inbound(params["boardId"])
+            relay = getattr(self.network, "relay", None)
+            if relay is not None and result.get("peerNodeId"):
+                relay.forget_peer(f"hmb-node-{result['peerNodeId']}")
+            return result
+        return self._guard("inbound.revoke", request_json, handler)
 
     def _group_operation(self, operation, request_json, mutate):
         def handler(params):

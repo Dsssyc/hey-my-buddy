@@ -85,7 +85,7 @@ class _BoardInput:
 
 
 class Daemon:
-    def __init__(self, directory: Path, *, start_node):
+    def __init__(self, directory: Path, *, start_node, register_pairing_relay=None):
         self.directory = get_state_dir(directory)
         self.stopping = threading.Event()
         self._maintenance: threading.Thread | None = None
@@ -122,7 +122,9 @@ class Daemon:
         self.node = None
         self.nodes = None
         self.start_node = start_node
+        self.register_pairing_relay = register_pairing_relay
         self.relay = None
+        self.mesh = None
         self._network_lock = threading.RLock()
 
     def acquire_exclusive(self) -> None:
@@ -173,6 +175,19 @@ class Daemon:
             self.nodes = NodePool(self.store, self.node, relay=lambda: self.relay)
             self.store.node_pool = self.nodes
             self.store.local_node = self.node
+            from .mesh_pairing import MeshPairing
+            self.mesh = MeshPairing(
+                self.directory, node_id=self.node.node_id, board_id=self.node.board_id,
+                node_name=lambda: self.node.runtime.name,
+                local_info=lambda: self.node.call("node_info"),
+                network_status=self.network_status,
+                configure_network=lambda network: self.configure_network({"action": "configure", "network": network}),
+                grant_inbound=self._grant_pairing_inbound,
+                verify_node=self._verify_pairing_node,
+                commit_outbound=self._commit_pairing_node,
+                upgrading=self.store.upgrading,
+            )
+            self.register_pairing_relay = self.mesh.register_relay
             service = self.service()
             self.node.bind_service(service)
             self.harnesses = service.harnesses
@@ -218,28 +233,64 @@ class Daemon:
     def _register_relay_input(self, url, ipc_root):
         relay_runtime = cc.Runtime(inherit_env=False)
         try:
-            relay_runtime.set_local_endpoint(root=ipc_root)
+            if ipc_root is not None:
+                relay_runtime.set_local_endpoint(root=ipc_root)
             relay_runtime.set_relay_anchor(url)
             resource = _BoardInput(self.store, self.node.board_id)
             input_route = f"hmb-board-input-{self.node.board_id}"
 
-            def admit(context):
-                if context.route_name == input_route:
-                    return resource.admit(context)
-                return self.node.admit_remote(context)
-
-            relay_runtime.set_server(admission_hook=admit, max_payload_size=2 * MAX_CHUNK_BYTES,
+            relay_runtime.set_server(admission_hook=resource.admit, max_payload_size=2 * MAX_CHUNK_BYTES,
                                      outcome_max_retained_bytes=4 * MAX_CHUNK_BYTES)
             relay_runtime.register(BoardInput, resource, name=input_route,
                                    concurrency=cc.ConcurrencyConfig(mode="parallel"))
-            self.node.register_relay(relay_runtime)
         except BaseException:
             relay_runtime.shutdown(timeout=5)
             raise
         return relay_runtime
 
+    def _verify_pairing_node(self, node_id, token, expected_board_id):
+        candidate = self.nodes.candidate(node_id, f"hmb-node-{node_id}", token)
+        try:
+            info = candidate.call("node_info")
+        finally:
+            candidate.client.close()
+        if info["nodeId"] != node_id or info["nodeBoardId"] != expected_board_id:
+            raise BoardError("NODE_IDENTITY_MISMATCH", "Paired node identity differs from the preview")
+        return info
+
+    def _commit_pairing_node(self, params, info):
+        with self._network_lock:
+            result = self.store.pair_node(params, info)
+            if self.relay is not None:
+                self.relay.allow_peer(params["relayRoute"])
+            return result
+
+    def _grant_pairing_inbound(self, record):
+        with self._network_lock:
+            result = self.node.grant_inbound(record)
+            if self.relay is not None:
+                self.relay.allow_peer(f"hmb-node-{record['peerNodeId']}")
+            return result
+
+    def _register_relay_runtimes(self, url, ipc_root):
+        runtimes = []
+        try:
+            if self.register_pairing_relay is None:
+                raise RuntimeError("Pairing registration is unavailable")
+            runtimes.append(self.register_pairing_relay(url, ipc_root))
+            runtimes.append(self.node.register_relay(url, ipc_root))
+            runtimes.append(self._register_relay_input(url, ipc_root))
+        except BaseException:
+            for runtime in reversed(runtimes):
+                runtime.shutdown(timeout=5)
+            raise
+        return runtimes
+
     def _start_relay(self, network):
-        relay = C4RelaySupervisor(self.directory / "network", network, self._register_relay_input)
+        routes = (f"hmb-pair-{self.node.node_id}", f"hmb-node-{self.node.node_id}",
+                  f"hmb-board-input-{self.node.board_id}")
+        relay = C4RelaySupervisor(self.directory / "network", network, self._register_relay_runtimes,
+                                  routes=routes)
         relay.start()
         self.relay = relay
 
@@ -271,9 +322,14 @@ class Daemon:
                     previous = read_private_json(path)
                 except FileNotFoundError:
                     previous = None
-                network.setdefault("relayId", f"hmb-node-{self.node.node_id}")
+                relay_id = f"hmb-node-{self.node.node_id}"
+                if network.get("relayId", relay_id) != relay_id:
+                    raise BoardError("INVALID_ARGUMENT", "relayId must be the local node identity")
+                network["relayId"] = relay_id
                 if network.get("bridge") and "clusterSecret" not in network:
-                    previous_secret = previous.get("clusterSecret") if previous is not None else None
+                    previous_secret = (previous.get("clusterSecret")
+                                       if previous is not None and previous.get("bridge") == network["bridge"]
+                                       else None)
                     network["clusterSecret"] = previous_secret or secrets.token_hex(32)
                 if previous != network:
                     if previous is not None and previous["relayId"] != network["relayId"] and self.relay is not None:

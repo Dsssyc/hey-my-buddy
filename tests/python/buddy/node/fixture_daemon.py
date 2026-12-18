@@ -112,6 +112,10 @@ def run_node(root, *, board_state=None, strict=False):
             local_input = lambda fact, destination: read_local_input(store, fact, destination)
         node = CutpointNode(root, board_state=board_state, local_board_id=local_board,
                             local_input=local_input, relay_endpoint=lambda: relay.endpoint())
+        if local_board is None:
+            # The standalone fixture has no Blackboard, but its public node
+            # identity still needs a stable board UUID for pairing responses.
+            node.local_board_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fixture-node-board:{config['nodeId']}"))
         node.start()
         resources.callback(node.close)
         node.control = CutpointControl(node)

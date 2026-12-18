@@ -2,6 +2,7 @@
 import os
 import signal
 import sys
+import c_two as cc
 
 from ..blackboard.service.daemon import Daemon, DRAIN_SECONDS_DEFAULT, atomic_json
 from ..buddy.node.daemon import NodeRuntime
@@ -10,7 +11,7 @@ from ..errors import BoardError
 from ..json_codec import canonical_json, decode_strict_json
 from ..private_files import open_read
 from ..protocol.node_client import publish_node_artifact
-from ..protocol.node_control import decode_discovery
+from ..protocol.node_control import MAX_CHUNK_BYTES, decode_discovery
 from ..protocol.transport import ServiceError
 from ..state_root import check_state_root, get_state_dir
 from ..text import configure_utf8_output
@@ -87,8 +88,32 @@ class LocalNode:
     def admit_remote(self, context):
         return self.runtime._board_admission(context)
 
-    def register_relay(self, runtime):
-        self.runtime.register_relay(runtime)
+    def register_relay(self, url, ipc_root):
+        runtime = cc.Runtime(inherit_env=False)
+        try:
+            if ipc_root is not None:
+                runtime.set_local_endpoint(root=ipc_root)
+            runtime.set_relay_anchor(url)
+            runtime.set_server(admission_hook=self.runtime._board_admission,
+                               max_payload_size=2 * MAX_CHUNK_BYTES,
+                               outcome_max_retained_bytes=4 * MAX_CHUNK_BYTES)
+            self.runtime.register_relay(runtime)
+        except BaseException:
+            runtime.shutdown(timeout=5)
+            raise
+        return runtime
+
+    def grant_inbound(self, record):
+        return self.runtime.grant_inbound(record)
+
+    def revoke_inbound(self, board_id):
+        return self.runtime.revoke_inbound(board_id)
+
+    def list_inbound_attempts(self, *, limit=100):
+        return self.runtime.list_inbound_attempts(limit=limit)
+
+    def stop_inbound_attempt(self, binding, *, ledger_id):
+        return self.runtime.stop_inbound_attempt(binding, ledger_id=ledger_id)
 
 
 def read_local_input(store, fact, destination):

@@ -37,8 +37,21 @@ class SurfaceTests(unittest.TestCase):
                 self.assertNotIn(retired, transport.METHOD_MAP)
 
     def test_independent_node_commands_are_absent(self):
-        for command in ("node-init", "node-run", "node-rotate-key"):
+        for command in ("node-init", "node-run", "node-rotate-key", "node-stop"):
             self.assertNotIn(command, cli.METHODS)
+
+    def test_mesh_operations_are_owner_commands(self):
+        operations = {"mesh-configure", "mesh-link", "mesh-join", "mesh-invite", "mesh-pair", "mesh-complete",
+                      "mesh-requests", "mesh-approve", "mesh-reject", "mesh-discover",
+                      "inbound-list", "inbound-stop", "inbound-revoke"}
+        self.assertLessEqual(operations, set(OPERATIONS_REQUESTS))
+        document = {"token": "private", "stateDir": "/private/board", "taskId": "worker"}
+        with mock.patch.object(cli, "_call_service", side_effect=AssertionError("must not call")):
+            for operation in operations:
+                with self.subTest(operation=operation):
+                    status, result = invoke(operation, {}, document=document)
+                    self.assertEqual(status, 1)
+                    self.assertEqual(result["error"]["code"], "FORBIDDEN")
 
     def test_private_observation_routes_do_not_become_cli_methods(self):
         self.assertEqual(transport.INTERNAL_METHOD_MAP["task_observe"], "task_observe")
@@ -86,6 +99,13 @@ class CreationRequestTests(unittest.TestCase):
         self.assertEqual(status, 0, result)
         self.assertEqual(calls, [("create", {"cwd": str(self.root), "title": "Analysis", "goal": "Compare outputs"})])
         self.assertEqual(result["actions"], ["amend", "submit", "get"])
+
+    def test_mesh_pair_sends_direction_to_the_service_without_a_worker_credential(self):
+        request = {"target": "hmb-pair-00000000-0000-4000-8000-000000000001", "bidirectional": True}
+        with mock.patch.object(cli, "_call_service", return_value={"status": "pending"}) as service:
+            status, result = invoke("mesh-pair", request)
+        self.assertEqual(status, 0, result)
+        service.assert_called_once_with("mesh-pair", request, self.root / "private-state")
 
     def test_cooling_clear_cli_accepts_exact_service_and_group_selectors(self):
         group = {"requestId": "clear-group", "groupId": "group-id"}

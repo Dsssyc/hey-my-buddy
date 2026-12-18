@@ -259,7 +259,7 @@ ALLOWED_OPERATIONS = (
     "macro_task_deletion_preview", "macro_task_delete", "cooling_clear", "profile_start",
     "concurrency_group_create", "concurrency_group_update", "concurrency_group_assign", "concurrency_group_delete",
     "cooling_group_create", "cooling_group_update", "cooling_group_assign", "cooling_group_delete",
-    "node_network", "node_list", "node_rename", "node_pair", "node_stop", "node_revoke", "harness_set",
+    "node_network", "node_list", "node_rename", "node_pair", "node_revoke", "harness_set",
 )
 #: Operations the 0.15.1 read-only repair removed from the browser surface.
 REMOVED_OPERATIONS = (
@@ -3439,12 +3439,6 @@ def preview_node_command(operation, params, state):
         raise BoardError("NOT_FOUND", "Unknown execution node")
     if operation != "node_rename" and node_id == EXECUTION_NODE_ID:
         raise BoardError("FORBIDDEN", "This action is for remote execution nodes")
-    if operation == "node_stop":
-        if previous["trustState"] != "active":
-            raise BoardError("NODE_REVOKED", "Execution node is not trusted")
-        active = int(node_id == REMOTE_NODE_ID)
-        return {"nodeId": node_id, "accepted": not (params.get("requireIdle") and active),
-                "stopped": False, "activeCount": active}
     now = instant(0, state.node_changes % 60)
     with connection:
         if operation == "node_pair":

@@ -8,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
@@ -414,7 +415,7 @@ class LocalNodeTests(unittest.TestCase):
         self.assertEqual(state["stopReason"], pending["stopReason"])
         self.assertEqual(self.receipt(key, state)["report"]["status"], "failed")
 
-    def test_sealing_blocks_local_workspace_cleanup_and_idle_stop(self):
+    def test_sealing_blocks_local_workspace_cleanup(self):
         self.stop_node()
         repo = self.root / "repo"
         subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=10)
@@ -436,11 +437,8 @@ class LocalNodeTests(unittest.TestCase):
 
         board = {"boardId": BOARD_A, "nodeId": NODE_ID}
         cleanup = board | {"workspaceId": manifest["workspaceId"]}
-        stop = board | {"requireIdle": True}
         self.assertEqual(self.client.call("cleanup_workspace", cleanup), {"accepted": False, "cleaned": False})
         self.assertTrue(checkout.is_dir())
-        with self.assertRaisesRegex(rpc_error.ResourceExecutionError, "local service control"):
-            self.client.call("node_stop", stop)
 
         (self.root / "release-seal").touch()
         self.await_state(key, "archived", stopped=True)
@@ -449,13 +447,11 @@ class LocalNodeTests(unittest.TestCase):
         self.stop_node()
         self.attempts.remove(key)
 
-    def test_remote_stop_cannot_detach_another_boards_execution(self):
+    def test_remote_control_has_no_whole_node_stop(self):
         key = self.key(BOARD_B)
         other = self.make_client(BOARD_B)
         self.dispatch(key, client=other)
-        local = {"boardId": BOARD_A, "nodeId": NODE_ID, "requireIdle": True}
-        with self.assertRaisesRegex(rpc_error.ResourceExecutionError, "local service control"):
-            self.client.call("node_stop", local)
+        self.assertFalse(hasattr(NodeControl, "node_stop"))
         self.assertFalse(other.query_attempt(key)["stopped"])
 
     def test_remote_mode_requires_structured_input_and_refuses_search_path(self):
@@ -622,6 +618,107 @@ class LedgerIdentityTests(unittest.TestCase):
                 node._load()
             self.assertEqual(mismatch.exception.code, "NODE_LEDGER_MISMATCH")
             self.assertEqual(decode_strict_json(read_bytes(config)), original)
+
+
+class InboundOwnershipTests(unittest.TestCase):
+    def node(self, boards):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(
+            prefix="inbound-node-", dir=os.environ["HMB_CHECKS_TMPDIR"])))
+        fsync_json(root / "node-config.json", {"nodeId": NODE_ID, "nodeName": "node", "capacity": 2,
+                                               "boards": boards})
+        node = NodeRuntime(root)
+        node._load()
+        self.addCleanup(node.ledger.close)
+        node.local_board_id = BOARD_A
+        return node
+
+    def test_draining_revocation_blocks_new_dispatch_but_preserves_settlement(self):
+        node = self.node({BOARD_A: TOKENS[BOARD_A]})
+        peer_node_id = str(uuid.uuid4())
+        record = {"boardId": BOARD_B, "token": TOKENS[BOARD_B], "peerNodeId": peer_node_id,
+                  "peerNodeName": "borrowed source", "pairedAt": "2026-12-18T12:00:00Z", "state": "active"}
+        self.assertEqual(node.grant_inbound(record), record)
+        self.assertEqual(node.grant_inbound(record), record)
+        self.assertEqual(node._configuration()["boardInputs"][BOARD_B],
+                         {"route": f"hmb-board-input-{BOARD_B}"})
+        key = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+        node.ledger.dispatch(key, key.fact() | {"requestSha256": "a" * 64}, draining=node.draining)
+        listed, = node.list_inbound_attempts()
+        self.assertEqual((listed["boardId"], listed["sourceNodeName"], listed["ledgerId"]),
+                         (BOARD_B, record["peerNodeName"], node.ledger.ledger_id))
+        for binding, ledger_id, code in (
+            (key.fact() | {"nodeId": str(uuid.uuid4())}, node.ledger.ledger_id, "NODE_STOP_BINDING"),
+            (key.fact(), str(uuid.uuid4()), "NODE_STOP_BINDING"),
+            (key.fact() | {"generation": 2}, node.ledger.ledger_id, "NODE_ATTEMPT_MISSING"),
+        ):
+            with self.subTest(binding=binding, ledgerId=ledger_id), self.assertRaises(BoardError) as refused:
+                node.stop_inbound_attempt(binding, ledger_id=ledger_id)
+            self.assertEqual(refused.exception.code, code)
+        stopped = node.stop_inbound_attempt(key.fact(), ledger_id=node.ledger.ledger_id)
+        self.assertEqual((stopped["stopInitiator"], stopped["terminationReason"]),
+                         ("node-owner", "node-owner-stop"))
+        self.assertEqual(node.revoke_inbound(BOARD_B), {"boardId": BOARD_B,
+                          "state": "draining-revoked", "peerNodeId": peer_node_id})
+        metadata = {BOARD_ID_METADATA: BOARD_B, "token": TOKENS[BOARD_B]}
+        for target in ("dispatch_attempt", "refresh_harnesses", "set_local_buddy_enabled"):
+            denied = node._board_admission(SimpleNamespace(metadata=metadata, target=target, call_id=None))
+            self.assertFalse(denied._allowed)
+            self.assertIn("draining", denied._message)
+        for target in ("query_attempt", "cancel_attempt", "pull_archive", "cleanup_archive"):
+            allowed = node._board_admission(SimpleNamespace(metadata=metadata, target=target, call_id=None))
+            self.assertTrue(allowed._allowed)
+        unknown = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+        with self.assertRaises(BoardError) as denied:
+            node.control.cancel_attempt.operation(node.control, unknown.fact())
+        self.assertEqual(denied.exception.code, "NODE_INBOUND_REVOKED")
+        self.assertIsNone(node.ledger.get(unknown))
+        impersonation = node._board_admission(SimpleNamespace(
+            metadata={BOARD_ID_METADATA: BOARD_A, "token": TOKENS[BOARD_A]}, target="query_attempt", call_id=None))
+        self.assertFalse(impersonation._allowed)
+        self.assertTrue(node.ledger.inbound_pending(BOARD_B))
+        node.ledger.record_stop(key, "spawn-not-started", None)
+        self.assertTrue(node.ledger.inbound_pending(BOARD_B))
+        node._finish_inbound_revocation(BOARD_B)
+        self.assertIn(BOARD_B, decode_strict_json(read_bytes(node.root / "node-config.json"))["boards"])
+        node.ledger.acknowledge_tombstone(key)
+        self.assertFalse(node.ledger.inbound_pending(BOARD_B))
+        node._finish_inbound_revocation(BOARD_B)
+        final = decode_strict_json(read_bytes(node.root / "node-config.json"))
+        self.assertNotIn(BOARD_B, final["boards"])
+        self.assertNotIn(BOARD_B, final["boardInputs"])
+        # A call admitted before final revocation must not recreate a tombstone
+        # after the credential has been removed.
+        with self.assertRaises(BoardError) as revoked:
+            node.control.cancel_attempt.operation(node.control, unknown.fact())
+        self.assertEqual(revoked.exception.code, "NODE_INBOUND_REVOKED")
+        self.assertIsNone(node.ledger.get(unknown))
+
+    def test_legacy_string_grant_can_drain_across_restart(self):
+        node = self.node(TOKENS)
+        key = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+        node.ledger.dispatch(key, key.fact() | {"requestSha256": "b" * 64}, draining=node.draining)
+        self.assertEqual(node.revoke_inbound(BOARD_B), {"boardId": BOARD_B,
+                          "state": "draining-revoked", "peerNodeId": None})
+        node.ledger.close()
+        reopened = NodeRuntime(node.root)
+        reopened.local_board_id = BOARD_A
+        reopened._load()
+        self.addCleanup(reopened.ledger.close)
+        self.assertTrue(reopened.ledger.inbound_pending(BOARD_B))
+        self.assertEqual(reopened._configuration()["boards"][BOARD_B],
+                         {"token": TOKENS[BOARD_B], "state": "draining-revoked"})
+
+    def test_old_active_attempt_remains_visible_after_many_newer_results(self):
+        node = self.node(TOKENS)
+        older = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+        node.ledger.dispatch(older, older.fact() | {"requestSha256": "a" * 64}, draining=node.draining)
+        for _ in range(101):
+            newer = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+            node.ledger.cancel(newer, {"reason": "test"})
+        visible = node.list_inbound_attempts(limit=1)
+        self.assertEqual(len(visible), 2)
+        self.assertEqual(visible[0]["attemptId"], older.attempt_id)
+        self.assertFalse(visible[0]["stopped"])
 
 
 if __name__ == "__main__":

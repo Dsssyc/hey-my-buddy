@@ -101,6 +101,7 @@ class _BoardControl:
     @_board_rpc
     def node_info(self, fact):
         return {**fact, "nodeName": self.node.name, "pid": os.getpid(),
+                "nodeBoardId": self.node.local_board_id,
                 "ledgerId": self.node.ledger.ledger_id,
                 "runtimeIdentity": self.node.runtime_id, "capacity": self.node.ledger.capacity,
                 **({"runtime": self.node.runtime} if self.node.runtime else {}),
@@ -108,14 +109,13 @@ class _BoardControl:
                 "platform": sys.platform, "arch": platform.machine()}
 
     @_board_rpc
-    def node_stop(self, fact):
-        raise BoardError("FORBIDDEN", "Use local service control to stop the unified daemon")
-
-    @_board_rpc
     def dispatch_attempt(self, fact):
         with self.node._admission_lock:
             if self.node.upgrading():
                 raise BoardError("UPGRADE_IN_PROGRESS", "Installation verification or recovery is in progress")
+            entry = self.node._configuration()["boards"].get(fact["boardId"])
+            if isinstance(entry, dict) and entry.get("state") == "draining-revoked":
+                raise BoardError("NODE_INBOUND_REVOKED", "Inbound authorization is draining")
             result = self.node.ledger.dispatch(Attempt.from_fact(fact), fact, draining=self.node.draining,
                                                workspace_cleanup=fact["boardId"] in self.node.cleaning_workspaces)
         if result["status"] == "accepted":
@@ -138,6 +138,8 @@ class _BoardControl:
             result["exitCode"] = row["exit_code"]
         if row["stop_initiator"] is not None:
             result["stopInitiator"] = row["stop_initiator"]
+            if row["stop_initiator"] == "node-owner" and row["archive_kind"] != "normal":
+                result["terminationReason"] = "node-owner-stop"
         if row["cancel_requested"]:
             result["force"] = bool(row["force"])
         return result
@@ -145,9 +147,14 @@ class _BoardControl:
     @_board_rpc
     def cancel_attempt(self, fact):
         key = Attempt.from_fact(fact)
-        row = self.node.ledger.get(key)
-        grace = json.loads(row["launch"]).get("graceSeconds", 5.0) if row and row["launch"] else 5.0
-        result = self.node.ledger.cancel(key, fact, default_grace=grace)
+        with self.node._admission_lock:
+            row = self.node.ledger.get(key)
+            if not self.node.is_local_board(key.board_id):
+                entry = self.node._configuration()["boards"].get(key.board_id)
+                if entry is None or (isinstance(entry, dict) and entry.get("state") == "draining-revoked" and row is None):
+                    raise BoardError("NODE_INBOUND_REVOKED", "Inbound authorization cannot admit a new cancellation")
+            grace = json.loads(row["launch"]).get("graceSeconds", 5.0) if row and row["launch"] else 5.0
+            result = self.node.ledger.cancel(key, fact, default_grace=grace)
         self.node.wake.set()
         return result | {"ledgerId": self.node.ledger.ledger_id}
 
@@ -158,7 +165,10 @@ class _BoardControl:
 
     @_board_rpc
     def cleanup_archive(self, fact):
-        result = self.node.archives.cleanup(Attempt.from_fact(fact), fact["archiveSha256"])
+        key = Attempt.from_fact(fact)
+        result = (self.node.archives.cleanup(key, fact["archiveSha256"])
+                  if "archiveSha256" in fact else self.node.ledger.acknowledge_tombstone(key))
+        self.node._finish_inbound_revocation(fact["boardId"])
         self.node.wake.set()
         return result
 
@@ -420,6 +430,122 @@ class NodeRuntime:
         return [Attempt.from_row(row).fact() | {"status": row["status"], "stopped": bool(row["stopped"])}
                 for row in self.ledger.unsettled()]
 
+    def grant_inbound(self, record: dict) -> dict:
+        board_id = record["boardId"]
+        validate_node_identity(board_id, self.node_id)
+        validate_node_identity(record["peerNodeId"], self.node_id)
+        token = record["token"]
+        if (self.is_local_board(board_id) or not isinstance(token, str) or len(token) != 64
+                or any(char not in "0123456789abcdef" for char in token)
+                or not isinstance(record["peerNodeName"], str) or not 0 < len(record["peerNodeName"]) <= 128
+                or not isinstance(record["pairedAt"], str) or not 0 < len(record["pairedAt"]) <= 64
+                or record["state"] != "active"):
+            raise BoardError("INVALID_ARGUMENT", "Invalid inbound authorization")
+        entry = {field: record[field] for field in ("token", "peerNodeId", "peerNodeName", "pairedAt", "state")}
+        input_route = {"route": f"hmb-board-input-{board_id}"}
+        with self._admission_lock:
+            config = self._configuration()
+            previous = config["boards"].get(board_id)
+            previous_route = (config.get("boardInputs") or {}).get(board_id)
+            previous_token = previous if isinstance(previous, str) else previous["token"] if previous else None
+            if previous_token is not None and previous_token != token:
+                raise BoardError("NODE_INBOUND_CONFLICT", "Inbound authorization cannot rotate during retry")
+            if isinstance(previous, dict) and previous != entry:
+                raise BoardError("NODE_INBOUND_CONFLICT", "Inbound authorization changed during retry")
+            if previous_route not in (None, input_route):
+                raise BoardError("NODE_INBOUND_CONFLICT", "Inbound input route changed during retry")
+            if previous != entry or previous_route != input_route:
+                updated = dict(config)
+                updated["boards"] = config["boards"] | {board_id: entry}
+                updated["boardInputs"] = (config.get("boardInputs") or {}) | {board_id: input_route}
+                write_private_json(self.root / "node-config.json", updated)
+        return {"boardId": board_id, **entry}
+
+    def revoke_inbound(self, board_id: str) -> dict:
+        validate_node_identity(board_id, self.node_id)
+        if self.is_local_board(board_id):
+            raise BoardError("FORBIDDEN", "Local board authorization cannot be revoked as a peer")
+        with self._admission_lock:
+            config = self._configuration()
+            if board_id not in config["boards"]:
+                return {"boardId": board_id, "state": "revoked"}
+            original = config["boards"][board_id]
+            peer_node_id = original.get("peerNodeId") if isinstance(original, dict) else None
+            pending = self.ledger.inbound_pending(board_id)
+            updated = dict(config)
+            updated["boards"] = dict(config["boards"])
+            if pending:
+                entry = updated["boards"][board_id]
+                updated["boards"][board_id] = ({"token": entry} if isinstance(entry, str) else entry) | {
+                    "state": "draining-revoked"}
+                state = "draining-revoked"
+            else:
+                del updated["boards"][board_id]
+                updated["boardInputs"] = dict(config.get("boardInputs") or {})
+                updated["boardInputs"].pop(board_id, None)
+                state = "revoked"
+            write_private_json(self.root / "node-config.json", updated)
+        return {"boardId": board_id, "state": state, "peerNodeId": peer_node_id}
+
+    def _finish_inbound_revocation(self, board_id: str) -> None:
+        if self.is_local_board(board_id):
+            return
+        with self._admission_lock:
+            config = self._configuration()
+            entry = config["boards"].get(board_id)
+            if not isinstance(entry, dict) or entry.get("state") != "draining-revoked":
+                return
+            if self.ledger.inbound_pending(board_id):
+                return
+            updated = dict(config)
+            updated["boards"] = dict(config["boards"])
+            updated["boards"].pop(board_id, None)
+            updated["boardInputs"] = dict(config.get("boardInputs") or {})
+            updated["boardInputs"].pop(board_id, None)
+            write_private_json(self.root / "node-config.json", updated)
+
+    def list_inbound_attempts(self, *, limit: int = 100) -> list[dict]:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise BoardError("INVALID_ARGUMENT", "Inbound list limit must be 1 through 100")
+        peers = self._configuration()["boards"]
+        result = []
+        for row in self.ledger.inbound(self.local_board_id, limit=limit):
+            key = Attempt.from_row(row)
+            result.append(key.fact() | {
+                "ledgerId": self.ledger.ledger_id,
+                "sourceNodeName": (peers.get(key.board_id) or {}).get("peerNodeName")
+                                  if isinstance(peers.get(key.board_id), dict) else None,
+                "status": row["status"], "stopped": bool(row["stopped"]),
+                "cancelRequested": bool(row["cancel_requested"]),
+                "stopInitiator": row["stop_initiator"],
+                "terminationReason": "node-owner-stop" if row["stop_initiator"] == "node-owner"
+                                     and row["archive_kind"] != "normal" else None,
+                "acceptedAt": row["accepted_at"], "startedAt": row["started_at"],
+                "finishedAt": row["finished_at"], "displayHarness": row["display_harness"],
+                "displayModel": row["display_model"],
+            })
+        return result
+
+    def stop_inbound_attempt(self, binding: dict, *, ledger_id: str) -> dict:
+        if set(binding) != {"boardId", "nodeId", "taskId", "attemptId", "generation"}:
+            raise BoardError("INVALID_ARGUMENT", "Stop requires a complete attempt binding")
+        key = Attempt.from_fact(binding)
+        if (self.is_local_board(key.board_id) or key.node_id != self.node_id
+                or ledger_id != self.ledger.ledger_id):
+            raise BoardError("NODE_STOP_BINDING", "Inbound stop does not bind this node ledger")
+        row = self.ledger.get(key)
+        if row is None:
+            raise BoardError("NODE_ATTEMPT_MISSING", "Inbound attempt does not exist")
+        if not row["stopped"]:
+            self.ledger.cancel(key, {"force": True, "reason": "node-owner-stop",
+                                     "stopInitiator": "node-owner", "stopPurpose": "end"})
+            self.wake.set()
+            row = self.ledger.get(key)
+        return {**key.fact(), "ledgerId": self.ledger.ledger_id,
+                **stop_view(row), **archive_view(row), "stopInitiator": row["stop_initiator"],
+                "terminationReason": "node-owner-stop" if row["stop_initiator"] == "node-owner"
+                                     and row["archive_kind"] != "normal" else None}
+
     def _load(self):
         path = self.root / "node-config.json"
         try:
@@ -445,12 +571,27 @@ class NodeRuntime:
         validate_node_identity(self.node_id, self.node_id)
         if not isinstance(self.name, str) or not self.name or type(capacity) is not int or not 1 <= capacity <= 256:
             raise ValueError("invalid node name or node capacity")
-        for board, token in boards.items():
+        tokens = []
+        for board, entry in boards.items():
             validate_node_identity(board, self.node_id)
+            token = entry if isinstance(entry, str) else entry.get("token") if isinstance(entry, dict) else None
             if not isinstance(token, str) or len(token) != 64 or any(char not in "0123456789abcdef" for char in token):
                 raise ValueError("board token must be 32 bytes encoded as lowercase hex")
+            if isinstance(entry, dict):
+                if entry.get("state") not in ("active", "draining-revoked"):
+                    raise ValueError("inbound authorization has an invalid state")
+                if set(entry) == {"token", "state"} and entry["state"] == "draining-revoked":
+                    pass  # A legacy string grant can drain without inventing peer identity.
+                elif set(entry) == {"token", "peerNodeId", "peerNodeName", "pairedAt", "state"}:
+                    validate_node_identity(entry["peerNodeId"], self.node_id)
+                    if (not isinstance(entry["peerNodeName"], str) or not 0 < len(entry["peerNodeName"]) <= 128
+                            or not isinstance(entry["pairedAt"], str) or not 0 < len(entry["pairedAt"]) <= 64):
+                        raise ValueError("inbound authorization has invalid metadata")
+                else:
+                    raise ValueError("inbound authorization has incomplete metadata")
+            tokens.append(token)
             ensure_private_dir(self.root / "inbox" / board)
-        if len(set(boards.values())) != len(boards):
+        if len(set(tokens)) != len(tokens):
             raise ValueError("board credentials must be distinct")
         if "ledgerId" in config:
             validate_node_identity(self.node_id, config["ledgerId"])
@@ -462,6 +603,9 @@ class NodeRuntime:
             except BaseException:
                 self.ledger.close()
                 raise
+        for board_id, entry in boards.items():
+            if isinstance(entry, dict) and entry.get("state") == "draining-revoked":
+                self._finish_inbound_revocation(board_id)
 
     def _supervisor(self):
         return Supervisor(self.root, self.ledger, self.archives, self._closing, board_state=self.board_state,
@@ -483,7 +627,8 @@ class NodeRuntime:
             endpoint = {"address": relay["url"], "ipcRoot": relay["ipcRoot"], "name": route}
         else:
             endpoint = self.input_endpoints[key.board_id]()
-        token = config["boards"].get(key.board_id)
+        entry = config["boards"].get(key.board_id)
+        token = entry if isinstance(entry, str) else entry.get("token") if isinstance(entry, dict) else None
         if token is None:
             raise BoardError("NODE_INPUT_UNAVAILABLE", "Execution node has no credential for this board")
         pull_board_input(endpoint, token, key.fact() | reference, destination)
@@ -548,12 +693,17 @@ class NodeRuntime:
             return cc.AdmissionDecision.deny("remote callers cannot use the local board identity")
         supplied = context.metadata.get("token")
         try:
-            expected = self._configuration()["boards"].get(board)
+            config = self._configuration()
+            entry = config["boards"].get(board)
+            expected = entry if isinstance(entry, str) else entry.get("token") if isinstance(entry, dict) else None
         except (OSError, ValueError, KeyError, BoardError):
             return cc.AdmissionDecision.deny("node board credential unavailable")
         if not isinstance(expected, str) or supplied is None or not secrets.compare_digest(
                 supplied.encode(), expected.encode()):
             return cc.AdmissionDecision.deny("node board credential refused")
+        if (isinstance(entry, dict) and entry.get("state") == "draining-revoked"
+                and context.target not in {"query_attempt", "cancel_attempt", "pull_archive", "cleanup_archive"}):
+            return cc.AdmissionDecision.deny("inbound authorization is draining")
         if context.target == "dispatch_attempt" and context.call_id is None:
             return cc.AdmissionDecision.deny("dispatch requires a board-owned call_id")
         if context.call_id is not None:
@@ -632,6 +782,10 @@ class NodeRuntime:
             self.wake.clear()
             self.supervisor.tick()
             seq = self.ledger.sequence()
+            if self._sequence != seq:
+                for board_id, entry in self._configuration()["boards"].items():
+                    if isinstance(entry, dict) and entry["state"] == "draining-revoked":
+                        self._finish_inbound_revocation(board_id)
             with self._change:
                 if self._sequence != seq:
                     self._sequence = seq

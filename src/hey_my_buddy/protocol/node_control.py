@@ -24,6 +24,7 @@ from .schemas import INQUIRY_ID_PATTERN, MAX_QUESTION_BYTES, SHA256_PATTERN
 
 
 MAX_CONTROL_BYTES = 1024 * 1024
+MAX_PAIRING_BYTES = 8192
 MAX_CHUNK_BYTES = 1024 * 1024
 MAX_DISCOVERY_BYTES = 8 * 1024 * 1024
 MAX_INPUT_BYTES = 1024**4
@@ -196,6 +197,7 @@ _SESSION_RECORD = _record({"group": "sessionGroup", "attemptId": "uuid"})
 GIT_OBJECT_PATTERN = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 SESSION_GROUP_PATTERN = rf"(?:macro-[A-Za-z0-9-]{{1,120}}|run:{UUID_PATTERN})"
 _ID_PATTERNS = {"uuid": UUID_PATTERN, "sha256": SHA256_PATTERN, "inquiryId": INQUIRY_ID_PATTERN,
+                "hex64": SHA256_PATTERN, "sas": r"[0-9]{6}",
                 "commit": GIT_OBJECT_PATTERN,
                 "workspace": r"ws-[0-9a-f]{32}", "sessionGroup": SESSION_GROUP_PATTERN}
 _DISCOVERY = _record({"harnesses": [_record({"harness": "text", "available": "bool"})], "details": "object"})
@@ -208,13 +210,9 @@ _INQUIRY_FACT = _record({"questionSha256": "sha256",
 NODE_FACT_SCHEMAS = {
     "node_info": {
         "request": _record(_NODE),
-        "response": _record({**_NODE, "nodeName": "text", "capacity": "nonnegative", "ledgerId": "uuid"},
+        "response": _record({**_NODE, "nodeBoardId": "uuid", "nodeName": "text", "capacity": "nonnegative", "ledgerId": "uuid"},
                             {"runtimeIdentity": "text", "runtime": "text", "pid": "positive", "activeCount": "nonnegative",
                              "platform": "text", "arch": "text"}),
-    },
-    "node_stop": {
-        "request": _record(_NODE, {"drainSeconds": "seconds", "reason": "text", "requireIdle": "bool"}),
-        "response": _record({"accepted": "bool"}, {"activeCount": "nonnegative", "stopped": "bool"}),
     },
     "dispatch_attempt": {
         "request": _record({**_ATTEMPT, "requestSha256": "sha256", "ledgerId": "uuid"}, _LAUNCH),
@@ -228,7 +226,8 @@ NODE_FACT_SCHEMAS = {
             {**_ATTEMPT, "status": "text", "stopped": "bool", "ledgerId": "uuid"},
             {**_ARCHIVE, **_PROGRESS, "archiveKind": _ARCHIVE_KIND, "requestSha256": "sha256", "stopReason": "text",
              "processIdentity": "object", "progress": "object", "probeUnknown": "bool", "harnessProbeUnknown": "bool",
-             "cancelRequested": "bool", "stopInitiator": "text", "force": "bool", "exitCode": "integer"},
+             "cancelRequested": "bool", "stopInitiator": "text", "terminationReason": "text",
+             "force": "bool", "exitCode": "integer"},
         ),
     },
     "cancel_attempt": {
@@ -244,7 +243,7 @@ NODE_FACT_SCHEMAS = {
     },
     "pull_archive": {"request": _ARCHIVE_REQUEST, "response": None},
     "cleanup_archive": {
-        "request": _ARCHIVE_REQUEST,
+        "request": _record(_ATTEMPT, {"archiveSha256": "sha256"}),
         "response": _record({"accepted": "bool"}, {"status": "text", "alreadyCleaned": "bool"}),
     },
     "discover_harnesses": {
@@ -460,6 +459,66 @@ def decode_response(method: str, payload: Payload) -> dict:
     return _decode_fact(method, "response", payload)
 
 
+_PAIR_IDENTITY = {"nodeId": "uuid", "nodeName": "text", "boardId": "uuid",
+                  "platform": "text", "arch": "text", "contractVersion": "text", "relayRoute": "text"}
+_PAIR_CREDENTIAL = {"token": "hex64", "ledgerId": "uuid", "relayRoute": "text",
+                    "nodeBoardId": "uuid", "nodeName": "text", "platform": "text", "arch": "text"}
+PAIRING_FACT_SCHEMAS = {
+    "preview": {
+        "request": _record({}), "response": _record(_PAIR_IDENTITY),
+    },
+    "request_pair": {
+        "request": _record({"requestId": "uuid", "challengeHash": "sha256",
+                            "initiatorNodeId": "uuid", "initiatorBoardId": "uuid",
+                            "initiatorNodeName": "text", "initiatorPlatform": "text",
+                            "initiatorArch": "text", "bidirectional": "bool",
+                            "contractVersion": "text"}),
+        "response": _record({"status": ("pending", "approved", "rejected", "expired")}),
+    },
+    "poll_pair": {
+        "request": _record({"requestId": "uuid", "challengeHash": "sha256"}),
+        "response": _record({"status": ("pending", "approved", "rejected", "expired")}),
+    },
+    "complete_pair": {
+        "request": _record({"requestId": "uuid", "challengeSecret": "hex64"},
+                           {"reverseToken": "hex64", "reverseRelayRoute": "text", "reverseInputRoute": "text"}),
+        "response": _record(_PAIR_CREDENTIAL),
+    },
+    "claim_invite": {
+        "request": _record({"inviteId": "uuid", "inviteSecret": "hex64",
+                            "initiatorNodeId": "uuid", "initiatorBoardId": "uuid",
+                            "initiatorNodeName": "text", "initiatorPlatform": "text",
+                            "initiatorArch": "text", "bidirectional": "bool",
+                            "contractVersion": "text"},
+                           {"reverseToken": "hex64", "reverseRelayRoute": "text", "reverseInputRoute": "text"}),
+        "response": _record(_PAIR_CREDENTIAL),
+    },
+}
+
+
+def decode_pairing_fact(method: str, direction: str, payload: Payload) -> dict:
+    """Validate the isolated unauthenticated CRM before it reaches pairing state."""
+    if method not in PAIRING_FACT_SCHEMAS or direction not in ("request", "response"):
+        raise ValueError("unknown pairing fact")
+    fact = decode_envelope(payload)
+    _bounded_size(len(canonical_json(fact).encode("utf-8")), MAX_PAIRING_BYTES, "pairing fact")
+    if direction == "response" and set(fact) == {"error"}:
+        error = fact["error"]
+        if (not isinstance(error, dict) or set(error) != {"code", "message"}
+                or not all(isinstance(value, str) and 0 < len(value) <= 256 for value in error.values())):
+            raise ValueError("invalid pairing error")
+        raise BoardError(error["code"], error["message"])
+    _validate_record(fact, PAIRING_FACT_SCHEMAS[method][direction], f"pairing.{method}.{direction}")
+    if method in ("complete_pair", "claim_invite") and direction == "request":
+        reverse = {"reverseToken", "reverseRelayRoute", "reverseInputRoute"}
+        present = reverse & fact.keys()
+        if present and present != reverse:
+            raise ValueError("reciprocal credential is incomplete")
+        if method == "claim_invite" and bool(present) != fact["bidirectional"]:
+            raise ValueError("reciprocal credential must match pairing direction")
+    return fact
+
+
 def decode_sink_response(method: str, payload: Payload) -> dict:
     fact = decode_envelope(payload)
     if set(fact) == {"error"}:
@@ -518,12 +577,13 @@ def validate_execution_report(params: dict, *, interrupted=False) -> None:
     if termination_reason == "interrupted" and (not interrupted or status != "failed"):
         raise BoardError("INVALID_ARGUMENT", "An interrupted failure requires an interrupted node archive",
                          field="terminationReason")
-    stop_reasons = {"pause", "wrap-up", "grace-expired", "forced-stop", "console-stop", "service-stop", "unknown-stop"}
+    stop_reasons = {"pause", "wrap-up", "grace-expired", "forced-stop", "console-stop", "service-stop",
+                    "unknown-stop", "node-owner-stop"}
     if termination_reason in stop_reasons and not shutdown_confirmed:
         raise BoardError("INVALID_ARGUMENT", "A stop termination reason requires confirmed shutdown",
                          field="terminationReason")
-    if termination_reason in ("pause", "wrap-up") and status != "cancelled":
-        raise BoardError("INVALID_ARGUMENT", "pause and wrap-up require a cancelled result",
+    if termination_reason in ("pause", "wrap-up", "node-owner-stop") and status != "cancelled":
+        raise BoardError("INVALID_ARGUMENT", "pause, wrap-up and node-owner-stop require a cancelled result",
                          field="terminationReason")
     schemas.optional_string(params, "error", max_length=4000)
     schemas.optional_string(params, "runtimeIdentity")
@@ -535,6 +595,33 @@ def validate_execution_report(params: dict, *, interrupted=False) -> None:
     if elapsed is not None and (isinstance(elapsed, bool) or not isinstance(elapsed, (int, float))):
         raise BoardError("INVALID_ARGUMENT", "elapsedSeconds must be a number when provided")
 
+@cc.crm(namespace="hey.my.buddy.node.pairing", version=CONTRACT_VERSION)
+class NodePairing:
+    """Bounded unauthenticated pairing traffic on an isolated c4 route."""
+
+    @cc.read
+    @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
+    def preview(self, request: Payload) -> Payload:
+        ...
+
+    @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
+    def request_pair(self, request: Payload) -> Payload:
+        ...
+
+    @cc.read
+    @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
+    def poll_pair(self, request: Payload) -> Payload:
+        ...
+
+    @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
+    def complete_pair(self, request: Payload) -> Payload:
+        ...
+
+    @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
+    def claim_invite(self, request: Payload) -> Payload:
+        ...
+
+
 @cc.crm(namespace="hey.my.buddy.node", version=CONTRACT_VERSION)
 class NodeControl:
     """Board-to-node operations over local IPC or the isolated node relay."""
@@ -542,10 +629,6 @@ class NodeControl:
     @cc.read
     @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
     def node_info(self, request: Payload) -> Payload:
-        ...
-
-    @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
-    def node_stop(self, request: Payload) -> Payload:
         ...
 
     @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)

@@ -417,6 +417,13 @@ class Supervisor:
         self.fetch_input(key, reference, download)
         try:
             material = self._prepare_input(key, download)
+            spec = material["claim"]["task"]["spec"]
+            harness = spec.get("adapter")
+            model = spec.get("model")
+            self.ledger.record_display(
+                key, harness if isinstance(harness, str) and len(harness) <= 128 else None,
+                model if isinstance(model, str) and len(model) <= 256 else None,
+            )
             publish_bytes(startup_path, canonical_json(material).encode(), immutable=True)
             native_path(download).unlink(missing_ok=True)
         except (OSError, ValueError, KeyError, BoardError, tarfile.TarError) as error:

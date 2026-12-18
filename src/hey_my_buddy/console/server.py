@@ -105,9 +105,11 @@ CONSOLE_OPERATIONS = (
     "node_network",
     "node_pair",
     "node_revoke",
-    "node_stop",
     "node_list",
     "node_rename",
+    "mesh_configure", "mesh_link", "mesh_join", "mesh_invite", "mesh_pair", "mesh_complete",
+    "mesh_requests", "mesh_approve", "mesh_reject", "mesh_discover",
+    "inbound_list", "inbound_stop", "inbound_revoke",
     "user_policy_publish",
     "reminder_settings_set",
     "maintenance_start",
@@ -434,7 +436,11 @@ class Console:
         # Serialize authentication and mutation with console close/revocation.
         with self._lock:
             self._authenticate(session)
-            return self._command(operation, params, session=session)
+            if operation != "node_pair" and not operation.startswith("mesh_"):
+                return self._command(operation, params, session=session)
+        # Network calls must not hold the console lock. The service verifies the
+        # console authority again at the operation boundary.
+        return self._command(operation, params, session=session)
 
     def _command(self, operation: str, params: dict, *, session: BrowserSession) -> dict:
         if operation not in CONSOLE_OPERATIONS:

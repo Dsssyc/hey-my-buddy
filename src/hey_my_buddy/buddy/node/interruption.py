@@ -38,6 +38,7 @@ def interrupted_report(key, row, material, *, files=None):
         initiator = row["stop_initiator"]
         explicit = row["cancel_reason"]
         reason = ("pause" if row["stop_purpose"] == "pause" else
+                  "node-owner-stop" if initiator == "node-owner" else
                   "deadline" if initiator == "deadline" else
                   explicit if explicit in ("service-stop", "grace-expired", "forced-stop", "unknown-stop") else
                   "console-stop" if initiator == "console" else

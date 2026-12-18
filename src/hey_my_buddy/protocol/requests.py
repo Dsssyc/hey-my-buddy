@@ -652,16 +652,53 @@ class NodePairWireRequest(NodePairRequest):
     token: NodeToken = Field(validation_alias="nodeToken")
 
 
-class NodeStopRequest(NodeSelectionRequest):
-    """Ask an execution node to drain and stop."""
-    requireIdle: bool = False
-    drainSeconds: Annotated[int, Field(ge=0, le=3600)] = 0
-
-
 class NodeRenameRequest(NodeSelectionRequest):
     """Set or clear an execution node's alias in the Board's directory."""
     nullable_fields = frozenset({"nodeAlias"})
     nodeAlias: str | None
+
+
+MeshLink = Annotated[str, AfterValidator(lambda value: _bounded(value, 32768))]
+
+
+class MeshConfigureRequest(Request):
+    """Configure a personal mesh using the local relay."""
+    network: RelayNetwork
+
+
+class MeshJoinRequest(Request):
+    """Join a personal mesh from a shareable link."""
+    link: MeshLink
+
+
+class MeshInviteRequest(Request):
+    """Create a single-use pairing invitation."""
+    includeMesh: bool = False
+
+
+class MeshPairRequest(Request):
+    """Start pairing with a discovered node or redeem an invitation."""
+    target: MeshLink
+    bidirectional: bool = False
+
+
+class MeshRequestSelection(Request):
+    """Identify a pending pairing request."""
+    requestId: NodeId
+
+
+class InboundRevokeRequest(Request):
+    """Revoke a remote board's inbound authorization."""
+    boardId: NodeId
+
+
+class InboundStopRequest(InboundRevokeRequest):
+    """Stop a specific inbound attempt, bound to its dispatch ledger."""
+    nodeId: NodeId
+    taskId: NodeId
+    attemptId: NodeId
+    generation: Annotated[int, Field(ge=1)]
+    ledgerId: NodeId
 
 
 HOST_REQUESTS: dict[str, type[Request]] = {
@@ -680,7 +717,12 @@ OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "restart": ServiceControlRequest, "stop": ServiceControlRequest,
     "relocate": RelocateRequest,
     "node-network": NodeNetworkRequest, "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
-    "node-stop": NodeStopRequest, "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
+    "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
+    "mesh-configure": MeshConfigureRequest, "mesh-link": EmptyRequest, "mesh-join": MeshJoinRequest,
+    "mesh-invite": MeshInviteRequest, "mesh-pair": MeshPairRequest, "mesh-complete": MeshRequestSelection,
+    "mesh-requests": EmptyRequest, "mesh-approve": MeshRequestSelection, "mesh-reject": MeshRequestSelection,
+    "mesh-discover": EmptyRequest, "inbound-list": EmptyRequest, "inbound-stop": InboundStopRequest,
+    "inbound-revoke": InboundRevokeRequest,
 }
 ROLE_REQUESTS: dict[str, type[Request]] = {
     "submit": LeadSubmitRequest, "get": RoleGetRequest, "await": AwaitRequest,
@@ -726,7 +768,8 @@ OPERATION_TO_METHOD = {
     "worker_sessions": "worker-sessions",
     "project_relocate": "relocate",
     "service_control": "stop",
-    **{method.replace("-", "_"): method for method in OPERATIONS_REQUESTS if method.startswith("node-")},
+    **{method.replace("-", "_"): method for method in OPERATIONS_REQUESTS
+       if method.startswith(("node-", "mesh-", "inbound-"))},
 }
 
 

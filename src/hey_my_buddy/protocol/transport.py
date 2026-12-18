@@ -56,7 +56,12 @@ METHOD_MAP: dict[str, str] = {
     "relocate": "project_relocate",
     "worker-sessions": "worker_sessions",
     "node-network": "node_network", "node-pair": "node_pair", "node-revoke": "node_revoke",
-    "node-stop": "node_stop", "node-list": "node_list", "node-rename": "node_rename",
+    "node-list": "node_list", "node-rename": "node_rename",
+    **{name: name.replace("-", "_") for name in (
+        "mesh-configure", "mesh-link", "mesh-join", "mesh-invite", "mesh-pair", "mesh-complete",
+        "mesh-requests", "mesh-approve", "mesh-reject", "mesh-discover",
+        "inbound-list", "inbound-stop", "inbound-revoke",
+    )},
     # -- Host lifecycle -------------------------------------------------
     "create": "workflow_create",
     "amend": "workflow_amend",
