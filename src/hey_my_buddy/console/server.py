@@ -113,8 +113,7 @@ CONSOLE_OPERATIONS = (
     "node_list",
     "node_rename",
     "node_account_scope",
-    "mesh_configure", "mesh_link", "mesh_join", "mesh_invite", "mesh_pair", "mesh_complete",
-    "mesh_requests", "mesh_approve", "mesh_reject", "mesh_discover",
+    "mesh_configure", "mesh_invite", "mesh_pair",
     "inbound_list", "inbound_stop", "inbound_revoke",
     "user_policy_publish",
     "reminder_settings_set",
@@ -177,6 +176,7 @@ STATUS_BY_CODE = {
     "TURN_INPUT_MISMATCH": 409,
     "WORKSPACE_INVALID": 409,
     "WORKSPACE_CONFLICT": 409,
+    "MESH_CONFLICT": 409,
     "MESSAGE_TOO_LARGE": 413,
     "UNSUPPORTED": 501,
     "UNSUPPORTED_ADAPTER": 501,
@@ -866,9 +866,9 @@ class Console:
                 self._send_read(outcome, coding)
 
             def _nodes_live(self) -> None:
-                """Live topology, pairing and inbound reads independent of the board cursor."""
+                """Live topology and inbound reads independent of the board cursor."""
                 try:
-                    view = reads.node_live_view(console.service)
+                    view = reads.nodes_live(console.service)
                 except BoardError as error:
                     return self._board_error(error)
                 self._json(200, view)

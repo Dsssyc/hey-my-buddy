@@ -185,6 +185,87 @@ def _public_result_payload(payload: dict, directory: Path, result_form: str, *, 
     return {**payload, "result": projected}
 
 
+_MODEL_CORRESPONDENCE_DELETE_TRIGGER = """CREATE TRIGGER model_correspondences_delete_latest_only BEFORE DELETE ON model_correspondences
+WHEN NOT EXISTS(SELECT 1 FROM model_correspondences h
+                WHERE h.node_id=OLD.node_id AND h.harness=OLD.harness AND h.provider=OLD.provider
+                  AND h.model=OLD.model AND h.rowid<OLD.rowid)
+    OR EXISTS(SELECT 1 FROM model_correspondences h
+                WHERE h.node_id=OLD.node_id AND h.harness=OLD.harness AND h.provider=OLD.provider
+                  AND h.model=OLD.model AND h.rowid>OLD.rowid)
+BEGIN SELECT RAISE(ABORT, 'model correspondences only delete the latest change of a service'); END"""
+
+_NODE_HISTORY_REFERENCES = (
+    "SELECT 1 FROM attempts WHERE node_id=? LIMIT 1",
+    "SELECT 1 FROM workflow_runs WHERE target_node_id=? LIMIT 1",
+    "SELECT 1 FROM router_dispatches WHERE node_id=? LIMIT 1",
+    "SELECT 1 FROM buddies WHERE node_id=? LIMIT 1",
+    "SELECT 1 FROM model_services WHERE node_id=? LIMIT 1",
+    "SELECT 1 FROM model_correspondences WHERE node_id=? LIMIT 1",
+)
+
+
+def _purge_revoked_node_state(connection: sqlite3.Connection, node_id: str, now: str) -> None:
+    """Delete a revoked node's live configuration while retaining referenced history."""
+    buddy_ids = tuple(row[0] for row in connection.execute(
+        "SELECT buddy_id FROM buddies WHERE node_id=?", (node_id,)))
+    if buddy_ids:
+        marks = ",".join("?" for _ in buddy_ids)
+        connection.execute(
+            f"UPDATE router_settings SET profile_buddy_id=NULL WHERE profile_buddy_id IN ({marks})", buddy_ids)
+        connection.execute(
+            f"UPDATE router_settings SET maintenance_buddy_id=NULL WHERE maintenance_buddy_id IN ({marks})", buddy_ids)
+        removed = connection.execute(
+            f"DELETE FROM router_buddies WHERE buddy_id IN ({marks})", buddy_ids).rowcount
+        if removed:
+            remaining = [row[0] for row in connection.execute(
+                "SELECT buddy_id FROM router_buddies ORDER BY position")]
+            connection.execute("DELETE FROM router_buddies")
+            connection.executemany(
+                "INSERT INTO router_buddies(position,buddy_id) VALUES(?,?)", enumerate(remaining))
+        connection.execute(
+            f"DELETE FROM evaluation_preferences WHERE buddy_id IN ({marks})", buddy_ids)
+    connection.execute("DELETE FROM harness_health WHERE node_id=?", (node_id,))
+    connection.execute("DELETE FROM harness_account_reads WHERE node_id=?", (node_id,))
+    connection.execute("DELETE FROM catalog_current WHERE node_id=?", (node_id,))
+    connection.execute("DELETE FROM buddy_infrastructure_failures WHERE node_id=?", (node_id,))
+    connection.execute(
+        "DELETE FROM buddies WHERE node_id=? AND buddy_id NOT IN ("
+        " SELECT buddy_id FROM profile_runs UNION SELECT buddy_id FROM maintenance_runs)", (node_id,))
+    connection.execute("UPDATE buddies SET enabled=0, alias=NULL WHERE node_id=?", (node_id,))
+    groups = tuple(row[0] for row in connection.execute(
+        "SELECT DISTINCT concurrency_group_id FROM model_services WHERE node_id=?", (node_id,)))
+    connection.execute(
+        "DELETE FROM model_services WHERE node_id=? AND NOT EXISTS ("
+        " SELECT 1 FROM buddies b WHERE b.node_id=model_services.node_id"
+        " AND b.harness=model_services.harness AND b.provider=model_services.provider"
+        " AND b.model=model_services.model)", (node_id,))
+    connection.execute(
+        "DELETE FROM model_service_cooling WHERE node_id=? AND NOT EXISTS ("
+        " SELECT 1 FROM model_services ms WHERE ms.node_id=model_service_cooling.node_id"
+        " AND ms.harness=model_service_cooling.harness AND ms.provider=model_service_cooling.provider"
+        " AND ms.model=model_service_cooling.model)", (node_id,))
+    connection.execute("UPDATE model_services SET cooling_group_id=NULL WHERE node_id=?", (node_id,))
+    connection.execute("DROP TRIGGER model_correspondences_delete_latest_only")
+    try:
+        connection.execute(
+            "DELETE FROM model_correspondences WHERE node_id=? AND NOT EXISTS ("
+            " SELECT 1 FROM model_services ms WHERE ms.node_id=model_correspondences.node_id"
+            " AND ms.harness=model_correspondences.harness AND ms.provider=model_correspondences.provider"
+            " AND ms.model=model_correspondences.model)", (node_id,))
+    finally:
+        connection.execute(_MODEL_CORRESPONDENCE_DELETE_TRIGGER)
+    for group_id in groups:
+        connection.execute(
+            "DELETE FROM concurrency_groups WHERE group_id=?"
+            " AND NOT EXISTS (SELECT 1 FROM model_services WHERE concurrency_group_id=?)",
+            (group_id, group_id))
+    connection.execute(
+        "UPDATE execution_nodes SET trust_state='revoked', alias=NULL, relay_route=NULL, peer_board_id=NULL,"
+        " updated_at=? WHERE node_id=?", (now, node_id))
+    if all(connection.execute(query, (node_id,)).fetchone() is None for query in _NODE_HISTORY_REFERENCES):
+        connection.execute("DELETE FROM execution_nodes WHERE node_id=?", (node_id,))
+
+
 class BoardStore:
     """Durable facts plus their in-process change notification.
 
@@ -789,6 +870,7 @@ class BoardStore:
         return dict(connection.execute(
             "SELECT m.concurrency_group_id,COUNT(*) FROM attempts a JOIN model_services m"
             " ON (a.node_id,a.model_harness,a.model_provider,a.model_model)=(m.node_id,m.harness,m.provider,m.model)"
+            " JOIN execution_nodes n ON n.node_id=m.node_id AND n.trust_state='active'"
             f" WHERE {self.UNRESOLVED_SQL} GROUP BY m.concurrency_group_id"
         ))
 
@@ -799,7 +881,8 @@ class BoardStore:
             for row in connection.execute(
                 "SELECT m.node_id,m.harness,m.provider,m.model,q.group_id,q.name,q.concurrency_limit,"
                 " c.group_id AS cooling_group_id,c.name AS cooling_group_name"
-                " FROM model_services m JOIN concurrency_groups q ON q.group_id=m.concurrency_group_id"
+                " FROM model_services m JOIN execution_nodes n ON n.node_id=m.node_id AND n.trust_state='active'"
+                " JOIN concurrency_groups q ON q.group_id=m.concurrency_group_id"
                 " LEFT JOIN cooling_groups c ON c.group_id=m.cooling_group_id"
             )
         }
@@ -1977,14 +2060,19 @@ class BoardStore:
     def revoke_node(self, node_id):
         from ...protocol.c4_relay import node_credential_path
         with self.db.write() as connection:
-            row = connection.execute("SELECT is_local FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+            row = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
             if row is None:
                 raise BoardError("NOT_FOUND", "Unknown execution node", nodeId=node_id)
             if row["is_local"]:
                 raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be revoked")
-            connection.execute("UPDATE execution_nodes SET trust_state='revoked',updated_at=? WHERE node_id=?",
-                               (self.now(), node_id))
-            node, head = self._record_node_change(connection, "node.revoked", node_id)
+            now = self.now()
+            _purge_revoked_node_state(connection, node_id, now)
+            revoked = dict(row) | {"trust_state": "revoked", "alias": None, "relay_route": None,
+                                   "peer_board_id": None, "updated_at": now}
+            node = self._node_view(revoked)
+            head = self._append_event(connection, "node.revoked", payload={
+                "nodeId": node_id, "nodeAlias": node["alias"], "trustState": node["trustState"],
+                "relayRoute": node["relayRoute"]})
         try:
             node_credential_path(self.directory, node_id).unlink(missing_ok=True)
         finally:

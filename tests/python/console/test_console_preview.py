@@ -78,11 +78,11 @@ class LeadStopPreviewTests(unittest.TestCase):
         workflow = preview.command_result('normal', 'workflow_get', {'runId': 'preview-run-a1'})
         self.assertEqual(workflow['executionTarget'], target)
 
-    def test_multinode_preview_shares_quota_and_keeps_revoked_nodes_visible(self):
+    def test_multinode_preview_shares_quota_and_hides_revoked_nodes(self):
         snapshot = preview.console_snapshot('nodes', True)
         nodes = {node['nodeId']: node for node in snapshot['executionNodes']}
         self.assertEqual(nodes[preview.REMOTE_NODE_ID]['trustState'], 'active')
-        self.assertEqual(nodes[preview.REVOKED_NODE_ID]['trustState'], 'revoked')
+        self.assertNotIn(preview.REVOKED_NODE_ID, nodes)
         self.assertEqual(set(snapshot['harnessesByNode']), {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID})
         shared = next(group for group in snapshot['concurrencyGroups'] if group['name'] == 'Codex subscription')
         self.assertEqual(shared['active'], 2)

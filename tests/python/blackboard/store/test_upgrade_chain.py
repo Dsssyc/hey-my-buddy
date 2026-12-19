@@ -430,8 +430,8 @@ class UpgradeChainTests(unittest.TestCase):
             30: step_with_new_form, 44: step_with_remote_stock, 45: step_with_cooling_stock,
         }):
             self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 30, 'targetSchema': SCHEMA_VERSION})
-        self.assertEqual(tuple(self.db.execute(
-            "SELECT node_name,alias FROM execution_nodes WHERE is_local=0").fetchone()), ("Workshop", None))
+        self.assertIsNone(self.db.execute(
+            "SELECT 1 FROM execution_nodes WHERE is_local=0").fetchone())
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM maintenance_runs').fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM workspace_reservations w JOIN workflow_runs r"
                                         " ON r.run_id=w.holder_task_id WHERE w.state='held'"
@@ -440,7 +440,7 @@ class UpgradeChainTests(unittest.TestCase):
         self.assertEqual({tuple(row) for row in self.db.execute(
             "SELECT node_id,consecutive_rejections,cooling_until,last_rejected_at,updated_at"
             " FROM model_service_cooling WHERE (harness,provider,model)=(?,?,?)", identity,
-        )}, {(node_id, *cooling_state) for node_id in nodes})
+        )}, {(nodes[0], *cooling_state)})
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM cooling_groups").fetchone()[0], 0)
         self.assert_current_structure()
 

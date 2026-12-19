@@ -495,7 +495,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(dict(sample.execute("SELECT key,value FROM meta"))["schema_version"], "44")
             self.assertEqual(sample.execute("PRAGMA foreign_key_check").fetchall(), [])
 
-    def test_schema48_exports_keep_node_bindings_and_recount_failures(self):
+    def test_schema49_exports_keep_node_bindings_and_recount_failures(self):
         from hey_my_buddy.protocol.c4_relay import write_private_json
 
         board = self.source_board()
@@ -548,13 +548,13 @@ class ExportBoardSampleTests(WorkflowTestCase):
         for filename, contents in private_files.items():
             write_private_json(board.directory / filename, contents)
         before = files(board.directory)
-        output48 = export_sample(board.directory, self.directory / 'sample48')
+        output48 = export_sample(board.directory, self.directory / 'sample49')
         self.assertFalse((output48 / 'local-node').exists())
         for filename in private_files:
             self.assertFalse((output48 / filename).exists())
         with closing(sqlite3.connect(output48 / DB_FILE)) as sample:
             meta = dict(sample.execute('SELECT key,value FROM meta'))
-            self.assertEqual(meta['schema_version'], '48')
+            self.assertEqual(meta['schema_version'], str(SCHEMA_VERSION))
             self.assertNotEqual(meta[SECRET_KEY], source_secret)
             [(sample_id,)] = sample.execute('SELECT board_id FROM board_identity')
             self.assertNotEqual(sample_id, source_id)

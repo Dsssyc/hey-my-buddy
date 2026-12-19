@@ -55,23 +55,7 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
             }],
             "routes": [{"name": "hmb-node-route", "locality": "local"}],
         }
-        discovered = [{
-            "nodeId": str(uuid.uuid4()), "nodeName": "New laptop", "boardId": str(uuid.uuid4()),
-            "platform": "linux", "arch": "x86_64", "contractVersion": "0.84.0",
-            "relayRoute": f"hmb-node-{uuid.uuid4()}", "pairRoute": "hmb-pair-fixture",
-        }]
-        pairing = {"pairingRequests": [
-            {"requestId": str(uuid.uuid4()), "nodeId": str(uuid.uuid4()), "nodeName": "Sender",
-             "boardId": str(uuid.uuid4()), "direction": "one-way", "sas": "123456",
-             "status": "pending", "expiresAt": 1900000000, "side": "incoming"},
-            {"requestId": str(uuid.uuid4()), "nodeId": str(uuid.uuid4()), "nodeName": "Receiver",
-             "status": "pending", "sas": "654321", "expiresAt": 1900000100, "side": "outgoing"},
-        ]}
-        mesh = SimpleNamespace(
-            discovered_peers=lambda: discovered,
-            requests=lambda: pairing,
-        )
-        board.service.network = SimpleNamespace(mesh=mesh)
+        board.service.network = SimpleNamespace()
         board.service.network_status = lambda: status
         inbound_peers = [{
             "boardId": str(uuid.uuid4()), "peerNodeId": str(uuid.uuid4()),
@@ -98,8 +82,7 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
             self.assertNotIn(secret.encode(), body)
         view = json.loads(body)
         self.assertEqual(set(view), {
-            "network", "discoveredPeers", "pairingRequests", "inboundPeers",
-            "inboundExecutions", "activeExecutionsByNode",
+            "network", "inboundPeers", "inboundExecutions", "activeExecutionsByNode",
         })
         self.assertEqual(view["network"]["state"], "online")
         self.assertTrue(view["network"]["configured"])
@@ -111,8 +94,6 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
             "selectedPath": {"kind": "direct_ipv4", "rttMs": 12.5,
                              "sentBytes": 100, "receivedBytes": 200},
         }])
-        self.assertEqual(view["discoveredPeers"], discovered)
-        self.assertEqual(view["pairingRequests"], pairing["pairingRequests"])
         self.assertEqual(view["inboundPeers"], inbound_peers)
         self.assertEqual(view["inboundExecutions"], inbound_executions)
         self.assertEqual(view["activeExecutionsByNode"], {remote: 1})
@@ -125,8 +106,6 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
         self.assertEqual(view["network"]["state"], "offline")
         self.assertIsNone(view["network"]["seedUrl"])
         self.assertEqual(view["network"]["peers"], [])
-        self.assertEqual(view["discoveredPeers"], [])
-        self.assertEqual(view["pairingRequests"], [])
         self.assertEqual(view["inboundPeers"], [])
         self.assertEqual(view["inboundExecutions"], [])
 

@@ -31,7 +31,7 @@ ROUTER_SETTINGS_DDL = """CREATE TABLE router_settings (
 , exploration_every INTEGER DEFAULT 5 CHECK (exploration_every IS NULL OR exploration_every >= 2)
 , profile_buddy_id TEXT REFERENCES buddies(buddy_id) ON DELETE RESTRICT);"""
 
-SCHEMA_VERSION = 48
+SCHEMA_VERSION = 49
 DB_FILE = "board.sqlite3"
 SECRET_KEY = "capability_secret"
 AGENT_TOKEN_VERSION = 1
@@ -1471,7 +1471,7 @@ CREATE TABLE execution_nodes (
     CHECK (is_local = 0 OR account_scope = 'shared'),
     CHECK (lower(trim(node_name)) != 'local')
 );
-CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_display_name_unique ON execution_nodes(COALESCE(alias, node_name));
+CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_display_name_unique ON execution_nodes(COALESCE(alias, node_name)) WHERE trust_state = 'active';
 CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_local_unique ON execution_nodes(is_local) WHERE is_local = 1;
 CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_relay_route_unique ON execution_nodes(relay_route) WHERE relay_route IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_peer_board_unique ON execution_nodes(peer_board_id) WHERE peer_board_id IS NOT NULL;
@@ -1533,7 +1533,7 @@ def execution_target(connection, node_id: str) -> dict:
 
 def node_by_alias(connection, alias: str):
     return next((row for row in connection.execute(
-        "SELECT *, COALESCE(alias, node_name) AS node_alias FROM execution_nodes")
+        "SELECT *, COALESCE(alias, node_name) AS node_alias FROM execution_nodes WHERE trust_state='active'")
         if row["node_alias"].casefold() == alias.casefold()), None)
 
 
@@ -1546,7 +1546,8 @@ def execution_node_view(node) -> dict:
 
 def ordered_execution_nodes(connection):
     return connection.execute(
-        "SELECT * FROM execution_nodes ORDER BY is_local DESC, COALESCE(alias, node_name) COLLATE NOCASE, node_id")
+        "SELECT * FROM execution_nodes WHERE trust_state='active'"
+        " ORDER BY is_local DESC, COALESCE(alias, node_name) COLLATE NOCASE, node_id")
 
 
 def resolve_execution_target(connection: sqlite3.Connection, raw_target: str) -> sqlite3.Row:

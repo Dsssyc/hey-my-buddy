@@ -515,9 +515,12 @@ class ConsoleSecurityTests(ConsoleTestCase):
         accepted, _, body = browser.command("node_revoke", {"nodeId": node_id}, csrf=csrf)
         self.assertEqual(accepted, 200, body)
         revoked = browser.bootstrap()
-        self.assertEqual(revoked["executionNodes"][1]["trustState"], "revoked")
+        self.assertEqual([node["nodeId"] for node in revoked["executionNodes"]], [local["nodeId"]])
         self.assertNotIn(node_id, revoked["harnessesByNode"])
         self.assertNotIn(token, json.dumps(board.store.events_read({"after": 0})))
+        with board.store.db.read() as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone())
 
     def test_commands_use_the_same_validated_operations(self):
         board = self.board()
@@ -1098,15 +1101,20 @@ class ConsoleDecisionBrowseTests(ConsoleTestCase):
             import macro_task_console_preview as preview
         finally:
             sys.path.remove(str(probes))
-        self.assertTrue(set(preview.ALLOWED_OPERATIONS) <= set(CONSOLE_OPERATIONS))
+        retired_mesh = {"mesh_link", "mesh_join", "mesh_complete", "mesh_requests",
+                        "mesh_approve", "mesh_reject", "mesh_discover"}
+        self.assertTrue(set(CONSOLE_OPERATIONS).isdisjoint(retired_mesh))
+        self.assertTrue((set(preview.ALLOWED_OPERATIONS) - retired_mesh) <= set(CONSOLE_OPERATIONS))
         self.assertIn("message_list", preview.ALLOWED_OPERATIONS)
         self.assertEqual(preview.validate_fixtures(), [])
-        local, revoked, remote = preview.console_snapshot("nodes", True)["executionNodes"]
+        nodes = preview.console_snapshot("nodes", True)["executionNodes"]
+        self.assertEqual({node["nodeId"] for node in nodes},
+                         {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID})
+        local, remote = nodes
         self.assertEqual((local["nodeName"], local["userAlias"], local["accountScope"], local["peerBoardId"]),
                          (f"node-{preview.EXECUTION_NODE_ID[:4]}", "local", "shared", None))
         self.assertEqual((remote["userAlias"], remote["accountScope"], remote["peerBoardId"]),
                          (None, "separate", preview.REMOTE_BOARD_ID))
-        self.assertEqual((revoked["userAlias"], revoked["accountScope"], revoked["peerBoardId"]), (None, "shared", None))
 
 
 if __name__ == "__main__":

@@ -17,8 +17,8 @@ from hey_my_buddy.blackboard.store.store import BoardStore
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.private_files import publish_bytes
-from hey_my_buddy.protocol.c4_relay import node_credential_path, read_private_json
-from hey_my_buddy.protocol.mesh_link import decode_link
+from hey_my_buddy.protocol.c4_relay import network_config_path, node_credential_path, read_private_json
+from hey_my_buddy.protocol.mesh_link import decode_link, encode_link
 from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, dispatch_input_path, pull_board_input
 from hey_my_buddy.protocol.transport import _read_endpoint
 from protocol.test_c4_relay import bridge, test_binary, until
@@ -161,91 +161,79 @@ class RealC4MeshTests(BoardTestCase):
                 store.release_execution(attempt["attemptId"], reason="fixture-input-transfer-complete")
             store.db.close()
 
-    def test_mesh_link_three_unified_daemons_pair_and_fetch_input(self):
+    def test_ticket_only_pairing_same_mesh_reuse_conflict_and_input_transfer(self):
         roots = [self.directory / name for name in ("node-a", "node-b", "node-c")]
         a, b, c = roots
         with bridge(self.directory, test_binary(self)) as network, self.private_daemon(a), self.private_daemon(c):
             initial = self.call(a, "mesh-configure", network=network)
             self.assertTrue(initial["running"])
-            link = self.call(a, "mesh-link")["link"]
-            mesh = decode_link(link, "hmb-mesh")
-            self.assertEqual(mesh["seeds"][0], initial["seedUrl"])
-            self.assertEqual((mesh["bridge"], mesh["bridgeToken"], mesh["clusterSecret"]),
+            ticket = self.call(a, "mesh-invite")["link"]
+            invitation = decode_link(ticket, "hmb-pair")
+            self.assertEqual(invitation["nodeId"], next(
+                row["nodeId"] for row in self.call(a, "node-list")["nodes"] if row["isLocal"]))
+            self.assertEqual(invitation["mesh"]["bridge"], network["bridge"])
+            self.assertEqual(invitation["mesh"]["bridgeToken"], network["bridgeToken"])
+            self.assertEqual(invitation["mesh"]["clusterSecret"], network["clusterSecret"])
+            self.assertIn(initial["seedUrl"], invitation["mesh"]["seeds"])
+            joined_c = self.call(c, "mesh-pair", target=ticket)
+            self.assertEqual(joined_c["status"], "complete")
+            self.assertTrue(self.call(c, "node-list")["network"]["running"])
+            config_c = read_private_json(network_config_path(c))
+            self.assertEqual((config_c["bridge"], config_c["bridgeToken"], config_c["clusterSecret"]),
                              (network["bridge"], network["bridgeToken"], network["clusterSecret"]))
-            joined_c = self.call(c, "mesh-join", link=link)
-            self.assertTrue(joined_c["running"])
             with self.private_daemon(b):
-                joined_b = self.call(b, "mesh-join", link=link)
-                self.assertTrue(joined_b["running"])
                 boards = [self.call(root, "node-list")["network"]["boardId"] for root in roots]
                 nodes = [next(row["nodeId"] for row in self.call(root, "node-list")["nodes"] if row["isLocal"])
                          for root in roots]
                 self.assertEqual(len(set(boards)), 3)
                 self.assertEqual(len(set(nodes)), 3)
+                token_c_to_a = self.assert_persisted_peer(c, boards[2], nodes[0], boards[0])
+                self.assert_inbound(a, boards[2], nodes[2], token_c_to_a)
+                self.assertNotIn(nodes[2], {row["nodeId"] for row in self.call(a, "node-list")["nodes"]})
 
-                for index, root in enumerate(roots):
-                    expected = {nodes[peer] for peer in range(3) if peer != index}
-                    def discover_peers():
-                        peers = self.call(root, "mesh-discover")["discoveredPeers"]
-                        return peers if {row["nodeId"] for row in peers} == expected else None
-
-                    peers = until(discover_peers, timeout=45)
-                    network_status = self.call(root, "node-list")["network"]
-                    peer_pair_routes = {route["name"] for route in network_status["routes"]
-                                        if route.get("locality") == "peer"
-                                        and route.get("name", "").startswith("hmb-pair-")}
-                    self.assertEqual(peer_pair_routes, {f"hmb-pair-{node_id}" for node_id in expected})
-                    self.assertEqual({row["pairRoute"] for row in peers},
-                                     {f"hmb-pair-{node_id}" for node_id in expected})
-                    self.assertTrue(all(row["boardId"] in boards for row in peers))
-
-                expanded = decode_link(self.call(a, "mesh-link")["link"], "hmb-mesh")
-                self.assertGreaterEqual(set(expanded["seeds"]),
-                                        {initial["seedUrl"], joined_b["seedUrl"], joined_c["seedUrl"]})
-
-                pending = self.call(a, "mesh-pair", target=f"hmb-pair-{nodes[1]}", bidirectional=True)
-                request_id = pending["requestId"]
-                self.assertEqual(pending["status"], "pending")
-                self.assertRegex(pending["sas"], r"^[0-9]{6}$")
-                incoming = next(row for row in self.call(b, "mesh-requests")["pairingRequests"]
-                                if row["requestId"] == request_id)
-                self.assertEqual((incoming["sas"], incoming["boardId"], incoming["direction"]),
-                                 (pending["sas"], boards[0], "bidirectional"))
-                self.assertEqual(self.call(b, "mesh-approve", requestId=request_id)["status"], "approved")
-                self.assertEqual(self.call(a, "mesh-complete", requestId=request_id)["status"], "complete")
-
+                second = self.call(a, "mesh-invite")["link"]
+                joined_b = self.call(b, "mesh-pair", target=second, bidirectional=True)
+                self.assertEqual(joined_b["status"], "complete")
                 token_a_to_b = self.assert_persisted_peer(a, boards[0], nodes[1], boards[1])
                 token_b_to_a = self.assert_persisted_peer(b, boards[1], nodes[0], boards[0])
                 self.assert_inbound(b, boards[0], nodes[0], token_a_to_b)
                 self.assert_inbound(a, boards[1], nodes[1], token_b_to_a)
                 self.pull_real_board_input(a, b, boards[0], nodes[1], token_a_to_b)
 
-                one_way = self.call(c, "mesh-pair", target=f"hmb-pair-{nodes[0]}")
-                incoming = next(row for row in self.call(a, "mesh-requests")["pairingRequests"]
-                                if row["requestId"] == one_way["requestId"])
-                self.assertEqual(one_way["sas"], incoming["sas"])
-                self.assertEqual(incoming["direction"], "one-way")
-                self.call(a, "mesh-approve", requestId=one_way["requestId"])
-                self.assertEqual(self.call(c, "mesh-complete", requestId=one_way["requestId"])["status"], "complete")
-                token_c_to_a = self.assert_persisted_peer(c, boards[2], nodes[0], boards[0])
-                self.assert_inbound(a, boards[2], nodes[2], token_c_to_a)
-                self.assertNotIn(nodes[2], {row["nodeId"] for row in self.call(a, "node-list")["nodes"]})
-                self.assertFalse(node_credential_path(a, nodes[2]).exists())
-
-                self.assertFalse(self.call(c, "node-network", action="disable")["running"])
-                self.assertFalse((c / "network" / "config.json").exists())
-                ticket = self.call(b, "mesh-invite", includeMesh=True)["link"]
-                invitation = decode_link(ticket, "hmb-pair")
-                self.assertEqual(invitation["nodeId"], nodes[1])
-                self.assertEqual(invitation["mesh"]["bridge"], network["bridge"])
-                self.assertIn(joined_b["seedUrl"], invitation["mesh"]["seeds"])
-                # The invitation must reconfigure C's offline relay before claiming B.
-                self.assertEqual(self.call(c, "mesh-pair", target=ticket)["status"], "complete")
+                relay_c = read_private_json(c / "network" / "relay.json")
+                before = relay_c["pid"]
+                same_mesh = self.call(c, "mesh-pair", target=self.call(b, "mesh-invite")["link"])
+                self.assertEqual(same_mesh["status"], "complete")
+                after = read_private_json(c / "network" / "relay.json")
+                self.assertEqual(after["pid"], before)
                 self.assertTrue(self.call(c, "node-list")["network"]["running"])
                 token_c_to_b = self.assert_persisted_peer(c, boards[2], nodes[1], boards[1])
                 self.assert_inbound(b, boards[2], nodes[2], token_c_to_b)
 
-            # The second daemon instance must load the same durable pair and NodeControl grant.
+                other = str(uuid.uuid4())
+                conflict_link = encode_link("hmb-pair", {
+                    "v": 1, "nodeId": other, "nodeName": "Other node",
+                    "pairRoute": f"hmb-pair-{other}", "seedUrl": "iroh://" + "b" * 32,
+                    "inviteId": str(uuid.uuid4()), "inviteSecret": "a" * 64,
+                    "mesh": {"v": 1, "bridge": network["bridge"], "bridgeToken": network["bridgeToken"],
+                             "clusterSecret": "f" * 64, "seeds": ["iroh://" + "b" * 32]},
+                })
+                conflict_before = (network_config_path(c)).read_bytes()
+                with self.assertRaises(BoardError) as conflict:
+                    self.call(c, "mesh-pair", target=conflict_link)
+                self.assertEqual(conflict.exception.code, "MESH_CONFLICT")
+                self.assertEqual((network_config_path(c)).read_bytes(), conflict_before)
+                self.assertEqual(read_private_json(c / "network" / "relay.json")["pid"], before)
+                with self.assertRaises(BoardError) as mesh_link:
+                    self.call(c, "mesh-link")
+                self.assertEqual(mesh_link.exception.code, "UNKNOWN_METHOD")
+                hmb_mesh = "hmb-mesh://" + conflict_link.split("://", 1)[1]
+                for invalid in (hmb_mesh, f"hmb-pair-{nodes[0]}"):
+                    with self.subTest(target=invalid):
+                        with self.assertRaises(BoardError) as rejected:
+                            self.call(c, "mesh-pair", target=invalid)
+                        self.assertEqual(rejected.exception.code, "INVALID_ARGUMENT")
+
             with self.private_daemon(b):
                 self.assert_persisted_peer(b, boards[1], nodes[0], boards[0])
                 self.assert_peer_info(a, boards[0], nodes[1], boards[1])

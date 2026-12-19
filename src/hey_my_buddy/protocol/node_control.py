@@ -197,7 +197,7 @@ _SESSION_RECORD = _record({"group": "sessionGroup", "attemptId": "uuid"})
 GIT_OBJECT_PATTERN = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 SESSION_GROUP_PATTERN = rf"(?:macro-[A-Za-z0-9-]{{1,120}}|run:{UUID_PATTERN})"
 _ID_PATTERNS = {"uuid": UUID_PATTERN, "sha256": SHA256_PATTERN, "inquiryId": INQUIRY_ID_PATTERN,
-                "hex64": SHA256_PATTERN, "sas": r"[0-9]{6}",
+                "hex64": SHA256_PATTERN,
                 "commit": GIT_OBJECT_PATTERN,
                 "workspace": r"ws-[0-9a-f]{32}", "sessionGroup": SESSION_GROUP_PATTERN}
 _CATALOG_SNAPSHOT_SCHEMA = _record({
@@ -610,23 +610,6 @@ PAIRING_FACT_SCHEMAS = {
     "preview": {
         "request": _record({}), "response": _record(_PAIR_IDENTITY),
     },
-    "request_pair": {
-        "request": _record({"requestId": "uuid", "challengeHash": "sha256",
-                            "initiatorNodeId": "uuid", "initiatorBoardId": "uuid",
-                            "initiatorNodeName": "text", "initiatorPlatform": "text",
-                            "initiatorArch": "text", "bidirectional": "bool",
-                            "contractVersion": "text"}),
-        "response": _record({"status": ("pending", "approved", "rejected", "expired")}),
-    },
-    "poll_pair": {
-        "request": _record({"requestId": "uuid", "challengeHash": "sha256"}),
-        "response": _record({"status": ("pending", "approved", "rejected", "expired")}),
-    },
-    "complete_pair": {
-        "request": _record({"requestId": "uuid", "challengeSecret": "hex64"},
-                           {"reverseToken": "hex64", "reverseRelayRoute": "text", "reverseInputRoute": "text"}),
-        "response": _record(_PAIR_CREDENTIAL),
-    },
     "claim_invite": {
         "request": _record({"inviteId": "uuid", "inviteSecret": "hex64",
                             "initiatorNodeId": "uuid", "initiatorBoardId": "uuid",
@@ -652,12 +635,12 @@ def decode_pairing_fact(method: str, direction: str, payload: Payload) -> dict:
             raise ValueError("invalid pairing error")
         raise BoardError(error["code"], error["message"])
     _validate_record(fact, PAIRING_FACT_SCHEMAS[method][direction], f"pairing.{method}.{direction}")
-    if method in ("complete_pair", "claim_invite") and direction == "request":
+    if method == "claim_invite" and direction == "request":
         reverse = {"reverseToken", "reverseRelayRoute", "reverseInputRoute"}
         present = reverse & fact.keys()
         if present and present != reverse:
             raise ValueError("reciprocal credential is incomplete")
-        if method == "claim_invite" and bool(present) != fact["bidirectional"]:
+        if bool(present) != fact["bidirectional"]:
             raise ValueError("reciprocal credential must match pairing direction")
     return fact
 
@@ -745,19 +728,6 @@ class NodePairing:
     @cc.read
     @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
     def preview(self, request: Payload) -> Payload:
-        ...
-
-    @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
-    def request_pair(self, request: Payload) -> Payload:
-        ...
-
-    @cc.read
-    @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
-    def poll_pair(self, request: Payload) -> Payload:
-        ...
-
-    @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
-    def complete_pair(self, request: Payload) -> Payload:
         ...
 
     @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)

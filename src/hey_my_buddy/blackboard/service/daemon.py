@@ -341,7 +341,10 @@ class Daemon:
                                        if previous is not None and previous.get("bridge") == network["bridge"]
                                        else None)
                     network["clusterSecret"] = previous_secret or secrets.token_hex(32)
-                if previous != network:
+                restart = previous != network
+                if not restart and self.relay is not None:
+                    restart = not bool(self.relay.status().get("running"))
+                if restart:
                     if previous is not None and previous["relayId"] != network["relayId"] and self.relay is not None:
                         try:
                             self.relay.force_leave(previous["relayId"])

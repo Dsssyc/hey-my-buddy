@@ -35,8 +35,7 @@ PROTOCOL_VERSION = 2
 
 CONSOLE_NODE_OPERATIONS = frozenset({
     "node.network", "node.pair", "node.revoke", "node.list", "node.rename", "node.account_scope",
-    "mesh.configure", "mesh.link", "mesh.join", "mesh.invite", "mesh.pair", "mesh.complete",
-    "mesh.requests", "mesh.approve", "mesh.reject", "mesh.discover",
+    "mesh.configure", "mesh.invite", "mesh.pair",
     "inbound.list", "inbound.stop", "inbound.revoke",
 })
 
@@ -65,15 +64,8 @@ CONTROL_OPERATIONS = (
     "node_rename",
     "node_account_scope",
     "mesh_configure",
-    "mesh_link",
-    "mesh_join",
     "mesh_invite",
     "mesh_pair",
-    "mesh_complete",
-    "mesh_requests",
-    "mesh_approve",
-    "mesh_reject",
-    "mesh_discover",
     "inbound_list",
     "inbound_stop",
     "inbound_revoke",
@@ -943,38 +935,13 @@ class BoardService(_BaseResource):
         return self._guard("mesh.configure", request_json,
                            lambda params: self._require_mesh().configure(params["network"]))
 
-    def mesh_link(self, request_json: str) -> str:
-        return self._guard("mesh.link", request_json, lambda _: self._require_mesh().link())
-
-    def mesh_join(self, request_json: str) -> str:
-        return self._guard("mesh.join", request_json, lambda params: self._require_mesh().join(params["link"]))
-
     def mesh_invite(self, request_json: str) -> str:
-        return self._guard("mesh.invite", request_json,
-                           lambda params: self._require_mesh().invite(include_mesh=params.get("includeMesh", False)))
+        return self._guard("mesh.invite", request_json, lambda _: self._require_mesh().invite())
 
     def mesh_pair(self, request_json: str) -> str:
         return self._guard("mesh.pair", request_json,
                            lambda params: self._require_mesh().pair(
                                params["target"], direction="bidirectional" if params.get("bidirectional", False) else "one-way"))
-
-    def mesh_complete(self, request_json: str) -> str:
-        return self._guard("mesh.complete", request_json,
-                           lambda params: self._require_mesh().complete(params["requestId"]))
-
-    def mesh_requests(self, request_json: str) -> str:
-        return self._guard("mesh.requests", request_json, lambda _: self._require_mesh().requests())
-
-    def mesh_approve(self, request_json: str) -> str:
-        return self._guard("mesh.approve", request_json,
-                           lambda params: self._require_mesh().approve(params["requestId"]))
-
-    def mesh_reject(self, request_json: str) -> str:
-        return self._guard("mesh.reject", request_json,
-                           lambda params: self._require_mesh().reject(params["requestId"]))
-
-    def mesh_discover(self, request_json: str) -> str:
-        return self._guard("mesh.discover", request_json, lambda _: self._require_mesh().discover())
 
     def _require_local_node(self):
         if self.node is None:

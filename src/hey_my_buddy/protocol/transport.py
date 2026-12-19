@@ -58,8 +58,7 @@ METHOD_MAP: dict[str, str] = {
     "node-network": "node_network", "node-pair": "node_pair", "node-revoke": "node_revoke",
     "node-list": "node_list", "node-rename": "node_rename", "node-account-scope": "node_account_scope",
     **{name: name.replace("-", "_") for name in (
-        "mesh-configure", "mesh-link", "mesh-join", "mesh-invite", "mesh-pair", "mesh-complete",
-        "mesh-requests", "mesh-approve", "mesh-reject", "mesh-discover",
+        "mesh-configure", "mesh-invite", "mesh-pair",
         "inbound-list", "inbound-stop", "inbound-revoke",
     )},
     # -- Host lifecycle -------------------------------------------------

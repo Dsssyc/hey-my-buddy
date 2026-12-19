@@ -107,22 +107,12 @@ def _live_peers(status: dict) -> list[dict]:
     return peers
 
 
-def node_live_view(service) -> dict:
+def nodes_live(service) -> dict:
     """The independent live node/topology read surface; no board cursor or cache."""
     status = service.network_status()
     network = node_network_view(status)
     network["seedUrl"] = status.get("seedUrl")
     network["peers"] = _live_peers(status)
-    daemon = getattr(service, "network", None)
-    mesh = getattr(daemon, "mesh", None) if daemon is not None else None
-    discovered = []
-    pairing_requests = []
-    if mesh is not None:
-        reader = getattr(mesh, "discovered_peers", None)
-        if callable(reader):
-            discovered = reader()
-        requests = mesh.requests()
-        pairing_requests = requests.get("pairingRequests", [])
     local_node = getattr(service, "node", None) or getattr(service.store, "local_node", None)
     inbound_peers = []
     inbound_executions = []
@@ -135,13 +125,12 @@ def node_live_view(service) -> dict:
     with service.store.db.read() as connection:
         active = {
             row["node_id"]: row["count"] for row in connection.execute(
-                "SELECT node_id, COUNT(*) AS count FROM attempts"
-                f" WHERE {BoardStore.UNRESOLVED_SQL} GROUP BY node_id")
+                "SELECT a.node_id, COUNT(*) AS count FROM attempts a"
+                " JOIN execution_nodes n ON n.node_id=a.node_id AND n.trust_state='active'"
+                f" WHERE {BoardStore.UNRESOLVED_SQL} GROUP BY a.node_id")
         }
     return {
         "network": network,
-        "discoveredPeers": discovered,
-        "pairingRequests": pairing_requests,
         "inboundPeers": inbound_peers,
         "inboundExecutions": inbound_executions,
         "activeExecutionsByNode": active,
@@ -223,7 +212,9 @@ def _previous_groups(connection) -> dict[tuple[str, str, str], list[dict]]:
 def _kind_evaluations(connection) -> list[dict]:
     from ..blackboard.evaluation.models import CURRENT_CORRESPONDENCES, model_view
     kinds = [dict(row) for row in connection.execute(
-        'SELECT b.harness,m.model_id,b.effort FROM buddies b JOIN (' + CURRENT_CORRESPONDENCES + ') m'
+        'SELECT b.harness,m.model_id,b.effort FROM buddies b'
+        " JOIN execution_nodes n ON n.node_id=b.node_id AND n.trust_state='active'"
+        ' JOIN (' + CURRENT_CORRESPONDENCES + ') m'
         ' ON m.node_id=b.node_id AND m.harness=b.harness AND m.provider=b.provider AND m.model=b.model'
         ' UNION SELECT harness,model_id,effort FROM kind_statistics'
         ' UNION SELECT harness,model_id,effort FROM kind_summaries ORDER BY harness,model_id,effort')]

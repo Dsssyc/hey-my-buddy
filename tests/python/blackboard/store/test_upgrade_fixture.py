@@ -1,5 +1,6 @@
 """The installed schema-30 stock upgrades explicitly without changing its evidence."""
 from __future__ import annotations
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -9,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from blackboard.store.upgrade_fixture import FIXTURE, load_fixture, load_issue_stock, load_delivered_stock, complete_fixture_cleanup, _git, _sha, _json
+from blackboard.store.upgrade_fixture import FIXTURE, add_schema45_node_stock, load_fixture, load_issue_stock, load_delivered_stock, complete_fixture_cleanup, _git, _sha, _json
 from blackboard.store.upgrade_fixture import (
     load_helper_offline_stock, load_helper_reject_case, load_helper_retirement_stock,
     upgrade_fixture_board_to_41,
@@ -21,7 +22,7 @@ from hey_my_buddy.blackboard.store.store import BoardStore
 from hey_my_buddy.blackboard.routing import router_sequence
 from hey_my_buddy.blackboard.store.db import Corruption, Database, SCHEMA_VERSION
 from hey_my_buddy.blackboard.store import upgrade as schema_upgrade
-from hey_my_buddy.blackboard.store.upgrade import UPGRADE_FLOOR_SCHEMA, upgrade_state
+from hey_my_buddy.blackboard.store.upgrade import STEPS, UPGRADE_FLOOR_SCHEMA, upgrade_state
 from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.tasks.workflow import WorkflowCoordinator
 from hey_my_buddy.errors import BoardError
@@ -99,6 +100,31 @@ class UpgradeFixtureTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix='uf-'))
 
+
+    def test_schema48_upgrade_matches_fresh_structure_and_purges_revoked_stock(self):
+        state = self.root / 'schema-49-parity'
+        load_fixture(state)
+        with closing(sqlite3.connect(state / 'board.sqlite3')) as connection:
+            connection.row_factory = sqlite3.Row
+            for version in range(30, 44):
+                STEPS[version](connection)
+            STEPS[44](connection)
+            _local, remote = add_schema45_node_stock(connection)
+            for version in (45, 46, 47):
+                STEPS[version](connection)
+            connection.commit()
+        self.assertEqual(upgrade_state(state), {'sourceSchema': 48, 'targetSchema': SCHEMA_VERSION})
+        with closing(sqlite3.connect(state / 'board.sqlite3')) as connection:
+            self.assertIsNone(connection.execute(
+                "SELECT 1 FROM execution_nodes WHERE node_id=?", (remote,)).fetchone())
+            self.assertEqual(connection.execute('PRAGMA foreign_key_check').fetchall(), [])
+        fresh = Database(self.root / 'schema-49-fresh')
+        self.addCleanup(fresh.close)
+        fresh.initialize()
+        with closing(sqlite3.connect(state / 'board.sqlite3')) as upgraded, fresh.read() as base:
+            query = 'SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name'
+            self.assertEqual([tuple(row) for row in upgraded.execute(query)],
+                             [tuple(row) for row in base.execute(query)])
 
     def restored(self, name='state', *, migrate=True):
         fixture = load_fixture(self.root / name)

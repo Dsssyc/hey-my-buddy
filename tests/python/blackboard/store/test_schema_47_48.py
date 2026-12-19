@@ -5,6 +5,8 @@ import sqlite3
 from blackboard.store.upgrade_fixture import add_schema45_node_stock, load_fixture
 from hey_my_buddy.blackboard.store.db import Database, resolve_execution_target
 from hey_my_buddy.blackboard.store.upgrade import STEPS, upgrade_state
+from unittest.mock import patch
+
 from support import BoardTestCase
 
 
@@ -36,6 +38,11 @@ class Schema47To48Tests(BoardTestCase):
         fresh = Database(self.directory / "fresh")
         self.addCleanup(fresh.close)
         fresh.initialize()
+        with fresh.write() as connection:
+            connection.execute("DROP INDEX execution_nodes_display_name_unique")
+            connection.execute(
+                "CREATE UNIQUE INDEX execution_nodes_display_name_unique"
+                " ON execution_nodes(COALESCE(alias, node_name))")
         with fresh.read() as db:
             current_schema = list(map(tuple, db.execute(_SCHEMA)))
             local = resolve_execution_target(db, "local")
@@ -64,7 +71,8 @@ class Schema47To48Tests(BoardTestCase):
                         row.update(account_scope="shared", peer_board_id=None)
                         if row["is_local"]:
                             row.update(node_name=f"{prefix}-{local_id[:4].lower()}", alias=alias or "local")
-                    self.assertEqual(upgrade_state(state), {"sourceSchema": 47, "targetSchema": 48})
+                    with patch("hey_my_buddy.blackboard.store.upgrade.SCHEMA_VERSION", 48):
+                        self.assertEqual(upgrade_state(state), {"sourceSchema": 47, "targetSchema": 48})
                     self.assertEqual([dict(row) for row in db.execute(_NODES)], expected)
                     self.assertEqual([dict(row) for row in db.execute("SELECT rowid,* FROM attempts ORDER BY rowid")], attempts)
                     self.assertEqual(resolve_execution_target(db, "local")["node_id"], local_id)
@@ -79,7 +87,8 @@ class Schema47To48Tests(BoardTestCase):
     def test_constraints_apply_after_rebuild(self):
         state = self.directory / "constraints"
         self.schema47(state)
-        upgrade_state(state)
+        with patch("hey_my_buddy.blackboard.store.upgrade.SCHEMA_VERSION", 48):
+            upgrade_state(state)
         with closing(sqlite3.connect(state / "board.sqlite3")) as db:
             with db:
                 db.execute("UPDATE execution_nodes SET peer_board_id='peer-board',account_scope='separate'"

@@ -80,7 +80,7 @@ class CurrentCoreTests(BoardTestCase):
                      "schema_34_35.py", "schema_35_36.py", "schema_36_37.py", "schema_37_38.py",
                      "schema_38_39.py", "schema_39_40.py", "schema_40_41.py", "schema_41_42.py",
                      "schema_42_43.py", "schema_43_44.py", "schema_44_45.py", "schema_45_46.py", "schema_46_47.py",
-                     "schema_47_48.py"):
+                     "schema_47_48.py", "schema_48_49.py"):
             tree = ast.parse((source / name).read_text(encoding="utf-8"))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
@@ -147,7 +147,7 @@ class CurrentCoreTests(BoardTestCase):
     def test_fresh_schema_has_only_current_fields_and_survives_reopen(self):
         signature = json.loads((Path(__file__).resolve().parents[2] / "protocol" / "contract_signatures.json").read_text(encoding="utf-8"))
         self.assertEqual(CONTRACT_VERSION, signature["contractVersion"])
-        self.assertEqual(SCHEMA_VERSION, 48)
+        self.assertEqual(SCHEMA_VERSION, 49)
         board = self.board()
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], str(SCHEMA_VERSION))
@@ -243,6 +243,7 @@ class CurrentCoreTests(BoardTestCase):
             ("blackboard/store/schema_45_46.py", "UPDATE meta SET value='46' WHERE key='schema_version'"),
             ("blackboard/store/schema_46_47.py", "UPDATE meta SET value='47' WHERE key='schema_version'"),
             ("blackboard/store/schema_47_48.py", "UPDATE meta SET value='48' WHERE key='schema_version'"),
+            ("blackboard/store/schema_48_49.py", "UPDATE meta SET value='49' WHERE key='schema_version'"),
         ]))
         board = self.board()
         with board.store.db.read() as connection:
@@ -326,6 +327,18 @@ class CurrentCoreTests(BoardTestCase):
         self.assertFalse(hasattr(board.service, "task_submit"))
         self.assertNotIn("execution-submit", cli.METHODS)
         self.assertNotIn(("control", "task_submit"), transport.METHOD_MAP.values())
+        for operation in ("mesh_link", "mesh_join", "mesh_discover", "mesh_requests",
+                          "mesh_approve", "mesh_reject", "mesh_complete"):
+            with self.subTest(retired_mesh=operation):
+                self.assertNotIn(operation, CONTROL_OPERATIONS)
+                self.assertFalse(hasattr(BuddyControl, operation))
+                self.assertFalse(hasattr(board.service, operation))
+                command = operation.replace("_", "-")
+                self.assertNotIn(command, cli.METHODS)
+                self.assertNotIn(command, transport.METHOD_MAP)
+        from hey_my_buddy.protocol.node_control import NodePairing
+        for operation in ("request_pair", "poll_pair", "complete_pair"):
+            self.assertFalse(hasattr(NodePairing, operation))
         with self.assertRaises(BoardError) as caught:
             board.call("workflow_get", {"runId": "current-run", "taskId": "silently-ignored-target"})
         self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")

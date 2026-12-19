@@ -20,12 +20,9 @@ def _text(value: object, *, limit: int = 512) -> bool:
 
 
 def encode_link(scheme: str, fact: dict) -> str:
-    if scheme not in ("hmb-mesh", "hmb-pair"):
+    if scheme != "hmb-pair":
         raise ValueError("unknown mesh link scheme")
-    if scheme == "hmb-mesh":
-        validate_mesh(fact)
-    else:
-        validate_invite(fact)
+    validate_invite(fact)
     raw = canonical_json(fact).encode("utf-8")
     if len(raw) > 4096:
         raise ValueError("mesh link exceeds 4096 bytes")
@@ -33,6 +30,8 @@ def encode_link(scheme: str, fact: dict) -> str:
 
 
 def decode_link(link: str, scheme: str) -> dict:
+    if scheme != "hmb-pair":
+        raise ValueError("unknown mesh link scheme")
     prefix = f"{scheme}://"
     if not isinstance(link, str) or not link.startswith(prefix) or len(link) > 5500:
         raise ValueError("invalid mesh link")
@@ -45,12 +44,7 @@ def decode_link(link: str, scheme: str) -> dict:
     fact = decode_strict_json(raw)
     if not isinstance(fact, dict) or type(fact.get("v")) is not int or fact["v"] != 1:
         raise ValueError("unsupported mesh link")
-    if scheme == "hmb-mesh":
-        validate_mesh(fact)
-    elif scheme == "hmb-pair":
-        validate_invite(fact)
-    else:
-        raise ValueError("unknown mesh link scheme")
+    validate_invite(fact)
     return fact
 
 

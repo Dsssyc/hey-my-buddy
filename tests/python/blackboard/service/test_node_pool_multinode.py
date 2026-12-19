@@ -55,7 +55,7 @@ class NodePoolTests(BoardTestCase):
             self.assertEqual(pool.active_ids(), (FIXTURE_NODE_ID,))
             with self.assertRaises(BoardError) as revoked:
                 pool.get(REMOTE)
-            self.assertEqual(revoked.exception.code, "NODE_REVOKED")
+            self.assertEqual(revoked.exception.code, "NODE_UNPAIRED")
 
     def remote_scheduler(self):
         node = SimpleNamespace(node_id=REMOTE, is_local=False, client=Mock(), binding={"nodeId": REMOTE})

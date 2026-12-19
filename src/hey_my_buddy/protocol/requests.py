@@ -673,25 +673,14 @@ class MeshConfigureRequest(Request):
     network: RelayNetwork
 
 
-class MeshJoinRequest(Request):
-    """Join a personal mesh from a shareable link."""
-    link: MeshLink
-
-
-class MeshInviteRequest(Request):
+class MeshInviteRequest(EmptyRequest):
     """Create a single-use pairing invitation."""
-    includeMesh: bool = False
 
 
 class MeshPairRequest(Request):
-    """Start pairing with a discovered node or redeem an invitation."""
+    """Redeem a single-use hmb-pair:// invitation."""
     target: MeshLink
     bidirectional: bool = False
-
-
-class MeshRequestSelection(Request):
-    """Identify a pending pairing request."""
-    requestId: NodeId
 
 
 class InboundRevokeRequest(Request):
@@ -726,11 +715,8 @@ OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "node-network": NodeNetworkRequest, "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
     "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
     "node-account-scope": NodeAccountScopeRequest,
-    "mesh-configure": MeshConfigureRequest, "mesh-link": EmptyRequest, "mesh-join": MeshJoinRequest,
-    "mesh-invite": MeshInviteRequest, "mesh-pair": MeshPairRequest, "mesh-complete": MeshRequestSelection,
-    "mesh-requests": EmptyRequest, "mesh-approve": MeshRequestSelection, "mesh-reject": MeshRequestSelection,
-    "mesh-discover": EmptyRequest, "inbound-list": EmptyRequest, "inbound-stop": InboundStopRequest,
-    "inbound-revoke": InboundRevokeRequest,
+    "mesh-configure": MeshConfigureRequest, "mesh-invite": MeshInviteRequest, "mesh-pair": MeshPairRequest,
+    "inbound-list": EmptyRequest, "inbound-stop": InboundStopRequest, "inbound-revoke": InboundRevokeRequest,
 }
 ROLE_REQUESTS: dict[str, type[Request]] = {
     "submit": LeadSubmitRequest, "get": RoleGetRequest, "await": AwaitRequest,

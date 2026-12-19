@@ -29,7 +29,7 @@ hey-my-buddy lets the coding agent you already work with hand parts of its work 
 - **Your agent stays in charge.** The coding agent you work with is the *Host buddy*: it splits the work, hands bounded parts to other agents and decides what is accepted. Any agent that can run the hey-my-buddy command can be the Host.
 - **Other agents do the parts.** A *Worker buddy* is a coding agent in the CLI of DeepSeek Harness, ZCode, Codex, Claude Code or Antigravity, with the models and efforts you enabled. hey-my-buddy picks one for each part, or the Host names it.
 - **Nothing is accepted unchecked.** In a Git repository each Worker works in its own checkout, and the Host reviews the result and runs the checks before anything reaches your branch. A Worker can also work directly in a folder you name, which suits an answer or a document; what it writes there is not sealed, so the Host checks the folder itself.
-- **Use your own devices together.** The 0.84.0 source combines each device’s blackboard and execution node in one service. A private personal mesh pairs trusted devices with a shared link and a six-digit confirmation, or a single-use invitation; each device retains its own harness settings and catalog.
+- **Use your own devices together.** The 0.85.0 source combines each device’s blackboard and execution node in one service. A private personal mesh pairs trusted devices with a single-use ten-minute `hmb-pair://` ticket that automatically carries the mesh configuration; each device retains its own harness settings and catalog, and revoking a device removes its live catalog and frees its alias.
 - **Work outlives your session.** A closed terminal, a lost connection or a service restart never cancels work; pick it up again by its id.
 - **See who is doing what.** A private local console shows each piece of work as a timeline, every buddy's load and your settings.
 - **Your harnesses, as you set them up.** Workers run in your own harnesses with your settings, providers, sign-in, skills, MCP servers and hooks; hey-my-buddy changes none of them and never keeps or forwards your credentials. See [accounts and terms](docs/terms.md).
@@ -66,11 +66,11 @@ uvx hey-my-buddy@0.79.2 install
 
 This installs one agent skill at `~/.agents/skills/hey-my-buddy`, which carries its own launcher, and a private service under `~/.local/share/hey-my-buddy` (`%LOCALAPPDATA%\hey-my-buddy` on Windows). Where Claude Code or Antigravity is installed, it also links the skill where that harness looks for skills: `~/.claude/skills/hey-my-buddy` and `~/.gemini/config/skills/hey-my-buddy`. It never changes your `PATH`, shell or agent settings.
 
-The published package example above is 0.79.2. This checkout is 0.84.0; to try its source, build the wheel and install it:
+The published package example above is 0.79.2. This checkout is 0.85.0; to try its source, build the wheel and install it:
 
 ```sh
 uv build --wheel --out-dir dist
-uvx --from "$PWD/dist/hey_my_buddy-0.84.0-py3-none-any.whl" hey-my-buddy install
+uvx --from "$PWD/dist/hey_my_buddy-0.85.0-py3-none-any.whl" hey-my-buddy install
 ```
 
 <details>
@@ -111,7 +111,7 @@ In the console, enable the buddies you want to work with and set how many may ru
 - **0.x.** While the version is 0.x the contract can change between middle versions; such an upgrade converts your board in one explicit, backed-up step.
 - **Platforms.** macOS, Linux and Windows 11 (x64 and ARM64).
 - **Harnesses.** Workers run in the CLI of DeepSeek Harness, ZCode, Codex, Claude Code or Antigravity. What each supports, and how far it is verified on each platform, is in [harnesses](docs/reference/harnesses.md).
-- **Execution nodes.** Source version 0.84.0 runs a single unified Blackboard and Execution Node service per device, pairing trusted devices through the top-level `Nodes` (`#nodes`) topology console or CLI (`hmb-mesh://` + six-digit SAS or ten-minute `hmb-pair://` tickets). Automated real-`c4` three-daemon mesh pairing, single-process three-CRM Named Pipe operation on Windows 11 x64 (`c4 0.9.0-rc.7`), single-source catalog synchronization, cross-board `node-owner-stop` settlement and headless Chromium topology checks pass; WAN-only relay, roaming and live cross-machine model turns over the unified 0.84.0 service remain pending real-device verification. See [execution node operations](docs/reference/operations.md#execution-nodes-and-networking).
+- **Execution nodes.** Source version 0.85.0 runs a single unified Blackboard and Execution Node service per device. Devices pair through the top-level `Nodes` (`#nodes`) console or CLI with one single-use ten-minute `hmb-pair://` ticket flow: bridged tickets carry the mesh configuration automatically, a running relay on the same mesh is reused without restart, a different mesh is refused with `MESH_CONFLICT`, and `hmb-mesh://` links and SAS approval are retired. Revoking a node purges its live catalog, buddy, concurrency, cooling and capacity traces, frees its alias immediately and keeps only a hidden tombstone when history references it. Automated real-`c4` three-daemon ticket pairing with same-mesh relay reuse and conflict refusal, schema 48 → 49 upgrade and revoked-node purge are verified by the Python check suite on this checkout; the Windows 11 x64 three-CRM Named Pipe probe, WAN-only relay, roaming, live cross-machine model turns over the unified 0.85.0 service and the rewritten `@xyflow/react` topology UI remain pending their own verification. See [execution node operations](docs/reference/operations.md#execution-nodes-and-networking).
 - **Accounts and terms.** hey-my-buddy works with your own harness accounts and plans. What it does with them, where your task text goes and which terms apply are in [accounts and terms](docs/terms.md).
 
 ## Documentation

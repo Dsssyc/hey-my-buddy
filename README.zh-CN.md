@@ -29,7 +29,7 @@ hey-my-buddy 让你正在用的编码 agent 把一部分工作交给本机或已
 - **你的 agent 始终做主。** 你平常用的编码 agent 就是 *Host buddy*：它拆分工作，把边界明确的部分交给别的 agent，由它决定验收什么。能运行 hey-my-buddy 命令的 agent 都可以当 Host。
 - **别的 agent 分头去做。** *Worker buddy* 是在 DeepSeek Harness、ZCode、Codex、Claude Code 或 Antigravity 的 CLI 里运行的编码 agent，用的是你启用的模型与推理强度；每一部分交给谁，由 hey-my-buddy 挑选，或者由 Host 指定。
 - **没有核对过的东西不会被验收。** 在 Git 仓库里，每个 Worker 在一份单独的检出里工作；Host 审查结果、跑过检查之后，才会有东西进到你的分支。Worker 也可以不要检出，在你指定的文件夹里工作，适合只要一个回答或一份文档的事；它在那里写下的改动不封存，由 Host 自己去文件夹里看。
-- **一起使用自己的设备。** 0.84.0 源码将每台设备的黑板和执行节点合在一个服务里。私有个人网格通过共享链接加六位验证码，或一次性邀请配对受信任设备；每台设备保留自己的 harness 设置与目录。
+- **一起使用自己的设备。** 0.85.0 源码将每台设备的黑板和执行节点合在一个服务里。私有个人网格通过自动携带网格配置的 10 分钟单次 `hmb-pair://` 票据配对受信任设备；每台设备保留自己的 harness 设置与目录，撤销设备会清理其活态目录并立刻释放别名。
 - **工作比你的会话活得久。** 终端关掉、连接断开、服务重启都不会取消工作；凭它的标识接着处理。
 - **看得见谁在做什么。** 本机私有的控制台把每一项工作画成一条时间线，显示每个 buddy 的负载与你的设置。
 - **用你自己配好的 harness。** Worker 跑在你自己的 harness 里，用你的设置、provider、登录、skills、MCP 与 hooks；hey-my-buddy 不改动其中任何一项，也从不保存或转交你的凭据。见[账户与条款](docs/terms.zh-CN.md)。
@@ -66,11 +66,11 @@ uvx hey-my-buddy@0.79.2 install
 
 它把一个共享的 agent skill 装到 `~/.agents/skills/hey-my-buddy`，自带启动器；私有的服务装在 `~/.local/share/hey-my-buddy` 之下（Windows 上是 `%LOCALAPPDATA%\hey-my-buddy`）。装了 Claude Code 或 Antigravity 时，它还在它们找 skill 的地方放一个指向这个 skill 的链接：`~/.claude/skills/hey-my-buddy` 与 `~/.gemini/config/skills/hey-my-buddy`。安装不改你的 `PATH`、shell 与 agent 设置。
 
-上面的已发布包示例是 0.79.2。这个检出是 0.84.0；要试用源码，可构建 wheel 再安装：
+上面的已发布包示例是 0.79.2。这个检出是 0.85.0；要试用源码，可构建 wheel 再安装：
 
 ```sh
 uv build --wheel --out-dir dist
-uvx --from "$PWD/dist/hey_my_buddy-0.84.0-py3-none-any.whl" hey-my-buddy install
+uvx --from "$PWD/dist/hey_my_buddy-0.85.0-py3-none-any.whl" hey-my-buddy install
 ```
 
 <details>
@@ -111,7 +111,7 @@ uvx --from "$PWD/dist/hey_my_buddy-0.84.0-py3-none-any.whl" hey-my-buddy install
 - **0.x。** 版本号是 0.x 期间，契约可以在中间那位数字变动时改变；这样的升级会在一次明确的、先做备份的步骤里转换你的黑板。
 - **平台。** macOS、Linux 与 Windows 11（x64 与 ARM64）。
 - **Harness。** Worker 在 DeepSeek Harness、ZCode、Codex、Claude Code 或 Antigravity 的 CLI 里运行。各个 harness 支持什么、在各个平台上验证到哪一步，见[harness](docs/reference/harnesses.md)。
-- **执行节点。** 0.84.0 源码在每台设备上运行单进程统一的黑板与执行节点服务，可通过一级「节点（`#nodes`）」动态拓扑控制台或命令行配对受信任设备（`hmb-mesh://` 配合 6 位 SAS 确认，或 10 分钟单次 `hmb-pair://` 票据）。真实 `c4` 三节点双路径配对、Windows 11 x64 单进程三路 CRM Named Pipe 探针（`c4 0.9.0-rc.7`）、单源目录同步、`node-owner-stop` 跨板结算与无头 Chromium 拓扑检查均已通过；仅经公网中继的路径、跨网漫游与 0.84.0 统一服务上的真实跨机模型回合尚待实机验证。见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
+- **执行节点。** 0.85.0 源码在每台设备上运行单进程统一的黑板与执行节点服务。设备通过一级「节点（`#nodes`）」控制台或命令行的单一 10 分钟 `hmb-pair://` 票据流配对：桥接票据自动携带网格配置，同一网格上运行中的 relay 不重启直接复用，不同网格以 `MESH_CONFLICT` 明确拒绝，`hmb-mesh://` 链接与 SAS 审批已退役。撤销节点会清理其活态目录、Buddy、并发、冷却与容量数据，立即释放别名，仅在有历史引用时保留隐藏墓碑。真实 `c4` 三节点票据配对及同网复用/冲突拒绝、`schema 48 → 49` 升级与撤销清理已由本检出的 Python 检查套件验证；Windows 11 x64 三路 CRM Named Pipe 探针、仅经公网中继的路径、跨网漫游、0.85.0 统一服务上的真实跨机模型回合与重写后的 `@xyflow/react` 动态拓扑界面尚待各自验证。见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
 - **账户与条款。** hey-my-buddy 用的是你自己的 harness 账户与套餐。它怎样使用这些账户、任务的文字会发到哪里、哪些条款适用，见[账户与条款](docs/terms.zh-CN.md)。
 
 ## 文档

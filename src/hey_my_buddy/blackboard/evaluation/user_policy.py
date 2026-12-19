@@ -122,13 +122,16 @@ def _rename_nodes(connection, entries, now):
         node_id = schemas.required_string(entry, 'nodeId')
         if node_id not in nodes:
             raise BoardError('NOT_FOUND', 'Unknown execution node', nodeId=node_id)
+        if nodes[node_id]['trust_state'] != 'active':
+            raise BoardError('NODE_REVOKED', 'Execution node is not trusted', nodeId=node_id)
         if node_id in aliases:
             raise BoardError('INVALID_ARGUMENT', 'nodeSettings repeats a nodeId', nodeId=node_id)
         if 'alias' not in entry:
             raise BoardError('INVALID_ARGUMENT', 'alias is required in nodeSettings')
         aliases[node_id] = schemas.normalize_optional_node_alias(entry['alias'], is_local=bool(nodes[node_id]['is_local']))
+    active = {node_id: node for node_id, node in nodes.items() if node['trust_state'] == 'active'}
     final_aliases = [(aliases.get(node_id, node['alias']) or node['node_name']).casefold()
-                     for node_id, node in nodes.items()]
+                     for node_id, node in active.items()]
     if len(final_aliases) != len(set(final_aliases)):
         raise BoardError('ALIAS_CONFLICT', 'Execution node aliases must be unique')
     # UUID-shaped temporary names permit alias swaps within the same transaction.
@@ -261,7 +264,7 @@ _MEMBER_ROWS = """
             WHERE (b.node_id,b.harness,b.provider,b.model)=(m.node_id,m.harness,m.provider,m.model)
               AND b.enabled=1 AND b.retired=0
               AND m.confirmed_absent_at IS NULL AND m.unavailable_code IS NULL) AS enabledEffortCount
-    FROM model_services m JOIN execution_nodes n USING(node_id)
+    FROM model_services m JOIN execution_nodes n ON n.node_id=m.node_id AND n.trust_state='active'
 """
 _MEMBER_ORDER = " ORDER BY nodeAlias,m.harness,m.provider,m.model,m.node_id"
 
@@ -282,7 +285,13 @@ def concurrency_group_views(connection, active):
             "effectiveLimit": row["concurrency_limit"] or MODEL_LIMIT_DEFAULT,
             "active": active.get(row["group_id"], 0), "members": [],
         }
-        for row in connection.execute("SELECT * FROM concurrency_groups ORDER BY name,group_id")
+        for row in connection.execute(
+            "SELECT * FROM concurrency_groups g WHERE NOT EXISTS ("
+            " SELECT 1 FROM model_services m JOIN execution_nodes n ON n.node_id=m.node_id"
+            " WHERE m.concurrency_group_id=g.group_id AND n.trust_state='revoked')"
+            " OR EXISTS (SELECT 1 FROM model_services m JOIN execution_nodes n ON n.node_id=m.node_id"
+            " WHERE m.concurrency_group_id=g.group_id AND n.trust_state='active')"
+            " ORDER BY g.name,g.group_id")
     }
     return _add_members(connection, groups, "concurrency_group_id")
 
