@@ -4,7 +4,6 @@
 
 ## 控制台
 
-**跨机自洽（自带匹配版本 `c4` 接引与 `hey-my-buddy bridge` 一等桥接器托管）及多桥接器组网拓扑，并入 `0.86.0` 一并实施。**（2026-12-19 开发者定，不要求 `c-two` 侧做 CI/CD 联动） 当前跨机部署依赖用户另行前往上游仓库下载并手工启动裸 `c4 bridge` 与本机 `c4`，下游产品不够自洽；同时单个 `c4 relay`（`0.9.0-rc.7` 实测拒绝重复 `--bridge` 参数）只绑定一个桥接器，尚不支持本机经不同公网桥接器同时接入多台机器并在画布区分归属。拟在 `0.86.0` 独立完成：(1) 由 `hey-my-buddy` 发版流程与内置脚本按锁定的版本号与 SHA-256 校验自动接引匹配平台的 `c4` 二进制，保持与 `c-two` 在 CI/CD 上的完全解耦；(2) 提供一等命令 `hey-my-buddy bridge`（`start` / `status` / `stop` / `rotate-token`），在任意公网服务器上一键守护 `c4 bridge`、自动生成证书指纹 `?pin=` 与令牌并输出单行可粘贴配置（节点同机托管时可直接并入 `hmb-pair://` 票据）；(3) HMB 侧将单一网格配置扩展为多桥接器列表（每桥接器独立配置与受管 `c4 relay`、各配对节点记录归属 `bridgeId`），在 `@xyflow/react` 拓扑画布中同时绘制多个八边形桥接器枢纽并清晰呈现每个节点经由哪个桥接器互通，兑换异桥接器票据时自动挂载新桥接器而非报 `MESH_CONFLICT`。
 
 **`/api/console` 全量快照体积随评价与路由历史增长，远端查看时需瘦身拆分。**（2026-12-19 实机量得：日常黑板单次未命中缓存的 `/api/console` 约 `1.73 MB`、服务端计算约 `2.3 s`，其中 `kindEvaluations` 约 `664 KB`、`decisions` 约 `483 KB`） 本机回环查看下借助 `ETag` / `304` 暂非阻塞，但一旦写操作触发缓存失效或在远端无头 Linux 服务器跨网查看控制台，大快照会拉长响应并造成并发轮询中止；后续计划把评价/历史决策从顶层常驻快照拆为按页签按需加载（优先级排在远端 Linux 部署验证阶段）。
 
@@ -75,7 +74,6 @@
 
 ## 委派与 Worker
 
-**Host 面将 `cancel` / `conclude` 重构为互斥两段式 `interrupt` + 终态 `cancel`，并在同宏任务 CLI 响应附带待处置提醒。**（2026-12-19 开发者定，拟随 `0.86.0` 与 `schema 49 -> 50` 实施） 现行设计下 `cancel` 为非终态停止且允许继续，而 `conclude` 词义过于中性并在 0.66.0 起支持运行中直接调用，导致两个问题反复出现：其一，运行中同时暴露 `cancel` 与 `conclude` 易诱发模型误用，`87e13667` 更因已停在 `awaiting-host` 边界仍被放行二次 `cancel`、且失败的 `continue` 工作区准备提前消耗了上一轮回合的续接资格，掉入既不能 `continue` 又未回收工作树的 `cancelled` 死胡同；其二，2026-11-08 至 2026-12-19 日常黑板 236 条结论里 209 条（88.6%）本质上是取消放弃，且 151 次走内部停止路径的 `conclude` 里 148 次（98.0%）发生时已无运行中尝试，仅有 3 次真正在运行中强停。拟定的 `0.86.0` 方案将两阶段彻底互斥拆分：运行/排队态合法操作收束为 `await`、`inquire`、`interrupt`、`get`（不再暴露 `cancel`，`interrupt` 只允许在树上仍有可停止工作时打断当前回合）；停稳后（`interrupted` / `awaiting-host` / `failed` / `delivered`）禁用 `interrupt`，只由 Host 从 `continue`、`cancel`（以及已交付时的 `accept`）做决策，其中 `cancel` 取代 `conclude` 作为与 `accept` 对等的不可续接终态（封存写范围内半成品补丁并回收工作树，底层与控制台保留 `failed` / `delivered` / `cancelled` 等真实执行事实）；同步修复失败 `continue` 准备阶段不消费上轮续接资格；并在 Host 调用 `submit` / `await` / `accept` / `cancel` / `continue` / `amend` 时，于同一 `macroTaskId`（独立微任务为同项目）存在其他停稳待处置微任务时附带精简提醒列表（空时省略，绝不跨项目刷屏）。实施前须同步修订 `CONTEXT.md` 术语表、[ADR-032](../decisions/032-host-interface-delegation-loop.md)、shared skill 与控制台文案，并通过 `schema 49 -> 50` 将既有 `concluded` 迁为 `cancelled`、未结 `cancelled` 迁为中断待处置态。
 
 **已验收并回收检出的工作区引用仍会累积。** `refs/hey-my-buddy/` 下的 input、outputs 与 retained 引用保留到宏任务删除，仍会持有 Git 对象。验收与回收之后的读者见 [ADR-032 执行计划](adr032/execution-plan.md)的“验收和回收之后的引用读者”；保留到何时、读者能否改为不依赖 Git 对象，待开发者决定，调整时需核对存储形式。
 

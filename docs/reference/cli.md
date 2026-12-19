@@ -94,7 +94,7 @@ Use `fixes` only for repair of an accepted micro task. Explicitly authorized `de
 
 With continuation input, `buddy` selects routing or a named buddy, written as for `submit`; a change requires a note. Access and write scope changes take effect only on the new turn. A workspace-site reply uses `requestId`, `resolution: "restore"`, `"adopt"` or `"abandon"`, and the observed fingerprint; adopt and abandon require a note and forbid path selection. Resolution alone opens no turn; adding input continues only after resolution succeeds. [Workflow](workflow.md#host-boundaries-and-requests) and [workspace lifecycle](workspace-lifecycle.md) own these checks.
 
-### Accept, conclude and cancel
+### Accept, interrupt and cancel
 
 `accept` binds the exact `artifactId`, review note and either `target: {path, ref}` or a reasoned `notRequired`. Supply the target's `beforeCommit` unless its tip merge containing the artifact proves it from the parents. Git 2.40 or newer supplies three-way verification. Real changes by the Host require `adjusted` and a note; `hostPaths` names real changes outside artifact paths within the same before/after interval. A micro task without a checkout accepts only `notRequired`.
 
@@ -103,12 +103,11 @@ With continuation input, `buddy` selects routing or a named buddy, written as fo
 "$HMB" accept '{"runId":"<runId>","artifactId":"<artifactId>","note":"Checked the answer against the brief.","notRequired":"Answer-only work; no repository integration."}'
 ```
 
-`conclude` ends work that will not be accepted or continued, with `runId` and a note. Queued, running or boundary work is cancelled first and the CLI waits for the confirmed stop of the whole owned tree (`waitSeconds`, as for `await`) before it records the conclusion; an unconfirmed stop at the end of the wait is reported with `cancellationRecorded: true` and `conclusionRecorded: false`, and a reply lost after the retry with `conclusionRecorded: null`. Delivered work requires its current delivered `artifactId`. Failed or cancelled work may omit the artifact id, or supply an unanswered fixed result from its current turn; supplying it binds the conclusion to that exact result. `cancel` locates the micro task only by `runId` with an optional note and records ordered stop intent. Neither operation bypasses real stop evidence. Cleanup blocked after acceptance or conclusion is retried by the service.
+`interrupt` requests a non-blocking stop for active or queued work, including its owned work, using `runId` and an optional `note`; wait for actual stop evidence. Once the tree is stopped, `cancel` closes it terminally with `runId` and a required `note`. Delivered work requires its current delivered `artifactId`; other stopped work may omit it or bind its current unanswered result. Cancellation preserves execution facts and is not acceptance; the service retries blocked checkout cleanup.
 
 ```sh
-"$HMB" conclude '{"runId":"<runId>","artifactId":"<artifactId>","note":"Reviewed the delivered output; no further work will be accepted."}'
-"$HMB" conclude '{"runId":"<runId>","note":"End the failed or cancelled micro task without binding a fixed result."}'
-"$HMB" cancel '{"runId":"<runId>","note":"The user asked to stop this work."}'
+"$HMB" interrupt '{"runId":"<runId>","note":"Stop this active work for review."}'
+"$HMB" cancel '{"runId":"<runId>","artifactId":"<artifactId>","note":"Reviewed the stopped output; this work will not be accepted."}'
 ```
 
 ### Console
@@ -131,13 +130,14 @@ These top-level commands have separate `help operations` documentation. [Host op
 | `harness-set` | Select an absolute executable path on the local execution node or pass null to restore automatic detection. | `"$HMB" harness-set '{"harness":"codex","path":null}'` |
 | `cooling-clear` | Clear a cooling group by `groupId`, or clear matching services by `harness` and `provider` with optional `model` and `nodeId`. Supply a replayable `requestId`. | `"$HMB" cooling-clear '{"harness":"dsh","provider":"deepseek-official","requestId":"clear-1"}'` |
 | `node-list` | Read the local node directory and relay status. | `"$HMB" node-list '{}'` |
-| `node-network` | Inspect, configure or disable networking, or `force-leave` a named `relayId`. `configure` requires `network`; `force-leave` requires `relayId`. | `"$HMB" node-network '{"action":"status"}'` |
+| `c4-install` | Inspect or install the manifest-pinned compatible binary with `action`, `baseUrl`, `fromFile` and `force`. | `"$HMB" c4-install '{"action":"status"}'` |
+| `bridge` | Manage a local Bridge with `start`, `status`, `stop` or `rotate-token`. | `"$HMB" bridge '{"action":"status"}'` |
 | `node-pair` | Verify and add or update an outbound node credential using `nodeId`, `nodeName`, `relayRoute` and `token`; optional `ledgerId`, `boardId`, `peerBoardId`, `nodeAlias` and `accountScope` constrain or set the record. The route must be `hmb-node-<nodeId>`. Prefer the `mesh-pair` ticket flow. | `"$HMB" node-pair --params-file ./private-pairing.json` |
 | `node-rename`, `node-revoke` | Set or clear an active node alias, or revoke outbound trust by `nodeId`. Revocation purges the node's live catalog, health, preferences and router/maintenance/profile references, frees its alias immediately and deletes the node entirely when history keeps no reference; history-referenced tombstones stay hidden from live views. | `"$HMB" node-rename '{"nodeId":"<nodeId>","nodeAlias":"Lab"}'` |
 | `node-account-scope` | Preview or set `accountScope` to `shared` or `separate`; `splitExisting:true` splits affected existing members when setting `separate`. The local node remains `shared`. | `"$HMB" node-account-scope '{"nodeId":"<nodeId>","accountScope":"separate","preview":true}'` |
-| `mesh-configure` | Configure the local relay with a `network` object; a bridged mesh can generate its own cluster secret. | `"$HMB" mesh-configure --params-file ./private-network.json` |
-| `mesh-invite` | Create a single-use 10-minute `hmb-pair://` ticket with no fields. A bridged node always embeds its bridge, token, cluster secret and live seeds; a seed-only node includes `seedUrl` only. | `"$HMB" mesh-invite '{}'` |
-| `mesh-pair` | Redeem an `hmb-pair://` ticket as `target`; `bidirectional` defaults to false. A ticket carrying mesh configuration joins an offline node or reuses a running relay on the same `(bridge, bridgeToken, clusterSecret)`, and refuses a different mesh with `MESH_CONFLICT`. Raw `hmb-pair-<nodeId>` routes and `hmb-mesh://` links are refused. | `"$HMB" mesh-pair '{"target":"<hmb-pair-ticket>","bidirectional":true}'` |
+| `mesh-configure` | `add`, `update`, `remove`, `status` or `force-leave` a Bridge; `add`/`update` take `bridgeLink` or `network`, update/remove require `bridgeId`. | `"$HMB" mesh-configure --params-file ./private-network.json` |
+| `mesh-invite` | Create a single-use 10-minute `hmb-pair://` ticket; `bridgeId` selects a Bridge and is required when several exist. | `"$HMB" mesh-invite '{"bridgeId":"<bridgeId>"}'` |
+| `mesh-pair` | Redeem `target` with optional `bidirectional`; existing mesh identities are reused, new ones are added. Peer binding conflicts yield `PAIRING_CONFLICT`, mismatched tokens `BRIDGE_TOKEN_MISMATCH`. | `"$HMB" mesh-pair '{"target":"<hmb-pair-ticket>","bidirectional":true}'` |
 | `inbound-list` | List this node's inbound attempts. | `"$HMB" inbound-list '{}'` |
 | `inbound-stop` | Stop one inbound attempt using its `boardId`, `nodeId`, `taskId`, `attemptId`, `generation` and `ledgerId` from the listing. | `"$HMB" inbound-stop --params-file ./attempt-binding.json` |
 | `inbound-revoke` | Revoke an inbound authorization by `boardId`, allowing already accepted work to drain. | `"$HMB" inbound-revoke '{"boardId":"<boardId>"}'` |
@@ -165,7 +165,7 @@ The storage operation's `commandId` and the cooldown operation's `requestId` rem
 
 ## Role calls
 
-`help role` lists calls authorized by execution credentials. The launcher reads the credential and issuing board from the role's credential file. Worker calls can read their own run and leave `suggest` with a bounded body; scoped inquiry and observation stay within the credential. Lead calls can submit, page through, read, await, inquire about, continue, accept, conclude and cancel their owned micro tasks. The role-only `list` is that Lead's paginated inventory, with `limit` and returned cursor as `before`. A Lead submission takes a named buddy and inherits macro task and ownership from its credential. It cannot grant delegation authority or select a project collection to widen access.
+`help role` lists calls authorized by execution credentials. The launcher reads the credential and issuing board from the role's credential file. Worker calls can read their own run and leave `suggest` with a bounded body; scoped inquiry and observation stay within the credential. Lead calls can submit, page through, read, await, inquire about, continue, accept, interrupt and cancel their owned micro tasks. The role-only `list` is that Lead's paginated inventory, with `limit` and returned cursor as `before`. A Lead submission takes a named buddy and inherits macro task and ownership from its credential. It cannot grant delegation authority or select a project collection to widen access.
 
 ```sh
 "$HMB" help role submit

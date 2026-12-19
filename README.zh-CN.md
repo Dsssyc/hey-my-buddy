@@ -29,7 +29,7 @@ hey-my-buddy 让你正在用的编码 agent 把一部分工作交给本机或已
 - **你的 agent 始终做主。** 你平常用的编码 agent 就是 *Host buddy*：它拆分工作，把边界明确的部分交给别的 agent，由它决定验收什么。能运行 hey-my-buddy 命令的 agent 都可以当 Host。
 - **别的 agent 分头去做。** *Worker buddy* 是在 DeepSeek Harness、ZCode、Codex、Claude Code 或 Antigravity 的 CLI 里运行的编码 agent，用的是你启用的模型与推理强度；每一部分交给谁，由 hey-my-buddy 挑选，或者由 Host 指定。
 - **没有核对过的东西不会被验收。** 在 Git 仓库里，每个 Worker 在一份单独的检出里工作；Host 审查结果、跑过检查之后，才会有东西进到你的分支。Worker 也可以不要检出，在你指定的文件夹里工作，适合只要一个回答或一份文档的事；它在那里写下的改动不封存，由 Host 自己去文件夹里看。
-- **一起使用自己的设备。** 0.85.0 源码将每台设备的黑板和执行节点合在一个服务里。私有个人网格通过自动携带网格配置的 10 分钟单次 `hmb-pair://` 票据配对受信任设备；每台设备保留自己的 harness 设置与目录，撤销设备会清理其活态目录并立刻释放别名。
+- **一起使用自己的设备。** 0.86.0 源码将每台设备的黑板和执行节点合在一个服务里。个人网格通过多台独立桥接器和 10 分钟单次 `hmb-pair://` 票据连接受信任设备；每台设备保留自己的 harness 设置与目录，撤销设备会清理其活态目录并释放别名。
 - **工作比你的会话活得久。** 终端关掉、连接断开、服务重启都不会取消工作；凭它的标识接着处理。
 - **看得见谁在做什么。** 本机私有的控制台把每一项工作画成一条时间线，显示每个 buddy 的负载与你的设置。
 - **用你自己配好的 harness。** Worker 跑在你自己的 harness 里，用你的设置、provider、登录、skills、MCP 与 hooks；hey-my-buddy 不改动其中任何一项，也从不保存或转交你的凭据。见[账户与条款](docs/terms.zh-CN.md)。
@@ -44,7 +44,7 @@ hey-my-buddy 让你正在用的编码 agent 把一部分工作交给本机或已
 1. **委派。** Host 写一个*微任务*：做什么、可以改哪些文件、怎样检查，再把它交给*黑板*。黑板是本机的一个服务，每一步都记下来。
 2. **执行。** 黑板选出一个 Worker：合格的只有一个就直接用它，有几个就由 *Router buddy* 从中选，Host 也可以点名。Worker 在自己的检出里工作，或者不要检出，在 Host 指定的文件夹里工作。Host 可以向运行中的回合问询；Worker 需要决定时，会停下来问。
 3. **封存。** 回合结束时，黑板按当时的样子封存这份检出，结果之后不会再变。不要检出的工作，黑板固定的是 Worker 交回的结果，文件夹里的改动不封存。
-4. **审查。** Host 对照微任务审查结果，并跑检查；不对就打回，再跑一个回合，默认还是同一个 Worker，Host 也可以换一个。
+4. **审查。** Host 对照微任务审查结果并跑检查。它可以用 `interrupt` 打断运行或排队中的工作，查看停稳后的产出，再用 `continue` 续接，或带上说明用 `cancel` 终态取消；取消不算验收。Host 回复里的 `unsettledRuns` 可以提醒同一范围内其他停稳待处理的工作。
 5. **验收。** Host 把封存的结果整合进你的仓库并验收；只有验收过的工作才落进仓库。不要检出的工作，验收时不需要整合。
 
 相关的微任务组成一个*宏任务*。完整的流程，包括路由、问询、打回，以及替 Host 继续委派的 *Lead buddy*：
@@ -66,11 +66,11 @@ uvx hey-my-buddy@0.79.2 install
 
 它把一个共享的 agent skill 装到 `~/.agents/skills/hey-my-buddy`，自带启动器；私有的服务装在 `~/.local/share/hey-my-buddy` 之下（Windows 上是 `%LOCALAPPDATA%\hey-my-buddy`）。装了 Claude Code 或 Antigravity 时，它还在它们找 skill 的地方放一个指向这个 skill 的链接：`~/.claude/skills/hey-my-buddy` 与 `~/.gemini/config/skills/hey-my-buddy`。安装不改你的 `PATH`、shell 与 agent 设置。
 
-上面的已发布包示例是 0.79.2。这个检出是 0.85.0；要试用源码，可构建 wheel 再安装：
+上面的已发布包示例是 0.79.2。这个检出是 0.86.0；要试用源码，可构建 wheel 再安装：
 
 ```sh
 uv build --wheel --out-dir dist
-uvx --from "$PWD/dist/hey_my_buddy-0.85.0-py3-none-any.whl" hey-my-buddy install
+uvx --from "$PWD/dist/hey_my_buddy-0.86.0-py3-none-any.whl" hey-my-buddy install
 ```
 
 <details>
@@ -111,7 +111,7 @@ uvx --from "$PWD/dist/hey_my_buddy-0.85.0-py3-none-any.whl" hey-my-buddy install
 - **0.x。** 版本号是 0.x 期间，契约可以在中间那位数字变动时改变；这样的升级会在一次明确的、先做备份的步骤里转换你的黑板。
 - **平台。** macOS、Linux 与 Windows 11（x64 与 ARM64）。
 - **Harness。** Worker 在 DeepSeek Harness、ZCode、Codex、Claude Code 或 Antigravity 的 CLI 里运行。各个 harness 支持什么、在各个平台上验证到哪一步，见[harness](docs/reference/harnesses.md)。
-- **执行节点。** 0.85.0 源码在每台设备上运行单进程统一的黑板与执行节点服务。设备通过一级「节点（`#nodes`）」控制台或命令行的单一 10 分钟 `hmb-pair://` 票据流配对：桥接票据自动携带网格配置，同一网格上运行中的 relay 不重启直接复用，不同网格以 `MESH_CONFLICT` 明确拒绝，`hmb-mesh://` 链接与 SAS 审批已退役。撤销节点会清理其活态目录、Buddy、并发、冷却与容量数据，立即释放别名，仅在有历史引用时保留隐藏墓碑。真实 `c4` 三节点票据配对及同网复用/冲突拒绝、`schema 48 → 49` 升级与撤销清理已由本检出的 Python 检查套件验证；Windows 11 x64 三路 CRM Named Pipe 探针、仅经公网中继的路径、跨网漫游、0.85.0 统一服务上的真实跨机模型回合与重写后的 `@xyflow/react` 动态拓扑界面尚待各自验证。见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
+- **执行节点。** 0.86.0 源码在每台设备上运行统一的黑板与执行节点服务。`hey-my-buddy c4-install` 下载清单锁定的 `c4` 并核验 SHA-256，与 `c-two` 的 CI/CD 无耦合；`hey-my-buddy bridge` 提供 `start`、`status`、`stop`、`rotate-token` 并输出 `hmb-bridge://` 链接。个人网格维护独立的 `bridges[]`；用 `mesh-configure` 与 `mesh-invite` 按桥接器配置和邀请，再用 `mesh-pair` 兑换票据。对端已绑定其他桥接器时报 `PAIRING_CONFLICT`，令牌不一致时报 `BRIDGE_TOKEN_MISMATCH`。本检出的自动化 Python 检查覆盖真实 `c4` 双桥接器配对、跨桥隔离、`BridgeSupervisor` 启动／轮换／停止、schema 49 → 50 及 50 以前版本的多桥升级与回滚。Windows 11 x64 Named Pipe、双机实际部署、WAN 漫游、真实远端模型回合、控制台对新生命周期的支持及多桥界面仍待各自验收。见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
 - **账户与条款。** hey-my-buddy 用的是你自己的 harness 账户与套餐。它怎样使用这些账户、任务的文字会发到哪里、哪些条款适用，见[账户与条款](docs/terms.zh-CN.md)。
 
 ## 文档

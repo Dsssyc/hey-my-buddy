@@ -51,7 +51,8 @@ class SkillWorkflowTests(unittest.TestCase):
         for marker in (
             "macroTaskId",
             "`accept`",
-            "`conclude`",
+            "`interrupt`",
+            "`cancel`",
             "await",
         ):
             with self.subTest(marker=marker):
