@@ -553,11 +553,13 @@ def _migrate_single_bridge(state: Path) -> None:
             source = network / name
             backup._guard_relative(state, f'network/{name}')
             if name == 'relay-state' and source.exists():
-                for file in backup._regular_files(source):
-                    backup._private_copy(file, root / name / file.relative_to(source))
-                if os.name == 'nt' and (root / name).exists():
-                    from ..windows_files import set_token_user_only_dacl
-                    set_token_user_only_dacl(root / name)
+                if os.name == 'nt':
+                    if list(backup._regular_files(source)):
+                        from ..windows_files import copy_token_user_only_tree
+                        copy_token_user_only_tree(source, root / name)
+                else:
+                    for file in backup._regular_files(source):
+                        backup._private_copy(file, root / name / file.relative_to(source))
             elif name != 'relay-state' and source.exists():
                 backup._private_copy(source, root / name)
         config_path = _node_root(state) / 'node-config.json'

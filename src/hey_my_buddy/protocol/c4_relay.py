@@ -182,11 +182,11 @@ class C4RelaySupervisor:
         if config.get("bridge") or config.get("edgeBind"):
             # c4 creates its own TokenUser-only directory on Windows; when an
             # existing state_dir is present (for example after migration),
-            # enforce c4's protected TokenUser-only DACL before spawning.
+            # ensure it matches c4's TokenUser-only owner and protected DACL.
             ensure_private_dir(self.state_dir.parent if os.name == "nt" else self.state_dir)
             if os.name == "nt" and self.state_dir.exists():
-                from ..windows_files import set_token_user_only_dacl
-                set_token_user_only_dacl(self.state_dir)
+                from ..windows_files import ensure_token_user_only_tree
+                ensure_token_user_only_tree(self.state_dir)
             command.extend(("--state-dir", str(self.state_dir)))
         for field, option in (
             ("bridge", "--bridge"), ("edgeBind", "--edge-bind"), ("bridgeToken", "--bridge-token"),
