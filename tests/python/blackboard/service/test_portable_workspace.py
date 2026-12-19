@@ -231,8 +231,8 @@ class PortableWorkspaceTests(BoardTestCase):
                 self.assertEqual(resolved["resolutionState"], "restored")
                 self.call("continue", runId=interrupted, artifactId=partial, input="Resume when the node returns")
                 self.call("cancel", runId=interrupted, note="End without a second execution")
-                closed = self.call("conclude", runId=interrupted, note="Reviewed partial output offline")
-                self.assertEqual(closed["state"], "concluded")
+                closed = self.call("cancel", runId=interrupted, note="Reviewed partial output offline")
+                self.assertEqual(closed["state"], "cancelled")
                 # Create an independent Host edit and integrate both Git histories
                 # offline before asking the Board to verify the three-way result.
                 target = self.directory / "integration-target"

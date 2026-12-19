@@ -69,7 +69,7 @@ METHOD_MAP: dict[str, str] = {
     "continue": "workflow_continue",
     "cancel": "workflow_cancel",
     "accept": "workflow_accept",
-    "conclude": "workflow_conclude",
+    "interrupt": "workflow_interrupt",
     "inquire": "inquiry_observe",
     "console": "console",
     # -- User operations ------------------------------------------------

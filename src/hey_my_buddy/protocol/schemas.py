@@ -71,7 +71,7 @@ SUBMIT_FIELDS = frozenset(
     }
 )
 
-TERMINAL_TASK_STATES = frozenset({"completed", "concluded", "failed", "cancelled"})
+TERMINAL_TASK_STATES = frozenset({"completed", "interrupted", "failed", "cancelled"})
 
 def require_object(value: Any, what: str) -> dict:
     if not isinstance(value, dict):

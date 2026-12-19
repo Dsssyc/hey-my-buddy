@@ -513,7 +513,7 @@ def settle_fixture_receipt(board: "InProcessBoard", attempt_id: str, *, native_s
     return {"attempt": task["selectedAttempt"], "task": task, "committed": False, "duplicate": False}
 
 
-def prove_node_stop(board, attempt_id, *, status="interrupted", receipt_rejection=None, reason="identity-absent"):
+def prove_node_stop(board, attempt_id, *, status="interrupted", receipt_rejection=None, reason="identity-absent", node_owner=False):
     """Make an equivalent node report for the in-process store fixture."""
     from unittest.mock import patch
     from hey_my_buddy.buddy.node import interruption
@@ -537,7 +537,9 @@ def prove_node_stop(board, attempt_id, *, status="interrupted", receipt_rejectio
             if dispatch is None:
                 dispatch = board.store.insert_attempt_dispatch(connection, attempt_id, "0" * 64, {})
             board.store.update_attempt_dispatch(connection, attempt_id, dispatch_state="accepted")
-        return board.store.recover_executions(attempt_id, stopped_evidence=binding | {
+        owner_fact = {"stopInitiator": "node-owner", "terminationReason": "node-owner-stop",
+                      "cancelRequested": True} if node_owner else {}
+        return board.store.recover_executions(attempt_id, stopped_evidence=binding | owner_fact | {
             "kind": "execution-node", "ledgerId": ledger_id, "stopped": True, "status": status,
             "execution": reason, "requestSha256": dispatch["request_sha256"]})
 

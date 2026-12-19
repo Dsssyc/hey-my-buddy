@@ -109,7 +109,7 @@ CONTROL_OPERATIONS = (
     "workflow_continue",
     "workflow_cancel",
     "workflow_accept",
-    "workflow_conclude",
+    "workflow_interrupt",
     "workflow_suggest",
     "macro_task_list",
     "macro_task_timeline",
@@ -1105,13 +1105,13 @@ class BoardService(_BaseResource):
 
         return self._guard("workflow.accept", request_json, handler)
 
-    def workflow_conclude(self, request_json: str) -> str:
+    def workflow_interrupt(self, request_json: str) -> str:
         def handler(params: dict) -> dict:
-            return self.store.workflow.conclude(
+            return self.store.workflow.interrupt(
                 params, console_authority=workflow_module.console_authority_from_scope()
             )
 
-        return self._guard("workflow.conclude", request_json, handler)
+        return self._guard("workflow.interrupt", request_json, handler)
 
 
 

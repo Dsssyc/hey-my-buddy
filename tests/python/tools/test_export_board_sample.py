@@ -225,7 +225,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
         unselected_manifest = Path(board.call('workflow_get', {'runId': unaccepted['runId']})['workspace']['manifestFile']['path'])
         self.finish_turn(board, self.claim(board, run_id=unaccepted['runId']))
         cancelled = self.submit(board, request_id='cancelled', kind='worktree')
-        board.call('workflow_cancel', {'runId': cancelled['runId'], 'note': 'Fixture'})
+        board.call('workflow_interrupt', {'runId': cancelled['runId'], 'note': 'Fixture'})
         running = self.submit(board, request_id='running', kind='worktree')
         self.claim(board, run_id=running['runId'])
         historical_group = 'run:former-session-owner'
@@ -495,7 +495,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(dict(sample.execute("SELECT key,value FROM meta"))["schema_version"], "44")
             self.assertEqual(sample.execute("PRAGMA foreign_key_check").fetchall(), [])
 
-    def test_schema49_exports_keep_node_bindings_and_recount_failures(self):
+    def test_schema50_exports_keep_node_identity_and_clear_bridge_assignments(self):
         from hey_my_buddy.protocol.c4_relay import write_private_json
 
         board = self.source_board()
@@ -514,6 +514,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
                 "VALUES('sample-remote','Remote','Lab','win32','AMD64','private-route','private-ledger',"
                 "?,?,'separate','private-peer-board')", (now, now))
             source.execute("UPDATE execution_nodes SET ledger_id='private-local-ledger' WHERE is_local=1")
+            source.execute("UPDATE execution_nodes SET bridge_id='private-bridge' WHERE node_id='sample-remote'")
             service = tuple(source.execute(
                 'SELECT model_harness,model_provider,model_model,model_id FROM attempts WHERE attempt_id=?',
                 (attempt,)).fetchone())
@@ -548,11 +549,11 @@ class ExportBoardSampleTests(WorkflowTestCase):
         for filename, contents in private_files.items():
             write_private_json(board.directory / filename, contents)
         before = files(board.directory)
-        output48 = export_sample(board.directory, self.directory / 'sample49')
-        self.assertFalse((output48 / 'local-node').exists())
+        output50 = export_sample(board.directory, self.directory / 'sample50')
+        self.assertFalse((output50 / 'local-node').exists())
         for filename in private_files:
-            self.assertFalse((output48 / filename).exists())
-        with closing(sqlite3.connect(output48 / DB_FILE)) as sample:
+            self.assertFalse((output50 / filename).exists())
+        with closing(sqlite3.connect(output50 / DB_FILE)) as sample:
             meta = dict(sample.execute('SELECT key,value FROM meta'))
             self.assertEqual(meta['schema_version'], str(SCHEMA_VERSION))
             self.assertNotEqual(meta[SECRET_KEY], source_secret)
@@ -584,13 +585,31 @@ class ExportBoardSampleTests(WorkflowTestCase):
                 "SELECT correspondence_id FROM model_correspondences WHERE node_id='sample-remote'").fetchall(),
                 [('catalog-on-remote',)])
             self.assertEqual(sample.execute(
-                'SELECT account_scope,peer_board_id FROM execution_nodes ORDER BY is_local DESC',
-            ).fetchall(), [('shared', None), ('separate', None)])
+                'SELECT account_scope,peer_board_id,bridge_id FROM execution_nodes ORDER BY is_local DESC',
+            ).fetchall(), [('shared', None, None), ('separate', None, None)])
             self.assertFalse(sample.execute('SELECT 1 FROM buddies WHERE enabled != 0').fetchone())
             self.assertEqual(sample.execute('SELECT * FROM node_pairings').fetchall(), [])
             self.assertEqual(sample.execute('SELECT * FROM agent_credentials').fetchall(), [])
             self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
         self.assert_source_unchanged(before, files(board.directory))
+
+    def test_schema49_accepted_export_does_not_require_schema50_cancellations(self):
+        from hey_my_buddy.blackboard.store.upgrade import STEPS
+        source = self.directory / 'schema49-source'
+        fixture = load_fixture(source)
+        with closing(sqlite3.connect(source / DB_FILE)) as db, db:
+            db.row_factory = sqlite3.Row
+            for version in range(30, 49):
+                STEPS[version](db)
+            db.execute("UPDATE attempts SET execution_state='finished',shutdown_confirmed=1,cleanup_pending=0")
+            db.execute("UPDATE tasks SET active_attempt_id=NULL WHERE active_attempt_id IS NOT NULL")
+        output = export_sample(fixture['state'], self.directory / 'schema49-export')
+        with closing(sqlite3.connect(output / DB_FILE)) as db:
+            self.assertEqual(dict(db.execute('SELECT key,value FROM meta'))['schema_version'], '49')
+            self.assertFalse(db.execute("SELECT 1 FROM workflow_runs WHERE state!='accepted'").fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM workflow_runs WHERE state='accepted'").fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='workflow_cancellations'").fetchone())
+        self.assertEqual(upgrade_state(output), {'sourceSchema': 49, 'targetSchema': 50})
 
     def test_schema46_recounts_failed_turns_for_removed_buddies_on_both_nodes(self):
         board = self.source_board()

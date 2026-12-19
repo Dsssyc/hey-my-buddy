@@ -96,7 +96,7 @@ class RoutingEvidenceTests(WorkflowTestCase):
 
     def conclude(self, run):
         current = self.view(run)
-        return self.board_.call("workflow_conclude", {"runId": run["runId"],
+        return self.board_.call("workflow_cancel", {"runId": run["runId"],
                                 "note": "Observed this synthetic outcome",
                                 **({"artifactId": current["finalArtifactId"]}
                                    if current["state"] == "delivered" else {})})
@@ -284,7 +284,7 @@ class RoutingEvidenceTests(WorkflowTestCase):
         run, _ = self.end_turn(self.new_run(), usage=self.usage(5, 0, 2))
         self.accept_run(self.board_, run)
         blocked = {"workflow_turns", "workflow_continuations", "workflow_integrations",
-                   "attempts", "workflow_runs", "workflow_host_conclusions"}
+                   "attempts", "workflow_runs", "workflow_cancellations"}
         with self.board_.store.db.read() as db:
             def authorize(action, table, _column, _database, _source):
                 if action == sqlite3.SQLITE_READ and table in blocked:
@@ -370,7 +370,6 @@ class RoutingEvidenceTests(WorkflowTestCase):
     def test_cancellation_without_delivery_is_not_a_sample_but_delivery_counts(self):
         for disposition in ("attention", "completed"):
             run, _ = self.end_turn(self.new_run(), disposition=disposition)
-            self.board_.call("workflow_cancel", {"runId": run["runId"]})
             self.conclude(run)
         stats = self.facts()[0]["statistics"]["overall"]
         self.assertEqual((stats["samples"], stats["failures"]), (1, 1))

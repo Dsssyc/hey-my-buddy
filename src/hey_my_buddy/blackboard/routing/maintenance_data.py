@@ -36,7 +36,16 @@ ABILITY_WHERE = f"""w.state IN ({_sql_values(_ENDED_TURNS)})
     AND COALESCE(json_extract(a.result_json,'$.result.providerRejection.code'),'')
         NOT IN ({_sql_values(NON_ABILITY_PROVIDER_REJECTIONS)})"""
 
-PENDING_WHERE = """r.state IN ('accepted','concluded') AND (
+PENDING_WHERE = """r.state IN ('accepted','cancelled')
+    AND (NOT EXISTS (
+        SELECT 1 FROM workflow_cancellations cancellation WHERE cancellation.run_id=r.run_id
+        AND cancellation.execution_status IN ('interrupted','awaiting-host')
+    ) OR EXISTS (
+        SELECT 1 FROM workflow_turns w JOIN attempts a ON a.attempt_id=w.attempt_id
+        WHERE w.run_id=r.run_id AND w.state='returned'
+        AND json_extract(a.result_json,'$.result.turn.outcome.disposition')='completed'
+    ))
+    AND (
     NOT EXISTS (SELECT 1 FROM micro_task_classifications c WHERE c.run_id=r.run_id)
     OR EXISTS (
         SELECT 1 FROM workflow_turns w JOIN attempts a ON a.attempt_id=w.attempt_id
@@ -106,15 +115,16 @@ def _comparison_statistics(statistics, summary_kinds, comparison_kinds):
 def build_packet(connection) -> dict | None:
     """Take an ordered prefix of pending tasks without truncating any task."""
     runs = list(connection.execute(
-        "SELECT r.run_id,r.title,r.state,r.created_at,r.updated_at,r.continuation_count,r.buddy_revision,"
+        "SELECT r.run_id,r.title,r.state,r.created_at,r.updated_at,r.buddy_revision,"
+        " (SELECT COUNT(*) FROM workflow_continuations wc WHERE wc.run_id=r.run_id AND wc.turn_id IS NOT NULL) AS continuation_count,"
         " t.spec_json,t.accepted_at,t.acceptance_note,r.macro_task_id,c.note AS conclusion_note,"
-        " c.reason_code AS conclusion_reason,c.execution_status,c.created_at AS concluded_at,"
+        " c.reason_code AS cancellation_reason,c.execution_status,c.created_at AS cancelled_at,"
         " x.domain_node_id,x.task_type,"
         " (SELECT i.verification_json FROM workflow_integrations i"
         " WHERE i.run_id=r.run_id AND i.artifact_id=r.final_artifact_id"
         " ORDER BY i.created_at DESC,i.integration_id DESC LIMIT 1) AS integration_json"
         " FROM workflow_runs r JOIN tasks t ON t.task_id=r.run_id"
-        " LEFT JOIN workflow_host_conclusions c ON c.run_id=r.run_id"
+        " LEFT JOIN workflow_cancellations c ON c.run_id=r.run_id"
         " LEFT JOIN micro_task_classifications x ON x.run_id=r.run_id"
         " WHERE " + PENDING_WHERE +
         " ORDER BY COALESCE(t.accepted_at,c.created_at),r.run_id LIMIT ?", (MAX_MICRO_TASKS,)))
@@ -182,7 +192,7 @@ def build_packet(connection) -> dict | None:
                                if row["domain_node_id"] is not None else None),
             "result": {"state": row["state"], "conclusion": row["conclusion_note"],
                        "acceptanceNote": row["acceptance_note"],
-                       "conclusionReason": row["conclusion_reason"],
+                       "conclusionReason": row["cancellation_reason"],
                        "executionStatus": row["execution_status"],
                        "continuationRounds": row["continuation_count"],
                        "continuations": continuations[row["run_id"]],
@@ -191,7 +201,7 @@ def build_packet(connection) -> dict | None:
                        "reassigned": row["buddy_revision"] > 1,
                        "integration": json.loads(row["integration_json"]) if row["integration_json"] else None,
                        "createdAt": row["created_at"],
-                       "finishedAt": row["accepted_at"] or row["concluded_at"],
+                       "finishedAt": row["accepted_at"] or row["cancelled_at"],
                        "turns": turns[row["run_id"]]},
         }
         comma_bytes = 1 if micro_tasks else 0

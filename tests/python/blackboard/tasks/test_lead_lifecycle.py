@@ -105,9 +105,9 @@ class LeadLifecycleTests(WorkflowTestCase):
         accepted = self.owned(board, claim, "accepted")
         finished, _ = self.finish_owned(board, accepted)
         self.accept_run(board, finished, credential=claim["agentCredential"])
-        concluded = self.owned(board, claim, "concluded")
+        concluded = self.owned(board, claim, "cancelled")
         finished, _ = self.finish_owned(board, concluded)
-        board.call("workflow_conclude", {"runId": concluded["runId"], "artifactId":finished["finalArtifactId"],
+        board.call("workflow_cancel", {"runId": concluded["runId"], "artifactId":finished["finalArtifactId"],
                                            "note": "Not needed", "credential":claim["agentCredential"]})
         self.finish_turn(board, {"claim": claim})
         self.assertEqual(self.current(board, lead)["state"], "delivered")
@@ -120,7 +120,7 @@ class LeadLifecycleTests(WorkflowTestCase):
                 child = self.owned(board, claim, "owned-" + disposition)
                 self.wait(board, claim)
                 if disposition == "cancelled":
-                    board.console_call("workflow_cancel", {"runId": child["runId"]})
+                    board.console_call("workflow_interrupt", {"runId": child["runId"]})
                 else:
                     self.finish_owned(board, child, runner_status="failed" if disposition in ("failed", "uncertain") else "ok",
                                       disposition="completed" if disposition in ("failed", "uncertain") else disposition,
@@ -296,15 +296,14 @@ class LeadLifecycleTests(WorkflowTestCase):
                 self.assertNotIn("changedSincePreviousTurn", facts[0])
                 self.finish_turn(board, {"claim": next_claim}, disposition="attention")
 
-    def test_manual_continue_waiting_lead_and_invalidate_unconsumed_wakeup(self):
+    def test_manual_continue_replaces_a_queued_wakeup_after_owned_work_stops(self):
         board = self.board()
         lead, claim = self.lead(board)
         child = self.owned(board, claim)
         self.wait(board, claim)
-        self.continue_run(board, self.current(board, lead))
-        manual = self.claim(board, claim_request_id="manual-turn", run_id=lead["runId"])["claim"]
-        self.assertEqual(manual["turn"]["input"]["context"]["continuation"]["kind"], "manual")
-        self.wait(board, manual)
+        with self.assertRaises(BoardError) as refused:
+            self.continue_run(board, self.current(board, lead))
+        self.assertEqual(refused.exception.code, "CONFLICT")
         self.finish_owned(board, child)
         self.continue_run(board, self.current(board, lead))
         self.assertEqual(self.wakeups(board, lead)[0]["state"], "invalidated")
@@ -331,7 +330,7 @@ class LeadLifecycleTests(WorkflowTestCase):
         child = self.owned(board, claim)
         self.register(board, "w2")
         child_claim = self.claim(board, "w2", claim_request_id="stopping-child", run_id=child["runId"])
-        board.call("workflow_cancel", {"runId": child["runId"], "credential": claim["agentCredential"]})
+        board.call("workflow_interrupt", {"runId": child["runId"], "credential": claim["agentCredential"]})
         self.assertEqual(self.current(board, child)["task"]["state"], "cancelling")
         self.wait(board, claim)
         self.assertEqual(self.current(board, lead)["state"], "waiting-owned")
@@ -342,7 +341,7 @@ class LeadLifecycleTests(WorkflowTestCase):
         self.assertEqual(len(wakeups), 1)
         trigger = json.loads(wakeups[0]['trigger_event_json'])
         self.assertEqual(trigger['runId'], child['runId'])
-        self.assertEqual(trigger['state'], 'cancelled')
+        self.assertEqual(trigger['state'], 'interrupted')
         self.assertTrue(self.current(board, child)['task']['shutdownConfirmed'])
 
     def test_manual_continuation_helper_policy_does_not_cancel_lead_owned_work(self):
@@ -356,7 +355,9 @@ class LeadLifecycleTests(WorkflowTestCase):
             board.call("workflow_continue",{"runId":lead["runId"],"artifactId":artifact,
                                             "input":"Continue the Lead","helperPolicy":"cancel"})
         self.assertEqual(refused.exception.code,"INVALID_ARGUMENT")
-        self.continue_run(board, view)
+        with self.assertRaises(BoardError) as active:
+            self.continue_run(board, view)
+        self.assertEqual(active.exception.code, "CONFLICT")
         self.assertEqual(self.current(board, child)["state"], "executing")
         self.assertEqual(self.current(board, child)["task"]["state"], "queued")
 
@@ -374,7 +375,7 @@ class LeadLifecycleTests(WorkflowTestCase):
         previous_wakes = len(self.wakeups(board,lead))
         route_id = child["routing"]["taskId"]
         route_claim = self.claim(board, "router", claim_request_id="router-to-stop", run_id=route_id)["claim"]
-        board.call("workflow_cancel", {"runId": child["runId"], "credential": claim["agentCredential"]})
+        board.call("workflow_interrupt", {"runId": child["runId"], "credential": claim["agentCredential"]})
         self.wait(board, claim)
         self.assertEqual(self.current(board, lead)["state"], "waiting-owned")
         self.assertEqual(len(self.wakeups(board, lead)),previous_wakes)
@@ -398,13 +399,14 @@ class LeadLifecycleTests(WorkflowTestCase):
         for index in range(workflow.MAX_CHILD_VIEW + 1):
             self.owned(board, claim, "owned-" + str(index))
         self.wait(board, claim)
+        board.call("workflow_interrupt", {"runId": lead["runId"]})
         self.continue_run(board, self.current(board, lead))
         first = self.claim(board, claim_request_id="second-turn", run_id=lead["runId"])["claim"]
         context = first["turn"]["input"]["context"]
         self.assertEqual(len(context["ownedMicroTasks"]), workflow.MAX_CHILD_VIEW + 1)
         self.assertEqual(context["ownedMicroTasksTotal"], workflow.MAX_CHILD_VIEW + 1)
         self.assertNotIn("ownedMicroTasksTruncated", context)
-        self.wait(board, first)
+        self.finish_turn(board, {"claim": first}, disposition="attention")
         self.continue_run(board, self.current(board, lead))
         second = self.claim(board, claim_request_id="third-turn", run_id=lead["runId"])["claim"]
         following = second["turn"]["input"]["context"]
@@ -482,7 +484,7 @@ class LeadLifecycleTests(WorkflowTestCase):
         self.assertEqual(view["activeRequest"]["reason"], {"code": "SHUTDOWN_UNCONFIRMED", "params": {}})
         self.assertIsNone(view["activeRequest"]["summary"])
         wakeup, = self.wakeups(board, lead)
-        self.assertEqual(wakeup["state"], "recorded")
+        self.assertEqual(wakeup["state"], "invalidated")
         self.assertEqual(view["activeRequest"]["trigger"], json.loads(wakeup["trigger_event_json"]))
         with board.store.db.read() as db:
             boundary = db.execute(

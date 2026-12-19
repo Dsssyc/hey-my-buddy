@@ -66,9 +66,9 @@ QUERY_COLUMNS = (
 )
 
 ACTIVE_TASK_STATES = ("queued", "running", "cancelling", "reconciliation-needed")
-UNCONCLUDED_RESULT_STATES = ("failed", "cancelled")
+UNSETTLED_RESULT_STATES = ("failed", "interrupted")
 _ACTIVE_TASK_SQL = ",".join(map(repr, ACTIVE_TASK_STATES))
-_RESULT_SQL = ",".join(map(repr, UNCONCLUDED_RESULT_STATES))
+_RESULT_SQL = ",".join(map(repr, UNSETTLED_RESULT_STATES))
 _ACTIVE_RUN_STATES_SQL = f"'executing','awaiting-host','waiting-owned',{_RESULT_SQL}"
 _REVIEW_RUN_STATE = "delivered"
 
@@ -188,7 +188,7 @@ SELECT
     t.adapter AS effective_adapter,
     COALESCE(json_extract(r.buddy_json, '$.model'), json_extract(t.spec_json, '$.model'))
         AS effective_model,
-    CASE WHEN t.accepted_at IS NULL AND t.state IN ('completed','failed','cancelled')
+    CASE WHEN t.accepted_at IS NULL AND t.state IN ('completed','failed','interrupted','cancelled')
           AND dr.decision_id IS NULL AND t.adapter <> 'decision'
           AND (r.run_id IS NULL OR r.state = {_REVIEW_RUN_STATE!r})
           AND EXISTS (

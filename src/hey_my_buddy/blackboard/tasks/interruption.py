@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 
 from ...errors import BoardError
 
@@ -69,3 +70,21 @@ def recover(board, *, attempt_id: str, stopped_evidence: dict) -> list[dict]:
               "artifacts": [], "error": "Execution stopped before process creation",
               "terminationReason": reason, "logPaths": {}, "runtimeIdentity": attempt["runtime_identity"]}
     return [board.execution_result(report, stop_evidence=stopped_evidence)]
+
+
+def for_run(connection, run_id: str) -> dict | None:
+    # Historical helper cancellation and resumption retain their original
+    # event names after the former helper becomes an independent micro task.
+    row = connection.execute(
+        "SELECT seq,payload_json,actor_role,actor_id FROM events WHERE task_id=?"
+        " AND kind IN ('workflow.interrupted','workflow.lead_task_interrupted','workflow.cancelled','workflow.helper_cancelled','workflow.lead_task_cancelled')"
+        " AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE task_id=?"
+        " AND kind IN ('workflow.continued','workflow.helper_resumed','workflow.auto_continued')),0)"
+        " ORDER BY seq LIMIT 1", (run_id, run_id),
+    ).fetchone()
+    if row is None:
+        return None
+    payload = json.loads(row["payload_json"])
+
+    actor = {"role": row["actor_role"], **({"id": row["actor_id"]} if row["actor_id"] is not None else {})} if row["actor_role"] else None
+    return {"eventId": row["seq"], "actor": actor, "note": payload.get("note")}

@@ -111,8 +111,10 @@ HOST_MARKERS = {
     "workflow.review_rejected": "reject",
     "workflow.integration_recorded": "integrate",
     "workflow.acknowledged": "accept",
-    "workflow.host_concluded": "conclude",
-    "workflow.cancelled": "cancel",
+    "workflow.host_concluded": "cancel",
+    "workflow.host_cancelled": "cancel",
+    "workflow.cancelled": "interrupt",
+    "workflow.interrupted": "interrupt",
 }
 
 
@@ -503,7 +505,7 @@ def _state(row) -> str:
         "executing", "waiting-owned", "awaiting-host"
     ):
         return "active"
-    if run_state in micro_task.UNCONCLUDED_RESULT_STATES:
+    if run_state in micro_task.UNSETTLED_RESULT_STATES:
         return "host" if row["root_lead_run_id"] is None else "active"
     if row["review_ready"] == 1:
         return "review"
@@ -796,7 +798,7 @@ def _summary_inputs(connection, groups: list[str], clauses: list[str], values: l
 SELECT h.*, conclusion.execution_status AS conclusion_status,
        CASE WHEN {matching} THEN 1 ELSE 0 END AS summary_matching
   FROM history h
-  LEFT JOIN workflow_host_conclusions conclusion ON conclusion.run_id=h.micro_task_run_id
+  LEFT JOIN workflow_cancellations conclusion ON conclusion.run_id=h.micro_task_run_id
  ORDER BY h.summary_task_rowid
 """, [*parameters, *values]).fetchall()
     inputs = {group: {"members": [], "executions": [], "matching": 0, "failed": set()} for group in groups}
@@ -811,10 +813,10 @@ SELECT h.*, conclusion.execution_status AS conclusion_status,
     roots = ",".join("(?,?)" for _ in groups)
     for row in connection.execute(
         f"WITH wanted(group_id,root_id) AS (VALUES {roots}) "
-        "SELECT r.macro_task_id AS group_id,c.run_id FROM workflow_host_conclusions c"
+        "SELECT r.macro_task_id AS group_id,c.run_id FROM workflow_cancellations c"
         " JOIN workflow_runs r ON r.run_id=c.run_id"
         f" WHERE c.execution_status='failed' AND r.macro_task_id IN ({placeholders})"
-        " UNION SELECT wanted.group_id,c.run_id FROM workflow_host_conclusions c"
+        " UNION SELECT wanted.group_id,c.run_id FROM workflow_cancellations c"
         " JOIN wanted ON wanted.root_id=c.run_id WHERE c.execution_status='failed'",
         [*(value for group in groups for value in (group, group.removeprefix("run:"))), *groups],
     ):
@@ -827,7 +829,7 @@ def _summary(connection, group_id: str, inputs: dict) -> dict:
     counts = {"roots": len(members), "active": 0, "host": 0, "review": 0, "ended": 0, "accepted": 0,
               "failed": 0, "unfinished": 0, "delivered": 0}
     for row in members:
-        counts["unfinished"] += int(row["run_state"] not in ("accepted", "concluded", "delivered"))
+        counts["unfinished"] += int(row["run_state"] not in ("accepted", "cancelled", "delivered"))
         counts["delivered"] += int(row["run_state"] == "delivered")
         counts[_state(row)] += 1
         counts["accepted"] += int(row["run_state"] == "accepted")

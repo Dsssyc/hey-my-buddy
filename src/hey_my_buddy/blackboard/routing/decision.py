@@ -859,7 +859,7 @@ class DecisionCoordinator:
             (row["decision_id"],)).fetchone()
         if route is not None:
             ancestor = self.board.workflow._terminal_ancestor(connection, route["run_id"])
-            cancelled = cancelled or route["run_state"] == "cancelled" or (ancestor is not None and ancestor["state"] == "cancelled")
+            cancelled = cancelled or route["run_state"] in ("interrupted", "cancelled") or (ancestor is not None and ancestor["state"] == "cancelled")
             if (route["state"] != "pending"
                     or route["current_routing_id"] != row["decision_id"]
                     or route["run_state"] != "executing"

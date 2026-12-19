@@ -137,7 +137,7 @@ class Schema48To49Tests(unittest.TestCase):
             self.assertEqual(upgrade_state(state), {"sourceSchema": 48, "targetSchema": SCHEMA_VERSION})
             with closing(sqlite3.connect(state / "board.sqlite3")) as db:
                 db.row_factory = sqlite3.Row
-                self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "49")
+                self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], str(SCHEMA_VERSION))
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                 self.assertEqual([row[0] for row in db.execute("PRAGMA integrity_check")], ["ok"])
                 self.assertIsNone(db.execute(

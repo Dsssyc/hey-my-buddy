@@ -135,16 +135,13 @@ def main(argv: list[str] | None = None, *, credential_document=_NO_CREDENTIAL_DO
             elif args.method == "paths":
                 from ..install.skill_install import paths
                 result = paths(wire)
-            elif args.method in ("await", "conclude"):
-                from .blocking import WaitAbandoned, await_run, conclude_run
-                if args.method == "await":
-                    try:
-                        result = await_run(parsed, state_dir=state_dir, service=_call_service, credential=credential)
-                    except WaitAbandoned as abandoned:
-                        result = {"error": {"code": "WAIT_ABANDONED", "message": str(abandoned)},
-                                  "runId": abandoned.run_id, "actions": ["get", "await"]}
-                else:
-                    result = conclude_run(parsed, state_dir=state_dir, service=_call_service, credential=credential)
+            elif args.method == "await":
+                from .blocking import WaitAbandoned, await_run
+                try:
+                    result = await_run(parsed, state_dir=state_dir, service=_call_service, credential=credential)
+                except WaitAbandoned as abandoned:
+                    result = {"error": {"code": "WAIT_ABANDONED", "message": str(abandoned)},
+                              "runId": abandoned.run_id, "actions": ["get", "await"]}
             else:
                 if credential is not None:
                     wire["credential"] = credential

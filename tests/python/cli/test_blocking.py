@@ -32,13 +32,14 @@ class AwaitTests(unittest.TestCase):
     def test_boundary_returns_exact_request_id_without_command_templates(self):
         calls = []
         active = {"runId": "run-1", "state": "running", "workflowState": "executing", "revision": 1,
-                  "actions": ["await", "inquire", "cancel", "get"]}
+                  "actions": ["await", "inquire", "interrupt", "get"]}
         boundary = {"runId": "run-1", "state": "completed", "workflowState": "awaiting-host",
                     "workflow": {"activeRequestId": "req-7"},
                     "resultAvailable": False, "revision": 2, "actions": ["continue", "cancel", "get"]}
         def service(method, params, directory):
             calls.append(method)
             if method == "workflow_get":
+                self.assertEqual(params, {"runId": "run-1", "includeUnsettled": True})
                 return {"state": "awaiting-host", "actions": ["continue", "cancel", "get"],
                         "activeRequest": {"requestId": "req-7"},
                         "finalArtifactId": None}
@@ -46,26 +47,43 @@ class AwaitTests(unittest.TestCase):
         answer = await_run({"runId": "run-1"}, self.state_dir, service=service, clock=self.clock)
         self.assertEqual(calls, ["task_observe", "task_observe", "workflow_get"])
         self.assertEqual(answer["requestId"], "req-7")
+        self.assertNotIn("unsettledRuns", answer)
         self.assertNotIn("requestKind", answer)
         self.assertEqual(answer["actions"], ["continue", "cancel", "get"])
         self.assertNotIn("nextCommands", answer)
         self.assertNotIn("resultCommand", answer)
 
+    def test_awaiting_host_with_active_work_reads_reminders_only_at_exit(self):
+        active = {"runId": "run-1", "state": "cancelling", "workflowState": "awaiting-host",
+                  "workflowActive": True, "actions": ["await", "inquire", "get"]}
+        calls = []
+
+        def service(method, params, directory):
+            calls.append(method)
+            if method == "workflow_get":
+                return {}
+            self.clock.advance(0.5)
+            return active
+
+        answer = await_run({"runId": "run-1", "waitSeconds": 1}, self.state_dir, service=service, clock=self.clock)
+        self.assertEqual(answer["outcome"], "wait-timeout")
+        self.assertEqual(calls, ["task_observe", "task_observe", "workflow_get"])
+
     def test_descendant_shutdown_uses_the_message_wait_without_a_revision_change(self):
         calls = []
         unconfirmed = {"runId": "run-1", "state": "completed", "workflowState": "delivered",
-                       "resultAvailable": True, "revision": 3, "actions": ["await", "inquire", "cancel", "get"],
+                       "resultAvailable": True, "revision": 3, "actions": ["await", "inquire", "interrupt", "get"],
                        "workflowShutdown": {"selfConfirmed": True, "descendantsConfirmed": False,
                                             "unconfirmedRunIds": ["child-1"]}}
         confirmed = {**unconfirmed, "workflowShutdown": {"selfConfirmed": True,
                         "descendantsConfirmed": True, "unconfirmedRunIds": []},
-                     "artifactId": "artifact-1", "actions": ["accept", "continue", "conclude", "get"]}
+                     "artifactId": "artifact-1", "actions": ["accept", "continue", "cancel", "get"]}
         def service(method, params, directory):
             calls.append((method, dict(params)))
             if method == "task_observe":
                 return unconfirmed if sum(1 for m, _ in calls if m == "task_observe") == 1 else confirmed
             if method == "workflow_get":
-                return {"state": "delivered", "actions": ["accept", "continue", "conclude", "get"],
+                return {"state": "delivered", "actions": ["accept", "continue", "cancel", "get"],
                         "finalArtifactId": "artifact-1", "activeRequest": None}
             if method == "task_result":
                 return {"result": {"status": "completed"}}
@@ -76,14 +94,14 @@ class AwaitTests(unittest.TestCase):
         self.assertEqual(calls[0][1]["reminderWaitId"], calls[1][1]["reminderWaitId"])
         self.assertEqual(answer["artifactId"], "artifact-1")
         self.assertTrue(answer["shutdownConfirmed"])
-        self.assertEqual(answer["actions"], ["accept", "continue", "conclude", "get"])
+        self.assertEqual(answer["actions"], ["accept", "continue", "cancel", "get"])
 
     def test_scoped_descendant_wait_observes_only_the_owned_task(self):
         unconfirmed = {"runId": "run-1", "state": "completed", "workflowState": "delivered",
                        "resultAvailable": True, "revision": 3, "actions": ["await", "get"],
                        "workflowShutdown": {"selfConfirmed": True, "descendantsConfirmed": False,
                                             "unconfirmedRunIds": ["private-child"]}}
-        confirmed = {**unconfirmed, "actions": ["accept", "continue", "conclude", "get"],
+        confirmed = {**unconfirmed, "actions": ["accept", "continue", "cancel", "get"],
                      "workflowShutdown": {"selfConfirmed": True, "descendantsConfirmed": True,
                                           "unconfirmedRunIds": []}}
         calls = []
@@ -108,13 +126,13 @@ class AwaitTests(unittest.TestCase):
     def test_pending_reminder_ends_wait_without_starting_a_new_turn(self):
         reminder = {"kind": "review-reminder", "reason": "review is waiting"}
         run = {"runId": "run-1", "state": "running", "workflowState": "executing",
-               "actions": ["await", "inquire", "cancel", "get"], "reminder": reminder}
+               "actions": ["await", "inquire", "interrupt", "get"], "reminder": reminder}
         calls = []
         def service(method, params, directory):
             calls.append(method)
             return run
         answer = await_run({"runId": "run-1"}, self.state_dir, service=service, clock=self.clock)
-        self.assertEqual(calls, ["task_observe"])
+        self.assertEqual(calls, ["task_observe", "workflow_get"])
         self.assertEqual(answer["reminder"], reminder)
         self.assertEqual(answer["outcome"], "review-reminder")
         self.assertEqual(answer["actions"], run["actions"])
@@ -151,7 +169,7 @@ class AwaitTests(unittest.TestCase):
             return active if len(calls) == 1 else delivered
         answer = await_run({"runId": "run-1"}, self.state_dir, service=service,
                            clock=self.clock)
-        self.assertEqual(calls, ['task_observe', 'task_observe'])
+        self.assertEqual(calls, ['task_observe', 'task_observe', 'workflow_get'])
         self.assertEqual(answer['outcome'], 'paused')
         self.assertEqual(answer['queueReason'], 'paused')
         self.assertEqual(answer['pause'], delivered['pause'])
@@ -161,7 +179,7 @@ class AwaitTests(unittest.TestCase):
     def test_upgrade_handover_rearms_same_wait_inside_window(self):
         (self.state_dir / "upgrade.json").write_text("{}", encoding="utf-8")
         active = {"runId": "run-1", "state": "running", "workflowState": "executing",
-                  "revision": 1, "actions": ["await", "inquire", "cancel", "get"]}
+                  "revision": 1, "actions": ["await", "inquire", "interrupt", "get"]}
         boundary = {"runId": "run-1", "state": "completed", "workflowState": "awaiting-host",
                     "revision": 2, "resultAvailable": False, "actions": ["continue", "cancel", "get"],
                     "workflow": {"activeRequestId": "req-1"}}
@@ -194,7 +212,7 @@ class AwaitTests(unittest.TestCase):
 
     def test_wait_window_expires_without_cancelling_run(self):
         active = {"runId": "run-1", "state": "running", "workflowState": "executing", "revision": 1,
-                  "actions": ["await", "inquire", "cancel", "get"],
+                  "actions": ["await", "inquire", "interrupt", "get"],
                   "selectedAttempt": {"issues": [{"code": "native-permission-denied"}]}}
         activity = {"phase": "streaming-model", "observedAt": "2026-11-11T00:00:00Z"}
         calls = []
@@ -210,7 +228,7 @@ class AwaitTests(unittest.TestCase):
         self.assertTrue(answer["timedOut"])
         self.assertEqual(answer["activity"], activity)
         self.assertEqual(answer["selectedAttempt"]["issues"], [{"code": "native-permission-denied"}])
-        self.assertEqual(calls, ["task_observe", "task_observe"])
+        self.assertEqual(calls, ["task_observe", "task_observe", "workflow_get"])
         self.assertNotIn("cancel", calls)
 
     def test_failed_await_exposes_provider_rejection_and_omits_activity(self):

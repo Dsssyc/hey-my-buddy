@@ -159,7 +159,7 @@ class LeadWorkspaceTests(RealWorkspaceTestCase):
         (checkout / "src" / "feature.py").write_text("value = 2\n", encoding="utf-8", newline="\n")
         seal = workspace.seal(self.directory, manifest, child["runId"], claim["attempt"]["attemptId"])
         self._finish_child(board, child, claim, seal=seal)
-        board.call("workflow_cancel", {"runId": lead["runId"]})
+        board.call("workflow_interrupt", {"runId": lead["runId"]})
         attempt = lead["claim"]["attempt"]
         board.call('execution_result', {'attemptId': attempt['attemptId'], 'generation': attempt['generation'], 'nonce': 'l' * 16, 'status': 'cancelled', 'result': {'status': 'cancelled'}, 'shutdownConfirmed': True})
         return board, lead, child, checkout
@@ -175,24 +175,24 @@ class LeadWorkspaceTests(RealWorkspaceTestCase):
             released.append(run_id)
             return reclaim(run_id=run_id)
         with patch.object(board.store.workflow, '_reclaim_checkout', side_effect=after_release):
-            concluded = board.call("workflow_conclude", {"runId": lead["runId"], "note": "Stop this line of work"})
+            concluded = board.call("workflow_cancel", {"runId": lead["runId"], "note": "Stop this line of work"})
         self.assertEqual(set(released), {lead['runId'], child['runId']})
-        self.assertEqual(concluded["state"], "concluded")
+        self.assertEqual(concluded["state"], "cancelled")
         current = board.call("workflow_get", {"runId": child["runId"]})
-        self.assertEqual(current["state"], "concluded")
-        self.assertIsNone(current["hostConclusion"]["note"])
-        self.assertEqual(current["hostConclusion"]["reason"], {"code": "lead.owned-concluded", "params": {"leadRunId": lead["runId"]}})
+        self.assertEqual(current["state"], "cancelled")
+        self.assertIsNone(current["cancellation"]["note"])
+        self.assertEqual(current["cancellation"]["reason"], {"code": "lead.owned-cancelled", "params": {"leadRunId": lead["runId"]}})
         self.assertFalse(checkout.exists())
 
     def test_console_conclusion_reclaims_owned_checkout_without_host_control(self):
         board, lead, child, checkout = self._concludable_lead_with_owned_checkout()
-        concluded = board.store.workflow.conclude(
+        concluded = board.store.workflow.cancel(
             {"runId": lead["runId"], "note": "Console closes Lead work"},
             console_authority={"sessionId": "fixture-console"},
         )
-        self.assertEqual(concluded["state"], "concluded")
-        self.assertEqual(concluded["state"], "concluded")
-        self.assertEqual(board.call("workflow_get", {"runId": child["runId"]})["state"], "concluded")
+        self.assertEqual(concluded["state"], "cancelled")
+        self.assertEqual(concluded["state"], "cancelled")
+        self.assertEqual(board.call("workflow_get", {"runId": child["runId"]})["state"], "cancelled")
         self.assertFalse(checkout.exists())
 
     def test_conclusion_reports_missing_repository_for_each_owned_checkout(self):
@@ -206,7 +206,7 @@ class LeadWorkspaceTests(RealWorkspaceTestCase):
             seal = workspace.seal(self.directory, manifest, child["runId"], claim["attempt"]["attemptId"])
             self._finish_child(board, child, claim, seal=seal)
             children.append((child, checkout))
-        board.call("workflow_cancel", {"runId": lead["runId"]})
+        board.call("workflow_interrupt", {"runId": lead["runId"]})
         attempt = lead["claim"]["attempt"]
         board.call("execution_result", {
             "attemptId": attempt["attemptId"], "generation": attempt["generation"], "nonce": "l" * 16,
@@ -224,17 +224,17 @@ class LeadWorkspaceTests(RealWorkspaceTestCase):
             return result
 
         with patch.object(coordinator, "_reclaim_checkout", side_effect=after_commit):
-            concluded = board.call("workflow_conclude", {
+            concluded = board.call("workflow_cancel", {
                 "runId": lead["runId"], "note": "Close all owned work",
             })
-        self.assertEqual(concluded["state"], "concluded")
+        self.assertEqual(concluded["state"], "cancelled")
         self.assertEqual({run_id for run_id, _ in attempted},
                          {lead["runId"], *(child["runId"] for child, _ in children)})
         for child, checkout in children:
             reclaim_result = next(item for run_id, item in attempted if run_id == child["runId"])
             self.assertEqual(reclaim_result["reasons"], ["repository-not-found"])
             self.assertTrue(checkout.exists())
-            self.assertEqual(board.call("workflow_get", {"runId": child["runId"]})["state"], "concluded")
+            self.assertEqual(board.call("workflow_get", {"runId": child["runId"]})["state"], "cancelled")
 
     def test_replaying_lead_conclusion_keeps_identity_and_maintenance_retries_reclaim(self):
         board, lead, child, checkout = self._concludable_lead_with_owned_checkout()
@@ -248,19 +248,19 @@ class LeadWorkspaceTests(RealWorkspaceTestCase):
 
         params = {"runId": lead["runId"], "note": "Close and reclaim"}
         with patch.object(coordinator, "_reclaim_checkout", side_effect=blocked_owned_reclaim):
-            first = board.call("workflow_conclude", params)
-        self.assertEqual(first["state"], "concluded")
+            first = board.call("workflow_cancel", params)
+        self.assertEqual(first["state"], "cancelled")
         self.assertTrue(checkout.exists())
         with board.store.db.read() as connection:
-            conclusions = connection.execute("SELECT COUNT(*) FROM workflow_host_conclusions").fetchone()[0]
-        replayed = board.call("workflow_conclude", params)
+            conclusions = connection.execute("SELECT COUNT(*) FROM workflow_cancellations").fetchone()[0]
+        replayed = board.call("workflow_cancel", params)
         self.assertTrue(replayed["alreadyResponded"])
-        self.assertEqual(replayed["conclusionId"], first["conclusionId"])
+        self.assertEqual(replayed["cancellationId"], first["cancellationId"])
         self.assertTrue(checkout.exists())
         Reclamation(board.store).run()
         self.assertFalse(checkout.exists())
         with board.store.db.read() as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM workflow_host_conclusions").fetchone()[0], conclusions)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM workflow_cancellations").fetchone()[0], conclusions)
 
 
     def test_running_lead_integrates_into_its_managed_checkout_without_holding_its_allocation_lock(self):

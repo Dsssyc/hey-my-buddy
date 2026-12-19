@@ -1632,7 +1632,7 @@ def host_seal(state_dir: Path, manifest: dict, task_id: str, attempt_id: str, *,
               allowed_excluded=(), admission_check=None) -> dict:
     """Seal the Host's own unsealed managed changes as an independent partial output.
 
-    A Host conclusion must never overwrite the Worker's earlier fixed partial
+    A Host cancellation must preserve the Worker's earlier fixed partial
     output of the same task/attempt, so this record, its Git ref and its patch
     live beside that output under ``<output id>-host`` and replay independently.
     ``allowed_paths`` names the exact paths an earlier Host decision (an adopted

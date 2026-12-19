@@ -237,6 +237,7 @@ class CoolingWorkflowTests(WorkflowTestCase):
                            (T0, turn["claim"]["attempt"]["attemptId"]))
         settled = self.reject_turn(turn, phase=phase, code=code, shutdown=shutdown)
         self.assertFalse(settled["workflow"].get("autoContinued", False))
+        self.assertEqual(settled["task"]["state"], "failed")
         self.assertEqual(self.board_.call("workflow_get", {"runId": run["runId"]})["state"], "failed")
         with self.board_.store.db.read() as db:
             state = provider_state(db, "dsh", self.identities[0]["provider"])

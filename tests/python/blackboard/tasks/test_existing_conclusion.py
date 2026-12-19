@@ -53,15 +53,15 @@ class ExistingConclusionTests(LifecycleTestCase):
         self.assertEqual(error["code"], "WORKSPACE_BASE_MISMATCH")
         self.assertEqual(error["details"], {"handoffCommit": sealed["commit"], "paths": paths,
                                              "pathsCount": 7, "pathsTruncated": False})
-        self.assertIn("conclude this micro task and start a new one", error["message"])
+        self.assertIn("cancel this micro task and start a new one", error["message"])
         self.assertEqual(refused["counts"]["turns"], 1)
-        board.call("workflow_cancel", {"runId": run_id})
+        self.assertNotIn("interrupt", refused["actions"])
         before = self.view(board, run_id)["artifacts"]
         with patch.object(workspace, "host_seal", side_effect=AssertionError("The Worker has no unsealed turn")):
-            concluded = board.call("workflow_conclude", {
+            concluded = board.call("workflow_cancel", {
                 "runId": run_id, "note": "Restart from the Host's current checkout",
             })
-        self.assertEqual(concluded["state"], "concluded")
+        self.assertEqual(concluded["state"], "cancelled")
         self.assertNotIn("artifactId", concluded)
         self.assertEqual(self.view(board, run_id)["artifacts"], before)
         with board.store.db.read() as connection:
@@ -88,7 +88,7 @@ class ExistingConclusionTests(LifecycleTestCase):
         claimed = self.claim(board, run_id, request_id="unsealed-next-turn")
         self.assertIsNotNone(claimed["claim"])
         (self.repo / "tracked.txt").write_text("Worker wrote outside the scope\n", encoding="utf-8", newline="\n")
-        board.call("workflow_cancel", {"runId": run_id})
+        board.call("workflow_interrupt", {"runId": run_id})
         attempt = claimed["claim"]["attempt"]
         board.call("execution_result", {
             "attemptId": attempt["attemptId"], "generation": attempt["generation"], "nonce": "n" * 16,
@@ -96,12 +96,12 @@ class ExistingConclusionTests(LifecycleTestCase):
             "exitCode": 1, "result": {"status": "failed", "processState": {"shutdownConfirmed": True}},
         })
         with self.assertRaises(BoardError) as raised:
-            board.call("workflow_conclude", {
+            board.call("workflow_cancel", {
                 "runId": run_id, "note": "An unsealed Worker turn must still be checked",
             })
         self.assertEqual(raised.exception.code, "WORKSPACE_SCOPE_VIOLATION")
         self.assertEqual(raised.exception.details["paths"], ["tracked.txt"])
-        self.assertIsNone(self.view(board, run_id)["hostConclusion"])
+        self.assertIsNone(self.view(board, run_id)["cancellation"])
 
     def test_first_submission_rejects_the_retired_base_selector_before_creating_a_task(self):
         base = git(self.repo, "rev-parse", "HEAD").strip()
@@ -155,8 +155,8 @@ class ExistingConclusionTests(LifecycleTestCase):
         git(checkout, "commit", "-qm", "Host commits the adopted tree")
         self.continue_run(board, run_id)
         board.store.workflow.prepare_continuation_workspace({"runId": run_id})
-        board.call("workflow_cancel", {"runId": run_id})
-        concluded = board.call("workflow_conclude", {
+        board.call("workflow_interrupt", {"runId": run_id})
+        concluded = board.call("workflow_cancel", {
             "runId": run_id, "note": "No turn ran after adoption",
         })
         self.assertTrue(any(row["kind"] == "partial-output" for row in self.view(board, run_id)["artifacts"]))
@@ -175,7 +175,7 @@ class ExistingConclusionTests(LifecycleTestCase):
         manifest = turn_manifest(self.directory, claim["turn"]["input"])
         checkout = Path(manifest["path"])
         (checkout / "tracked.txt").write_text("Unapproved edit before cancel\n", encoding="utf-8", newline="\n")
-        board.call("workflow_cancel", {"runId": run_id})
+        board.call("workflow_interrupt", {"runId": run_id})
         attempt = claim["attempt"]
         board.call("execution_result", {
             "attemptId": attempt["attemptId"], "generation": attempt["generation"], "nonce": "n" * 16,
@@ -189,11 +189,11 @@ class ExistingConclusionTests(LifecycleTestCase):
                 (run_id,),
             )
         trapped = self.view(board, run_id)
-        self.assertEqual(trapped["state"], "cancelled")
-        self.assertEqual(trapped["actions"], ["conclude", "get"])
+        self.assertEqual(trapped["state"], "interrupted")
+        self.assertEqual(trapped["actions"], ["cancel", "get"])
 
         with self.assertRaises(BoardError) as raised:
-            board.call("workflow_conclude", {"runId": run_id, "note": "Discard superseded run"})
+            board.call("workflow_cancel", {"runId": run_id, "note": "Discard superseded run"})
         self.assertEqual(raised.exception.code, "WORKSPACE_SCOPE_VIOLATION")
         self.assertEqual(raised.exception.details["paths"], ["tracked.txt"])
         request_id = raised.exception.details["requestId"]
@@ -215,8 +215,8 @@ class ExistingConclusionTests(LifecycleTestCase):
             "observedFingerprint": conflict["observedFingerprint"],
         })
         self.assertEqual(resolved["resolutionState"], "abandoned")
-        concluded = board.call("workflow_conclude", {"runId": run_id, "note": "Discard superseded run"})
-        self.assertEqual(concluded["state"], "concluded")
+        concluded = board.call("workflow_cancel", {"runId": run_id, "note": "Discard superseded run"})
+        self.assertEqual(concluded["state"], "cancelled")
         self.assertTrue(concluded["reclaim"]["removed"], concluded["reclaim"])
         self.assertFalse(checkout.exists())
 
@@ -239,7 +239,7 @@ class ExistingConclusionTests(LifecycleTestCase):
         claim = claimed["claim"]
         manifest = turn_manifest(self.directory, claim["turn"]["input"])
         (Path(manifest["path"]) / "tracked.txt").write_text("Dirty edit\n", encoding="utf-8", newline="\n")
-        board.call("workflow_cancel", {"runId": dirty["runId"]})
+        board.call("workflow_interrupt", {"runId": dirty["runId"]})
         attempt = claim["attempt"]
         board.call("execution_result", {
             "attemptId": attempt["attemptId"], "generation": attempt["generation"], "nonce": "n" * 16,
@@ -251,7 +251,7 @@ class ExistingConclusionTests(LifecycleTestCase):
             console_authority={"sessionId": "browser"},
         )
         self.assertEqual(ended, {"macroTaskId": macro["macroTaskId"], "duplicate": False})
-        self.assertEqual(self.view(board, clean["runId"])["state"], "concluded")
+        self.assertEqual(self.view(board, clean["runId"])["state"], "cancelled")
         opened = self.view(board, dirty["runId"])
         self.assertEqual(opened["state"], "awaiting-host")
         self.assertEqual(opened["actions"], ["continue", "get"])

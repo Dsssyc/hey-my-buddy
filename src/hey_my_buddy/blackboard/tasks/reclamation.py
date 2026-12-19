@@ -13,7 +13,7 @@ from ...errors import BoardError
 from ..store.db import TERMINAL_TASK_STATES, local_node_id
 from ...json_codec import canonical_json
 from ... import workspace
-from . import allocation_revocations, host_conclusions
+from . import allocation_revocations, workflow_cancellations
 from .macro_task_deletion_guard import reject_deleting_run
 from .macro_task_deletion_workspace import cleanup_node_workspace, remote_allocation
 from .workspace_bindings import MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE
@@ -33,7 +33,7 @@ def workspace_candidates(store, task_ids=None) -> list[str]:
         " JOIN workflow_artifacts initial ON initial.run_id=r.run_id AND initial.kind='input'"
         " JOIN manifest_owners allocation ON allocation.workspace_id=initial.workspace_id"
         " AND allocation.manifest_sha256=initial.input_manifest_sha256"
-        " WHERE r.state IN ('accepted','concluded') AND allocation.workspace_kind='worktree'"
+        " WHERE r.state IN ('accepted','cancelled') AND allocation.workspace_kind='worktree'"
         " AND NOT EXISTS (SELECT 1 FROM workspace_cleanup_plans p WHERE p.run_id=r.run_id"
         " AND p.path=o.checkout_root AND p.state='applied')"
     )
@@ -129,8 +129,8 @@ def _reclaim_workspace(store, run_id):
 def _finished_at(connection, run):
     if run['state'] == 'accepted':
         return connection.execute('SELECT accepted_at FROM tasks WHERE task_id=?', (run['run_id'],)).fetchone()[0]
-    if run['state'] == 'concluded':
-        return host_conclusions.current(connection, run)['created_at']
+    if run['state'] == 'cancelled':
+        return workflow_cancellations.current(connection, run)['created_at']
     return None
 
 
@@ -319,7 +319,7 @@ def _allocation_owner(store, item):
         run = _request_run(connection, item['requestId'])
     if run is not None:
         item['tasks'].add(run['task_id'])
-        if run['state'] not in ('accepted', 'concluded') or workspace._path_present(item['directory'] / 'manifest.json'):
+        if run['state'] not in ('accepted', 'cancelled') or workspace._path_present(item['directory'] / 'manifest.json'):
             item['owner'] = run['task_id']
             item['reasons'] = ['request-task-retained']
 

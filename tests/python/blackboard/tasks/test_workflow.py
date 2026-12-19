@@ -567,15 +567,15 @@ class LifecycleTests(WorkflowTestCase):
         with self.assertRaises(BoardError) as raised:
             board.call("task_cancel", {"runId": run_id})
         self.assertEqual(raised.exception.code, "MICRO_TASK_REQUIRED")
-        self.assertIn("workflow_cancel", raised.exception.message)
+        self.assertIn("workflow_interrupt", raised.exception.message)
         for retired in ("task_retry", "task_acknowledge"):
             with self.subTest(operation=retired), self.assertRaises(BoardError) as raised:
                 board.call(retired, {"runId": run_id})
             self.assertEqual(raised.exception.code, "METHOD_NOT_FOUND")
         unchanged = board.call("workflow_get", {"runId": run_id})
         self.assertEqual(unchanged["state"], "executing")
-        cancelled = board.call("workflow_cancel", {"runId": run_id})
-        self.assertEqual(cancelled["state"], "cancelled")
+        cancelled = board.call("workflow_interrupt", {"runId": run_id})
+        self.assertEqual(cancelled["state"], "interrupted")
         # The caller-owned execution primitive remains independently cancellable.
         execution = board.submit_execution(**{"requestId": "execution-1", "adapter": "command", "argv": ["/bin/true"], "task": "plain", "cwd": str(self.workdir("execution")),
                                               "expectedSeconds": 1800})
@@ -928,7 +928,7 @@ class LateCancellationTests(WorkflowTestCase):
         board = self.board()
         submitted = self.submit(board)
         claim = self.claim(board)
-        board.call("workflow_cancel", {"runId": submitted["runId"], "note": "stop"})
+        board.call("workflow_interrupt", {"runId": submitted["runId"], "note": "stop"})
 
         def bad_seal(result):
             result["workspaceSeal"] = {"manifestSha256": "not-a-hash"}
@@ -938,7 +938,7 @@ class LateCancellationTests(WorkflowTestCase):
         self.assertEqual(result["microTaskError"]["code"], "ARTIFACT_MISMATCH")
         self.assertNotIn("receiptRejection", result)
         view = board.call("workflow_get", {"runId": submitted["runId"]})
-        self.assertEqual(view["state"], "cancelled")
+        self.assertEqual(view["state"], "failed")
         self.assertEqual(view["currentTurn"]["state"], "failed")
         self.assertFalse(any(row["kind"] in ("output", "partial-output") for row in view["artifacts"]))
 
@@ -1205,20 +1205,19 @@ class AcknowledgementBoundaryTests(WorkflowTestCase):
         self.assertIsNone(accepted_view["task"]["reviewRejectedAt"])
         self.assertIsNone(accepted_view["task"]["reviewRejectionNote"])
 
-    def test_late_result_never_reopens_a_cancelled_micro_task(self):
+    def test_normal_result_wins_a_race_with_an_interrupt(self):
         board = self.board()
         self.register(board)
         submitted = self.submit(board)
         claim = self.claim(board)
         cancelled = board.call(
-            "workflow_cancel", {"runId": submitted["runId"], 'note': "stop"}
+            "workflow_interrupt", {"runId": submitted["runId"], 'note': "stop"}
         )
-        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertEqual(cancelled["state"], "executing")
         late = self.finish_turn(board, claim)
-        self.assertEqual(late["workflow"]["state"], "cancelled")
-        self.assertTrue(late["workflow"]["late"])
+        self.assertEqual(late["workflow"]["state"], "delivered")
         parent = board.call("workflow_get", {"runId": submitted["runId"]})
-        self.assertEqual(parent["state"], "cancelled")
+        self.assertEqual(parent["state"], "delivered")
         self.assertEqual(parent["currentTurn"]["state"], "returned")
         self.assertIsNone(parent["currentTurn"]["outcomeTruncated"])
 

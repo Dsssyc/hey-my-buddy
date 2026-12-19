@@ -151,8 +151,14 @@ class Supervisor:
             # same handle to confirm the complete ownership boundary again.
             if identity["jobName"] is not None:
                 identities.kill_verified_process_session(identity, source=self.source)
-            else:
+            elif observed == "alive":
+                handle = self.handles.get(key)
+                members = handle._members if handle is not None else self.members.get(key)
+                identities.kill_verified_process_session(identity, source=self.source, members=members)
                 self._native_stopped(key, identity, "identity-absent", self.ledger.get(key))
+            else:
+                self.ledger.set_probe(key, True)
+                return
             exit_code, observed = self._observe(key, identity)
         if observed in _STOPPED:
             # Confirmation may have arrived during the scan. Use its latest
@@ -174,6 +180,8 @@ class Supervisor:
             observed = "unknown"
 
         self.ledger.set_probe(key, observed == "unknown")
+        if exit_code is not None and identity["jobName"] is None and observed == "unknown":
+            return
         if not row["cancel_requested"]:
             launch = json.loads(read_bytes(intent))
             now = time.monotonic()

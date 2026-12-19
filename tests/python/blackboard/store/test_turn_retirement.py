@@ -84,7 +84,7 @@ class TurnRetirementTests(WorkflowTestCase):
                 "WHERE run_id=? AND kind='lead-wakeup'", (lead["runId"],),
             ).fetchall()
             self.assertEqual(len(wakeups), 1)
-            self.assertEqual(wakeups[0]["state"], "recorded")
+            self.assertEqual(wakeups[0]["state"], "invalidated")
             self.assertEqual(json.loads(wakeups[0]["trigger_event_json"]), request["trigger"])
         board.call("workflow_continue", {
             "runId": lead["runId"], "requestId": request["requestId"], "input": "Review the owned result",

@@ -25,11 +25,11 @@ class SurfaceTests(unittest.TestCase):
     def test_public_registry_has_one_canonical_host_loop(self):
         self.assertEqual(set(HOST_REQUESTS), {
             "create", "amend", "submit", "await", "get", "inquire", "continue",
-            "accept", "conclude", "cancel", "console",
+            "accept", "interrupt", "cancel", "console",
         })
         self.assertEqual(set(cli.METHODS), set(HOST_REQUESTS) | set(OPERATIONS_REQUESTS) | set(ROLE_REQUESTS))
         self.assertEqual(set(transport.METHOD_MAP), set(cli.METHODS) - {"await", "install", "paths"})
-        for retired in ("decide", "takeover", "reclaim", "goal-amend", "scope-amend",
+        for retired in ("conclude", "decide", "takeover", "reclaim", "goal-amend", "scope-amend",
                         "workspace-resolve", "status", "result", "events", "wait", "watch",
                         "execution-retry", "execution-acknowledge", "wait-capacity"):
             with self.subTest(retired=retired):

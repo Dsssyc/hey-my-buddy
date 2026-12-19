@@ -112,7 +112,7 @@ class NoneWorkflowTests(WorkflowTestCase):
                     board.call('workflow_accept', {'runId': run['runId'], 'artifactId': artifact, 'note': 'invalid target',
                                                   'target': {'path': str(folder), 'ref': 'HEAD'}})
                 self.assertEqual(error.exception.code, 'INVALID_ARGUMENT')
-                board.call('workflow_conclude', {'runId': run['runId'], 'artifactId': artifact, 'note': 'Keep local changes'})
+                board.call('workflow_cancel', {'runId': run['runId'], 'artifactId': artifact, 'note': 'Keep local changes'})
                 self.assertEqual(source.read_text(), 'unsealed source\n')
 
     def test_attention_keeps_result_and_continuation_produces_new_fixed_result(self):
@@ -159,7 +159,7 @@ class NoneWorkflowTests(WorkflowTestCase):
         self.assertEqual(len(view['artifacts']), 2)
         current = next(a for a in view['artifacts'] if a['turnId'] == view['currentTurn']['turnId'])
         self.assertIn('resultFile', current)
-        board.call('workflow_conclude', {'runId': run['runId'], 'artifactId': current['artifactId'], 'note': 'Failure inspected'})
+        board.call('workflow_cancel', {'runId': run['runId'], 'artifactId': current['artifactId'], 'note': 'Failure inspected'})
         self.assertTrue(self.workdir().is_dir())
 
     def test_cancel_and_macro_delete_only_remove_private_results(self):
@@ -170,9 +170,11 @@ class NoneWorkflowTests(WorkflowTestCase):
         macro = board.call('workflow_create', {'cwd': str(folder), 'title': 'Review', 'goal': 'Inspect'})['macroTaskId']
         run = self.submit_none(board, cwd=folder, access='write', macro=macro)
         self.finish_none(board, run)
-        fixed = Path(self.view(board, run)['artifacts'][0]['resultFile']['path'])
-        board.call('workflow_cancel', {'runId': run['runId']})
-        board.call('workflow_conclude', {'runId': run['runId'], 'note': 'Stop and clear board'})
+        view = self.view(board, run)
+        fixed = Path(view['artifacts'][0]['resultFile']['path'])
+        board.call('workflow_cancel', {
+            'runId': run['runId'], 'artifactId': view['finalArtifactId'], 'note': 'Stop and clear board',
+        })
         self.assertEqual(source.read_text(), 'user source\n')
         self.assertEqual(macro_task_deletion.delete(board.store, macro, 1)['state'], 'deleted')
         self.assertFalse(fixed.exists())

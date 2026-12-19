@@ -66,9 +66,9 @@ class CleanupLifecycleTests(LifecycleTestCase):
         prepared = self.view(board, run["runId"])
         self.assertNotEqual(prepared["workspace"]["workspaceId"], initial["workspaceId"])
         (checkout / "tracked.txt").write_text("Host change after next input preparation\n", encoding="utf-8")
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         cancelled = self.view(board, run["runId"])
-        concluded = board.call("workflow_conclude", {
+        concluded = board.call("workflow_cancel", {
             "runId": run["runId"], "note": "Preserve the Host change and finish",
         })
         self.assertTrue(concluded['reclaim']['removed'], concluded['reclaim'])
@@ -195,10 +195,10 @@ class CleanupLifecycleTests(LifecycleTestCase):
 
     def test_concluded_failed_execution_evidence_expires_from_its_host_conclusion(self):
         board, run_id, _attempt, checkout, failed_root, refs, native, _recorded = self.failed_evidence_worktree()
-        concluded = board.call('workflow_conclude', {
+        concluded = board.call('workflow_cancel', {
             'runId': run_id, 'note': 'reviewed the failure and ended this micro task',
         })
-        self.assertEqual(self.view(board,concluded['runId'])['state'], 'concluded')
+        self.assertEqual(self.view(board,concluded['runId'])['state'], 'cancelled')
         self.assertTrue(concluded['reclaim']['removed'], concluded['reclaim'])
         self.assertFalse(checkout.exists())
         self.assertTrue(native_path(native).exists())
@@ -210,7 +210,7 @@ class CleanupLifecycleTests(LifecycleTestCase):
         reclaim_native(board.store)
         self.assertTrue(root.exists())
         with board.store.db.write() as connection:
-            connection.execute("UPDATE workflow_host_conclusions SET created_at='2000-01-01T00:00:00Z' WHERE run_id=?",
+            connection.execute("UPDATE workflow_cancellations SET created_at='2000-01-01T00:00:00Z' WHERE run_id=?",
                                (run_id,))
         self.assert_service_reclaims_evidence(board, run_id, root)
 
@@ -575,7 +575,7 @@ class CleanupLifecycleTests(LifecycleTestCase):
             workspace_module.cleanup_remove(self.directory, borrowed_manifest)
         self.assertTrue(checkout.exists())
         # Once the borrower stops holding the checkout, the owner may clean it.
-        board.call("workflow_cancel", {
+        board.call("workflow_interrupt", {
             "runId": borrowed["runId"],
         })
         applied = self.reclaim(board, self.view(board, submitted["runId"]))

@@ -14,7 +14,7 @@ COMPLETE_NAME = "local / zcode / bigmodel-api-2 / GLM-5.3 / max"
 class ViewTests(unittest.TestCase):
     def test_receipts_keep_current_actions_and_exact_response_identity(self):
         response = {"runId": "run-1", "artifactId": "art-2", "status": "delivered",
-                    "actions": ["accept", "continue", "conclude"],
+                    "actions": ["accept", "continue", "cancel"],
                     "shutdown": {"selfConfirmed": True, "descendantsConfirmed": True}}
         for mode in ("brief", "full"):
             self.assertEqual(cli_views.render("get", response, mode), response)

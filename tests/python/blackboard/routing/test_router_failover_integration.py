@@ -651,7 +651,7 @@ class FailoverTests(RouterDispatchTestCase):
     def test_release_cancelled_parent_never_advances_despite_never_spawned_proof(self):
         request, first = self.start(micro_task=True)
         with self.board_.store.db.write() as db:
-            db.execute("UPDATE workflow_runs SET state='cancelled'")
+            db.execute("UPDATE workflow_runs SET state='interrupted'")
         self.board_.store.release_execution(({'attemptId': first['attempt']['attemptId'], 'generation': first['attempt']['generation'], 'nonce': first['nonce'], 'reason': 'cancelled parent', 'evidence': {'spawnIntentWritten': False}})["attemptId"], reason="execution-process-not-created")
         self.assertEqual(self.decision_row(request["decisionId"])["status"], "cancelled")
         self.assertEqual(self.outcomes(), [])
@@ -849,7 +849,7 @@ install_unfenced_edit_case("identity", replace_model_identity)
 
 
 install_change_case("route", execute_change("UPDATE workflow_routes SET state='fenced'"), micro_task=True)
-install_change_case("parent_cancel", execute_change("UPDATE workflow_runs SET state='cancelled'"), micro_task=True, outcome="cancelled")
+install_change_case("parent_cancel", execute_change("UPDATE workflow_runs SET state='interrupted'"), micro_task=True, outcome="cancelled")
 install_change_case("task_cancel_race", execute_change("UPDATE tasks SET state='cancelling' WHERE adapter='decision'"), outcome="cancelled")
 install_change_case("attempt_cancel_race", execute_change("UPDATE attempts SET cancel_requested_at=?", (T0,)), outcome="cancelled")
 install_change_case("copy", lambda self, request, claim, output: output["inputVerification"].update(unchanged=False), review=True)

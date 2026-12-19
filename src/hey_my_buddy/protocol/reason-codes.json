@@ -160,6 +160,7 @@
   "journal-question-unknown": [],
   "journal-record-invalid": [],
   "journal-task-mismatch": [],
+  "lead.owned-cancelled": ["leadRunId"],
   "lead.owned-concluded": [
     "leadRunId"
   ],
@@ -278,5 +279,6 @@
     "continuationId"
   ],
   "work-paused": [],
+  "workflow.interrupted-before-turn": [],
   "workflow.input-rejected": ["harness"]
 }

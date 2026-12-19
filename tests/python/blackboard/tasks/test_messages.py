@@ -34,7 +34,7 @@ class MessageTests(WorkflowTestCase):
                     self.finish_turn(board, self.claim(board, 'w2', run_id=child['runId']), worker_id='w2')
                     self.accept_run(board, self.current(board, child), credential=claim['agentCredential'])
                 else:
-                    board.call('workflow_cancel', {'runId': child['runId'], 'credential': claim['agentCredential']})
+                    board.call('workflow_interrupt', {'runId': child['runId'], 'credential': claim['agentCredential']})
                 self.wait(board, claim)
                 self.assertEqual(self.current(board, lead)['state'], 'waiting-owned')
                 self.assertEqual(self.wakeups(board, lead), [])

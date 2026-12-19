@@ -220,7 +220,7 @@ def _continuation_context(connection, route, run_id, state_dir):
         " SELECT ? UNION SELECT lead.lead_run_id FROM workflow_lead_tasks lead"
         " JOIN ancestors ON ancestors.run_id=lead.owned_run_id)"
         " SELECT 1 FROM workflow_runs run JOIN ancestors USING(run_id)"
-        " WHERE run.state IN ('accepted','concluded','cancelled') LIMIT 1",
+        " WHERE run.state IN ('accepted','cancelled','interrupted') LIMIT 1",
         (run_id,)).fetchone()
     if terminal:
         return own_stopped, "ANCESTOR_TERMINAL"

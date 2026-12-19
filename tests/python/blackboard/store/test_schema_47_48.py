@@ -38,11 +38,6 @@ class Schema47To48Tests(BoardTestCase):
         fresh = Database(self.directory / "fresh")
         self.addCleanup(fresh.close)
         fresh.initialize()
-        with fresh.write() as connection:
-            connection.execute("DROP INDEX execution_nodes_display_name_unique")
-            connection.execute(
-                "CREATE UNIQUE INDEX execution_nodes_display_name_unique"
-                " ON execution_nodes(COALESCE(alias, node_name))")
         with fresh.read() as db:
             current_schema = list(map(tuple, db.execute(_SCHEMA)))
             local = resolve_execution_target(db, "local")
@@ -76,6 +71,7 @@ class Schema47To48Tests(BoardTestCase):
                     self.assertEqual([dict(row) for row in db.execute(_NODES)], expected)
                     self.assertEqual([dict(row) for row in db.execute("SELECT rowid,* FROM attempts ORDER BY rowid")], attempts)
                     self.assertEqual(resolve_execution_target(db, "local")["node_id"], local_id)
+                    self.assertEqual(upgrade_state(state), {"sourceSchema": 48, "targetSchema": 50})
                     self.assertEqual(list(map(tuple, db.execute(_SCHEMA))), current_schema)
                     self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                     with db:

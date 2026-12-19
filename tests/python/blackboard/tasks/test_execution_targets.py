@@ -102,7 +102,7 @@ class ExecutionTargetTests(WorkflowTestCase):
     def test_cancelled_input_preparation_settles_without_calling_the_node(self):
         run = self.submit_target(executionTarget=REMOTE, buddy="remote / " + NAME.removeprefix("local / "))
         attempt = self.board_.service.admit_execution(task_id=run["runId"])["claim"]["attempt"]
-        self.board_.call("workflow_cancel", {"runId": run["runId"]})
+        self.board_.call("workflow_interrupt", {"runId": run["runId"]})
         with self.store.db.read() as db:
             binding = {"boardId": board_id(db), "nodeId": REMOTE}
         client = Mock()

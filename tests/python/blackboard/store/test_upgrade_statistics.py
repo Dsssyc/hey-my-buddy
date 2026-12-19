@@ -16,7 +16,7 @@ from unittest import mock
 
 from blackboard.store.upgrade_fixture import FIXTURE, load_fixture
 from hey_my_buddy.blackboard.routing import evidence
-from hey_my_buddy.blackboard.store.upgrade import upgrade_state
+from hey_my_buddy.blackboard.store.upgrade import STEPS, upgrade_state
 from hey_my_buddy.blackboard.store import schema_30_31
 
 
@@ -148,16 +148,14 @@ class UpgradeStatisticsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="upgrade-statistics-") as scratch:
             fixture = load_fixture(Path(scratch) / "state")
             self.assertEqual(fixture["sourceCommit"], oracle["fixture"]["sourceCommit"])
-            upgrade_state(fixture["state"])
-            with closing(sqlite3.connect(fixture["state"] / "board.sqlite3")) as connection:
+            with closing(sqlite3.connect(fixture["state"] / "board.sqlite3")) as connection, connection:
                 connection.row_factory = sqlite3.Row
-                buddies = _buddies(connection)
-                local = connection.execute("SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()[0]
-                actual = evidence.domain_statistics(connection, [{**buddy, "node_id": local} for buddy in buddies])
+                for version in range(30, 49):
+                    STEPS[version](connection)
                 expected = oracle["buddies"]
                 expected_by_kind = {
                     tuple(row[field] for field in ("harness", "model", "effort")): expected[row["buddy_id"]]
-                    for row in buddies
+                    for row in _buddies(connection)
                 }
                 for row in connection.execute("SELECT DISTINCT fixed_run_id FROM workflow_fixes"):
                     samples = schema_30_31.samples_for_run(connection, row["fixed_run_id"])
@@ -165,6 +163,11 @@ class UpgradeStatisticsTests(unittest.TestCase):
                         if sample["success"]:
                             facts = expected_by_kind[kind]["overall"]
                             facts["defects"] = facts.get("defects", 0) + 1
+            upgrade_state(fixture["state"])
+            with closing(sqlite3.connect(fixture["state"] / "board.sqlite3")) as connection:
+                connection.row_factory = sqlite3.Row
+                local = connection.execute("SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()[0]
+                actual = evidence.domain_statistics(connection, [{**buddy, "node_id": local} for buddy in _buddies(connection)])
                 for facts in expected.values():
                     facts["overall"].setdefault("defects", 0)
         self._assert_facts(actual, expected)

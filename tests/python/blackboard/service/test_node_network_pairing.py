@@ -387,7 +387,7 @@ class NodeNetworkPairingTests(BoardTestCase):
         run = self.call("submit", cwd=cwd, title="Remote session", task="fixture", macroTaskId=target,
                         checkout="none", access="read", buddy="route", expectedSeconds=30)["runId"]
         self.call("cancel", runId=run)
-        self.call("conclude", runId=run, note="Synthetic closed workflow with a remote session")
+        self.call("cancel", runId=run, note="Synthetic closed workflow with a remote session")
         attempt_id = "remote-session-fixture"
         session_id = "owned-session"
         receipt = {"result": {"nativeSession": {"harness": "codex", "sessionId": session_id, "captured": True,

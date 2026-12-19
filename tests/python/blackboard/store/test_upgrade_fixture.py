@@ -569,7 +569,8 @@ class UpgradeFixtureTests(unittest.TestCase):
                 self.assertTrue(original)
                 self.assertNotIn(name, after['tables'])
                 continue
-            actual = [tuple(row) for row in connection.execute(f'SELECT rowid,* FROM "{name}" ORDER BY rowid')]
+            table = 'workflow_cancellations' if name == 'workflow_host_conclusions' else name
+            actual = [tuple(row) for row in connection.execute(f'SELECT rowid,* FROM "{table}" ORDER BY rowid')]
             if name == 'meta':
                 self.assertEqual([(row[1], row[2]) for row in actual if row[1] != 'schema_version'],
                                  [(row[1], row[2]) for row in original if row[1] != 'schema_version'])
@@ -592,7 +593,23 @@ class UpgradeFixtureTests(unittest.TestCase):
                     for row in expected:
                         if row['run_id'] in reopened_runs and row['state'] == 'cancelled':
                             row['state'] = 'awaiting-host'
+                        else:
+                            row['state'] = {'concluded': 'cancelled', 'cancelled': 'interrupted'}.get(row['state'], row['state'])
+                if name == 'workflow_artifacts':
+                    for row in expected:
+                        if row.get('response_kind') == 'conclude':
+                            row['response_kind'] = 'cancel'
                 self.assertEqual([{column: row[actual_columns.index(column)] for column in keep} for row in actual], expected, name)
+            elif name == 'workflow_host_conclusions':
+                columns = ['rowid', *(row[1] for row in connection.execute('PRAGMA table_info(workflow_cancellations)'))]
+                expected = []
+                for row in original:
+                    values = dict(zip(old_columns[name], row))
+                    values['cancellation_id'] = values['conclusion_id']
+                    if values['execution_status'] == 'cancelled':
+                        values['execution_status'] = 'interrupted'
+                    expected.append(tuple(values[column] for column in columns))
+                self.assertEqual(actual, expected)
             elif name == 'macro_tasks':
                 actual_columns = ['rowid', *(row[1] for row in connection.execute('PRAGMA table_info(macro_tasks)'))]
                 keep = [column for column in macro_columns if column in actual_columns]
@@ -604,8 +621,17 @@ class UpgradeFixtureTests(unittest.TestCase):
                 keep = [i for i, column in enumerate(task_columns) if column not in removed]
                 actual_columns = ['rowid', *(row[1] for row in connection.execute('PRAGMA table_info(tasks)'))]
                 names = [task_columns[i] for i in keep]
+                current_runs = dict(connection.execute('SELECT run_id,state FROM workflow_runs'))
+                expected = []
+                for row in original:
+                    values = dict(zip(task_columns, row))
+                    if values['state'] == 'concluded':
+                        values['state'] = 'cancelled'
+                    elif values['state'] == 'cancelled' and current_runs.get(values['task_id']) in ('interrupted', 'awaiting-host'):
+                        values['state'] = 'interrupted'
+                    expected.append(tuple(values[column] for column in names))
                 self.assertEqual([tuple(row[actual_columns.index(column)] for column in names) for row in actual],
-                                 [tuple(row[i] for i in keep) for row in original])
+                                 expected)
             elif name == 'attempt_process_identities':
                 keep = [i for i, column in enumerate(identity_columns) if column != 'process_group_id']
                 self.assertEqual(actual, [tuple(row[i] for i in keep) for row in original])
@@ -1080,7 +1106,7 @@ class UpgradeFixtureTests(unittest.TestCase):
                           for model in ('fixture-alpha', 'fixture-beta', 'fixture-gamma')])
         self.assertEqual(connection.execute('SELECT COUNT(*) FROM macro_task_deletions').fetchone()[0], 1)
         for table in ('workflow_runs', 'agent_credentials', 'workflow_artifacts',
-                      'workflow_suggestions', 'workflow_host_conclusions', 'attempt_activity',
+                      'workflow_suggestions', 'workflow_cancellations', 'attempt_activity',
                       'attempt_reminders', 'workflow_routes', 'workflow_continuations', 'workspace_reservations',
                       'attempt_interruptions', 'attempt_shutdown_evidence', 'attempt_process_identities'):
             self.assertGreater(connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0], 0, table)
@@ -1478,11 +1504,19 @@ class UpgradeFixtureTests(unittest.TestCase):
         for table, query in (
             ('workflow_turns', 'SELECT * FROM workflow_turns ORDER BY rowid'),
             ('workflow_artifacts', 'SELECT * FROM workflow_artifacts ORDER BY rowid'),
-            ('workflow_host_conclusions', 'SELECT * FROM workflow_host_conclusions ORDER BY rowid'),
+            ('workflow_host_conclusions', 'SELECT * FROM workflow_cancellations ORDER BY rowid'),
             ('attempts', 'SELECT attempt_id,result_json FROM attempts ORDER BY rowid'),
             ('events', 'SELECT * FROM events ORDER BY rowid'),
         ):
-            self.assertEqual([tuple(row) for row in db.execute(query)], evidence[table], table)
+            actual = []
+            for row in db.execute(query):
+                values = list(row)
+                if table == 'workflow_artifacts' and row['response_kind'] == 'cancel':
+                    values[list(row.keys()).index('response_kind')] = 'conclude'
+                if table == 'workflow_host_conclusions' and row['execution_status'] == 'interrupted':
+                    values[list(row.keys()).index('execution_status')] = 'cancelled'
+                actual.append(tuple(values))
+            self.assertEqual(actual, evidence[table], table)
         for path, content in files.items():
             self.assertEqual(native_path(fixture['state'] / path).read_bytes(), content, path)
         self.assertEqual({

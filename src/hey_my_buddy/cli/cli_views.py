@@ -13,7 +13,7 @@ _RUN_BRIEF = (
     "queueReason", "access", "accessNote", "checkout", "executionTarget", "unsealedChanges", "buddy", "delegationAuthority",
     "leadOwnership", "ownedMicroTasks", "activeRequest", "currentTurn",
     "finalArtifactId", "shutdown", "counts", "truncated", "routing", "workspace",
-    "artifacts", "children", "workspaceConflicts", "integrations", "hostConclusion",
+    "artifacts", "children", "workspaceConflicts", "integrations", "cancellation", "interruption",
     "inquiries", "providerCooling", "providerRejection", "inputFailure", "executionIssues", "serviceIssues", "fixes",
     "fixedBy", "routingHistory", "audit",
 )

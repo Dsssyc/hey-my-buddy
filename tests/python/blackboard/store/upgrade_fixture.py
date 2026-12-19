@@ -882,3 +882,57 @@ def add_schema46_cooling_stock(connection):
         " WHERE group_id=?", (deadline, rejected, rejected, service[3]),
     )
     return (local, remote), tuple(service[:3]), (1, deadline, rejected, rejected)
+
+
+def add_schema49_stop_stock(connection, fixture):
+    """Exercise the narrower 49 → 50 conversion with schema 49 records."""
+    def copy_row(table, row, **fields):
+        values = dict(row) | fields
+        columns = ','.join(values)
+        marks = ','.join('?' for _ in values)
+        connection.execute(f'INSERT INTO {table}({columns}) VALUES({marks})', tuple(values.values()))
+
+    interrupted = fixture['stableIds']['cancelled']
+    original = connection.execute('SELECT * FROM workflow_runs WHERE run_id=?', (interrupted,)).fetchone()
+    task = connection.execute('SELECT * FROM tasks WHERE task_id=?', (interrupted,)).fetchone()
+    passive = 'schema49-passive'
+    other_task = 'schema49-non-workflow'
+    copy_row('tasks', task, task_id=passive, request_id=passive, state='cancelled',
+             selected_attempt_id=None, active_attempt_id=None)
+    copy_row('workflow_runs', original, run_id=passive, state='awaiting-host', creation_key=None,
+             current_turn_id=None, current_attempt_id=None, final_attempt_id=None, final_artifact_id=None)
+    copy_row('tasks', task, task_id=other_task, request_id=other_task, state='cancelled',
+             selected_attempt_id=None, active_attempt_id=None)
+    for status in ('failed', 'cancelled'):
+        identifier = 'schema49-conclusion-' + status
+        copy_row('tasks', task, task_id=identifier, request_id=identifier, state='concluded',
+                 selected_attempt_id=None, active_attempt_id=None)
+        copy_row('workflow_runs', original, run_id=identifier, state='concluded', creation_key=None,
+                 workspace_id=None, workspace_manifest_sha256=None, active_request_id=None,
+                 current_turn_id=None, current_attempt_id=None, final_attempt_id=None, final_artifact_id=None)
+        connection.execute(
+            "INSERT INTO workflow_host_conclusions(conclusion_id,run_id,execution_status,note,reason_code,"
+            "reason_params_json,actor_role,actor_id,created_at) VALUES(?,?,?,NULL,'macro-task-ended','{}','console',?,?)",
+            (identifier, identifier, status, 'fixture-console', original['updated_at']),
+        )
+    bindings = (
+        ('conclude', 'workflow_host_conclusions', 'conclusion_id'),
+        ('accept', 'workflow_integrations', 'integration_id'),
+        ('continue', 'workflow_continuations', 'continuation_id'),
+    )
+    for kind, table, identity in bindings:
+        if connection.execute("SELECT 1 FROM workflow_artifacts WHERE response_kind=?", (kind,)).fetchone():
+            continue
+        artifact, response = connection.execute(
+            f"SELECT a.artifact_id,b.{identity} FROM workflow_artifacts a JOIN {table} b ON b.run_id=a.run_id"
+            " WHERE a.kind IN ('output','partial-output','resolved-output','result') AND a.response_kind IS NULL"
+            " ORDER BY a.rowid LIMIT 1",
+        ).fetchone()
+        connection.execute("UPDATE workflow_artifacts SET response_kind=?,response_id=? WHERE artifact_id=?",
+                           (kind, response, artifact))
+    local = connection.execute('SELECT * FROM execution_nodes WHERE is_local=1').fetchone()
+    for trust in ('active', 'revoked'):
+        node = 'schema49-' + trust
+        copy_row('execution_nodes', local, node_id=node, node_name=node, is_local=0, trust_state=trust,
+                 alias=None, relay_route=None, ledger_id=None, peer_board_id=None)
+    return interrupted, passive, other_task

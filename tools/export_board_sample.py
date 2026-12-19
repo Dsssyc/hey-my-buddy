@@ -169,7 +169,7 @@ def _select(connection, source_schema: int,
         records[table] = _rows(connection, table, 'attempt_id', attempts)
     for table in ('workflow_turns', 'workflow_continuations', 'workflow_scope_versions',
                   'workflow_workspace_conflicts', 'workflow_integrations', 'workflow_artifacts',
-                  'workflow_suggestions', 'workflow_host_conclusions'):
+                  'workflow_suggestions'):
         records[table] = _rows(connection, table, 'run_id', selected)
     # Applied plans are the source's own "this checkout is reclaimed" fact; without
     # them the private service plans a reclamation of the source state's path. The
@@ -212,6 +212,8 @@ def _select(connection, source_schema: int,
                            " NULL AS relay_route, NULL AS ledger_id")
                 if source_schema >= 48:
                     columns += ", account_scope, NULL AS peer_board_id"
+                if source_schema >= 50:
+                    columns += ", NULL AS bridge_id"
             elif table == 'quota_groups':
                 columns = ('group_id,name,default_key,concurrency_limit,created_at,updated_at')
             records[table] = [dict(row) for row in connection.execute(
@@ -298,8 +300,8 @@ def _create_schema(connection, version: str, definitions: list[tuple[str, str]])
 
 
 def _backfill_statistics(connection, source_schema: int, infrastructure_ids) -> None:
-    for (run_id,) in connection.execute("SELECT run_id FROM workflow_runs WHERE state IN ('accepted','concluded')"):
-        accumulate_overall(connection, run_id)
+    for (run_id,) in connection.execute("SELECT run_id FROM workflow_runs WHERE state='accepted'"):
+        accumulate_overall(connection, run_id, accepted_only=True)
 
     # The accepted samples and defect counts use the same kind at either
     # schema. Infrastructure failures use the source schema's own identity.
@@ -448,7 +450,7 @@ def _validate(connection) -> None:
             "OR cleanup_pending!=0 LIMIT 1").fetchone():
         raise ValueError('Sample contains an unfinished or unconfirmed execution')
     if connection.execute(
-            "SELECT 1 FROM tasks WHERE state NOT IN ('completed','concluded','failed','cancelled') "
+            "SELECT 1 FROM tasks WHERE state NOT IN ('completed','concluded','failed','interrupted','cancelled') "
             "OR active_attempt_id IS NOT NULL LIMIT 1").fetchone():
         raise ValueError('Sample contains a nonterminal execution task')
     if connection.execute('PRAGMA foreign_key_check').fetchall():

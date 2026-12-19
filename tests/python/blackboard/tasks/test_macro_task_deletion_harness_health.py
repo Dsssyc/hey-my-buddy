@@ -19,8 +19,8 @@ class DeletionHarnessHealthTests(WorkflowTestCase):
     def closed(self, board, request_id, *, macro_task=None):
         extra = {'create_macro': {'title': macro_task, 'goal': macro_task}} if macro_task else {}
         run = self.submit(board, request_id=request_id, cwd=str(self.workdir('project')), **extra)
-        cancelled = board.call('workflow_cancel', {'runId': run['runId']})
-        board.call('workflow_conclude', {'runId': run['runId'], 'note': 'Private health fixture is settled'})
+        cancelled = board.call('workflow_interrupt', {'runId': run['runId']})
+        board.call('workflow_cancel', {'runId': run['runId'], 'note': 'Private health fixture is settled'})
         return run
 
     def owned_user_store_session(self, board, run):
@@ -66,7 +66,7 @@ class DeletionHarnessHealthTests(WorkflowTestCase):
         with board.store.db.read() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM macro_task_deletions').fetchone()[0], 0)
             self.assertIsNotNone(db.execute("SELECT 1 FROM attempts WHERE attempt_id='health-attempt-1'").fetchone())
-        self.assertEqual(board.call('workflow_get', {'runId': run['runId']})['state'], 'concluded')
+        self.assertEqual(board.call('workflow_get', {'runId': run['runId']})['state'], 'cancelled')
 
     def test_recovered_harness_allows_deletion_again(self):
         board = self.board()

@@ -125,8 +125,8 @@ class BoardClient:
     def workflow_accept(self, **params: Any) -> dict:
         return self.call("workflow_accept", params)
 
-    def workflow_conclude(self, **params: Any) -> dict:
-        return self.call("workflow_conclude", params)
+    def workflow_interrupt(self, **params: Any) -> dict:
+        return self.call("workflow_interrupt", params)
 
 
     def workflow_suggest(self, run_id: str, body: str) -> dict:

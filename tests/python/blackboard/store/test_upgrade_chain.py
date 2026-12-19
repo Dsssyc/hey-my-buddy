@@ -217,7 +217,12 @@ class UpgradeChainTests(unittest.TestCase):
                          [{**row, 'node_id': node_id, 'connection_reason': None, 'probe_unknown': 0, 'waiting_reason': None,
                            'waiting_hint_seq': 0}
                           for row in attempts])
+        current_runs = dict(self.db.execute('SELECT run_id,state FROM workflow_runs'))
         for task in tasks:
+            if task['state'] == 'concluded':
+                task['state'] = 'cancelled'
+            elif task['state'] == 'cancelled' and current_runs.get(task['task_id']) in ('interrupted', 'awaiting-host'):
+                task['state'] = 'interrupted'
             if task['queue_reason'] in ('helper-attention', 'awaiting-helpers'):
                 self.assertEqual(self.db.execute('SELECT queue_reason FROM tasks WHERE task_id=?',
                                                  (task['task_id'],)).fetchone()[0], None)
@@ -706,7 +711,14 @@ class UpgradeChainTests(unittest.TestCase):
                                          (reader_id,)).fetchone()[0],
                          roots[reader['workspace_id'], reader['manifest_sha256']])
         for table, rows in frozen.items():
-            self.assertEqual([tuple(row) for row in self.db.execute(f'SELECT {frozen_columns[table]} FROM {table} ORDER BY rowid')], rows)
+            columns = frozen_columns[table]
+            if table == 'workflow_host_conclusions':
+                table = 'workflow_cancellations'
+                columns = columns.replace('conclusion_id', 'cancellation_id')
+                columns = columns.replace('execution_status', "CASE execution_status WHEN 'interrupted' THEN 'cancelled' ELSE execution_status END")
+            if table == 'workflow_artifacts':
+                columns = columns.replace('response_kind', "CASE response_kind WHEN 'cancel' THEN 'conclude' ELSE response_kind END")
+            self.assertEqual([tuple(row) for row in self.db.execute(f'SELECT {columns} FROM {table} ORDER BY rowid')], rows)
         self.assert_current_structure()
 
     def test_a_terminal_reservation_without_its_decision_time_aborts_the_upgrade(self):
@@ -727,11 +739,20 @@ class UpgradeChainTests(unittest.TestCase):
         columns = ['rowid', *[r[1] for r in self.db.execute('PRAGMA table_info(tasks)')
                              if r[1] not in removed | {'spec_json', 'input_fingerprint'}]]
         query = 'SELECT ' + ','.join(columns) + ' FROM tasks ORDER BY rowid'
-        before = [tuple(r) for r in self.db.execute(query)]
+        state_index = columns.index('state')
+        state_by_run = dict(self.db.execute('SELECT run_id,state FROM workflow_runs'))
+        expected = []
+        for row in self.db.execute(query):
+            values = list(row)
+            if row['state'] == 'concluded':
+                values[state_index] = 'cancelled'
+            elif row['state'] == 'cancelled' and state_by_run.get(row['task_id']) == 'cancelled':
+                values[state_index] = 'interrupted'
+            expected.append(tuple(values))
         complete_fixture_cleanup(self.db)
         self.assertEqual(preflight(self.state, contract_changed=True)['schema'], 31)
         self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 31, 'targetSchema': SCHEMA_VERSION})
-        self.assertEqual([tuple(r) for r in self.db.execute(query)], before)
+        self.assertEqual([tuple(r) for r in self.db.execute(query)], expected)
         self.assertEqual(tuple(self.db.execute("SELECT spec_json,input_fingerprint FROM tasks"
                                                " WHERE task_id='schema31-maintenance-task'").fetchone()), tuple(stored))
         self.assertTrue(removed.isdisjoint({r[1] for r in self.db.execute('PRAGMA table_info(tasks)')}))

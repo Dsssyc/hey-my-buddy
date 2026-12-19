@@ -177,6 +177,10 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
                     and not value["cleanup_pending"] else None, timeout=70)
         result = json.loads(row["result_json"])
         self.assertEqual((result["status"], result["terminationReason"]), (status, reason), row)
+        if reason == "node-owner-stop":
+            view = self.call(self.directory, "get", runId=run)
+            self.assertEqual((view["state"], view["task"]["state"]), ("interrupted", "interrupted"))
+            self.assertIn("cancel", view["actions"])
         with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
             proof = json.loads(db.execute("SELECT detail_json FROM attempt_shutdown_evidence WHERE attempt_id=?",
                                           (row["attempt_id"],)).fetchone()[0])

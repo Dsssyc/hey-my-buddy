@@ -39,7 +39,7 @@ def deletion_sql_inputs(case, manifests, artifacts=()):
                 "INSERT OR IGNORE INTO tasks(task_id,request_id,spec_json,input_fingerprint,fingerprint_version,"
                 "adapter,cwd,state,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (run_id, request_id, '{"expectedSeconds":1}', 'fixture', 1,
-                 'codex', manifest['checkoutRoot'], 'cancelled', 1, now, now))
+                 'codex', manifest['checkoutRoot'], 'interrupted', 1, now, now))
             connection.execute(
                 "INSERT OR IGNORE INTO projects(project_id,kind,path) VALUES(?,'git',?)",
                 (project_id, manifest['checkoutRoot']))
@@ -48,7 +48,7 @@ def deletion_sql_inputs(case, manifests, artifacts=()):
                 "project_kind,checkout,execution_workspace_json,workspace_id,workspace_manifest_sha256,state,created_at,updated_at)"
                 " VALUES((SELECT node_id FROM execution_nodes WHERE is_local=1),?,?,?,?,'git',?,?,?,?,?,?,?)",
                 (run_id, project_id, 'fixture-' + identifier, 'Fixture workspace', manifest['kind'],
-                 '{}', identifier, manifest['manifestSha256'], 'cancelled', now, now))
+                 '{}', identifier, manifest['manifestSha256'], 'interrupted', now, now))
             connection.execute(
                 "INSERT OR IGNORE INTO workflow_artifacts(artifact_id,run_id,kind,content_form,workspace_id,"
                 "input_manifest_sha256,workspace_facts_role,workspace_kind,checkout_root,repository_path,"

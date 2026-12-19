@@ -29,8 +29,17 @@ def child_exit_code(pid: int) -> int | None:
             raise OSError(ctypes.get_errno(), "cannot observe owned child exit")
         if info.pid == 0:
             return None
-        return info.status if info.code == 1 else -info.status  # CLD_EXITED
+        # Darwin waitid can report CLD_STOPPED even with WEXITED.
+        if info.code == 1:  # CLD_EXITED
+            return info.status
+        if info.code in (2, 3):  # CLD_KILLED, CLD_DUMPED
+            return -info.status
+        return None
     info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
     if info is None:
         return None
-    return info.si_status if info.si_code == os.CLD_EXITED else -info.si_status
+    if info.si_code == os.CLD_EXITED:
+        return info.si_status
+    if info.si_code in (os.CLD_KILLED, os.CLD_DUMPED):
+        return -info.si_status
+    return None

@@ -650,7 +650,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 self.assertIsNotNone(bridge)
                 self.assertEqual(inspect_process_identity(identity), "alive")
                 frozen_process = self.freeze_execution(identity)
-                self.client().call("workflow_cancel", {"runId": run_id})
+                self.client().call("workflow_interrupt", {"runId": run_id})
                 stopped = self.client().get(runId=run_id)["selectedAttempt"]
                 self.assertEqual(stopped["stopInitiator"], "host")
                 self.assertIsNotNone(stopped["graceDeadline"], stopped)
@@ -666,7 +666,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 self.assertIsNotNone(forced)
                 terminal = wait_for(lambda: self._finished(run_id), timeout=45)
                 self.assertIsNotNone(terminal, self.client().get(runId=run_id))
-                self.assertEqual(terminal["state"], "cancelled")
+                self.assertEqual(terminal["state"], "interrupted")
                 self.assertTrue(terminal["shutdownConfirmed"])
                 self.assertEqual(terminal["selectedAttempt"]["forceReason"], "grace-expired")
         finally:

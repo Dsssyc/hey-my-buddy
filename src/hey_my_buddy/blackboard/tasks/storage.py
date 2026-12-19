@@ -206,7 +206,7 @@ def _workspace_reference_rows(connection):
         'workflow_runs', 'workspace_reservations',
         'workflow_continuations', 'workflow_turns', 'workflow_artifacts',
         'workflow_requests', 'workflow_scope_versions', 'workflow_workspace_conflicts',
-        'workflow_integrations', 'workspace_cleanup_plans', 'workflow_host_conclusions'):
+        'workflow_integrations', 'workspace_cleanup_plans', 'workflow_cancellations'):
         for row in connection.execute('SELECT * FROM ' + table):
             yield table, row
 
@@ -349,7 +349,7 @@ def inspect(store) -> dict:
             managed_workspace = (manifest['kind'] == 'worktree' or any(
                 item['kind'] == 'worktree' and item['checkoutRoot'] == manifest['checkoutRoot']
                 for item in retained))
-            if managed_workspace and run['state'] in ('accepted', 'concluded'):
+            if managed_workspace and run['state'] in ('accepted', 'cancelled'):
                 plan = connection.execute(
                     "SELECT state FROM workspace_cleanup_plans WHERE run_id=? AND path=?"
                     " ORDER BY rowid DESC LIMIT 1", (run['run_id'], manifest['checkoutRoot'])).fetchone()

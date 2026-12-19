@@ -43,7 +43,7 @@ class MaintenanceDataTests(WorkflowTestCase):
         )["task"]["runId"]
         self.maintenance_id = "maintenance-test"
         with self.board_.store.db.write() as db:
-            db.execute("UPDATE workflow_runs SET state='concluded', workspace_id=NULL, workspace_manifest_sha256=NULL WHERE run_id IN (?,?)",
+            db.execute("UPDATE workflow_runs SET state='cancelled', workspace_id=NULL, workspace_manifest_sha256=NULL WHERE run_id IN (?,?)",
                        [run["runId"] for run in self.runs])
             now = self.board_.store.now()
             db.execute("INSERT INTO maintenance_runs VALUES(?, 'manual','fixture',?, 'completed',NULL,NULL,?,?)",
@@ -786,7 +786,7 @@ class MaintenanceDataTests(WorkflowTestCase):
             self.finish_turn(self.board_, self.claim(self.board_, run_id=run["runId"]))
             self.runs.append(run)
         with self.board_.store.db.write() as db:
-            db.execute("UPDATE workflow_runs SET state='concluded', workspace_id=NULL, workspace_manifest_sha256=NULL")
+            db.execute("UPDATE workflow_runs SET state='cancelled', workspace_id=NULL, workspace_manifest_sha256=NULL")
             db.execute("INSERT INTO domain_nodes VALUES('existing','Existing','Existing domain',NULL,NULL,?)",
                        (self.maintenance_id,))
             db.executemany("INSERT INTO micro_task_classifications VALUES(?,'existing','review',?)",
@@ -967,8 +967,8 @@ class MaintenanceDataTests(WorkflowTestCase):
             for number, run_id in enumerate((first, second)):
                 ended = f"202{5 + number}-01-01T00:00:00Z"
                 db.execute(
-                    "INSERT INTO workflow_host_conclusions"
-                    "(conclusion_id,run_id,execution_status,note,"
+                    "INSERT INTO workflow_cancellations"
+                    "(cancellation_id,run_id,execution_status,note,"
                     "actor_role,actor_id,created_at) VALUES(?,?,'failed','Done',"
                     "'host','test',?)",
                     (f"conclusion-{number}", run_id, ended))

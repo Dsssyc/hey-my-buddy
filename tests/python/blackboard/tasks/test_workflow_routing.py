@@ -277,15 +277,15 @@ class TestWorkflowRouting(WorkflowTestCase):
         self.seed(board)
         submitted = self.routed(board)
         claim = self.router_claim(board, submitted)
-        cancelled = board.call("workflow_cancel", {"runId": submitted["runId"]})
-        self.assertEqual(cancelled["state"], "cancelled")
+        cancelled = board.call("workflow_interrupt", {"runId": submitted["runId"]})
+        self.assertEqual(cancelled["state"], "interrupted")
         self.assertEqual(board.call("workflow_get", {"runId": submitted["runId"]})["shutdown"]["unconfirmedRunIds"], [submitted["routing"]["taskId"]])
         owned = board.call("task_get", {"runId": submitted["routing"]["taskId"]})["task"]
         self.assertTrue(owned["cancelRequested"])
         self.select(board, claim)
         view = board.call("workflow_get", {"runId": submitted["runId"]})
         self.assertIsNone(view["buddy"])
-        self.assertEqual(view["state"], "cancelled")
+        self.assertEqual(view["state"], "interrupted")
         self.assertEqual(view["shutdown"]["unconfirmedCount"], 0)
 
 

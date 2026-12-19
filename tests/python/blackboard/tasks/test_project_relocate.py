@@ -63,8 +63,8 @@ class ProjectRelocateTests(LifecycleTestCase):
         for title in ("One workspace", "Another workspace"):
             submitted = self.submit_run(board, {"cwd": str(self.repo), "title": title, "task": title,
                                                "macroTaskId": macro["macroTaskId"], "checkout": "worktree", "access": "read"})
-            board.call("workflow_cancel", {"runId": submitted["runId"]})
-            board.call("workflow_conclude", {"runId": submitted["runId"], "note": "No execution was admitted"})
+            board.call("workflow_interrupt", {"runId": submitted["runId"]})
+            board.call("workflow_cancel", {"runId": submitted["runId"], "note": "No execution was admitted"})
         with patch.object(projects, "known_repository_paths", wraps=projects.known_repository_paths) as locations:
             preview = macro_task_deletion.preview(board.store, macro["macroTaskId"])
         self.assertEqual(preview["blockerTotal"], 0)

@@ -30,13 +30,13 @@ class LeadReviewBoundaryTests(WorkflowTestCase):
                 "artifactId": child["finalArtifactId"], "note": "Host review",
                 "notRequired": "The fixture has no integration target",
             },
-            "workflow_conclude": lambda child: {
+            "workflow_cancel": lambda child: {
                 "artifactId": child["finalArtifactId"], "note": "Host closes child",
             },
             "workflow_continue": lambda child: {
                 "artifactId": child["finalArtifactId"], "input": "Continue the child",
             },
-            "workflow_cancel": lambda child: {"note": "Host stops child"},
+            "workflow_interrupt": lambda child: {"note": "Host stops child"},
         }
         board = self.board()
         lead, claim = self.lead(board)
@@ -64,7 +64,7 @@ class LeadReviewBoundaryTests(WorkflowTestCase):
         request_id = child["activeRequest"]["requestId"]
         for operation, fields in (
             ("workflow_continue", {"requestId": request_id, "input": "Use the current findings"}),
-            ("workflow_cancel", {"note": "Wrong owner"}),
+            ("workflow_interrupt", {"note": "Wrong owner"}),
         ):
             with self.subTest(operation=operation), self.assertRaises(BoardError) as caught:
                 board.call(operation, {"runId": child["runId"], **fields})
@@ -84,7 +84,7 @@ class LeadReviewBoundaryTests(WorkflowTestCase):
         self.view(board, lead)
         self.view(board, child)
         with self.assertRaises(BoardError) as caught:
-            board.call("workflow_cancel", {"runId": child["runId"]})
+            board.call("workflow_interrupt", {"runId": child["runId"]})
         self.assertEqual(caught.exception.code, "UNAUTHORIZED")
         after = board.call("task_get", {"runId": child["runId"]})["task"]
         self.assertEqual(after["state"], before["state"])
@@ -154,9 +154,9 @@ class LeadReviewBoundaryTests(WorkflowTestCase):
         accepted = self.owned(board, claim, "accepted")
         accepted, _ = self.finish_owned(board, accepted)
         self.accept_run(board, accepted, credential=claim["agentCredential"])
-        concluded = self.owned(board, claim, "concluded")
+        concluded = self.owned(board, claim, "cancelled")
         concluded, _ = self.finish_owned(board, concluded)
-        board.call("workflow_conclude", {"runId": concluded["runId"], "artifactId": concluded["finalArtifactId"],
+        board.call("workflow_cancel", {"runId": concluded["runId"], "artifactId": concluded["finalArtifactId"],
                                          "note": "Reviewed and closed", "credential": claim["agentCredential"]})
         self.finish_turn(board, {"claim": claim})
         result = self.accept_run(board, self.view(board, lead))

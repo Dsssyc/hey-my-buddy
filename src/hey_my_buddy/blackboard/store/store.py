@@ -43,19 +43,19 @@ from .work import autonomous_tasks
 
 #: Documented task transition table. A transition outside this map is rejected.
 TASK_TRANSITIONS: dict[str, frozenset[str]] = {
-    "queued": frozenset({"queued", "running", "cancelling", "cancelled", "reconciliation-needed"}),
+    "queued": frozenset({"queued", "running", "cancelling", "interrupted", "cancelled", "reconciliation-needed"}),
     # ``running -> queued`` is the micro-task yield: a turn returned a structured
     # attention outcome, the attempt stopped with confirmed shutdown and
     # the same logical task waits for the Host instead of pretending to be complete.
     "running": frozenset(
-        {"running", "queued", "cancelling", "completed", "failed", "cancelled", "reconciliation-needed"}
+        {"running", "queued", "cancelling", "completed", "failed", "interrupted", "cancelled", "reconciliation-needed"}
     ),
-    "cancelling": frozenset({"cancelling", "completed", "failed", "cancelled", "reconciliation-needed"}),
-    "reconciliation-needed": frozenset({"reconciliation-needed", "queued", "cancelling", "cancelled", "failed", "completed"}),
-    "completed": frozenset({"completed", "concluded"}),
-    "failed": frozenset({"failed", "queued", "concluded"}),
-    "cancelled": frozenset({"cancelled", "queued", "concluded"}),
-    "concluded": frozenset({"concluded"}),
+    "cancelling": frozenset({"cancelling", "completed", "failed", "interrupted", "cancelled", "reconciliation-needed"}),
+    "reconciliation-needed": frozenset({"reconciliation-needed", "queued", "cancelling", "interrupted", "cancelled", "failed", "completed"}),
+    "completed": frozenset({"completed", "cancelled"}),
+    "failed": frozenset({"failed", "queued", "cancelled"}),
+    "interrupted": frozenset({"interrupted", "queued", "cancelled"}),
+    "cancelled": frozenset({"cancelled"}),
 }
 
 #: Documented attempt transition table.
@@ -260,7 +260,7 @@ def _purge_revoked_node_state(connection: sqlite3.Connection, node_id: str, now:
             " AND NOT EXISTS (SELECT 1 FROM model_services WHERE concurrency_group_id=?)",
             (group_id, group_id))
     connection.execute(
-        "UPDATE execution_nodes SET trust_state='revoked', alias=NULL, relay_route=NULL, peer_board_id=NULL,"
+        "UPDATE execution_nodes SET trust_state='revoked', alias=NULL, relay_route=NULL, peer_board_id=NULL, bridge_id=NULL,"
         " updated_at=? WHERE node_id=?", (now, node_id))
     if all(connection.execute(query, (node_id,)).fetchone() is None for query in _NODE_HISTORY_REFERENCES):
         connection.execute("DELETE FROM execution_nodes WHERE node_id=?", (node_id,))
@@ -752,9 +752,9 @@ class BoardStore:
 
     def _decorate(self, connection: sqlite3.Connection, task: sqlite3.Row, *, lineage_result: dict | None = None) -> dict:
         view = self._task_view(task)
-        if task["state"] in ("cancelled", "cancelling"):
-            from ..tasks.cancellation import for_run
-            view["cancellation"] = for_run(connection, task["task_id"])
+        if task["state"] in ("interrupted", "cancelling"):
+            from ..tasks.interruption import for_run
+            view["interruption"] = for_run(connection, task["task_id"])
         attempt = self._selected_attempt(connection, task)
         view["tokenUsage"] = None
         if attempt is not None:
@@ -821,11 +821,10 @@ class BoardStore:
             view["workflow"] = workflow
             view["workflowState"] = workflow["state"]
             view["actions"] = workflow["actions"]
+            view["workflowActive"] = "await" in workflow["actions"]
             view["awaitingHost"] = workflow["awaitingHost"]
-            if (workflow["state"] == "cancelled" or
-                    (workflow["hostConclusion"] is not None and workflow["hostConclusion"]["executionStatus"] == "cancelled")) and "cancellation" not in view:
-                from ..tasks.cancellation import for_run
-                view["cancellation"] = for_run(connection, task["task_id"])
+            if workflow["interruption"] is not None:
+                view["interruption"] = workflow["interruption"]
         return view
 
     # -- admission -----------------------------------------------------------
@@ -2673,8 +2672,8 @@ class BoardStore:
         """Only the effective attempt of an unsettled task may settle the task."""
         return bool(connection.execute(
             "SELECT 1 FROM tasks t LEFT JOIN workflow_runs r ON r.run_id=t.task_id"
-            " WHERE t.task_id=? AND t.state NOT IN ('queued','completed','concluded','cancelled')"
-            " AND (r.state IS NULL OR r.state NOT IN ('accepted','concluded'))"
+            " WHERE t.task_id=? AND t.state NOT IN ('queued','completed','interrupted','cancelled')"
+            " AND (r.state IS NULL OR r.state NOT IN ('accepted','cancelled'))"
             " AND COALESCE(t.active_attempt_id,(SELECT attempt_id FROM attempts"
             " WHERE task_id=t.task_id ORDER BY generation DESC LIMIT 1))=?",
             (attempt["task_id"], attempt["attempt_id"]),
@@ -2880,23 +2879,24 @@ class BoardStore:
                 if shutdown_evidence is not None and attempt["execution_state"] == "finished":
                     connection.execute("UPDATE attempts SET cleanup_pending=1 WHERE attempt_id=?", (attempt_id_param,))
             task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
+            micro_task = self.workflow._run_optional(connection, task["task_id"])
             cancel_requested = attempt["cancel_requested_at"] is not None or task["state"] == "cancelling"
             if not shutdown_confirmed and (cancel_requested or attempt["stop_initiator"] is not None or status == "cancelled"):
                 task_state = "reconciliation-needed"
             elif status == "cancelled" and shutdown_confirmed:
-                task_state = "cancelled"
+                task_state = "interrupted" if micro_task is not None else "cancelled"
             elif status == "ok" and shutdown_confirmed:
                 # A completion that beat a cancel request is the one legal durable
                 # outcome; the race is recorded rather than re-labelled. A micro-task
                 # yield with a validated structured outcome requeues the same logical
                 # task instead of pretending the original micro task completed.
                 micro_task_yield = (
-                    self.workflow._run_optional(connection, task["task_id"]) is not None
+                    micro_task is not None
                     and self.workflow.yield_disposition(result) is not None
                 )
                 # A normal yielded turn is not a completed micro task that can beat a
                 # cancellation. Preserve its raw receipt, but do not requeue it.
-                task_state = ("cancelled" if cancel_requested else "queued") if micro_task_yield else "completed"
+                task_state = ("interrupted" if cancel_requested else "queued") if micro_task_yield else "completed"
             elif status == "ok" and not shutdown_confirmed:
                 task_state = "reconciliation-needed"
             else:
@@ -2970,10 +2970,8 @@ class BoardStore:
             task_row = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
             response = {
                 "attempt": self._attempt_view(connection, attempt_row),
-                "task": self._decorate(connection, task_row),
                 "duplicate": False,
                 "committed": True,
-                "taskState": task_state,
             }
             # Completion-to-decision publication happens *inside this transaction*: a
             # recommendation, its retained proposal and the evaluation revision it may
@@ -2995,7 +2993,6 @@ class BoardStore:
                 response["decision"] = decision
                 if decision.get("preflightFallback"):
                     task_row = connection.execute("SELECT * FROM tasks WHERE task_id=?", (task["task_id"],)).fetchone()
-                    response.update(task=self._decorate(connection, task_row), taskState=task_row["state"])
             # The turn outcome, boundary request and workspace seal commit with
             # the attempt that produced them.
             settlement_payload = payload
@@ -3016,9 +3013,8 @@ class BoardStore:
             )
             if micro_task is not None:
                 response["workflow"] = micro_task
-            if micro_task is not None and micro_task.get("autoContinued"):
-                task_row = connection.execute("SELECT * FROM tasks WHERE task_id=?", (task["task_id"],)).fetchone()
-                response.update(task=self._decorate(connection, task_row), taskState=task_row["state"])
+                task_row = self._task_row(connection, {"runId": task["task_id"]})
+            response.update(task=self._decorate(connection, task_row), taskState=task_row["state"])
             if shutdown_confirmed:
                 connection.execute("UPDATE attempt_interruptions SET state='settled',seal_error=NULL WHERE attempt_id=?",
                                    (attempt_id_param,))
@@ -3184,8 +3180,9 @@ class BoardStore:
             micro_task = self.workflow._run_optional(connection, task["task_id"])
             cancelled = (task["state"] == "cancelling" or attempt["cancel_requested_at"] is not None
                          or node_owner_stop
-                         or micro_task is not None and micro_task["state"] == "cancelled")
-            self._transition_task(connection, task, "cancelled" if cancelled else "failed")
+                         or micro_task is not None and micro_task["state"] == "interrupted")
+            stopped_state = "interrupted" if micro_task is not None else "cancelled"
+            self._transition_task(connection, task, stopped_state if cancelled else "failed")
             connection.execute(
                 "UPDATE tasks SET active_attempt_id=NULL, queue_reason=NULL, updated_at=? WHERE task_id=?",
                 (now, attempt["task_id"]),

@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 import uuid
 
 from hey_my_buddy.buddy.node.archive import publish_fact
@@ -220,6 +220,38 @@ class SupervisorBoundaryTests(unittest.TestCase):
         fsync_json(key.directory(self.root) / "spawn.intent", {
             "attempt": key.fact(), "jobName": job_name, "budgetAt": None, "graceSeconds": 5.0,
         }, immutable=True)
+
+    def exited_posix_handle(self, *observations):
+        self.write_intent(self.key, None)
+        fsync_json(self.directory / "spawn.marker", {"attempt": self.key.fact(), "processIdentity": POSIX_ROOT})
+        self.supervisor.source = Mock()
+        self.supervisor.archives = Mock()
+        handle = Mock(job=None, _members={201: 2000})
+        handle.observe.side_effect = observations
+        self.supervisor.handles[self.key] = handle
+        return handle
+
+    def test_exited_posix_root_stops_verified_members_and_archives(self):
+        handle = self.exited_posix_handle((0, "alive"), (0, "gone"))
+        with patch.object(processes, "kill_verified_process_session") as kill:
+            self.supervisor.tick()
+        kill.assert_called_once_with(POSIX_ROOT, source=self.supervisor.source, members=handle._members)
+        self.supervisor.archives.observe_stop.assert_called_once_with(self.key, "identity-absent", 0)
+        self.assertNotIn(self.key, self.supervisor.handles)
+
+    def test_exited_posix_root_with_unknown_members_leaves_stop_unconfirmed(self):
+        self.exited_posix_handle((0, "unknown"))
+        self.ledger.cancel(self.key, {"reason": "host-stop", "stopInitiator": "host"}, default_grace=0)
+        with patch.object(processes, "kill_verified_process_session") as kill, patch.object(
+            self.supervisor, "_native_stopped",
+        ) as native_stop:
+            self.supervisor.tick()
+        kill.assert_not_called()
+        native_stop.assert_not_called()
+        self.supervisor.archives.observe_stop.assert_not_called()
+        row = self.ledger.get(self.key)
+        self.assertTrue(row["probe_unknown"])
+        self.assertFalse(row["stopped"])
 
     def test_windows_spawn_without_marker_settles_only_on_proved_job_absence(self):
         from contextlib import ExitStack, contextmanager

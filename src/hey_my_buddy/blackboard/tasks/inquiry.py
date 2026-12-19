@@ -86,7 +86,7 @@ def observe(store: BoardStore, params: dict, *, live_registry: LiveRegistry) -> 
         recorded = posted["message"]
         duplicate = bool(posted.get("duplicate"))
 
-    terminal = view["state"] in ("completed", "concluded", "failed", "cancelled")
+    terminal = view["state"] in ("completed", "interrupted", "failed", "cancelled")
     attempt_ended = terminal or attempt.get("executionState") == "finished"
     can_ask = inquiry_capable(adapter)
     can_observe = observe_capable(adapter)
@@ -190,7 +190,7 @@ def observe(store: BoardStore, params: dict, *, live_registry: LiveRegistry) -> 
         bridge["journalImported"] = True
     view = store.task_get({"runId": view["runId"]})["task"]
     attempt = view.get("selectedAttempt") or {}
-    terminal = view["state"] in ("completed", "concluded", "failed", "cancelled")
+    terminal = view["state"] in ("completed", "interrupted", "failed", "cancelled")
     message = None
     if inquiry_id is not None:
         message = store.message_get({"runId": view["runId"], "inquiryId": inquiry_id})["message"]

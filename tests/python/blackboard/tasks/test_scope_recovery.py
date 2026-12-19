@@ -133,7 +133,8 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         """Read the detailed facts from get and immutable records after a compact action reply."""
         self.assertFalse(set(reply) - {"runId", "state", "actions", "requestId",
                                        "nextRequestId", "artifactId", "turnId", "continuationId",
-                                       "alreadyResponded", "resolutionState", "resolvedFingerprint", "executionTarget", "continuationBlocked"})
+                                       "alreadyResponded", "resolutionState", "resolvedFingerprint", "executionTarget",
+                                       "continuationBlocked", "unsettledRuns"})
         view = self.view(board, run_id)
         conflict = next(row for row in view["workspaceConflicts"] if row["conflictId"] == conflict_id)
         with board.store.db.read() as connection:
@@ -612,7 +613,7 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         self.assertTrue(first["resolved"])
         self.assertEqual(first["remainingPaths"], ["local-cache.txt"])
         self.assertIsNone(first["activeRequest"])
-        self.assertEqual(first["reply"]["actions"], ["continue", "conclude", "get"])
+        self.assertEqual(first["reply"]["actions"], ["continue", "cancel", "get"])
         self.assertEqual(first["reply"]["turnId"], view["currentTurn"]["turnId"])
         self.assertIsNotNone(first["artifactId"])
         self.assertTrue(first["reply"]["continuationBlocked"])
@@ -690,12 +691,12 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         # Conclude starts normal reclamation. The surviving checkout on resume
         # has a new fingerprint and needs the full sealed-tree comparison.
         with patch.object(workspace_module, "cleanup_remove", side_effect=interrupt_removal):
-            concluded = board.call("workflow_conclude", {"runId": run_id, "note": "End the stopped run"})
-        self.assertEqual(concluded["state"], "concluded")
+            concluded = board.call("workflow_cancel", {"runId": run_id, "note": "End the stopped run"})
+        self.assertEqual(concluded["state"], "cancelled")
         self.assertEqual(concluded["reclaim"]["reasons"], ["WORKSPACE_IO_ERROR"])
         concluded = self.view(board, run_id)
         self.assertEqual(concluded["cleanup"]["state"], "applying")
-        partial = self.resolution_record(board, concluded["hostConclusion"])
+        partial = self.resolution_record(board, concluded["cancellation"])
         self.assertEqual(partial["snapshot"]["excludedChangedPaths"], ["local-cache.txt"])
         self.assertTrue(board.store.workflow._reclaim_checkout(run_id=run_id)["removed"])
         self.assertEqual(self.view(board, run_id)["cleanup"]["state"], "applied")
@@ -709,7 +710,7 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
                 path = checkout / name
                 path.write_text("New unapproved edit\n", encoding="utf-8")
                 with self.assertRaises(BoardError) as refused:
-                    board.call("workflow_conclude", {"runId": view["runId"], "note": "End the stopped run"})
+                    board.call("workflow_cancel", {"runId": view["runId"], "note": "End the stopped run"})
                 self.assertEqual(refused.exception.code, "WORKSPACE_SCOPE_VIOLATION")
                 self.assertEqual(refused.exception.details["paths"], [name])
                 self.assertTrue(refused.exception.details.get("requestId"))
@@ -746,8 +747,8 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         self.assertEqual(settled["artifactId"], stuck["artifactId"])
         self.assertEqual(settled["remainingPaths"], ["local-cache.txt"])
         self.assertEqual([native_path(path).read_bytes() for path in paths], before)
-        concluded = board.call("workflow_conclude", {"runId": run_id, "note": "End the recovered run"})
-        self.assertEqual(concluded["state"], "concluded")
+        concluded = board.call("workflow_cancel", {"runId": run_id, "note": "End the recovered run"})
+        self.assertEqual(concluded["state"], "cancelled")
         self.assertTrue(concluded["reclaim"]["removed"], concluded)
         self.assertFalse(checkout.exists())
 

@@ -188,11 +188,14 @@ def _blockers(store, connection, scope):
                    and (a['execution_state'] != 'finished' or not a['shutdown_confirmed'])])
         if task['state'] in ('queued', 'running', 'cancelling', 'reconciliation-needed'):
             block(identifier, 'queued' if task['state'] == 'queued' else 'running')
-        if run and run['state'] not in ('accepted', 'concluded', 'cancelled', 'failed'):
+        if run and run['state'] not in ('accepted', 'cancelled', 'interrupted', 'failed'):
             code = {'delivered': 'review', 'awaiting-host': 'awaiting-host'}.get(run['state'], 'running')
             block(identifier, code)
     for row in _rows(connection, 'workflow_requests', 'run_id', scope.runs):
-        if row['state'] == 'open':
+        if row['state'] == 'open' and not (
+            runs[row['run_id']]['state'] == 'interrupted'
+            and row['reason_code'] == 'workflow.interrupted-before-turn'
+        ):
             block(row['run_id'], 'awaiting-host')
     for row in _rows(connection, 'workflow_continuations', 'run_id', scope.runs):
         if row['state'] in ('recorded', 'queued'):
@@ -359,10 +362,8 @@ def preview(store, target: str) -> dict:
             blockers = []
             summary = {'artifacts': {'count': len(scope.artifacts), 'bytes': None if scope.artifacts else 0},
                        'sessions': {'count': None, 'bytes': None}, 'checkouts': None, 'gitRefs': None}
-        concluded = {r['run_id'] for r in _rows(connection, 'workflow_host_conclusions', 'run_id', scope.runs)}
         tasks = {r['task_id']:r for r in scope.task_rows}
-        failures = sum(r['state'] in ('failed','cancelled') and not tasks[r['run_id']]['accepted_at']
-                       and r['run_id'] not in concluded for r in scope.run_rows)
+        failures = sum(r['state'] in ('failed','interrupted') and not tasks[r['run_id']]['accepted_at'] for r in scope.run_rows)
         return {'macroTaskId':target, 'microTaskCount':len(scope.runs), 'unconcludedFailureCount':failures,
                 'scope': summary,
                 'blockerTotal':len(blockers), 'blockers':blockers[:50],
@@ -561,8 +562,10 @@ def _delete_rows(store, connection, scope, deletion):
                 'continuationId':{x['continuation_id'] for x in _rows(connection,'workflow_continuations','run_id',r)},
                 'artifactId':{x['artifact_id'] for x in _rows(connection,'workflow_artifacts','run_id',r)},
                 'integrationId':{x['integration_id'] for x in _rows(connection,'workflow_integrations','run_id',r)},
-                'conclusionId':{x['conclusion_id'] for x in _rows(connection,'workflow_host_conclusions','run_id',r)},
+                'cancellationId':{x['cancellation_id'] for x in _rows(connection,'workflow_cancellations','run_id',r)},
                 'conflictId':{x['conflict_id'] for x in _rows(connection,'workflow_workspace_conflicts','run_id',r)}}
+    # Pre-50 command receipts bind the same cancellation identity under its original field.
+    bindings['conclusionId'] = bindings['cancellationId']
     bindings['macroTaskId'] = {deletion['target_id']}
     clauses,args = [],[]
     for column,values in (('task_id',t),('attempt_id',a)):
@@ -599,7 +602,7 @@ def _delete_rows(store, connection, scope, deletion):
         ('micro_task_classifications',[('run_id',r)]),
         ('kind_summary_evidence',[('run_id',r)]),
         ('routing_judgments',[('decision_id',d)]),
-        ('workflow_host_conclusions',[('run_id',r),('attempt_id',a)]),
+        ('workflow_cancellations',[('run_id',r),('attempt_id',a)]),
         ('workflow_lead_tasks',[('lead_run_id',r),('owned_run_id',r),('lead_turn_id',u)]),
         ('workflow_fixes',[('run_id',r),('fixed_run_id',r)]),
         ('workflow_requests',[('run_id',r)]),('workflow_continuations',[('run_id',r)]),

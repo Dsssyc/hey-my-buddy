@@ -70,7 +70,7 @@ class NativeSchemaWorker:
     def prompt(self, task_text: str, turn_input: dict, *, credential_file: str | None = None,
                wrap_up: bool = False) -> str:
         delivery = self.prefixes + ((
-            "When you have handed off work to micro tasks you own and need their results, conclude this Lead turn with disposition waiting, request: null and a clear summary. The blackboard will start a later turn when an owned task needs your attention.",
+            "When you have handed off work to micro tasks you own and need their results, finish this Lead turn with disposition waiting, request: null and a clear summary. The blackboard will start a later turn when an owned task needs your attention.",
         ) if self.delegation_authority else ())
         return worker_prompt(task_text, turn_input, delivery=delivery, credential_file=credential_file, wrap_up=wrap_up)
 

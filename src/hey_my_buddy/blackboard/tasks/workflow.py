@@ -55,7 +55,7 @@ from ...protocol.workspace_manifest import (project_id, manifest_ref, resolve_ma
 from .workspace_bindings import (MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE, effective_manifest, workspace_facts, retained_manifests, owned_manifest, output_references, repository_reference)
 from ..routing.statistics import accumulate_defect, accumulate_infrastructure, accumulate_overall
 from . import macro_tasks, projects, fixes as task_fixes, work_pauses
-from . import host_conclusions
+from . import interruption, workflow_cancellations
 from ...path_views import MAX_OUTPUT_PATH_VIEW, _bounded_path_fields
 from . import micro_task
 from .micro_task import buddy_identity, buddy_view
@@ -120,7 +120,7 @@ AGENT_RUN_BOUND_OPERATIONS = frozenset(
 #: Additional Host operations for a granted run's execution credential only.
 LEAD_OPERATIONS = frozenset({
     "workflow_submit", "workflow_continue", "workflow_cancel",
-    "workflow_accept", "workflow_conclude", "task_list", "task_observe",
+    "workflow_accept", "workflow_interrupt", "task_list", "task_observe",
 })
 LEAD_OWNED_OPERATIONS = LEAD_OPERATIONS - {"workflow_submit"} | (
     AGENT_RUN_BOUND_OPERATIONS - {"workflow_suggest"}
@@ -147,7 +147,7 @@ ROUTING_HISTORY_FIELDS = frozenset({"limit", "before"})
 DEFAULT_ROUTING_HISTORY_LIMIT = 20
 MAX_ROUTING_HISTORY_LIMIT = 100
 
-RUN_STATES = ("executing", "awaiting-host", "waiting-owned", "delivered", "accepted", "concluded", "cancelled", "failed")
+RUN_STATES = ("executing", "awaiting-host", "waiting-owned", "delivered", "accepted", "cancelled", "interrupted", "failed")
 
 #: Request-scoped authority resolved by the service for one operation call.
 _SCOPE = threading.local()
@@ -638,7 +638,7 @@ class WorkflowCoordinator:
         manifest = self._run_manifest(connection, run_row)
         if run_row['checkout'] == 'none':
             return {**manifest, **self._run_none_notice(connection, run_row)}
-        if run_row["state"] not in ("accepted", "concluded"):
+        if run_row["state"] not in ("accepted", "cancelled"):
             has_file_reference = True
         else:
             turn = connection.execute(
@@ -722,29 +722,40 @@ class WorkflowCoordinator:
             (run_id,),
         ).fetchone()
 
-    def _run_has_stoppable_work(self, connection, run_id: str) -> bool:
-        task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (run_id,)).fetchone()
-        if task is not None and (task["state"] == "queued" or not self._stop_proven(connection, task)):
-            return True
-        if connection.execute(
-            "SELECT 1 FROM workflow_continuations WHERE run_id=? AND state IN ('recorded','queued') LIMIT 1",
-            (run_id,),
-        ).fetchone() is not None:
-            return True
-        for route_task in self._routing_tasks(connection, run_id):
-            if route_task["state"] == "queued" or not self._stop_proven(connection, route_task):
-                return True
-        return connection.execute(
-            "SELECT 1 FROM workflow_routes r JOIN evaluation_decisions d ON d.decision_id=r.decision_id"
-            " WHERE r.run_id=? AND r.state='pending' AND d.status IN ('queued','running') LIMIT 1",
-            (run_id,),
-        ).fetchone() is not None
+    @staticmethod
+    def _active_work_sql(run_predicate: str) -> str:
+        return f"""SELECT 1 FROM workflow_runs w JOIN tasks task ON task.task_id=w.run_id
+            WHERE ({run_predicate}) AND (
+                ({micro_task._UNCONFIRMED_STOP_SQL})
+                OR (w.state='executing' AND task.state='queued')
+                OR EXISTS (SELECT 1 FROM workflow_continuations c
+                    WHERE c.run_id=w.run_id AND c.state IN ('recorded','queued'))
+                OR EXISTS (
+                    SELECT 1 FROM ({micro_task.ROUTING_TASKS_SQL}) route
+                    JOIN tasks task ON task.task_id=route.task_id
+                    WHERE route.run_id=w.run_id AND ({micro_task._UNCONFIRMED_STOP_SQL})
+                )
+                OR EXISTS (SELECT 1 FROM workflow_routes r JOIN evaluation_decisions d ON d.decision_id=r.decision_id
+                    WHERE r.run_id=w.run_id AND r.state='pending' AND d.status IN ('queued','running'))
+            )"""
 
-    def _tree_has_stoppable_work(self, connection, run_id: str) -> bool:
-        if self._run_has_stoppable_work(connection, run_id):
-            return True
-        return any(self._run_has_stoppable_work(connection, child["owned_run_id"])
-                   for child in self._owned_micro_tasks(connection, run_id))
+    @classmethod
+    def _active_tree_sql(cls, root: str) -> str:
+        return cls._active_work_sql(f"""w.run_id={root} OR w.run_id IN (
+            WITH RECURSIVE owned(run_id) AS (
+                SELECT owned_run_id FROM workflow_lead_tasks WHERE lead_run_id={root}
+                UNION
+                SELECT l.owned_run_id FROM owned JOIN workflow_lead_tasks l ON l.lead_run_id=owned.run_id
+            ) SELECT run_id FROM owned
+        )""")
+
+    def _run_has_active_or_unconfirmed_work(self, connection, run_id: str) -> bool:
+        return connection.execute(self._active_work_sql("w.run_id=?") + " LIMIT 1", (run_id,)).fetchone() is not None
+
+    def _tree_has_active_or_unconfirmed_work(self, connection, run_id: str) -> bool:
+        return connection.execute(
+            "SELECT EXISTS(" + self._active_tree_sql(":root") + ")", {"root": run_id},
+        ).fetchone()[0] == 1
 
     def _conflict_view(self, connection, row) -> dict:
         entries = []
@@ -846,7 +857,7 @@ class WorkflowCoordinator:
         task_row = task_row or connection.execute(
             "SELECT * FROM tasks WHERE task_id=?", (run_row["run_id"],)
         ).fetchone()
-        host_conclusion = host_conclusions.current(connection, run_row)
+        cancellation = workflow_cancellations.current(connection, run_row)
         turns = connection.execute(
             "SELECT t.*,a.result_json,a.adapter AS execution_adapter FROM workflow_turns t LEFT JOIN attempts a ON a.attempt_id=t.attempt_id WHERE t.run_id=? ORDER BY t.turn_index DESC LIMIT ?",
             (run_row["run_id"], MAX_ACTIVE_TURNS_VIEW),
@@ -924,7 +935,7 @@ class WorkflowCoordinator:
         view = {
             "runId": run_row["run_id"],
             "state": state,
-            "cancellation": self._cancellation(connection, run_row, host_conclusion),
+            "interruption": self._interruption(connection, run_row, cancellation),
             "status": task_row["state"],
             "queueReason": task_summary["queueReason"],
             "blockingTask": task_summary["blockingTask"],
@@ -957,7 +968,7 @@ class WorkflowCoordinator:
             "workspaceConflicts": [self._conflict_view(connection, row) for row in conflicts],
             "integrations": [self._integration_view(connection, row) for row in integrations],
             "cleanup": self._plan_view(cleanup),
-            "hostConclusion": host_conclusions.view(host_conclusion),
+            "cancellation": workflow_cancellations.view(cancellation),
             "counts": {
                 "turns": turn_total,
                 "requests": request_total,
@@ -989,11 +1000,11 @@ class WorkflowCoordinator:
         return view
 
     @staticmethod
-    def _cancellation(connection, run_row, conclusion):
-        if run_row["state"] != "cancelled" and (conclusion is None or conclusion["execution_status"] != "cancelled"):
+    def _interruption(connection, run_row, cancellation):
+        if (run_row["state"] != "interrupted" and (cancellation is None or cancellation["execution_status"] != "interrupted")
+                and run_row["state"] != "executing"):
             return None
-        from .cancellation import for_run
-        return for_run(connection, run_row["run_id"])
+        return interruption.for_run(connection, run_row["run_id"])
 
     @staticmethod
     def _micro_task_view(micro_task: dict, fingerprint: str) -> dict:
@@ -1014,7 +1025,7 @@ class WorkflowCoordinator:
             "requestId": decorated["requestId"],
             "adapter": decorated["adapter"],
             "cwd": decorated["cwd"],
-            "cancellation": decorated.get("cancellation"),
+            "interruption": decorated.get("interruption"),
             "state": decorated["state"],
             "queueReason": decorated["queueReason"],
             "blockingTask": decorated["blockingTask"],
@@ -1533,6 +1544,10 @@ class WorkflowCoordinator:
         if run["current_routing_id"]:
             connection.execute("UPDATE workflow_routes SET state='needs-host' WHERE decision_id=?",
                                (run["current_routing_id"],))
+        connection.execute(
+            "UPDATE workflow_continuations SET state='invalidated' WHERE run_id=? AND state IN ('recorded','queued')",
+            (run["run_id"],),
+        )
         request_id = f"routing-{uuid.uuid4()}"
         decision_id = run["current_routing_id"]
         payload = {"source": "routing"}
@@ -1875,7 +1890,7 @@ class WorkflowCoordinator:
                 result.update(requestId=active["request_id"])
         elif run["state"] == "delivered" and run["final_artifact_id"] is not None:
             result.setdefault("artifactId",run["final_artifact_id"])
-        elif "continue" in actions and run["state"] in ("awaiting-host", "failed", "cancelled"):
+        elif "continue" in actions and run["state"] in ("awaiting-host", "failed", "interrupted"):
             origin = self._stopped_continuation_origin(connection, run)
             if origin is not None:
                 result.setdefault(*origin)
@@ -1883,32 +1898,84 @@ class WorkflowCoordinator:
             fixed = connection.execute("SELECT artifact_id FROM workflow_artifacts WHERE run_id=? AND turn_id=? AND kind IN ('output','partial-output','resolved-output','result') ORDER BY rowid DESC LIMIT 1",
                                        (run["run_id"],run["current_turn_id"])).fetchone()
             result.setdefault("artifactId" if fixed else "turnId",fixed[0] if fixed else run["current_turn_id"])
+        if run["state"] == "awaiting-host" and "accept" in actions:
+            result.setdefault("artifactId", self._host_completion_artifact(connection, run))
+        result.update(self._unsettled_runs(connection, run=run))
         if already_exists is not None:
             choice = json.loads(run["execution_workspace_json"])
             result.update(alreadyExists=already_exists, access=choice["access"], buddy=buddy_view(connection, self._buddy(run)), checkout=choice["kind"])
         return result
 
+    def _unsettled_runs(self, connection, *, run=None, macro_task_id=None):
+        scope = current_scope() or {}
+        excluded = run["run_id"] if run is not None else None
+        if scope.get("kind") == AGENT_KIND:
+            if not scope["delegationAuthority"]:
+                return {}
+            lead_id = scope["runId"]
+            predicate = "EXISTS (SELECT 1 FROM workflow_lead_tasks l WHERE l.owned_run_id=r.run_id AND l.lead_run_id=?)"
+            owner = lead_id
+            label = {"leadRunId": lead_id}
+        else:
+            root_only = " AND NOT EXISTS (SELECT 1 FROM workflow_lead_tasks l WHERE l.owned_run_id=r.run_id)"
+            macro_task_id = run["macro_task_id"] if run is not None else macro_task_id
+            if macro_task_id is not None:
+                predicate = "r.macro_task_id=?" + root_only
+                owner = macro_task_id
+                label = {"macroTaskId": macro_task_id}
+            else:
+                predicate = "r.standalone_project_id=?" + root_only
+                owner = run["standalone_project_id"]
+                label = {"standaloneProjectId": owner}
+        rows = connection.execute(
+            "SELECT r.*,COUNT(*) OVER () AS unsettled_count FROM workflow_runs r"
+            " WHERE " + predicate + " AND r.run_id IS NOT ?"
+            " AND r.state IN ('interrupted','awaiting-host','failed','delivered')"
+            " AND NOT EXISTS (" + self._active_tree_sql("r.run_id") + ")"
+            " ORDER BY r.updated_at ASC,r.run_id ASC LIMIT 5", (owner, excluded),
+        ).fetchall()
+        if not rows:
+            return {}
+        return {"unsettledRuns": {"scope": label, "totalCount": rows[0]["unsettled_count"],
+                                  "items": [{"runId": row["run_id"], "title": row["title"],
+                                             "state": row["state"], "actions": self._actions(connection, row)}
+                                            for row in rows]}}
+
     def _actions(self, connection, run):
         state = run["state"]
-        if state in ("accepted", "concluded"):
+        run_id = run["run_id"]
+        if state in ("accepted", "cancelled"):
             return ["get"]
-        conflict = self._open_conflict(connection, run["run_id"])
-        if self.shutdown_summary(connection, run["run_id"])["unconfirmedCount"]:
-            return ["await", "inquire", "cancel", *(["conclude"] if conflict is None else []), "get"]
-        if self._open_boundary(connection, run) is not None:
-            if conflict is not None:
-                return ["continue", *(["cancel"] if self._tree_has_stoppable_work(connection, run["run_id"]) else []), "get"]
-            return ["continue", "cancel", "conclude", "get"]
-        if self._queued_lead_wakeup(connection,run):
-            return ["continue", "await", "inquire", "cancel", "conclude", "get"]
+        if self._tree_has_active_or_unconfirmed_work(connection, run_id):
+            actions = ["await", "inquire"]
+            if interruption.for_run(connection, run_id) is None:
+                actions.append("interrupt")
+            if self._queued_lead_wakeup(connection, run) and not self.shutdown_summary(connection, run_id)["unconfirmedCount"]:
+                actions.insert(0, "continue")
+            return actions + ["get"]
+        if self._open_conflict(connection, run_id) is not None:
+            return ["continue", "get"]
         if state == "delivered":
-            return ["accept", "continue", "conclude", "get"]
-        if state in ("awaiting-host", "failed", "cancelled") and conflict is None:
-            actions = ["continue"] if self._stopped_continuation_origin(connection, run) is not None else []
-            if state == "awaiting-host" and self._tree_has_stoppable_work(connection, run["run_id"]):
-                actions.extend(["await", "inquire", "cancel"])
-            return actions + ["conclude", "get"]
-        return ["await", "inquire", "cancel", "conclude", "get"]
+            return ["accept", "continue", "cancel", "get"]
+        if state == "awaiting-host":
+            artifact = self._host_completion_artifact(connection, run)
+            return (["accept"] if artifact is not None else []) + ["continue", "cancel", "get"]
+        if state in ("interrupted", "failed"):
+            origin = self._stopped_continuation_origin(connection, run)
+            actions = ["continue"] if origin is not None or self._open_boundary(connection, run) is not None else []
+            return actions + ["cancel", "get"]
+        return ["get"]
+
+    @staticmethod
+    def _host_completion_artifact(connection, run) -> str | None:
+        if run["checkout"] == "none":
+            return None
+        row = connection.execute(
+            "SELECT artifact_id FROM workflow_artifacts WHERE run_id=? AND turn_id=?"
+            " AND kind='output' AND response_kind IS NULL ORDER BY created_at DESC,rowid DESC LIMIT 1",
+            (run["run_id"], run["current_turn_id"]),
+        ).fetchone()
+        return row["artifact_id"] if row is not None else None
 
     @staticmethod
     def _stopped_continuation_origin(connection, run) -> tuple[str, str] | None:
@@ -1925,7 +1992,7 @@ class WorkflowCoordinator:
             return "artifactId", fixed["artifact_id"]
         if fixed is None and connection.execute(
             "SELECT 1 FROM workflow_turns WHERE run_id=? AND turn_id=? AND response_kind IS NULL"
-            " AND (? IN ('failed','cancelled') OR state IN ('failed','interrupted'))",
+            " AND (? IN ('failed','interrupted') OR state IN ('failed','interrupted'))",
             (*key, run["state"]),
         ).fetchone() is not None:
             return "turnId", turn_id
@@ -1962,7 +2029,10 @@ class WorkflowCoordinator:
         from ...protocol.requests import parse_request, dump_request
         request = dump_request(parse_request("amend", params, audience="service"))
         result = macro_tasks.amend_macro_task(self.board, request)
-        return {key: result[key] for key in ("macroTaskId", "state", "actions", "alreadyCurrent", "goalRevision") if key in result}
+        with self.db.read() as connection:
+            reminder = self._unsettled_runs(connection, macro_task_id=request["macroTaskId"])
+        return {key: result[key] for key in ("macroTaskId", "state", "actions", "alreadyCurrent", "goalRevision")
+                if key in result} | reminder
 
     def get(self, params: dict) -> dict:
         from ...protocol.requests import parse_request, dump_request
@@ -1987,6 +2057,8 @@ class WorkflowCoordinator:
                         "inquiries": self._inquiries(connection, run_id)}
             view = self.compact(connection, run, task)
             view["inquiries"] = self._inquiries(connection, run_id)
+            if request.get("includeUnsettled"):
+                view.update(self._unsettled_runs(connection, run=run))
             if "routingHistory" in request:
                 history = request["routingHistory"]
                 view["routingHistory"] = self._routing_history(connection, run, limit=history.get("limit", DEFAULT_ROUTING_HISTORY_LIMIT),
@@ -2138,11 +2210,11 @@ class WorkflowCoordinator:
         suggestions = connection.execute(
             "SELECT * FROM workflow_suggestions WHERE run_id=? ORDER BY created_at LIMIT 50", (run_row["run_id"],)
         ).fetchall()
-        conclusions = connection.execute("SELECT * FROM workflow_host_conclusions WHERE run_id=? ORDER BY rowid DESC LIMIT 51", (run_row["run_id"],)).fetchall()
+        cancellations = connection.execute("SELECT * FROM workflow_cancellations WHERE run_id=? ORDER BY rowid DESC LIMIT 51", (run_row["run_id"],)).fetchall()
         micro_task, micro_task_fingerprint = self._micro_task(connection, run_row["run_id"])
         return {
-            "hostConclusions": [host_conclusions.view(row) for row in conclusions[:50]],
-            "hostConclusionsTruncated": len(conclusions) > 50,
+            "cancellations": [workflow_cancellations.view(row) for row in cancellations[:50]],
+            "cancellationsTruncated": len(cancellations) > 50,
             "turns": [self._turn_view(connection, row, include_audit=True) for row in turns],
             "requests": [self._request_view(row, include_audit=True, connection=connection) for row in requests],
             "continuations": [
@@ -2191,14 +2263,17 @@ class WorkflowCoordinator:
     # -- direct boundary responses ------------------------------------------
     @staticmethod
     def _require_open_request(connection, run, request):
-        if request["state"] != "open" or request["response_kind"] is not None or run["state"] in ("cancelled","accepted","concluded"):
+        if request["state"] != "open" or request["response_kind"] is not None or run["state"] in ("accepted","cancelled"):
             raise BoardError("CONFLICT", "This request was processed or replaced; get the micro task again", requestId=request["request_id"])
 
 
     def _open_boundary(self, connection, run_row):
         """Keep the selected open request stable, then choose a deterministic next."""
-        if run_row["state"] in ("cancelled", "accepted", "concluded"):
+        if run_row["state"] in ("accepted", "cancelled"):
             return None
+        conflict = self._open_conflict_request(connection, run_row["run_id"])
+        if conflict is not None:
+            return conflict
         return connection.execute(
             "SELECT * FROM workflow_requests WHERE run_id=? AND state='open'"
             " ORDER BY CASE WHEN request_id=? THEN 0 ELSE 1 END, created_at, request_id LIMIT 1",
@@ -2207,7 +2282,7 @@ class WorkflowCoordinator:
 
     def _sync_boundary(self, connection, run_id, now, *, default_state=None, allow_terminal_ancestor=False):
         run = self._run_row(connection, run_id)
-        if run["state"] in ("cancelled", "accepted", "concluded") or (
+        if run["state"] in ("accepted", "cancelled") or (
                 not allow_terminal_ancestor and self._terminal_ancestor(connection, run_id) is not None):
             return None
         boundary = self._open_boundary(connection, run)
@@ -2284,8 +2359,7 @@ class WorkflowCoordinator:
         return table, row, key
 
 
-    def _continue_replay(self, connection, run, origin, params, *, requeue_cancelled=False,
-                         console_authority=None):
+    def _continue_replay(self, connection, run, origin, params):
         _, row, _ = origin
         if row["response_kind"] is None:
             return None
@@ -2318,17 +2392,6 @@ class WorkflowCoordinator:
                 recorded.update(json.loads(continuation[column]))
         if requested != recorded:
             raise BoardError("CONFLICT", "The recorded continuation has different action parameters; get again")
-        if continuation["state"] == "cancelled" and continuation["attempt_id"] is None and requeue_cancelled:
-            run = self._run_row(connection, run["run_id"])
-            if run["state"] not in ("cancelled", "failed"):
-                raise BoardError("CONFLICT", "The cancelled continuation no longer names the current boundary")
-            self._validate_continuation(connection, run, params, None, False)
-            task = self.board._task_row(connection, {"runId": run["run_id"]})
-            actor, _ = self._authorize(connection, run, params, console_authority=console_authority,
-                                       action="A continuation")
-            self._requeue(connection, task, run, actor=actor, now=self.now(), continuation_id=continuation["continuation_id"])
-            self.board._append_event(connection, "workflow.continued", task_id=run["run_id"], payload={
-                "continuationId": continuation["continuation_id"], "actor": actor, "requeued": True})
         resolution = json.loads(row["resolution_json"])["result"] if "resolution" in params else None
         return self._action_view(connection,run,continuationId=continuation["continuation_id"],alreadyResponded=True,
                                  **{k:params[k] for k in ("requestId","artifactId","turnId") if k in params},
@@ -2348,12 +2411,12 @@ class WorkflowCoordinator:
                 current = row["artifact_id"] == run["final_artifact_id"]
             else:
                 current = (row["turn_id"] == run["current_turn_id"] and
-                           (run["state"] in ("failed","cancelled","awaiting-host","waiting-owned")
+                           (run["state"] in ("failed","interrupted","awaiting-host","waiting-owned")
                             or self._queued_lead_wakeup(connection,run)))
             if not current:
                 raise BoardError("CONFLICT", "This result was replaced by a newer turn; get again")
         else:
-            failed_boundary = (run["state"] in ("failed","cancelled") or
+            failed_boundary = (run["state"] in ("failed","interrupted") or
                                (run["state"]=="awaiting-host" and row["state"] in ("failed","interrupted")))
             if row["turn_id"] != run["current_turn_id"] or not failed_boundary:
                 raise BoardError("CONFLICT", "turnId must identify the failed current turn; get again")
@@ -2369,8 +2432,7 @@ class WorkflowCoordinator:
             run=self._run_row(connection,run_id)
             self._authorize(connection,run,params,console_authority=console_authority,action="A continuation")
             origin=self._origin(connection,run,params)
-            replay=self._continue_replay(connection,run,origin,params,requeue_cancelled=True,
-                                         console_authority=console_authority)
+            replay=self._continue_replay(connection,run,origin,params)
             if replay is not None:
                 head = self.board._head_of(connection)
                 self.db.after_commit(connection, lambda: self.board._notify(head))
@@ -2424,8 +2486,13 @@ class WorkflowCoordinator:
         self._assert_lineage_open(connection,run_id)
         reject_deleting_run(connection,run_id)
         self._require_routing_stopped(connection,run_id)
-        if target["state"] in ("accepted","concluded"):
+        if target["state"] in ("accepted","cancelled"):
             raise BoardError("CONFLICT","A finished micro task cannot continue")
+        if "continue" not in self._actions(connection, target):
+            shutdown = self.shutdown_summary(connection, run_id)
+            if shutdown["unconfirmedCount"]:
+                raise BoardError("SHUTDOWN_UNCONFIRMED", "The micro task's shutdown is unconfirmed", **shutdown)
+            raise BoardError("CONFLICT", "The micro task has active work")
         if connection.execute("SELECT 1 FROM workspace_cleanup_plans WHERE run_id=? AND state IN ('applying','applied')",(run_id,)).fetchone():
             raise BoardError("CONFLICT","The checkout is being cleaned or was removed")
         if "resolution" not in params and self._open_conflict(connection,run_id) is not None:
@@ -2535,7 +2602,7 @@ class WorkflowCoordinator:
         if task["state"] in ("running", "cancelling"):
             raise BoardError(
                 "CONFLICT",
-                "This run still has an active turn; cancel or wait for a confirmed stop before continuing",
+                "This run still has an active turn; interrupt or wait for a confirmed stop before continuing",
                 state=task["state"],
                 attemptId=attempt["attempt_id"] if attempt else None,
             )
@@ -2570,7 +2637,7 @@ class WorkflowCoordinator:
             # A rejected final review reopens the micro-task logical task for another
             # turn. This is not an execution retry of completed work
             # (which stays refused); only a micro-task run at a Host boundary may do it.
-            if run_row["state"] not in ("awaiting-host", "delivered", "waiting-owned"):
+            if run_row["state"] not in ("awaiting-host", "delivered", "waiting-owned", "interrupted"):
                 raise BoardError(
                     "CONFLICT",
                     "A completed micro-task task can only be reopened from a Host boundary",
@@ -2598,43 +2665,30 @@ class WorkflowCoordinator:
                 "UPDATE workflow_continuations SET state='queued' WHERE continuation_id=?", (continuation_id,)
             )
 
-    # -- cancel --------------------------------------------------------------
-    def cancel(self, params: dict, *, console_authority=None):
+    def interrupt(self, params: dict, *, console_authority=None):
         from ...protocol.requests import parse_request, dump_request
-        from .cancellation import for_run
-        params = dump_request(parse_request("cancel",params,audience="service"))
-        run_id=params["runId"]
+        params = dump_request(parse_request("interrupt", params, audience="service"))
+        run_id = params["runId"]
         with self.db.write() as connection:
-            run=self._run_row(connection,run_id)
-            actor,initiator=self._authorize(connection,run,params,console_authority=console_authority,action="Cancellation")
-            existing=for_run(connection,run_id)
-            if existing is not None:
-                escalate = False
+            run = self._run_row(connection, run_id)
+            actor, initiator = self._authorize(connection, run, params, console_authority=console_authority,
+                                               action="An interruption")
+            if run["state"] in ("accepted", "cancelled") or not self._tree_has_active_or_unconfirmed_work(connection, run_id):
+                raise BoardError("CONFLICT", "This micro task has no active work to interrupt")
+            existing = interruption.for_run(connection, run_id)
+            now = self.now()
+            if existing is None:
+                task = self.board._task_row(connection, {"runId": run_id})
+                self._interrupt_in_transaction(connection, run, task, params.get("note"), actor, initiator, now)
+                recorded = interruption.for_run(connection, run_id)
+            else:
+                recorded = existing
                 if console_authority is not None:
-                    ids = [run_id, *(row["owned_run_id"] for row in self._owned_micro_tasks(connection,run_id)),
-                           *(row["task_id"] for row in self._routing_tasks(connection,run_id,descendants=True))]
-                    escalate = any(row["stop_initiator"] in WRAP_UP_INITIATORS for row in connection.execute(
-                        "SELECT stop_initiator FROM attempts WHERE task_id IN (SELECT value FROM json_each(?))"
-                        " AND cancel_requested_at IS NOT NULL AND (execution_state!='finished' OR shutdown_confirmed!=1)",
-                        (canonical_json(ids),)))
-                if not escalate:
-                    return self._action_view(connection,run,stopEventId=existing["eventId"],alreadyRequested=True)
-            if run["state"] in ("accepted","concluded"):
-                raise BoardError("CONFLICT","This micro task is already closed")
-            conflict = self._open_conflict(connection, run_id)
-            if conflict is not None and not self._tree_has_stoppable_work(connection, run_id):
-                raise BoardError(
-                    "CONFLICT",
-                    "Resolve the workspace conflict before cancelling; the micro task is already stopped and "
-                    "cancellation cannot discard an unresolved out-of-scope site",
-                    conflictId=conflict["conflict_id"],
-                    paths=json.loads(conflict["evidence_json"])["blockingPaths"],
-                )
-            task=connection.execute("SELECT * FROM tasks WHERE task_id=?",(run_id,)).fetchone()
-            self._cancel_in_transaction(connection,run,task,params.get("note"),actor,initiator,self.now())
-            recorded=for_run(connection,run_id)
-            response=self._action_view(connection,self._run_row(connection,run_id),stopEventId=recorded["eventId"],alreadyRequested=existing is not None)
-            head=self.board._head_of(connection)
+                    for member_id in (run_id, *(row["owned_run_id"] for row in self._owned_micro_tasks(connection, run_id))):
+                        self._request_attempt_stop(connection, member_id, now, initiator=initiator)
+            response = self._action_view(connection, self._run_row(connection, run_id),
+                                         stopEventId=recorded["eventId"], alreadyRequested=existing is not None)
+            head = self.board._head_of(connection)
         self.board._notify(head)
         return response
 
@@ -2788,11 +2842,11 @@ class WorkflowCoordinator:
             # An interrupted end has no receipt. Select the still-unfinished
             # work again; the event records history, never an in-progress fence.
             scope = [run for run in self._control_unit(connection, identifier)
-                     if run["state"] not in ("accepted", "concluded", "delivered")]
+                     if run["state"] not in ("accepted", "cancelled", "delivered")]
             for run in scope:
                 task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (run["run_id"],)).fetchone()
-                self._cancel_owned_run(connection, task, now, explicit=run["state"] not in ("failed", "cancelled"),
-                                       actor=actor, initiator="console")
+                if self._tree_has_active_or_unconfirmed_work(connection, run["run_id"]):
+                    self._interrupt_owned_run(connection, task, now, explicit=True, actor=actor, initiator="console")
                 # End replaces the live attempt's previous stop purpose.
                 owned_tasks = [run["run_id"], *(item["task_id"] for item in self._routing_tasks(connection, run["run_id"]))]
                 for task_id in owned_tasks:
@@ -2821,32 +2875,41 @@ class WorkflowCoordinator:
             self.board.wait_change(change_seq, min(1.0, deadline - time.monotonic()))
         for original in reversed(scope):
             run_id = original["run_id"]
-            with self.db.read() as connection:
+            with self.db.write() as connection:
                 run = self._run_row(connection, run_id)
-                if run["state"] in ("accepted", "concluded", "delivered"):
+                if run["state"] in ("accepted", "cancelled", "delivered"):
+                    continue
+                if (run["continuation_count"], run["current_turn_id"]) != (
+                    original["continuation_count"], original["current_turn_id"],
+                ):
+                    continue
+                if any(child["state"] not in ("accepted", "cancelled") for child in self._owned_micro_tasks(connection, run_id)):
+                    if (not self._tree_has_active_or_unconfirmed_work(connection, run_id)
+                            and self._open_conflict(connection, run_id) is None and run["state"] != "interrupted"):
+                        task = self.board._task_row(connection, {"runId": run_id})
+                        now = self.now()
+                        self._interrupt_owned_run(connection, task, now, explicit=True, actor=actor, initiator="console")
+                        self.board._append_event(connection, "workflow.interrupted", task_id=run_id,
+                                                 payload={"actor": actor, "stopInitiator": "console", "note": request["note"]})
+                        head = self.board._head_of(connection)
+                        self.db.after_commit(connection, lambda: self.board._notify(head))
                     continue
                 try:
-                    self._expect_current(run, original)
-                except BoardError as error:
-                    if error.code == "CONFLICT" and error.message == "The micro task changed while preparing the action; get it again":
-                        continue
-                    raise
-                try:
-                    task = self._conclude_precheck(connection, run, None)
+                    task = self._cancel_precheck(connection, run)
                 except BoardError as error:
                     if error.code in ("SHUTDOWN_UNCONFIRMED", "CONFLICT"):
                         continue
                     raise
-                work = self._conclude_seal_work(connection, run, task)
+                work = self._cancel_seal_work(connection, run, task)
             try:
-                sealed = self._seal_conclusion(run_id, work)
+                sealed = self._seal_cancellation(run_id, work)
             except BoardError as error:
                 if error.code == "WORKSPACE_SCOPE_VIOLATION" and error.details.get("requestId"):
                     continue
                 raise
             with self.db.write() as connection:
                 current = self._run_row(connection, run_id)
-                if current["state"] in ("accepted", "concluded", "delivered"):
+                if current["state"] in ("accepted", "cancelled", "delivered"):
                     continue
                 try:
                     self._expect_current(current, run)
@@ -2855,12 +2918,12 @@ class WorkflowCoordinator:
                         continue
                     raise
                 try:
-                    task = self._conclude_precheck(connection, current, None)
+                    task = self._cancel_precheck(connection, current)
                 except BoardError as error:
                     if error.code in ("SHUTDOWN_UNCONFIRMED", "CONFLICT"):
                         continue
                     raise
-                self._conclude_record(connection, run_row=current, task=task, actor=actor, now=self.now(),
+                self._cancel_record(connection, run_row=current, task=task, actor=actor, now=self.now(),
                     note=request["note"],
                     reason=None if request["note"] is not None else make_reason("macro-task-ended"),
                     sealed_record=sealed)
@@ -2872,7 +2935,7 @@ class WorkflowCoordinator:
                 if error.code not in ("NOT_READY", "CONFLICT", "WORKSPACE_BUSY", "WORKSPACE_LOCKED",
                                       "STORAGE_BUSY", "TASK_DELETING", "WORKSPACE_REPOSITORY_NOT_FOUND"):
                     raise
-                # The conclusion is committed; scheduled reclamation can retry these blockers.
+                # The cancellation is committed; scheduled reclamation can retry these blockers.
         with self.db.write() as connection:
             receipt = self.board._receipt_response(connection, self.board._receipt_entry(connection, command_id, "macro_task.end", request))
             if receipt is not None:
@@ -2923,12 +2986,10 @@ class WorkflowCoordinator:
             now = self.now()
             for root_id in sorted(set(candidate_roots.values())):
                 run_row = self._run_row(connection, root_id)
-                if run_row["state"] == "cancelled":
-                    continue
-                if run_row["state"] in ("accepted", "concluded"):
+                if run_row["state"] in ("accepted", "cancelled"):
                     raise BoardError("CONFLICT", "Closed Micro task still owns active work during service stop", runId=root_id)
                 task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (root_id,)).fetchone()
-                self._cancel_in_transaction(connection, run_row, task, note, {"role": "service", "id": "stop"}, "service", now)
+                self._interrupt_in_transaction(connection, run_row, task, note, {"role": "service", "id": "stop"}, "service", now)
                 cancelled_roots.add(root_id)
             head = self.board._head_of(connection)
             counts = {"queued": 0, "active": 0}
@@ -2939,36 +3000,31 @@ class WorkflowCoordinator:
             self.board._notify(head)
         return counts, set(candidates)
 
-    def _cancel_in_transaction(self, connection, run_row, task, note: str | None, actor: dict, initiator: str,
-                               now: str, *, stop_facts: dict | None = None) -> dict:
+    def _interrupt_in_transaction(self, connection, run_row, task, note: str | None, actor: dict, initiator: str,
+                                  now: str) -> None:
         run_id = run_row["run_id"]
-        self._cancel_owned_run(connection, task, now, explicit=True, actor=actor, initiator=initiator)
-        self._cancel_owned_micro_tasks(connection, run_id, note, now, actor=actor, initiator=initiator,
-                                       stop_facts=stop_facts)
+        self._interrupt_owned_run(connection, task, now, explicit=True, actor=actor, initiator=initiator)
+        self._interrupt_owned_micro_tasks(connection, run_id, note, now, actor=actor, initiator=initiator)
         self.board._append_event(
-            connection, "workflow.cancelled", task_id=run_id, revision=None,
-            payload={"note": note, "actor": actor, "stopInitiator": initiator, "honestShutdown": True, **(stop_facts or {})},
+            connection, "workflow.interrupted", task_id=run_id, revision=None,
+            payload={"note": note, "actor": actor, "stopInitiator": initiator, "honestShutdown": True},
         )
         task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (run_id,)).fetchone()
         if self._stop_proven(connection, task) and self._open_conflict(connection, run_id) is None:
             self._release_reservations(connection, run_id, now)
-        run_row = self._run_row(connection, run_id)
-        return {
-            **self.compact(connection, run_row, task), "cancelled": True, "duplicate": False,
-        }
 
-    def _cancel_owned_micro_tasks(self, connection, run_id: str, note: str | None, now: str, *,
-                                  actor: dict, initiator: str, stop_facts: dict | None) -> None:
+    def _interrupt_owned_micro_tasks(self, connection, run_id: str, note: str | None, now: str, *,
+                                     actor: dict, initiator: str) -> None:
         """Fence the Lead's owned micro tasks before releasing their reservations."""
         rows = self._owned_micro_tasks(connection, run_id)
         for child in rows:
             task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (child["owned_run_id"],)).fetchone()
-            if self._cancel_owned_run(connection, task, now, actor=actor, initiator=initiator):
+            if self._interrupt_owned_run(connection, task, now, actor=actor, initiator=initiator):
                 self.board._append_event(
-                    connection, "workflow.lead_task_cancelled",
+                    connection, "workflow.lead_task_interrupted",
                     task_id=task["task_id"], revision=task["revision"] + 1,
-                    payload={"parentRunId": child["lead_run_id"], "cancelledByRunId": run_id, "note": note,
-                             "stopInitiator": initiator, "actor": actor, **(stop_facts or {})},
+                    payload={"parentRunId": child["lead_run_id"], "interruptedByRunId": run_id, "note": note,
+                             "stopInitiator": initiator, "actor": actor},
                 )
         for child in reversed(rows):
             task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (child["owned_run_id"],)).fetchone()
@@ -3003,7 +3059,7 @@ class WorkflowCoordinator:
             " WHERE r.run_id=? AND r.state='pending' AND d.status IN ('queued','running') LIMIT 1", (run_id,),
         ).fetchone()
         if pending is not None:
-            raise BoardError("CONFLICT", "Model selection is still pending; wait or cancel its owning Micro task before continuing")
+            raise BoardError("CONFLICT", "Model selection is still pending; wait or interrupt its owning micro task before continuing")
 
     def _cancel_routes(self, connection, run_id: str, reason: dict, now: str, *,
                        actor: dict | None = None, initiator: str = "unknown") -> bool:
@@ -3034,20 +3090,9 @@ class WorkflowCoordinator:
 
     def _stop_proven(self, connection, task) -> bool:
         """Only unclaimed work or durable finished+confirmed attempts prove stop."""
-        if task is None:
-            return False
-        evidence = connection.execute(
-            "SELECT COUNT(*) AS total, SUM(CASE WHEN execution_state != 'finished' OR shutdown_confirmed != 1"
-            " THEN 1 ELSE 0 END) AS unconfirmed FROM attempts WHERE task_id=?", (task["task_id"],),
-        ).fetchone()
-        if evidence["unconfirmed"]:
-            return False
-        for attempt_id in {task["active_attempt_id"], task["selected_attempt_id"]}:
-            if attempt_id and connection.execute(
-                "SELECT 1 FROM attempts WHERE attempt_id=? AND task_id=?", (attempt_id, task["task_id"]),
-            ).fetchone() is None:
-                return False
-        return bool(evidence["total"]) or task["state"] not in ("running", "cancelling", "reconciliation-needed")
+        return task is not None and connection.execute(
+            micro_task.UNCONFIRMED_STOPS_SQL + " AND task.task_id=?", (task["task_id"],),
+        ).fetchone() is None
 
     def shutdown_summary(self, connection, run_id: str) -> dict:
         """Bounded aggregate evidence over the complete owned lineage, not PIDs."""
@@ -3069,7 +3114,7 @@ class WorkflowCoordinator:
     def _terminal_ancestor(self, connection, run_id: str):
         return connection.execute(
             "SELECT r.run_id,r.state FROM workflow_lead_tasks l JOIN workflow_runs r ON r.run_id=l.lead_run_id"
-            " WHERE l.owned_run_id=? AND r.state IN ('cancelled','accepted','concluded')", (run_id,),
+            " WHERE l.owned_run_id=? AND r.state IN ('accepted','cancelled')", (run_id,),
         ).fetchone()
 
     def _assert_lineage_open(self, connection, run_id: str) -> None:
@@ -3102,61 +3147,52 @@ class WorkflowCoordinator:
             changed = True
         return changed
 
-    def _cancel_owned_run(self, connection, task, now: str, *, explicit: bool = False,
-                          actor: dict | None = None, initiator: str = "unknown") -> bool:
+    def _interrupt_owned_run(self, connection, task, now: str, *, explicit: bool = False,
+                             actor: dict | None = None, initiator: str = "unknown") -> bool:
         run_id = task["task_id"]
-        run_row = self._run_row(connection, run_id)
-        preserved_conflict = self._open_conflict_request(connection, run_id)
-        # An already fenced run may need a stop escalation, but has no new
-        # cancellation to record for its owner. An open workspace conflict keeps
-        # its boundary request open until resolved so the site never deadlocks.
-        cancel_micro_task = (
-            preserved_conflict is None
-            and (explicit or run_row["state"] not in ("delivered", "accepted", "concluded", "failed", "cancelled"))
-        )
-        if preserved_conflict is not None:
-            connection.execute(
-                "UPDATE workflow_requests SET state='cancelled', updated_at=?"
-                " WHERE run_id=? AND state='open' AND request_id!=?",
-                (now, run_id, preserved_conflict["request_id"]),
-            )
-        else:
-            connection.execute(
-                "UPDATE workflow_requests SET state='cancelled', updated_at=? WHERE run_id=? AND state='open'",
-                (now, run_id),
-            )
+        run = self._run_row(connection, run_id)
+        if run["state"] in ("accepted", "cancelled") or (
+            not explicit and not self._run_has_active_or_unconfirmed_work(connection, run_id)
+        ):
+            return False
+        conflict = self._open_conflict_request(connection, run_id)
         connection.execute(
-            "UPDATE workflow_continuations SET state='cancelled' WHERE run_id=? AND state IN ('recorded','queued')", (run_id,),
+            "UPDATE workflow_requests SET state='cancelled', updated_at=?"
+            " WHERE run_id=? AND state='open' AND request_id IS NOT ?",
+            (now, run_id, conflict["request_id"] if conflict else None),
         )
+        pending = connection.execute(
+            "UPDATE workflow_continuations SET state='cancelled' WHERE run_id=? AND state IN ('recorded','queued')",
+            (run_id,),
+        ).rowcount
         self._revoke_credentials(connection, run_id)
-        self._cancel_routes(connection, run_id, make_reason("micro-task-cancelled"), now, actor=actor,
-                            initiator=initiator)
-        if preserved_conflict is not None:
-            if (run_row["state"], run_row["active_request_id"]) != ("awaiting-host", preserved_conflict["request_id"]):
-                connection.execute(
-                    "UPDATE workflow_runs SET state='awaiting-host', active_request_id=?, updated_at=? WHERE run_id=?",
-                    (preserved_conflict["request_id"], now, run_id),
-                )
-        elif cancel_micro_task:
-            connection.execute(
-                "UPDATE workflow_runs SET state='cancelled', active_request_id=NULL, updated_at=? WHERE run_id=?",
-                (now, run_id),
-            )
-        elif run_row["active_request_id"]:
-            connection.execute(
-                'UPDATE workflow_runs SET active_request_id=NULL, updated_at=? WHERE run_id=?', (now, run_id),
-            )
+        self._cancel_routes(connection, run_id, make_reason("micro-task-cancelled"), now,
+                            actor=actor, initiator=initiator)
         stopped = self._stop_proven(connection, task)
-        if task["state"] not in ("completed", "concluded", "failed", "cancelled"):
-            self.board._transition_task(connection, task, "cancelled" if stopped else "cancelling")
-            task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (run_id,)).fetchone()
-            queue_reason = "awaiting-host" if preserved_conflict is not None and task["active_attempt_id"] is None else None
-            connection.execute("UPDATE tasks SET queue_reason=?, updated_at=? WHERE task_id=?", (queue_reason, now, run_id))
-        elif cancel_micro_task and task["active_attempt_id"] is None and task["queue_reason"] is not None:
-            connection.execute("UPDATE tasks SET queue_reason=NULL, updated_at=? WHERE task_id=?", (now, run_id))
         if not stopped:
+            if task["state"] in ("queued", "running", "cancelling", "reconciliation-needed"):
+                self.board._transition_task(connection, task, "cancelling")
             self._request_attempt_stop(connection, run_id, now, initiator=initiator)
-        return cancel_micro_task
+        elif task["state"] == "queued":
+            self.board._transition_task(connection, task, "interrupted")
+        request_id = conflict["request_id"] if conflict else None
+        state = run["state"]
+        if conflict is not None:
+            state = "awaiting-host"
+        elif stopped:
+            state = "interrupted"
+            if pending or (task["state"] == "queued" and run["state"] == "executing"):
+                request_id = self._record_system_request(
+                    connection, run, make_reason("workflow.interrupted-before-turn"), {}, now, sync=False,
+                )
+        connection.execute(
+            "UPDATE workflow_runs SET state=?, active_request_id=?, updated_at=? WHERE run_id=?",
+            (state, request_id, now, run_id),
+        )
+        if stopped:
+            connection.execute("UPDATE tasks SET queue_reason=?, updated_at=? WHERE task_id=?",
+                               ("awaiting-host" if conflict else None, now, run_id))
+        return True
 
     def _late_cancelled_turn(self, connection, run_row, turn_row, attempt, payload, now, output_record):
         """Keep real receipt/artifact evidence without reopening a fenced micro task."""
@@ -3366,8 +3402,8 @@ class WorkflowCoordinator:
         run_id = run_row["run_id"]
         # Acceptance is bound to the current delivered micro task, never to a Host
         # decision boundary or an older attempt’s output.
-        if run_row["state"] == "concluded":
-            raise BoardError("CONFLICT", "This micro task already has a recorded conclusion; it is closed without acceptance", runId=run_id)
+        if run_row["state"] == "cancelled":
+            raise BoardError("CONFLICT", "This micro task already has a recorded cancellation; it is closed without acceptance", runId=run_id)
         host_completion = run_row["state"] == "awaiting-host"
         if run_row['checkout'] == 'none' and host_completion:
             raise BoardError('NOT_READY', 'A none acceptance requires a returned completed result')
@@ -3383,15 +3419,17 @@ class WorkflowCoordinator:
             unfinished = connection.execute(
                 "SELECT r.run_id,r.state,COUNT(*) OVER() AS total FROM workflow_lead_tasks l"
                 " JOIN workflow_runs r ON r.run_id=l.owned_run_id"
-                " WHERE l.lead_run_id=? AND r.state NOT IN ('accepted','concluded')"
+                " WHERE l.lead_run_id=? AND r.state NOT IN ('accepted','cancelled')"
                 " ORDER BY l.created_at,r.run_id LIMIT ?", (run_id, MAX_CHILD_VIEW),
             ).fetchall()
             if unfinished:
                 raise BoardError(
-                    "NOT_READY", "Accept or conclude every owned micro task before accepting its Lead; continue or conclude the Lead",
+                    "NOT_READY", "Accept or cancel every owned micro task before accepting its Lead; continue or cancel the Lead",
                     unfinishedOwnedMicroTasks=[{"runId": row["run_id"], "state": row["state"]} for row in unfinished],
                     unfinishedOwnedMicroTaskTotal=unfinished[0]["total"],
                 )
+        if self._tree_has_active_or_unconfirmed_work(connection, run_id):
+            raise BoardError("SHUTDOWN_UNCONFIRMED", "The micro task still has active or unconfirmed work")
         if host_completion:
             self._lineage_stop_evidence(connection, run_row, "Host completion")
             if self._open_conflict(connection, run_id) is not None:
@@ -3644,80 +3682,71 @@ class WorkflowCoordinator:
         )
         return sorted({path for row in rows for path in json.loads(row["conflicting_paths_json"])} & excluded)
 
-    def conclude(self,params,*,console_authority=None):
-        from ...protocol.requests import parse_request,dump_request
-        params=dump_request(parse_request("conclude",params,audience="service"))
-        run_id=params["runId"]
+    def cancel(self, params, *, console_authority=None):
+        from ...protocol.requests import parse_request, dump_request
+        params = dump_request(parse_request("cancel", params, audience="service"))
+        run_id = params["runId"]
+        artifact_id = params.get("artifactId")
         with self.db.read() as connection:
-            run=self._run_row(connection,run_id)
-            self._authorize(connection,run,params,console_authority=console_authority,action="A conclusion")
-            replay=self._conclude_replay(connection,run,params)
+            run = self._run_row(connection, run_id)
+            self._authorize(connection, run, params, console_authority=console_authority, action="A cancellation")
+            replay = self._cancel_replay(connection, run, params)
             if replay is not None:
                 return replay
-            self._conclude_artifact(connection,run,params.get("artifactId"))
-        descendants=self._stop_for_conclusion(run_id,params,console_authority)
-        with self.db.read() as connection:
-            run=self._run_row(connection,run_id)
-            self._authorize(connection,run,params,console_authority=console_authority,action="A conclusion")
-            replay=self._conclude_replay(connection,run,params)
-            if replay is not None:
-                return replay
-            self._conclude_artifact(connection,run,params.get("artifactId"))
-            task=self._conclude_precheck(connection,run,None)
-            work=[{"snapshot":run,"work":self._conclude_seal_work(connection,run,task),"note":params["note"],"reason":None}]
-            for child_id in descendants:
-                child=self._run_row(connection,child_id)
-                child_task=self._conclude_precheck(connection,child,None)
-                work.append({"snapshot":child,"work":self._conclude_seal_work(connection,child,child_task),
-                             "note":None,
-                             "reason":make_reason("lead.owned-concluded",leadRunId=run_id)})
-        for item in work:
-            item["sealed"]=self._seal_conclusion(item["snapshot"]["run_id"],item["work"])
-        now=self.now()
+            task = self._cancel_precheck(connection, run)
+            self._cancel_artifact(connection, run, artifact_id)
+            children = [self._run_row(connection, row["owned_run_id"])
+                        for row in reversed(self._owned_micro_tasks(connection, run_id))
+                        if row["state"] not in ("accepted", "cancelled")]
+            members = [(child, self._cancel_precheck(connection, child)) for child in children] + [(run, task)]
+            work = [(member, self._cancel_seal_work(connection, member, task)) for member, task in members]
+        sealed = [(member, self._seal_cancellation(member["run_id"], work_item)) for member, work_item in work]
+        now = self.now()
         with self.db.write() as connection:
-            run=self._run_row(connection,run_id)
-            actor,_=self._authorize(connection,run,params,console_authority=console_authority,action="A conclusion")
-            replay=self._conclude_replay(connection,run,params)
+            current = self._run_row(connection, run_id)
+            actor, _ = self._authorize(connection, current, params, console_authority=console_authority,
+                                       action="A cancellation")
+            replay = self._cancel_replay(connection, current, params)
             if replay is not None:
                 return replay
-            origin=self._conclude_artifact(connection,run,params.get("artifactId"))
-            for item in reversed(work):
-                member=self._run_row(connection,item["snapshot"]["run_id"])
-                self._expect_current(member,item["snapshot"])
-                task=connection.execute("SELECT * FROM tasks WHERE task_id=?",(member["run_id"],)).fetchone()
-                result=self._conclude_record(connection,run_row=member,task=task,actor=actor,now=now,note=item["note"],
-                                              reason=item["reason"],sealed_record=item["sealed"])
-                if member["run_id"]==run_id:
-                    conclusion_id=result["conclusionId"]
+            self._expect_current(current, run)
+            task = self._cancel_precheck(connection, current)
+            origin = self._cancel_artifact(connection, current, artifact_id)
+            for snapshot, record in sealed[:-1]:
+                child = self._run_row(connection, snapshot["run_id"])
+                self._expect_current(child, snapshot)
+                child_task = self._cancel_precheck(connection, child)
+                self._cancel_record(connection, run_row=child, task=child_task, actor=actor, now=now, note=None,
+                                    reason=make_reason("lead.owned-cancelled", leadRunId=run_id), sealed_record=record)
+            cancellation_id = self._cancel_record(connection, run_row=current, task=task, actor=actor, now=now,
+                                                  note=params["note"], sealed_record=sealed[-1][1])
             if origin is not None:
-                bound=connection.execute("UPDATE workflow_artifacts SET response_kind='conclude',response_id=? WHERE artifact_id=? AND response_kind IS NULL",
-                                         (conclusion_id,origin["artifact_id"]))
-                if bound.rowcount!=1:
-                    raise BoardError("CONFLICT","A different action already answered this artifact; get again")
-            head=self.board._head_of(connection)
+                connection.execute("UPDATE workflow_artifacts SET response_kind='cancel',response_id=? WHERE artifact_id=?",
+                                   (cancellation_id, artifact_id))
+            head = self.board._head_of(connection)
         self.board._notify(head)
-        for child_id in descendants:
-            self._reclaim_checkout(run_id=child_id)
-        reclaimed=self._reclaim_checkout(run_id=run_id)
+        for child in children:
+            self._reclaim_checkout(run_id=child["run_id"])
+        reclaimed = self._reclaim_checkout(run_id=run_id)
         with self.db.read() as connection:
-            return self._action_view(connection,self._run_row(connection,run_id),conclusionId=conclusion_id,alreadyResponded=False,
-                                     **{k:params[k] for k in ("artifactId",) if k in params},reclaim=reclaimed)
+            return self._action_view(connection, self._run_row(connection, run_id), cancellationId=cancellation_id,
+                                     alreadyResponded=False, reclaim=reclaimed,
+                                     **({"artifactId": artifact_id} if artifact_id is not None else {}))
 
-
-    def _conclude_replay(self,connection,run,params):
-        concluded=host_conclusions.current(connection,run)
-        if concluded is None:
+    def _cancel_replay(self,connection,run,params):
+        recorded=workflow_cancellations.current(connection,run)
+        if recorded is None:
             return None
-        if concluded["note"]!=params["note"]:
-            raise BoardError("CONFLICT","This micro task already has a different conclusion; get again")
-        bound=connection.execute("SELECT artifact_id FROM workflow_artifacts WHERE response_kind='conclude' AND response_id=?",(concluded["conclusion_id"],)).fetchone()
+        if recorded["note"]!=params["note"]:
+            raise BoardError("CONFLICT","This micro task already has a different cancellation; get again")
+        bound=connection.execute("SELECT artifact_id FROM workflow_artifacts WHERE response_kind='cancel' AND response_id=?",(recorded["cancellation_id"],)).fetchone()
         if (bound[0] if bound is not None else None)!=params.get("artifactId"):
-            raise BoardError("CONFLICT","This conclusion answered a different artifact; get again")
-        return self._action_view(connection,run,conclusionId=concluded["conclusion_id"],alreadyResponded=True,
+            raise BoardError("CONFLICT","This cancellation answered a different artifact; get again")
+        return self._action_view(connection,run,cancellationId=recorded["cancellation_id"],alreadyResponded=True,
                                  **{k:params[k] for k in ("artifactId",) if k in params})
 
 
-    def _conclude_artifact(self,connection,target,artifact_id):
+    def _cancel_artifact(self,connection,target,artifact_id):
         if artifact_id is None:
             if target["state"]=="delivered" and target["final_artifact_id"] is not None:
                 raise BoardError("INVALID_ARGUMENT","A delivered result must be answered by artifactId",field="artifactId")
@@ -3726,56 +3755,13 @@ class WorkflowCoordinator:
         if row is None:
             raise BoardError("NOT_FOUND","This artifact does not belong to the addressed micro task")
         current = (row["artifact_id"] == target["final_artifact_id"] if target["state"] == "delivered" else
-                   target["state"] in ("failed", "cancelled") and row["turn_id"] == target["current_turn_id"]
+                   target["state"] in ("failed", "interrupted", "awaiting-host") and row["turn_id"] == target["current_turn_id"]
                    and row["kind"] in ("output", "partial-output", "resolved-output", "result"))
         if row["response_kind"] is not None or not current:
             raise BoardError("CONFLICT","This artifact was already answered or replaced; get again")
         return row
 
-    def _stop_for_conclusion(self, target_id, params, console_authority) -> list[str]:
-        """Fence every owned run using cancellation before sealing any conclusion."""
-        from .cancellation import for_run
-
-        with self.db.write() as connection:
-            target = self._run_row(connection, target_id)
-            actor, initiator = self._authorize(connection, target, params, console_authority=console_authority,
-                                                action="A Host conclusion")
-            self._conclude_artifact(connection, target, params.get("artifactId"))
-            if target["state"] in ("accepted", "concluded"):
-                return []
-            descendants = [row["owned_run_id"] for row in reversed(self._owned_micro_tasks(connection, target_id))
-                           if row["state"] not in ("accepted", "concluded")]
-            # These blockers cannot be resolved beneath a fenced ancestor. Check
-            # the entire conclusion scope before cancelling any request or run.
-            for run_id in (target_id, *descendants):
-                self._conclude_blockers(connection, run_id)
-            task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (target_id,)).fetchone()
-            stop_facts = {"leadRunId": target_id} if target["delegation_authority"] else None
-            now = self.now()
-            if target["state"] not in ("failed", "cancelled", "delivered"):
-                if for_run(connection, target_id) is None:
-                    self._cancel_in_transaction(connection, target, task, None, actor, initiator, now,
-                                                stop_facts=stop_facts)
-                else:
-                    self._cancel_owned_run(connection, task, now, explicit=True, actor=actor, initiator=initiator)
-                    self._cancel_owned_micro_tasks(connection, target_id, None, now, actor=actor, initiator=initiator,
-                                                   stop_facts=stop_facts)
-            else:
-                # Stopping a failed/delivered execution must preserve its recorded
-                # outcome; only active work receives a new cancellation state.
-                self._cancel_owned_run(connection, task, now, actor=actor, initiator=initiator)
-                self._cancel_owned_micro_tasks(connection, target_id, None, now, actor=actor, initiator=initiator,
-                                               stop_facts=stop_facts)
-            summary = self.shutdown_summary(connection, target_id)
-            head = self.board._head_of(connection)
-        self.board._notify(head)
-        if not summary["selfConfirmed"] or not summary["descendantsConfirmed"]:
-            raise BoardError("SHUTDOWN_UNCONFIRMED", "Cancellation is recorded; shutdown is not confirmed and no conclusion has been recorded",
-                             cancellationRecorded=True, conclusionRecorded=False,
-                             unconfirmedRunIds=summary["unconfirmedRunIds"], unconfirmedCount=summary["unconfirmedCount"])
-        return descendants
-
-    def _seal_conclusion(self, run_id: str, work) -> dict | None:
+    def _seal_cancellation(self, run_id: str, work) -> dict | None:
         if work is None:
             return None
         manifest, allowed, abandoned_excluded, attempt_id = work
@@ -3792,24 +3778,24 @@ class WorkflowCoordinator:
             if error.code == "WORKSPACE_SCOPE_VIOLATION":
                 evidence = error.details.get("evidence")
                 observed = evidence.get("observedFingerprint") if isinstance(evidence, dict) else None
-                request_id, conflict_ids = self._open_conclusion_scope_conflict(run_id, attempt_id, observed)
+                request_id, conflict_ids = self._open_cancellation_scope_conflict(run_id, attempt_id, observed)
                 details = {"paths": error.details.get("paths")}
                 if request_id is not None:
                     details.update(requestId=request_id, conflictIds=conflict_ids)
                 raise BoardError(
                     "WORKSPACE_SCOPE_VIOLATION",
-                    "The checkout holds changes outside the authorized write scope; conclude cannot seal them as a partial output",
+                    "The checkout holds changes outside the authorized write scope; cancel cannot seal them as a partial output",
                     **details,
                 ) from error
             raise
 
-    def _open_conclusion_scope_conflict(
+    def _open_cancellation_scope_conflict(
         self, run_id: str, attempt_id: str, observed_fingerprint: str | None = None,
     ) -> tuple[str | None, list[str]]:
-        """Turn an unrecorded out-of-scope conclusion site into a resolvable Host conflict boundary."""
+        """Turn an unrecorded out-of-scope cancellation site into a resolvable Host conflict boundary."""
         with self.db.read() as connection:
             run_row = self._run_row(connection, run_id)
-            if run_row["state"] in ("accepted", "concluded") or run_row["checkout"] == "none":
+            if run_row["state"] in ("accepted", "cancelled") or run_row["checkout"] == "none":
                 return None, []
             turn_row = connection.execute(
                 "SELECT * FROM workflow_turns WHERE run_id=? AND attempt_id=? ORDER BY turn_index DESC LIMIT 1",
@@ -3818,6 +3804,7 @@ class WorkflowCoordinator:
             attempt_row = connection.execute("SELECT * FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
             if turn_row is None or attempt_row is None:
                 return None, []
+            snapshot = run_row
             manifest = turn_manifest(self.board.directory, json.loads(turn_row["input_json"]))
         try:
             records = workspace_module().scope_conflicts(self.board.directory, manifest, run_id, attempt_id)
@@ -3829,8 +3816,11 @@ class WorkflowCoordinator:
             return None, []
         with self.db.write() as connection:
             run_row = self._run_row(connection, run_id)
-            if run_row["state"] in ("accepted", "concluded"):
+            if run_row["state"] in ("accepted", "cancelled"):
                 return None, []
+            self._expect_current(run_row, snapshot)
+            if self._tree_has_active_or_unconfirmed_work(connection, run_id):
+                raise BoardError("CONFLICT", "The micro task resumed before the workspace conflict was recorded")
             existing_conflict = self._open_conflict(connection, run_id)
             if existing_conflict is not None:
                 existing_req = self._open_conflict_request(connection, run_id)
@@ -3850,7 +3840,7 @@ class WorkflowCoordinator:
             conflict_ids = self._record_scope_conflicts(connection, run_row, turn_row, attempt_row, now, records=records)
             if not conflict_ids:
                 return None, []
-            if run_row["state"] == "cancelled":
+            if run_row["state"] == "interrupted":
                 connection.execute(
                     "UPDATE workflow_runs SET state='awaiting-host', updated_at=? WHERE run_id=?",
                     (now, run_id),
@@ -3870,33 +3860,24 @@ class WorkflowCoordinator:
         with self.db.read() as connection:
             reject_deleting_run(connection, run_id)
 
-    def _conclude_blockers(self, connection, run_id: str) -> None:
-        """Conditions cancellation must not erase and sealing must recheck."""
+    def _cancel_precheck(self, connection, run_row):
+        run_id = run_row["run_id"]
         reject_deleting_run(connection, run_id)
+        if self._tree_has_active_or_unconfirmed_work(connection, run_id):
+            summary = self.shutdown_summary(connection, run_id)
+            if summary["unconfirmedCount"]:
+                raise BoardError("SHUTDOWN_UNCONFIRMED", "Shutdown is unconfirmed", **summary)
+            raise BoardError("CONFLICT", "Interrupt active work before cancelling")
+        if run_row["state"] not in ("delivered", "interrupted", "failed", "awaiting-host"):
+            raise BoardError("CONFLICT", "The micro task is unavailable for cancellation", runId=run_id)
         conflict = self._open_conflict(connection, run_id)
         if conflict is not None:
-            raise BoardError(
-                "CONFLICT",
-                "Resolve the workspace conflict before concluding; an unresolved out-of-scope site is never "
-                "sealed by a conclusion",
-                conflictId=conflict["conflict_id"],
-                paths=json.loads(conflict["evidence_json"])["blockingPaths"],
-            )
-        if connection.execute("SELECT 1 FROM workflow_continuations WHERE run_id=? AND state IN ('recorded','queued') LIMIT 1", (run_id,)).fetchone():
-            raise BoardError("CONFLICT", "A continuation is still pending")
+            raise BoardError("CONFLICT", "Resolve the workspace conflict before cancelling",
+                             conflictId=conflict["conflict_id"],
+                             paths=json.loads(conflict["evidence_json"])["blockingPaths"])
+        return self.board._task_row(connection, {"runId": run_id})
 
-    def _conclude_precheck(self, connection, run_row, task) -> dict:
-        """Everything that must hold before one micro task may be concluded."""
-        run_id = run_row["run_id"]
-        self._conclude_blockers(connection, run_id)
-        if run_row["state"] in ("accepted", "concluded"):
-            raise BoardError("CONFLICT", "A finished micro task cannot receive another conclusion", runId=run_id)
-        task = task or connection.execute("SELECT * FROM tasks WHERE task_id=?", (run_id,)).fetchone()
-        self._require_routing_stopped(connection, run_id)
-        self._lineage_stop_evidence(connection, run_row, "A Host conclusion")
-        return task
-
-    def _conclude_seal_work(self, connection, run_row, task):
+    def _cancel_seal_work(self, connection, run_row, task):
         """Preserve managed work; an existing checkout seals only unsealed turns."""
         if run_row["checkout"] == "none":
             return None
@@ -3920,11 +3901,10 @@ class WorkflowCoordinator:
         abandoned_excluded = self._abandoned_excluded_paths(connection, run_row["run_id"], manifest)
         return manifest, allowed, abandoned_excluded, task["selected_attempt_id"]
 
-    def _conclude_record(self, connection, *, run_row, task, actor: dict, now: str, note: str | None,
-                         sealed_record: dict | None, reason: dict | None = None) -> dict:
-        """Insert the conclusion row, the Host partial artifact and the events atomically."""
+    def _cancel_record(self, connection, *, run_row, task, actor: dict, now: str, note: str | None,
+                         sealed_record: dict | None, reason: dict | None = None) -> str:
+        """Insert the cancellation row, the Host partial artifact and the events atomically."""
         run_id = run_row["run_id"]
-        task = self._conclude_precheck(connection, run_row, task)
         attempt_id = task["selected_attempt_id"]
         turn = connection.execute(
             "SELECT * FROM workflow_turns WHERE run_id=? AND attempt_id=? ORDER BY turn_index DESC LIMIT 1",
@@ -3937,9 +3917,9 @@ class WorkflowCoordinator:
                 attempt_id=attempt_id, turn_id=turn["turn_id"] if turn is not None else None,
                 now=now,
             )
-        identifier = "conclusion-" + str(uuid.uuid4())
+        identifier = "cancel-" + str(uuid.uuid4())
         connection.execute(
-            'INSERT INTO workflow_host_conclusions(conclusion_id, run_id, attempt_id, execution_status, note, reason_code, reason_params_json, artifact_id, actor_role, actor_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT INTO workflow_cancellations(cancellation_id, run_id, attempt_id, execution_status, note, reason_code, reason_params_json, artifact_id, actor_role, actor_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
             (identifier,run_id,attempt_id,run_row["state"],note,reason["code"] if reason else None,canonical_json(reason["params"]) if reason else None,partial_artifact_id,actor["role"],actor.get("id"),now,),
         )
         if sealed_record is not None:
@@ -3948,21 +3928,21 @@ class WorkflowCoordinator:
                 payload={"partial": True, "verified": True, "final": False, "artifactId": partial_artifact_id,
                          "actor": actor},
             )
-        self.board._append_event(
-            connection, "workflow.host_concluded", task_id=run_id,
-            attempt_id=attempt_id, revision=None,
-            payload={"conclusionId": identifier, "executionStatus": run_row["state"], "actor": actor,
-                     "partialArtifactId": partial_artifact_id, **({"reason": reason} if reason else {})},
-        )
-        self.board._transition_task(connection, task, "concluded")
+        connection.execute("UPDATE workflow_requests SET state='cancelled',updated_at=? WHERE run_id=? AND state='open'",
+                           (now, run_id))
+        self.board._transition_task(connection, task, "cancelled")
         connection.execute("UPDATE tasks SET queue_reason=NULL WHERE task_id=?", (run_id,))
-        connection.execute("UPDATE workflow_runs SET state='concluded', workspace_id=NULL, workspace_manifest_sha256=NULL WHERE run_id=?", (run_id,))
+        connection.execute("UPDATE workflow_runs SET state='cancelled', active_request_id=NULL, workspace_id=NULL, workspace_manifest_sha256=NULL WHERE run_id=?", (run_id,))
         self._release_reservations(connection, run_id, now)
         accumulate_overall(connection, run_id)
-        connection.execute("UPDATE workflow_runs SET updated_at=? WHERE run_id=?", (now,run_row["run_id"]))
-        run_row = self._run_row(connection, run_row["run_id"])
-        task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (run_id,)).fetchone()
-        return self._action_view(connection,run_row,conclusionId=identifier)
+        connection.execute("UPDATE workflow_runs SET updated_at=? WHERE run_id=?", (now, run_id))
+        self.board._append_event(
+            connection, "workflow.host_cancelled", task_id=run_id,
+            attempt_id=attempt_id, revision=task["revision"] + 1,
+            payload={"cancellationId": identifier, "executionStatus": run_row["state"], "actor": actor,
+                     "partialArtifactId": partial_artifact_id, **({"reason": reason} if reason else {})},
+        )
+        return identifier
 
 
 
@@ -4333,7 +4313,7 @@ class WorkflowCoordinator:
                     )
                 elif ancestor is not None:
                     task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (run_id,)).fetchone()
-                    self._cancel_owned_run(connection, task, now, explicit=True, actor=actor, initiator=initiator)
+                    self._interrupt_owned_run(connection, task, now, explicit=True, actor=actor, initiator=initiator)
                     task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (run_id,)).fetchone()
                     if self._stop_proven(connection, task):
                         self._release_reservations(connection, run_id, now)
@@ -4374,8 +4354,8 @@ class WorkflowCoordinator:
         checkout_root = manifest["checkoutRoot"] if manifest is not None else checkout_root
         workspace_id = manifest["workspaceId"] if manifest is not None else workspace_id
         reasons = []
-        conclusion = host_conclusions.current(connection, run_row)
-        if run_row["state"] not in ("accepted", "concluded"):
+        cancellation = workflow_cancellations.current(connection, run_row)
+        if run_row["state"] not in ("accepted", "cancelled"):
             reasons.append("not-accepted")
         final_artifact = None
         if run_row["final_artifact_id"]:
@@ -4385,9 +4365,9 @@ class WorkflowCoordinator:
             ).fetchone()
         integration = (self._find_integration(connection, run_row["run_id"], final_artifact["artifact_id"])
                        if final_artifact is not None else None)
-        if final_artifact is None and conclusion is None:
+        if final_artifact is None and cancellation is None:
             reasons.append("final-artifact-missing")
-        elif integration is None and conclusion is None:
+        elif integration is None and cancellation is None:
             reasons.append("integration-missing")
         summary = self.shutdown_summary(connection, run_row["run_id"])
         if not (summary["selfConfirmed"] and summary["descendantsConfirmed"]):
@@ -4410,7 +4390,7 @@ class WorkflowCoordinator:
         ).fetchone()["count"]):
             reasons.append("workspace-dependency")
         evidence = {
-            "hostConclusion": host_conclusions.view(conclusion),
+            "cancellation": workflow_cancellations.view(cancellation),
             "attemptId": task["selected_attempt_id"],
             "acceptance": {"state": run_row["state"], "acceptedAt": task["accepted_at"],
                            "verdict": "accepted" if task["accepted_at"] else None},
@@ -4756,33 +4736,32 @@ class WorkflowCoordinator:
         ).fetchone()
         if run_row is None:
             return None
+        cancellation = workflow_cancellations.current(connection, run_row)
+        request = self._open_boundary(connection, run_row)
         extension = {
             "state": run_row["state"],
             "checkout": run_row['checkout'],
             "projectKind": run_row['project_kind'],
             "awaitingHost": run_row["state"] == "awaiting-host",
             "continuationCount": run_row["continuation_count"],
-            "activeRequestId": run_row["active_request_id"],
+            "activeRequestId": request["request_id"] if request is not None else None,
             "finalArtifactId": run_row["final_artifact_id"],
             "currentTurnId": run_row["current_turn_id"],
             "actions": self._actions(connection,run_row),
-            "hostConclusion": host_conclusions.view(host_conclusions.current(connection, run_row)),
+            "cancellation": workflow_cancellations.view(cancellation),
+            "interruption": self._interruption(connection, run_row, cancellation),
         }
         extension.update(self._run_none_notice(connection, run_row))
         if (current_scope() or {}).get("kind") != AGENT_KIND:
             extension.update(title=run_row["title"], macroTaskId=run_row["macro_task_id"])
-        if run_row["active_request_id"]:
-            request = connection.execute(
-                "SELECT * FROM workflow_requests WHERE request_id=?", (run_row["active_request_id"],)
-            ).fetchone()
-            if request is not None:
-                extension["requestSummary"] = request["summary"]
-                extension["requestReason"] = request_reason(connection, request)
-                payload = json.loads(request["payload_json"])
-                extension["requestRouting"] = payload.get("source") == "routing"
-                boundary = self._request_view(request, connection=connection).get("routingBoundary")
-                if boundary is not None:
-                    extension["routingBoundary"] = boundary
+        if request is not None:
+            extension["requestSummary"] = request["summary"]
+            extension["requestReason"] = request_reason(connection, request)
+            payload = json.loads(request["payload_json"])
+            extension["requestRouting"] = payload.get("source") == "routing"
+            boundary = self._request_view(request, connection=connection).get("routingBoundary")
+            if boundary is not None:
+                extension["routingBoundary"] = boundary
         return extension
 
     @staticmethod
@@ -4844,12 +4823,12 @@ class WorkflowCoordinator:
             return "awaiting-owned"
         if run_row["state"] == "delivered":
             return "awaiting-acknowledgement"
-        if run_row["state"] == "concluded":
-            return "workflow-concluded"
-        if run_row["state"] == "accepted":
-            return "workflow-accepted"
         if run_row["state"] == "cancelled":
             return "workflow-cancelled"
+        if run_row["state"] == "accepted":
+            return "workflow-accepted"
+        if run_row["state"] == "interrupted":
+            return "workflow-interrupted"
         return "workflow-failed"
 
     # -- turn lifecycle ------------------------------------------------------
@@ -5497,7 +5476,7 @@ class WorkflowCoordinator:
                         details = dict(problem["details"])
                         details["handoffCommit"] = details.pop("baseCommit")
                         problem.update(
-                            message="The checkout changed after the previous turn was sealed; cancel and conclude this micro task "
+                            message="The checkout changed after the previous turn was sealed; cancel this micro task "
                                     "and start a new one from the current checkout state. Compare the working tree with the "
                                     "handoff commit in Git for the full diff",
                             details=details,
@@ -5571,7 +5550,7 @@ class WorkflowCoordinator:
 
     def owned_event(self, connection, *, task_id: str | None, kind: str, seq: int, now: str) -> None:
         """Ring a parked Lead's doorbell when its owned await has a new message."""
-        if task_id is not None and kind in {"task.completed", "task.cancelled", "task.failed", "task.reconciliation-needed", "attempt.released"}:
+        if task_id is not None and kind in {"task.completed", "task.cancelled", "task.interrupted", "task.failed", "task.reconciliation-needed", "attempt.released"}:
             self._owned_descendant_reported(connection, task_id, seq)
         if task_id is None and kind != 'service.issue':
             return
@@ -5603,9 +5582,9 @@ class WorkflowCoordinator:
             " JOIN decision_requests decision ON decision.decision_id=route.decision_id"
             " JOIN workflow_lead_tasks l ON l.owned_run_id=route.run_id"
             " JOIN workflow_runs r ON r.run_id=l.owned_run_id"
-            " WHERE decision.task_id=? AND r.state='cancelled'", (task_id,),
+            " WHERE decision.task_id=? AND r.state IN ('interrupted','awaiting-host','failed','delivered')", (task_id,),
         ).fetchone()
-        if owned is not None:
+        if owned is not None and not self._tree_has_active_or_unconfirmed_work(connection, owned["run_id"]):
             summary = self.shutdown_summary(connection, owned["run_id"])
             self.board._append_event(
                 connection, "workflow.owned_stop_reported", task_id=owned["run_id"], revision=None,
@@ -5629,8 +5608,8 @@ class WorkflowCoordinator:
             self._requeue(connection, task, lead, actor={"role": "workflow", "id": "auto"},
                           now=now, continuation_id=continuation_id)
         except BoardError as error:
-            connection.execute("UPDATE workflow_continuations SET state='recorded' WHERE continuation_id=?",
-                               (continuation_id,))
+            connection.execute("UPDATE workflow_continuations SET state='invalidated' WHERE run_id=?"
+                               " AND state IN ('recorded','queued')", (lead["run_id"],))
             self._record_system_request(connection, lead, make_reason(_AUTO_CONTINUE_FAILURE_CODES[error.code]),
                                         {"trigger": trigger}, now)
             return
@@ -5916,7 +5895,8 @@ class WorkflowCoordinator:
 
     def _settle_pause(self, connection, run, turn, attempt, payload, now, shared_refs):
         if (attempt["stop_purpose"] != "pause" or run["state"] != "executing"
-                or not attempt["shutdown_confirmed"] or payload.get("status") == "ok"):
+                or not attempt["shutdown_confirmed"] or payload.get("status") == "ok"
+                or interruption.for_run(connection, run["run_id"]) is not None):
             return None
         from importlib.resources import files
         identifier = str(uuid.uuid4())
@@ -5963,8 +5943,18 @@ class WorkflowCoordinator:
         ).fetchone()
         turn = self.turn_outcome(payload)
         if turn_row is None:
-            if run_row["state"] == "cancelled" and self._stop_proven(connection, task) and self._open_conflict(connection, run_row["run_id"]) is None:
-                self._release_reservations(connection, run_row["run_id"], now)
+            if task_state in ("interrupted", "failed") and self._open_conflict(connection, run_row["run_id"]) is None:
+                request_id = None
+                if task_state == "interrupted":
+                    request_id = self._record_system_request(
+                        connection, run_row, make_reason("workflow.interrupted-before-turn"), {}, now, sync=False,
+                    )
+                    self._release_reservations(connection, run_row["run_id"], now)
+                connection.execute("UPDATE workflow_runs SET state=?,active_request_id=?,updated_at=? WHERE run_id=?",
+                                   (task_state, request_id, now, run_row["run_id"]))
+                connection.execute("UPDATE tasks SET queue_reason=NULL WHERE task_id=?", (run_row["run_id"],))
+                self.board._append_event(connection, "workflow.turn_failed", task_id=run_row["run_id"],
+                                         attempt_id=attempt["attempt_id"], payload={"state": task_state})
             return None
         accumulate_infrastructure(
             connection, turn_buddy(turn_row["input_json"]),
@@ -5985,10 +5975,10 @@ class WorkflowCoordinator:
             self._pin_result_artifacts(connection, run_row, attempt, payload, turn_row["turn_id"], now, output_record)
             self.board._append_event(connection, "workflow.partial_output_preserved", task_id=run_row["run_id"], attempt_id=attempt["attempt_id"], payload={"partial": True, "verified": False, "final": False})
         ancestor = self._terminal_ancestor(connection, run_row["run_id"])
-        if ancestor is not None and run_row["state"] not in ("accepted", "concluded", "cancelled"):
-            self._cancel_owned_run(connection, task, now)
+        if ancestor is not None and run_row["state"] not in ("accepted", "cancelled"):
+            self._interrupt_owned_run(connection, task, now)
             run_row = self._run_row(connection, run_row["run_id"])
-        if run_row["state"] in ("accepted", "concluded", "cancelled") or ancestor is not None:
+        if run_row["state"] in ("accepted", "cancelled") or ancestor is not None:
             if self._stop_proven(connection, task) and self._open_conflict(connection, run_row["run_id"]) is None:
                 self._release_reservations(connection, run_row["run_id"], now)
             late = self._late_cancelled_turn(connection, run_row, turn_row, attempt, payload, now, output_record)
@@ -5998,17 +5988,17 @@ class WorkflowCoordinator:
         paused = self._settle_pause(connection, run_row, turn_row, attempt, payload or {}, now, shared_refs)
         if paused is not None:
             return paused
-        if task_state in ("cancelled", "failed") or (
+        if task_state in ("interrupted", "failed") or (
             not attempt["shutdown_confirmed"] and task_state == "reconciliation-needed"
         ):
             # A cancelled, failed or unconfirmed execution never imports a success.
-            interrupted = isinstance(payload, dict) and payload.get("terminationReason") == "interrupted"
+            interrupted = task_state == "interrupted" or (payload or {}).get("terminationReason") == "interrupted"
             connection.execute(
                 "UPDATE workflow_turns SET state=?, updated_at=? WHERE turn_id=?",
                 ("interrupted" if interrupted else "failed", now, turn_row["turn_id"]),
             )
             self._revoke_credentials(connection, run_row["run_id"])
-            terminal = "cancelled" if task_state == "cancelled" else "failed" if task_state == "failed" else None
+            terminal = "interrupted" if task_state == "interrupted" else "failed" if task_state == "failed" else None
             conflict_ids = (
                 self._record_scope_conflicts(connection, run_row, turn_row, attempt, now)
                 if task_state == "failed" else []
@@ -6091,12 +6081,12 @@ class WorkflowCoordinator:
                                          attempt_id=attempt["attempt_id"], revision=None, payload=facts)
                 return {"accepted": False, "disposition": None, "state": refreshed["state"], "autoContinued": True,
                         "sharedStash": self._shared_refs_summary(shared_refs)}
-            if terminal is not None:
+            if terminal is not None and self._open_conflict(connection, run_row["run_id"]) is None:
                 connection.execute(
                     'UPDATE workflow_runs SET state=?, updated_at=? WHERE run_id=?',
                     (terminal, now, run_row["run_id"]),
                 )
-                if terminal == "cancelled" and self._stop_proven(connection, task) and self._open_conflict(connection, run_row["run_id"]) is None:
+                if terminal == "interrupted" and self._stop_proven(connection, task) and self._open_conflict(connection, run_row["run_id"]) is None:
                     self._release_reservations(connection, run_row["run_id"], now)
             self.board._append_event(connection, "workflow.turn_failed", task_id=run_row["run_id"],
                                      attempt_id=attempt["attempt_id"], revision=None,
@@ -6144,15 +6134,10 @@ class WorkflowCoordinator:
             unfinished = connection.execute(
                 "SELECT r.run_id,r.state,t.state AS execution_state FROM workflow_lead_tasks l"
                 " JOIN workflow_runs r ON r.run_id=l.owned_run_id JOIN tasks t ON t.task_id=r.run_id"
-                " WHERE l.lead_run_id=? AND r.state NOT IN ('accepted','concluded') ORDER BY l.created_at,r.run_id",
+                " WHERE l.lead_run_id=? AND r.state NOT IN ('accepted','cancelled') ORDER BY l.created_at,r.run_id",
                 (run_row["run_id"],),
             ).fetchall()
-            active = any(row["execution_state"] == "cancelling" or (
-                         row["state"] == "executing"
-                         and row["execution_state"] in ("queued", "running")) or (
-                         row["state"] == "cancelled"
-                         and self.shutdown_summary(connection, row["run_id"])["unconfirmedCount"] > 0)
-                         for row in unfinished)
+            active = any(self._tree_has_active_or_unconfirmed_work(connection, row["run_id"]) for row in unfinished)
             if disposition == "completed" and unfinished or disposition == "waiting" and not active:
                 request_id = self._record_lead_attention(connection, run_row, turn_row, attempt, disposition, unfinished, now)
                 return {"accepted": False, "disposition": disposition, "state": "awaiting-host", "requestId": request_id,
@@ -6336,7 +6321,7 @@ class WorkflowCoordinator:
     def _record_system_request(self, connection, run_row, reason: dict | None, payload: dict, now: str, *,
                                turn_row=None, request_id: str | None = None,
                                decision_id: str | None = None,
-                               allow_terminal_ancestor: bool = False) -> str:
+                               allow_terminal_ancestor: bool = False, sync: bool = True) -> str:
         """Open a system boundary on this micro task."""
         request_id = request_id or f"req-{uuid.uuid4()}"
         connection.execute(
@@ -6346,7 +6331,8 @@ class WorkflowCoordinator:
         if turn_row is not None:
             connection.execute('UPDATE workflow_runs SET current_turn_id=?, current_attempt_id=NULL WHERE run_id=?',
                                (turn_row["turn_id"], run_row["run_id"]))
-        self._sync_boundary(connection, run_row["run_id"], now, allow_terminal_ancestor=allow_terminal_ancestor)
+        if sync:
+            self._sync_boundary(connection, run_row["run_id"], now, allow_terminal_ancestor=allow_terminal_ancestor)
         return request_id
 
     def _record_request(self, connection, run_row, turn_row, turn, now) -> str:
@@ -6490,7 +6476,7 @@ class WorkflowCoordinator:
     def _sealed_artifacts(self, connection, *, run_id: str, turn_id: str) -> list[dict]:
         """Worker seals the service accepted for this turn, including partial work.
 
-        Host conclusions and workspace resolutions are separately typed outputs;
+        Host cancellations and workspace resolutions are separately typed outputs;
         they do not change the turn's imported seal evidence.
         """
         artifacts = []
@@ -6544,7 +6530,7 @@ class WorkflowCoordinator:
     def guard_task_control(self, connection, task_row, *, initiator):
         run_id = task_row["task_id"]
         if self._run_optional(connection, run_id) is not None:
-            raise BoardError("MICRO_TASK_REQUIRED", "Use cancel (workflow_cancel) for this micro task", runId=run_id)
+            raise BoardError("MICRO_TASK_REQUIRED", "Use interrupt (workflow_interrupt) to stop active micro task work", runId=run_id)
         if initiator != "service" and task_row["adapter"] == DECISION_ADAPTER:
             raise BoardError("FORBIDDEN", "Only the service or an authorized console session can cancel this decision execution",
                              runId=run_id)

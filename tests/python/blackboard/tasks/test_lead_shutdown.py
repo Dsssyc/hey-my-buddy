@@ -25,7 +25,7 @@ class LeadShutdownTests(WorkflowTestCase):
         return board.call("task_get", {"runId": run["runId"]})["task"]["selectedAttempt"]
 
     def conclude(self, board, run, note="Host closes Lead work"):
-        return board.call("workflow_conclude", {"runId": run["runId"], "note": note})
+        return board.call("workflow_cancel", {"runId": run["runId"], "note": note})
 
     def test_host_stop_fences_running_lead_and_owned_run(self):
         board = self.board(max_concurrent=8)
@@ -34,11 +34,11 @@ class LeadShutdownTests(WorkflowTestCase):
         owned = self.owned(board, lead_claim)
         self.register(board, "w2")
         owned_claim = self.claim(board, "w2", claim_request_id="owned-running", run_id=owned["runId"])
-        stopped = board.call("workflow_cancel", {"runId": lead["runId"],
+        stopped = board.call("workflow_interrupt", {"runId": lead["runId"],
                                                  'note': "Host stops Lead"})
-        self.assertEqual(stopped["state"], "cancelled")
+        self.assertEqual(stopped["state"], "executing")
         for run in (lead, owned):
-            self.assertEqual(self.get(board, run)["state"], "cancelled")
+            self.assertEqual(self.get(board, run)["state"], "executing")
         for run in (lead, owned):
             attempt = self.attempt(board, run)
             self.assertEqual(attempt["stopInitiator"], "host")
@@ -70,8 +70,8 @@ class LeadShutdownTests(WorkflowTestCase):
                    "decisions": [], "artifacts": [], "request": None}
         self.finish_turn(board, {"claim": claim}, outcome=waiting)
         self.assertEqual(self.get(board, lead)["state"], "waiting-owned")
-        board.call("workflow_cancel", {"runId": lead["runId"]})
-        self.assertEqual(self.get(board, child)["state"], "cancelled")
+        board.call("workflow_interrupt", {"runId": lead["runId"]})
+        self.assertEqual(self.get(board, child)["state"], "executing")
         self.assertEqual(self.attempt(board, child)["stopInitiator"], "host")
         self.assertFalse(self.get(board, lead)["shutdown"]["descendantsConfirmed"])
         with self.assertRaises(BoardError) as caught:
@@ -91,7 +91,7 @@ class LeadShutdownTests(WorkflowTestCase):
 
         def stop_during_preparation(spec):
             result = validate(spec)
-            board.call("workflow_cancel", {"runId": lead["runId"]})
+            board.call("workflow_interrupt", {"runId": lead["runId"]})
             return result
 
         with patch.object(board.store.workflow, "_validated_buddy", side_effect=stop_during_preparation):
@@ -121,7 +121,7 @@ class LeadShutdownTests(WorkflowTestCase):
     def test_wrap_up_cannot_submit_with_the_original_turn_credential_after_stop_started(self):
         board = self.board()
         lead, claim = self.lead(board)
-        board.call("workflow_cancel", {"runId": lead["runId"]})
+        board.call("workflow_interrupt", {"runId": lead["runId"]})
         self.assertIsNotNone(self.attempt(board, lead)["graceDeadline"])
         with self.assertRaises(BoardError) as caught:
             self.owned(board, claim, "wrap-up-submission")
@@ -138,8 +138,8 @@ class LeadShutdownTests(WorkflowTestCase):
         self.register(board, "w2")
         self.claim(board, "w2", claim_request_id="child-running", run_id=child["runId"])
         board.store.workflow.cancel_for_service_stop("service is stopping")
-        self.assertEqual(self.get(board, lead)["state"], "cancelled")
-        self.assertEqual(self.get(board, child)["state"], "cancelled")
+        self.assertEqual(self.get(board, lead)["state"], "interrupted")
+        self.assertEqual(self.get(board, child)["state"], "executing")
         self.assertEqual(self.attempt(board, child)["stopInitiator"], "service")
 
     def test_maximum_host_note_does_not_overflow_auto_conclusion_reason(self):
@@ -149,8 +149,8 @@ class LeadShutdownTests(WorkflowTestCase):
         self.finish_owned(board, child)
         self.finish_turn(board, {"claim": claim}, disposition="attention")
         result = self.conclude(board, lead, note="x" * schemas.MAX_NOTE_BYTES)
-        self.assertEqual(result["state"], "concluded")
-        self.assertEqual(self.get(board, child)["state"], "concluded")
+        self.assertEqual(result["state"], "cancelled")
+        self.assertEqual(self.get(board, child)["state"], "cancelled")
 
     def test_known_lead_conflict_refuses_conclusion_before_owned_work_is_concluded(self):
         board = self.board()
@@ -184,7 +184,7 @@ class LeadShutdownTests(WorkflowTestCase):
                 self.conclude(board, lead)
         self.assertEqual(caught.exception.code, "WORKSPACE_INVALID")
         self.assertEqual(self.get(board, child)["state"], "delivered")
-        self.assertIsNone(self.get(board, child)["hostConclusion"])
+        self.assertIsNone(self.get(board, child)["cancellation"])
 
     def test_lead_conclusion_event_failure_rolls_back_owned_conclusions_in_the_same_transaction(self):
         board = self.board()
@@ -194,7 +194,7 @@ class LeadShutdownTests(WorkflowTestCase):
         self.finish_turn(board, {"claim": claim}, disposition="attention")
         original = board.store._append_event
         def event(db, kind, **kwargs):
-            if kind == "workflow.host_concluded" and kwargs.get("task_id") == lead["runId"]:
+            if kind == "workflow.host_cancelled" and kwargs.get("task_id") == lead["runId"]:
                 raise BoardError("CONFLICT", "Conclusion event failed")
             return original(db, kind, **kwargs)
         with patch.object(board.store, "_append_event", side_effect=event):
@@ -203,8 +203,8 @@ class LeadShutdownTests(WorkflowTestCase):
         self.assertEqual(caught.exception.code, "CONFLICT")
         self.assertEqual(self.get(board, child)["state"], "delivered")
         with board.store.db.read() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM workflow_host_conclusions").fetchone()[0], 0)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='workflow.host_concluded'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM workflow_cancellations").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='workflow.host_cancelled'").fetchone()[0], 0)
 
     def test_conclude_stops_running_lineage_and_requires_confirmed_shutdown(self):
         board = self.board(max_concurrent=4)
@@ -217,7 +217,9 @@ class LeadShutdownTests(WorkflowTestCase):
             self.conclude(board, lead)
         self.assertEqual(caught.exception.code, "SHUTDOWN_UNCONFIRMED")
         self.assertEqual(set(caught.exception.details["unconfirmedRunIds"]), {lead["runId"], child["runId"]})
-        self.assertEqual(self.get(board, child)["state"], "cancelled")
+        self.assertFalse(self.attempt(board, child)["cancelRequested"])
+        board.call("workflow_interrupt", {"runId": lead["runId"]})
+        self.assertEqual(self.get(board, child)["state"], "executing")
         self.assertEqual(self.attempt(board, child)["stopInitiator"], "host")
         self.finish_turn(board, {"claim": claim}, runner_status="cancelled", seal=False)
         with self.assertRaises(BoardError) as caught:
@@ -226,10 +228,10 @@ class LeadShutdownTests(WorkflowTestCase):
         self.assertEqual(caught.exception.details["unconfirmedRunIds"], [child["runId"]])
         self.finish_turn(board, child_claim, worker_id="w2", runner_status="cancelled", seal=False)
         concluded = self.conclude(board, lead)
-        self.assertEqual(concluded["state"], "concluded")
-        self.assertEqual(self.get(board, child)["state"], "concluded")
-        self.assertIsNone(self.get(board, child)["hostConclusion"]["note"])
-        self.assertEqual(self.get(board, child)["hostConclusion"]["reason"], {"code": "lead.owned-concluded", "params": {"leadRunId": lead["runId"]}})
+        self.assertEqual(concluded["state"], "cancelled")
+        self.assertEqual(self.get(board, child)["state"], "cancelled")
+        self.assertIsNone(self.get(board, child)["cancellation"]["note"])
+        self.assertEqual(self.get(board, child)["cancellation"]["reason"], {"code": "lead.owned-cancelled", "params": {"leadRunId": lead["runId"]}})
 
     def test_lead_conclusion_records_all_unaccepted_outcomes_and_preserves_acceptance(self):
         board = self.board(max_concurrent=8)
@@ -242,7 +244,7 @@ class LeadShutdownTests(WorkflowTestCase):
             view, _ = self.finish_owned(board, child, worker="w2", **finish)
             cases[name] = view
         cancelled = self.owned(board, claim, "cancelled")
-        board.call("workflow_cancel", {"runId": cancelled["runId"], "credential": claim["agentCredential"]})
+        board.call("workflow_interrupt", {"runId": cancelled["runId"], "credential": claim["agentCredential"]})
         cases["cancelled"] = cancelled
         accepted_child = self.owned(board, claim, "accepted")
         accepted_view, _ = self.finish_owned(board, accepted_child, worker="w2")
@@ -254,19 +256,20 @@ class LeadShutdownTests(WorkflowTestCase):
         with self.assertRaises(BoardError) as caught:
             self.conclude(board, lead, "Lead has no further work")
         self.assertEqual(caught.exception.code, "SHUTDOWN_UNCONFIRMED")
+        board.call("workflow_interrupt", {"runId": lead["runId"]})
         self.finish_turn(board, {"claim": claim}, runner_status="cancelled", seal=False)
         concluded = self.conclude(board, lead, "Lead has no further work")
-        self.assertEqual(concluded['state'], 'concluded')
+        self.assertEqual(concluded['state'], 'cancelled')
         for name, child in cases.items():
             with self.subTest(outcome=name):
                 view = self.get(board, child)
-                self.assertEqual(view["state"], "concluded")
-                self.assertIsNone(view["hostConclusion"]["note"])
-                self.assertEqual(view["hostConclusion"]["reason"], {"code": "lead.owned-concluded", "params": {"leadRunId": lead["runId"]}})
+                self.assertEqual(view["state"], "cancelled")
+                self.assertIsNone(view["cancellation"]["note"])
+                self.assertEqual(view["cancellation"]["reason"], {"code": "lead.owned-cancelled", "params": {"leadRunId": lead["runId"]}})
                 self.assertEqual(view["cleanup"]["reasons"], ["not-a-managed-worktree"])
         accepted = self.get(board, accepted_child)
         self.assertEqual(accepted["state"], "accepted")
-        self.assertIsNone(accepted["hostConclusion"])
+        self.assertIsNone(accepted["cancellation"])
 
     def test_structured_selectors_and_foreign_control_scope_are_rejected(self):
         board = self.board(max_concurrent=4)
@@ -280,7 +283,7 @@ class LeadShutdownTests(WorkflowTestCase):
                     board.call("workflow_get", {field: value, "credential": claim["agentCredential"]})
                 self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
         with self.assertRaises(BoardError) as caught:
-            board.call("workflow_cancel", {"runId": foreign["runId"],
+            board.call("workflow_interrupt", {"runId": foreign["runId"],
                                            "credential": claim["agentCredential"]})
         self.assertEqual(caught.exception.code, "FORBIDDEN")
         self.assertEqual(self.get(board, foreign)["state"], "executing")

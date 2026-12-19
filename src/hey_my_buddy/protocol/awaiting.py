@@ -1,7 +1,7 @@
 """The message boundaries shared by Host observation and Lead doorbells."""
 from __future__ import annotations
 
-TERMINAL_STATUSES = frozenset({"completed", "concluded", "failed", "cancelled", "reconciliation-needed"})
+TERMINAL_STATUSES = frozenset({"completed", "interrupted", "failed", "cancelled", "reconciliation-needed"})
 
 
 def shutdown_confirmed(run: dict) -> bool:
@@ -23,13 +23,15 @@ def message_kind(run: dict) -> str | None:
         return "issue"
     if isinstance(run.get("pause"), dict):
         return "paused"
+    if run.get("workflowActive") is True:
+        return None
     workflow = run.get("workflowState")
     if workflow == "awaiting-host":
         return "waiting-host"
     if workflow is None:
         if run.get("resultAvailable") or run.get("state") in TERMINAL_STATUSES:
             return run.get("state", "unknown")
-    elif workflow in ("delivered", "accepted", "concluded", "cancelled", "failed"):
+    elif workflow in ("delivered", "accepted", "interrupted", "cancelled", "failed"):
         if not isinstance(run.get("workflowShutdown"), dict) or shutdown_confirmed(run):
             return workflow
     return None

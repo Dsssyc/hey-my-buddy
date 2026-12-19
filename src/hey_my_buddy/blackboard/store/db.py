@@ -31,7 +31,7 @@ ROUTER_SETTINGS_DDL = """CREATE TABLE router_settings (
 , exploration_every INTEGER DEFAULT 5 CHECK (exploration_every IS NULL OR exploration_every >= 2)
 , profile_buddy_id TEXT REFERENCES buddies(buddy_id) ON DELETE RESTRICT);"""
 
-SCHEMA_VERSION = 49
+SCHEMA_VERSION = 50
 DB_FILE = "board.sqlite3"
 SECRET_KEY = "capability_secret"
 AGENT_TOKEN_VERSION = 1
@@ -128,12 +128,12 @@ TASK_STATES = (
     "running",
     "cancelling",
     "completed",
-    "concluded",
+    "interrupted",
     "failed",
     "cancelled",
     "reconciliation-needed",
 )
-TERMINAL_TASK_STATES = frozenset({"completed", "concluded", "failed", "cancelled"})
+TERMINAL_TASK_STATES = frozenset({"completed", "interrupted", "failed", "cancelled"})
 
 ATTEMPT_STATES = ("starting", "executing", "finalizing", "uncertain", "finished")
 ACTIVE_ATTEMPT_STATES = frozenset({"starting", "executing", "finalizing", "uncertain"})
@@ -197,7 +197,7 @@ CREATE TABLE IF NOT EXISTS "tasks" (
     adapter                 TEXT NOT NULL,
     cwd                     TEXT NOT NULL,
     state                   TEXT NOT NULL
-        CHECK (state IN ('queued','running','cancelling','completed','concluded','failed','cancelled','reconciliation-needed')),
+        CHECK (state IN ('queued','running','cancelling','completed','failed','interrupted','cancelled','reconciliation-needed')),
     queue_reason            TEXT,
     revision                INTEGER NOT NULL,
     selected_attempt_id     TEXT,
@@ -711,7 +711,7 @@ CREATE TABLE workflow_runs (
     workspace_id            TEXT,
     workspace_manifest_sha256 TEXT,
     state                   TEXT NOT NULL
-        CHECK (state IN ('executing','awaiting-host','waiting-owned','delivered','accepted','concluded','cancelled','failed')),
+        CHECK (state IN ('executing','awaiting-host','waiting-owned','delivered','interrupted','failed','accepted','cancelled')),
     active_request_id       TEXT,
     current_turn_id         TEXT,
     current_attempt_id      TEXT,
@@ -725,8 +725,8 @@ CREATE TABLE workflow_runs (
         OR (macro_task_id IS NOT NULL AND standalone_project_id IS NULL)),
     CHECK ((checkout='none' AND workspace_id IS NULL AND workspace_manifest_sha256 IS NULL)
         OR (checkout IN ('existing','worktree') AND project_kind='git' AND
-            ((state IN ('accepted','concluded') AND workspace_id IS NULL AND workspace_manifest_sha256 IS NULL)
-            OR (state NOT IN ('accepted','concluded') AND workspace_id IS NOT NULL AND workspace_manifest_sha256 IS NOT NULL))))
+            ((state IN ('accepted','cancelled') AND workspace_id IS NULL AND workspace_manifest_sha256 IS NULL)
+            OR (state NOT IN ('accepted','cancelled') AND workspace_id IS NOT NULL AND workspace_manifest_sha256 IS NOT NULL))))
 );
 """
 
@@ -1079,7 +1079,7 @@ CREATE TABLE IF NOT EXISTS workflow_artifacts (
     output_origin   TEXT CHECK (output_origin IN ('worker','host')),
     created_at      TEXT NOT NULL,
     CHECK ((response_kind IS NULL) = (response_id IS NULL)),
-    CHECK (response_kind IS NULL OR response_kind IN ('accept','continue','conclude')),
+    CHECK (response_kind IS NULL OR response_kind IN ('accept','continue','cancel')),
     CHECK (response_kind IS NULL OR kind IN ('output','resolved-output','partial-output','abandoned-site','result')),
     CHECK ((kind IN ('input','turn-input') AND workspace_id IS NOT NULL AND input_manifest_sha256 IS NOT NULL
             AND output_snapshot_sha256 IS NULL AND shared_refs_sha256 IS NULL)
@@ -1172,12 +1172,12 @@ CREATE TABLE harness_health (
 """
 
 #: The only supported schema; used to create a fresh state directory.
-HOST_CONCLUSION_TABLE = """
-CREATE TABLE IF NOT EXISTS workflow_host_conclusions (
-    conclusion_id    TEXT PRIMARY KEY,
+WORKFLOW_CANCELLATION_TABLE = """
+CREATE TABLE IF NOT EXISTS workflow_cancellations (
+    cancellation_id    TEXT PRIMARY KEY,
     run_id           TEXT NOT NULL REFERENCES workflow_runs(run_id) ON DELETE RESTRICT,
     attempt_id       TEXT REFERENCES attempts(attempt_id) ON DELETE RESTRICT,
-    execution_status TEXT NOT NULL CHECK (execution_status IN ('failed','cancelled','delivered')),
+    execution_status TEXT NOT NULL CHECK (execution_status IN ('failed','interrupted','awaiting-host','delivered')),
     note             TEXT,
     reason_code      TEXT,
     reason_params_json TEXT,
@@ -1192,7 +1192,7 @@ CREATE TABLE IF NOT EXISTS workflow_host_conclusions (
             AND json_valid(reason_params_json) AND json_type(reason_params_json)='object'))
 );
 """
-HOST_CONCLUSION_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS workflow_host_conclusions_run_idx ON workflow_host_conclusions(run_id)"
+WORKFLOW_CANCELLATION_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS workflow_cancellations_run_idx ON workflow_cancellations(run_id)"
 ROUTER_REQUESTS_DDL = """
 CREATE TABLE IF NOT EXISTS router_requests (
     decision_id      TEXT NOT NULL REFERENCES decision_requests(decision_id) ON DELETE RESTRICT,
@@ -1468,6 +1468,7 @@ CREATE TABLE execution_nodes (
     updated_at TEXT NOT NULL,
     account_scope TEXT NOT NULL DEFAULT 'shared' CHECK (account_scope IN ('shared','separate')),
     peer_board_id TEXT CHECK (peer_board_id IS NULL OR length(trim(peer_board_id)) > 0),
+    bridge_id TEXT CHECK ((is_local = 1 AND bridge_id IS NULL) OR is_local = 0),
     CHECK (is_local = 0 OR account_scope = 'shared'),
     CHECK (lower(trim(node_name)) != 'local')
 );
@@ -1499,7 +1500,7 @@ CREATE INDEX attempt_dispatches_state_idx ON attempt_dispatches(dispatch_state, 
 
 SCHEMA = "\n".join((EXECUTION_NODE_SCHEMA, MODEL_IDENTITY_SCHEMA, CORE_SCHEMA, ATTEMPT_DISPATCH_SCHEMA, ATTEMPT_PROCESS_IDENTITIES_DDL, ATTEMPT_RECEIVED_RECEIPTS_DDL, CORE_SCHEMA_TAIL,
                     EVENTS_ROUTER_CLAIMED_INDEX_DDL, MESSAGES_DDL, ALLOCATION_REVOCATIONS_DDL, MACRO_TASK_DELETIONS_DDL, EVALUATION_SCHEMA, WORKFLOW_SCHEMA, HARNESS_SCHEMA,
-                    HOST_CONCLUSION_TABLE, HOST_CONCLUSION_INDEX + ";", ROUTER_SCHEMA, DOMAIN_EVALUATION_SCHEMA, STATISTICS_SCHEMA,
+                    WORKFLOW_CANCELLATION_TABLE, WORKFLOW_CANCELLATION_INDEX + ";", ROUTER_SCHEMA, DOMAIN_EVALUATION_SCHEMA, STATISTICS_SCHEMA,
                     REMINDER_SCHEMA, FIX_SCHEMA))
 
 
@@ -1541,6 +1542,7 @@ def execution_node_view(node) -> dict:
     return {**execution_target_view(node), "nodeName": node["node_name"], "userAlias": node["alias"],
             "platform": node["platform"], "arch": node["arch"], "trustState": node["trust_state"],
             "relayRoute": node["relay_route"], "accountScope": node["account_scope"], "peerBoardId": node["peer_board_id"],
+            "bridgeId": node["bridge_id"],
             "createdAt": node["created_at"], "updatedAt": node["updated_at"]}
 
 

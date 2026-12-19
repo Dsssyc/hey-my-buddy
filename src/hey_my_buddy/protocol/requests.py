@@ -255,6 +255,17 @@ class GetRequest(Request):
         return self
 
 
+class GetWireRequest(GetRequest):
+    """Service read with an optional reminder for the blocking await boundary."""
+    includeUnsettled: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def _unsettled_run(self):
+        if "includeUnsettled" in self.model_fields_set and self.runId is None:
+            raise ValueError("includeUnsettled applies only to runId")
+        return self
+
+
 class RoleGetRequest(Request):
     """Read only the credential's own run, or a Lead-owned run named by runId."""
     runId: RunId | None = None
@@ -365,34 +376,22 @@ class AcceptRequest(Request):
         return self
 
 
-class _ConcludeRequest(Request):
-    """End a micro task, cancelling active work and waiting for confirmed shutdown first."""
+class InterruptRequest(Request):
+    """Request a stop for active work and its owned work without waiting."""
+    rules: ClassVar[tuple[str, ...]] = ("interrupt applies while work is active or shutdown remains unconfirmed",)
+    runId: RunId
+    note: Note | None = None
+
+
+class CancelRequest(Request):
+    """Close a stopped micro task and preserve its partial output."""
     rules: ClassVar[tuple[str, ...]] = (
-        "artifactId answers the delivered or current stopped turn's fixed result; runId alone concludes when no result is being answered",
-        "active work and owned descendants are cancelled first; confirmation precedes conclusion",
-        "if shutdown remains unconfirmed, cancellation is recorded but no conclusion is recorded; call conclude again to retry",
+        "the micro task and its owned work must already be stopped",
+        "artifactId is required for a delivered result and otherwise may identify the current stopped turn's fixed result",
     )
     runId: RunId
     artifactId: RunId | None = None
     note: Note
-
-
-class ConcludeRequest(_ConcludeRequest):
-    """End a micro task, cancelling active work and waiting for confirmed shutdown first."""
-    rules: ClassVar[tuple[str, ...]] = _ConcludeRequest.rules + (
-        "the CLI waits up to waitSeconds for confirmed shutdown after cancelling active work",
-    )
-    waitSeconds: Annotated[int, Field(strict=True, ge=1, le=86400)] = 86400
-
-
-class ConcludeWireRequest(_ConcludeRequest):
-    """Service conclude has no local wait parameter."""
-
-
-class CancelRequest(Request):
-    """Stop a micro task and its owned children for another buddy to take over."""
-    runId: RunId
-    note: Note | None = None
 
 
 class SuggestRequest(Request):
@@ -701,7 +700,7 @@ HOST_REQUESTS: dict[str, type[Request]] = {
     "create": CreateRequest, "amend": AmendRequest, "submit": SubmitRequest,
     "await": AwaitRequest, "get": GetRequest, "inquire": InquireRequest,
     "continue": ContinueRequest, "accept": AcceptRequest,
-    "conclude": ConcludeRequest, "cancel": CancelRequest,
+    "interrupt": InterruptRequest, "cancel": CancelRequest,
     "console": ConsoleRequest,
 }
 OPERATIONS_REQUESTS: dict[str, type[Request]] = {
@@ -721,7 +720,7 @@ OPERATIONS_REQUESTS: dict[str, type[Request]] = {
 ROLE_REQUESTS: dict[str, type[Request]] = {
     "submit": LeadSubmitRequest, "get": RoleGetRequest, "await": AwaitRequest,
     "inquire": InquireRequest, "continue": ContinueRequest, "accept": AcceptRequest,
-    "conclude": ConcludeRequest, "cancel": CancelRequest,
+    "interrupt": InterruptRequest, "cancel": CancelRequest,
     "suggest": SuggestRequest, "list": LeadListRequest,
 }
 
@@ -755,7 +754,7 @@ class HelpRequest(Request):
 OPERATION_TO_METHOD = {
     "workflow_create": "create", "workflow_amend": "amend", "workflow_submit": "submit",
     "workflow_get": "get", "workflow_continue": "continue", "workflow_accept": "accept",
-    "workflow_conclude": "conclude", "workflow_cancel": "cancel",
+    "workflow_interrupt": "interrupt", "workflow_cancel": "cancel",
     "inquiry_observe": "inquire", "workflow_suggest": "suggest", "task_list": "list",
     "capabilities": "harnesses", "harness_set": "harness-set", "cooling_clear": "cooling-clear",
     "runtime_info": "runtime", "storage_plan": "storage-plan", "storage_apply": "storage-apply",
@@ -776,10 +775,10 @@ def request_model(name: str, *, audience: Literal["host", "operations", "role", 
     normalized_name = name.replace(".", "_")
     method = OPERATION_TO_METHOD.get(normalized_name, normalized_name)
     if audience == "service":
+        if method == "get":
+            return GetWireRequest
         if method in GROUP_WIRE_REQUESTS:
             return GROUP_WIRE_REQUESTS[method]
-        if method == "conclude":
-            return ConcludeWireRequest
         if method == "node-pair":
             return NodePairWireRequest
         if method == "console":

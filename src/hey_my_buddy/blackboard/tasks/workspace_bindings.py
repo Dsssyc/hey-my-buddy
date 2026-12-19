@@ -52,11 +52,11 @@ def output_references(artifact):
 # initial input; the current slot is reserved for runs that can still continue.
 RUN_BINDINGS_CTE = """
 SELECT r.run_id,
- CASE WHEN r.state NOT IN ('accepted','concluded') THEN r.workspace_id
+ CASE WHEN r.state NOT IN ('accepted','cancelled') THEN r.workspace_id
       WHEN EXISTS(SELECT 1 FROM workflow_turns t WHERE t.run_id=r.run_id)
       THEN (SELECT t.workspace_id FROM workflow_turns t WHERE t.run_id=r.run_id ORDER BY t.turn_index DESC LIMIT 1)
       ELSE (SELECT a.workspace_id FROM workflow_artifacts a WHERE a.run_id=r.run_id AND a.kind='input' ORDER BY a.rowid LIMIT 1) END AS workspace_id,
- CASE WHEN r.state NOT IN ('accepted','concluded') THEN r.workspace_manifest_sha256
+ CASE WHEN r.state NOT IN ('accepted','cancelled') THEN r.workspace_manifest_sha256
       WHEN EXISTS(SELECT 1 FROM workflow_turns t WHERE t.run_id=r.run_id)
       THEN (SELECT t.workspace_manifest_sha256 FROM workflow_turns t WHERE t.run_id=r.run_id ORDER BY t.turn_index DESC LIMIT 1)
       ELSE (SELECT a.input_manifest_sha256 FROM workflow_artifacts a WHERE a.run_id=r.run_id AND a.kind='input' ORDER BY a.rowid LIMIT 1) END AS manifest_sha256
@@ -72,7 +72,7 @@ def effective_manifest(state_dir, connection, run_row):
                 'projectKind': run_row['project_kind'], 'access': choice['access'],
                 'integrator': choice['integrator'],
                 **({'accessNote': choice['accessNote']} if choice['access'] == 'full' else {})}
-    if run_row["state"] not in ("accepted", "concluded"):
+    if run_row["state"] not in ("accepted", "cancelled"):
         return resolve_manifest(state_dir, {
             "workspaceId": run_row["workspace_id"],
             "manifestSha256": run_row["workspace_manifest_sha256"],

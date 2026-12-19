@@ -206,7 +206,8 @@ class DeletionPreviewTests(workflow_fixtures.WorkflowTestCase):
     def test_deleted_target_preview_is_not_found_without_writes(self):
         board = self.board()
         run = self.create(board)
-        board.call('workflow_cancel', {'runId': run['runId']})
+        board.call('workflow_interrupt', {'runId': run['runId']})
+        board.call("workflow_cancel", {**{'runId': run['runId']}, "note": "Close deleted fixture"})
         target = 'run:' + run['runId']
         self.assertEqual(deletion.delete(board.store, target, 1)['state'], 'deleted')
         before = self.dump(board)

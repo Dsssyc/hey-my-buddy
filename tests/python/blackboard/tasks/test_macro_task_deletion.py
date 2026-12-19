@@ -55,8 +55,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         if macro_task_id:
             extra["macroTaskId"] = macro_task_id
         run = self.submit(board, request_id=request_id, cwd=str(self.workdir(project)), **extra)
-        cancelled = board.call("workflow_cancel", {"runId": run["runId"]})
-        board.call("workflow_conclude", {
+        cancelled = board.call("workflow_interrupt", {"runId": run["runId"]})
+        board.call("workflow_cancel", {
             "runId": run["runId"], "note": "Private deletion fixture is settled",
         })
         return run
@@ -237,7 +237,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
     def test_run_group_counts_failed_without_conclusion_and_accepts_it(self):
         board = self.board()
         run = self.submit(board, request_id="unconcluded", cwd=str(self.workdir("unconcluded")))
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         target = "run:" + run["runId"]
         preview = macro_task_deletion.preview(board.store, target)
         self.assertEqual(preview["microTaskCount"], 1)
@@ -587,7 +587,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             with self.subTest(task_state=task_state, run_state=run_state):
                 with board.store.db.write() as db:
                     db.execute("UPDATE tasks SET state=? WHERE task_id=?", (task_state, run["runId"]))
-                    pair = (None, None) if run_state in ('accepted', 'concluded') else (
+                    pair = (None, None) if run_state in ('accepted', 'cancelled') else (
                         initial['workspace_id'], initial['input_manifest_sha256'])
                     db.execute("UPDATE workflow_runs SET state=?,workspace_id=?,workspace_manifest_sha256=?"
                                " WHERE run_id=?", (run_state, *pair, run["runId"]))
@@ -812,8 +812,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         board = self.board()
         run = self.submit(board, request_id="remote-owner", kind="none", access="read",
                           create_macro={"title": "Remote owner", "goal": "Settle the session"})
-        board.call("workflow_cancel", {"runId": run["runId"]})
-        board.call("workflow_conclude", {"runId": run["runId"], "note": "Ready for deletion"})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
+        board.call("workflow_cancel", {"runId": run["runId"], "note": "Ready for deletion"})
         remote = "00000000-0000-4000-8000-000000000045"
         session = {"harness": "codex", "sessionId": "remote-session"}
         now = board.store.now()
@@ -897,8 +897,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                                   create_macro=macro)
                 run_id = run["runId"]
                 group = run["macroTaskId"] or "run:" + run_id
-                board.call("workflow_cancel", {"runId": run_id})
-                board.call("workflow_conclude", {"runId": run_id, "note": "Ready for deletion"})
+                board.call("workflow_interrupt", {"runId": run_id})
+                board.call("workflow_cancel", {"runId": run_id, "note": "Ready for deletion"})
                 attempt = Attempt(owner, remote, run_id, str(uuid4()), 1)
                 with board.store.db.write() as db:
                     db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
@@ -967,7 +967,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         attempt_id = claim["claim"]["attempt"]["attemptId"]
         with patch.object(board.store.workflow, "_reclaim_checkout", return_value={"removed": False}):
             view = board.call("workflow_get", {"runId": run_id})
-            board.call("workflow_conclude", {"runId": run_id, "artifactId": view["finalArtifactId"],
+            board.call("workflow_cancel", {"runId": run_id, "artifactId": view["finalArtifactId"],
                                               "note": "Ready for cleanup"})
         remote = "00000000-0000-4000-8000-000000000045"
         remote_root = "C:/Node/workspace/checkout"
@@ -1107,7 +1107,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                        " VALUES(?,?,?,?,?)", ("owned-stop-command", "macro_task.end", "hash",
                        json.dumps({"macroTaskId": run["macroTaskId"], "private": "content"}), "host-1"))
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
-            self.assertGreater(db.execute("SELECT COUNT(*) FROM workflow_host_conclusions WHERE run_id=?",
+            self.assertGreater(db.execute("SELECT COUNT(*) FROM workflow_cancellations WHERE run_id=?",
                                                 (run["runId"],)).fetchone()[0], 0)
         with self.without_physical_io()[0]:
             result = macro_task_deletion.delete(board.store, run["macroTaskId"], 1)
@@ -1121,7 +1121,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                 ("workflow_suggestions", "suggestion_id", "owned-suggestion"),
                 ("workspace_reservations", "reservation_id", "owned-reservation"),
                 ("agent_credentials", "credential_id", "owned-credential"),
-                ("workflow_host_conclusions", "run_id", run["runId"]),
+                ("workflow_cancellations", "run_id", run["runId"]),
                 ("workflow_routes", "decision_id", "owned-decision"),
                 ("decision_requests", "decision_id", "owned-decision"),
                 ("evaluation_decisions", "decision_id", "owned-decision"),
