@@ -648,11 +648,11 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         self.finish_turn(board, resumed, sealed)
         self.assertEqual(self.view(board, run_id)["state"], "delivered")
 
-    def managed_failure_with_deleted_exclusion(self):
+    def managed_failure_with_deleted_exclusion(self, suffix=""):
         board = self.board()
-        submitted = self.micro_task_submit(board, kind="worktree")
+        submitted = self.micro_task_submit(board, request_id=f"scope-run{suffix}", kind="worktree")
         run_id = submitted["runId"]
-        first = self.claim(board, run_id)
+        first = self.claim(board, run_id, request_id=f"claim-first{suffix}")
         manifest = turn_manifest(self.directory, first["claim"]["turn"]["input"])
         checkout = Path(manifest["path"])
         sealed = workspace_module.seal(self.directory, manifest, run_id, first["claim"]["attempt"]["attemptId"])
@@ -662,7 +662,7 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         for name in ("local-cache.txt", "kept-cache.txt"):
             (checkout / name).write_text("Local cache\n", encoding="utf-8")
         self.continue_run(board, submitted)
-        second = self.claim(board, run_id, request_id="claim-second")
+        second = self.claim(board, run_id, request_id=f"claim-second{suffix}")
         self.assertIsNotNone(second["claim"], second)
         manifest = turn_manifest(self.directory, second["claim"]["turn"]["input"])
         self.assertEqual(sorted(manifest["snapshot"]["excludedEntries"]), ["kept-cache.txt", "local-cache.txt"])
@@ -702,21 +702,21 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         self.assertFalse(checkout.exists())
 
     def test_conclude_after_abandon_refuses_new_out_of_scope_edits(self):
-        board, view, _, checkout, _ = self.managed_failure_with_deleted_exclusion()
-        self.resolve(board, view, view["workspaceConflicts"][0], "abandon", note="Discard the failed turn")
-        for name in ("outside.txt", "local-cache.txt", "kept-cache.txt"):
+        for index, name in enumerate(("outside.txt", "local-cache.txt", "kept-cache.txt")):
             with self.subTest(path=name):
+                board, view, _, checkout, _ = self.managed_failure_with_deleted_exclusion(f"-edit-{index}")
+                self.resolve(board, view, view["workspaceConflicts"][0], "abandon", note="Discard the failed turn")
                 path = checkout / name
-                original = path.read_bytes() if path.exists() else None
                 path.write_text("New unapproved edit\n", encoding="utf-8")
                 with self.assertRaises(BoardError) as refused:
                     board.call("workflow_conclude", {"runId": view["runId"], "note": "End the stopped run"})
                 self.assertEqual(refused.exception.code, "WORKSPACE_SCOPE_VIOLATION")
                 self.assertEqual(refused.exception.details["paths"], [name])
-                if original is None:
-                    path.unlink()
-                else:
-                    path.write_bytes(original)
+                self.assertTrue(refused.exception.details.get("requestId"))
+                self.assertTrue(refused.exception.details.get("conflictIds"))
+                opened = self.view(board, view["runId"])
+                self.assertEqual(opened["state"], "awaiting-host")
+                self.assertEqual(opened["activeRequest"]["requestId"], refused.exception.details["requestId"])
 
     def test_abandon_settles_previous_open_conflict_with_pinned_abandoned_site(self):
         board, view, manifest, checkout, attempt_id = self.managed_failure_with_deleted_exclusion()

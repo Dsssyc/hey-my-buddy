@@ -1689,7 +1689,9 @@ def _seal_output(state_dir: Path, manifest: dict, task_id: str, attempt_id: str,
                     # which managed paths diverged and from which authorized state.
                     # It is evidence for a Host decision, never a new baseline.
                     if error.code == "WORKSPACE_SCOPE_VIOLATION" and isinstance(error.details.get("evidence"), dict):
-                        _record_scope_evidence(directory, error.details["evidence"], task_id, attempt_id)
+                        evidence_dir = workspace_dir / "outputs" / output_id
+                        _mkdir(evidence_dir)
+                        _record_scope_evidence(evidence_dir, error.details["evidence"], task_id, attempt_id)
                     raise
             tree = _tree(root, entries, state_dir=state_dir)
             changed = sorted(_tree_changes(root, manifest["inputTree"], tree))

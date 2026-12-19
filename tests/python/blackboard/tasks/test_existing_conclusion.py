@@ -162,3 +162,97 @@ class ExistingConclusionTests(LifecycleTestCase):
         self.assertTrue(any(row["kind"] == "partial-output" for row in self.view(board, run_id)["artifacts"]))
         self.assertTrue(concluded["reclaim"]["removed"], concluded["reclaim"])
         self.assertFalse(checkout.exists())
+
+    def test_conclude_on_cancelled_out_of_scope_worktree_opens_resolvable_conflict_and_reclaims(self):
+        board = self.board()
+        submitted = self.submit_run(board, {
+            "title": "cancelled-out-of-scope-worktree", "task": "Scoped work cancelled mid-turn",
+            "cwd": str(self.repo), "checkout": "worktree", "access": "write", "writeScope": ["src"],
+        })
+        run_id = submitted["runId"]
+        claimed = self.claim(board, run_id)
+        claim = claimed["claim"]
+        manifest = turn_manifest(self.directory, claim["turn"]["input"])
+        checkout = Path(manifest["path"])
+        (checkout / "tracked.txt").write_text("Unapproved edit before cancel\n", encoding="utf-8", newline="\n")
+        board.call("workflow_cancel", {"runId": run_id})
+        attempt = claim["attempt"]
+        board.call("execution_result", {
+            "attemptId": attempt["attemptId"], "generation": attempt["generation"], "nonce": "n" * 16,
+            "status": "cancelled", "terminationReason": "wrap-up", "shutdownConfirmed": True,
+            "exitCode": 0, "result": {"status": "cancelled", "processState": {"shutdownConfirmed": True}},
+        })
+        # Reproduce the dead-end cancelled state where turn 1's response_kind is already consumed.
+        with board.store.db.write() as connection:
+            connection.execute(
+                "UPDATE workflow_turns SET response_kind='continue', response_id='cont-dead' WHERE run_id=?",
+                (run_id,),
+            )
+        trapped = self.view(board, run_id)
+        self.assertEqual(trapped["state"], "cancelled")
+        self.assertEqual(trapped["actions"], ["conclude", "get"])
+
+        with self.assertRaises(BoardError) as raised:
+            board.call("workflow_conclude", {"runId": run_id, "note": "Discard superseded run"})
+        self.assertEqual(raised.exception.code, "WORKSPACE_SCOPE_VIOLATION")
+        self.assertEqual(raised.exception.details["paths"], ["tracked.txt"])
+        request_id = raised.exception.details["requestId"]
+        conflict_ids = raised.exception.details["conflictIds"]
+        self.assertTrue(request_id)
+        self.assertEqual(len(conflict_ids), 1)
+
+        opened = self.view(board, run_id)
+        self.assertEqual(opened["state"], "awaiting-host")
+        self.assertEqual(opened["actions"], ["continue", "get"])
+        self.assertEqual(opened["activeRequest"]["requestId"], request_id)
+        conflict = opened["workspaceConflicts"][0]
+        self.assertEqual(conflict["conflictId"], conflict_ids[0])
+        self.assertEqual(conflict["blockingPaths"], ["tracked.txt"])
+
+        resolved = board.call("workflow_continue", {
+            "runId": run_id, "requestId": request_id,
+            "resolution": "abandon", "note": "Discard out-of-scope site before concluding",
+            "observedFingerprint": conflict["observedFingerprint"],
+        })
+        self.assertEqual(resolved["resolutionState"], "abandoned")
+        concluded = board.call("workflow_conclude", {"runId": run_id, "note": "Discard superseded run"})
+        self.assertEqual(concluded["state"], "concluded")
+        self.assertTrue(concluded["reclaim"]["removed"], concluded["reclaim"])
+        self.assertFalse(checkout.exists())
+
+    def test_macro_task_end_opens_conflict_on_out_of_scope_run_and_concludes_clean_sibling(self):
+        board = self.board()
+        macro = board.call("workflow_create", {
+            "cwd": str(self.repo), "title": "Mixed scope end", "goal": "Verify end opens out-of-scope conflict",
+        })
+        dirty = self.submit_run(board, {
+            "macroTaskId": macro["macroTaskId"], "title": "dirty-cancelled",
+            "task": "Dirty work", "cwd": str(self.repo), "checkout": "worktree",
+            "access": "write", "writeScope": ["src"],
+        })
+        clean = self.submit_run(board, {
+            "macroTaskId": macro["macroTaskId"], "title": "clean-queued",
+            "task": "Clean sibling", "cwd": str(self.repo), "checkout": "worktree",
+            "access": "write", "writeScope": ["src"],
+        })
+        claimed = self.claim(board, dirty["runId"])
+        claim = claimed["claim"]
+        manifest = turn_manifest(self.directory, claim["turn"]["input"])
+        (Path(manifest["path"]) / "tracked.txt").write_text("Dirty edit\n", encoding="utf-8", newline="\n")
+        board.call("workflow_cancel", {"runId": dirty["runId"]})
+        attempt = claim["attempt"]
+        board.call("execution_result", {
+            "attemptId": attempt["attemptId"], "generation": attempt["generation"], "nonce": "n" * 16,
+            "status": "cancelled", "terminationReason": "wrap-up", "shutdownConfirmed": True,
+            "exitCode": 0, "result": {"status": "cancelled", "processState": {"shutdownConfirmed": True}},
+        })
+        ended = board.store.workflow.end_macro_task(
+            {"macroTaskId": macro["macroTaskId"], "commandId": "end-mixed-scope"},
+            console_authority={"sessionId": "browser"},
+        )
+        self.assertEqual(ended, {"macroTaskId": macro["macroTaskId"], "duplicate": False})
+        self.assertEqual(self.view(board, clean["runId"])["state"], "concluded")
+        opened = self.view(board, dirty["runId"])
+        self.assertEqual(opened["state"], "awaiting-host")
+        self.assertEqual(opened["actions"], ["continue", "get"])
+        self.assertEqual(opened["workspaceConflicts"][0]["blockingPaths"], ["tracked.txt"])

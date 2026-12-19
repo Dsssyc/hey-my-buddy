@@ -2838,7 +2838,12 @@ class WorkflowCoordinator:
                         continue
                     raise
                 work = self._conclude_seal_work(connection, run, task)
-            sealed = self._seal_conclusion(run_id, work)
+            try:
+                sealed = self._seal_conclusion(run_id, work)
+            except BoardError as error:
+                if error.code == "WORKSPACE_SCOPE_VIOLATION" and error.details.get("requestId"):
+                    continue
+                raise
             with self.db.write() as connection:
                 current = self._run_row(connection, run_id)
                 if current["state"] in ("accepted", "concluded", "delivered"):
@@ -3785,12 +3790,80 @@ class WorkflowCoordinator:
             return sealed
         except BoardError as error:
             if error.code == "WORKSPACE_SCOPE_VIOLATION":
+                evidence = error.details.get("evidence")
+                observed = evidence.get("observedFingerprint") if isinstance(evidence, dict) else None
+                request_id, conflict_ids = self._open_conclusion_scope_conflict(run_id, attempt_id, observed)
+                details = {"paths": error.details.get("paths")}
+                if request_id is not None:
+                    details.update(requestId=request_id, conflictIds=conflict_ids)
                 raise BoardError(
                     "WORKSPACE_SCOPE_VIOLATION",
                     "The checkout holds changes outside the authorized write scope; conclude cannot seal them as a partial output",
-                    paths=error.details.get("paths"),
+                    **details,
                 ) from error
             raise
+
+    def _open_conclusion_scope_conflict(
+        self, run_id: str, attempt_id: str, observed_fingerprint: str | None = None,
+    ) -> tuple[str | None, list[str]]:
+        """Turn an unrecorded out-of-scope conclusion site into a resolvable Host conflict boundary."""
+        with self.db.read() as connection:
+            run_row = self._run_row(connection, run_id)
+            if run_row["state"] in ("accepted", "concluded") or run_row["checkout"] == "none":
+                return None, []
+            turn_row = connection.execute(
+                "SELECT * FROM workflow_turns WHERE run_id=? AND attempt_id=? ORDER BY turn_index DESC LIMIT 1",
+                (run_id, attempt_id),
+            ).fetchone()
+            attempt_row = connection.execute("SELECT * FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+            if turn_row is None or attempt_row is None:
+                return None, []
+            manifest = turn_manifest(self.board.directory, json.loads(turn_row["input_json"]))
+        try:
+            records = workspace_module().scope_conflicts(self.board.directory, manifest, run_id, attempt_id)
+        except BoardError:
+            return None, []
+        if observed_fingerprint is not None:
+            records = [record for record in records if record.get("observedFingerprint") == observed_fingerprint]
+        if not records:
+            return None, []
+        with self.db.write() as connection:
+            run_row = self._run_row(connection, run_id)
+            if run_row["state"] in ("accepted", "concluded"):
+                return None, []
+            existing_conflict = self._open_conflict(connection, run_id)
+            if existing_conflict is not None:
+                existing_req = self._open_conflict_request(connection, run_id)
+                ids = [r[0] for r in connection.execute(
+                    "SELECT conflict_id FROM workflow_workspace_conflicts WHERE run_id=? AND state='open' ORDER BY created_at, conflict_id",
+                    (run_id,),
+                ).fetchall()]
+                return (existing_req["request_id"] if existing_req is not None else None), ids
+            turn_row = connection.execute(
+                "SELECT * FROM workflow_turns WHERE run_id=? AND attempt_id=? ORDER BY turn_index DESC LIMIT 1",
+                (run_id, attempt_id),
+            ).fetchone()
+            attempt_row = connection.execute("SELECT * FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+            if turn_row is None or attempt_row is None:
+                return None, []
+            now = self.now()
+            conflict_ids = self._record_scope_conflicts(connection, run_row, turn_row, attempt_row, now, records=records)
+            if not conflict_ids:
+                return None, []
+            if run_row["state"] == "cancelled":
+                connection.execute(
+                    "UPDATE workflow_runs SET state='awaiting-host', updated_at=? WHERE run_id=?",
+                    (now, run_id),
+                )
+                run_row = self._run_row(connection, run_id)
+            allow_ancestor = self._terminal_ancestor(connection, run_id) is not None
+            request_id = self._record_scope_attention(
+                connection, run_row, turn_row, attempt_row, conflict_ids, now,
+                allow_terminal_ancestor=allow_ancestor,
+            )
+            head = self.board._head_of(connection)
+        self.board._notify(head)
+        return request_id, conflict_ids
 
     def _workspace_admission_check(self, run_id: str) -> None:
         """Check deletion marking while the workspace operation holds its lock."""
@@ -6190,7 +6263,7 @@ class WorkflowCoordinator:
             return "native resume did not retain the exact previous session identity"
         return self._execution_adapter(attempt["adapter"]).validate_turn_provenance(turn)
 
-    def _record_scope_conflicts(self, connection, run_row, turn_row, attempt, now) -> list[str]:
+    def _record_scope_conflicts(self, connection, run_row, turn_row, attempt, now, *, records=None) -> list[str]:
         """Persist the out-of-scope failure-site evidence of one stopped attempt.
 
         The record is the Host's handle on the preserved site: it names the exact
@@ -6200,13 +6273,14 @@ class WorkflowCoordinator:
         """
         if turn_row is None or run_row['checkout'] == 'none':
             return []
-        module = workspace_module()
-        document = json.loads(turn_row["input_json"])
-        manifest = turn_manifest(self.board.directory, document)
-        try:
-            records = module.scope_conflicts(self.board.directory, manifest, run_row["run_id"], attempt["attempt_id"])
-        except BoardError:
-            return []
+        if records is None:
+            module = workspace_module()
+            document = json.loads(turn_row["input_json"])
+            manifest = turn_manifest(self.board.directory, document)
+            try:
+                records = module.scope_conflicts(self.board.directory, manifest, run_row["run_id"], attempt["attempt_id"])
+            except BoardError:
+                return []
         recorded = []
         for record in records:
             fingerprint = record.get("observedFingerprint")
@@ -6214,12 +6288,13 @@ class WorkflowCoordinator:
             if not isinstance(fingerprint, str) or not isinstance(paths, list):
                 continue
             existing = connection.execute(
-                "SELECT conflict_id FROM workflow_workspace_conflicts WHERE run_id=? AND attempt_id=?"
+                "SELECT conflict_id, state FROM workflow_workspace_conflicts WHERE run_id=? AND attempt_id=?"
                 " AND observed_fingerprint=?",
                 (run_row["run_id"], attempt["attempt_id"], fingerprint),
             ).fetchone()
             if existing is not None:
-                recorded.append(existing["conflict_id"])
+                if existing["state"] == "open":
+                    recorded.append(existing["conflict_id"])
                 continue
             conflict_id = f"wsc-{uuid.uuid4()}"
             connection.execute(
@@ -6241,10 +6316,12 @@ class WorkflowCoordinator:
             recorded.append(conflict_id)
         return recorded
 
-    def _record_scope_attention(self, connection, run_row, turn_row, attempt, conflict_ids, now) -> str:
+    def _record_scope_attention(
+        self, connection, run_row, turn_row, attempt, conflict_ids, now, *, allow_terminal_ancestor: bool = False,
+    ) -> str:
         request_id = self._record_system_request(
             connection, run_row, make_reason("workspace-scope-violation", conflictIds=list(conflict_ids)),
-            {}, now, turn_row=turn_row,
+            {}, now, turn_row=turn_row, allow_terminal_ancestor=allow_terminal_ancestor,
         )
         self.board._append_event(
             connection,
