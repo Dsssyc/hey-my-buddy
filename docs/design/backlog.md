@@ -73,6 +73,8 @@
 
 ## 委派与 Worker
 
+**Host 面将 `cancel` / `conclude` 重构为互斥两段式 `interrupt` + 终态 `cancel`，并在同宏任务 CLI 响应附带待处置提醒。**（2026-12-19 开发者定，拟随 `0.86.0` 与 `schema 49 -> 50` 实施） 现行设计下 `cancel` 为非终态停止且允许继续，而 `conclude` 词义过于中性并在 0.66.0 起支持运行中直接调用，导致两个问题反复出现：其一，运行中同时暴露 `cancel` 与 `conclude` 易诱发模型误用，`87e13667` 更因已停在 `awaiting-host` 边界仍被放行二次 `cancel`、且失败的 `continue` 工作区准备提前消耗了上一轮回合的续接资格，掉入既不能 `continue` 又未回收工作树的 `cancelled` 死胡同；其二，2026-11-08 至 2026-12-19 日常黑板 236 条结论里 209 条（88.6%）本质上是取消放弃，且 151 次走内部停止路径的 `conclude` 里 148 次（98.0%）发生时已无运行中尝试，仅有 3 次真正在运行中强停。拟定的 `0.86.0` 方案将两阶段彻底互斥拆分：运行/排队态合法操作收束为 `await`、`inquire`、`interrupt`、`get`（不再暴露 `cancel`，`interrupt` 只允许在树上仍有可停止工作时打断当前回合）；停稳后（`interrupted` / `awaiting-host` / `failed` / `delivered`）禁用 `interrupt`，只由 Host 从 `continue`、`cancel`（以及已交付时的 `accept`）做决策，其中 `cancel` 取代 `conclude` 作为与 `accept` 对等的不可续接终态（封存写范围内半成品补丁并回收工作树，底层与控制台保留 `failed` / `delivered` / `cancelled` 等真实执行事实）；同步修复失败 `continue` 准备阶段不消费上轮续接资格；并在 Host 调用 `submit` / `await` / `accept` / `cancel` / `continue` / `amend` 时，于同一 `macroTaskId`（独立微任务为同项目）存在其他停稳待处置微任务时附带精简提醒列表（空时省略，绝不跨项目刷屏）。实施前须同步修订 `CONTEXT.md` 术语表、[ADR-032](../decisions/032-host-interface-delegation-loop.md)、shared skill 与控制台文案，并通过 `schema 49 -> 50` 将既有 `concluded` 迁为 `cancelled`、未结 `cancelled` 迁为中断待处置态。
+
 **已验收并回收检出的工作区引用仍会累积。** `refs/hey-my-buddy/` 下的 input、outputs 与 retained 引用保留到宏任务删除，仍会持有 Git 对象。验收与回收之后的读者见 [ADR-032 执行计划](adr032/execution-plan.md)的“验收和回收之后的引用读者”；保留到何时、读者能否改为不依赖 Git 对象，待开发者决定，调整时需核对存储形式。
 
 **DSH CLI 检查点提示具体化后的调用频率待复测。** ZCode app 改为实时送达之后，只剩 DSH CLI 靠 Worker 主动调用检查点取问题；此前近 12 次 DSH CLI 执行的 1,048 次工具调用里只调了 19 次。具体到每个实现步骤后、长检查前与交回结果前的提示词已随 [0.70.0](../acceptance/installs/0.70.0.md) 安装；待日常积累新的 DSH CLI 执行样本后，用同一查询复测调用频率。
