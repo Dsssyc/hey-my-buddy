@@ -58,28 +58,35 @@ export function initialPositions(cards: Card[], hubs: readonly string[]): Record
       [JOIN]: topLeft({ x: 274, y: 0 }, NODE_SIZES.join),
     };
   }
-  const columnGap = 260;
-  const stackStep = 120;
-  const localCenter: Point = { x: -(hubs.length - 1) / 2 * columnGap + 40 - columnGap, y: 20 };
+  const hubGap = 184;
+  const peerGap = 116;
+  const localCenter: Point = { x: -250, y: 0 };
   const hubCenters = hubs.map((id, index) => ({
     id,
-    center: { x: (index - (hubs.length - 1) / 2) * columnGap + 40, y: -60 },
+    center: { x: 56, y: (index - (hubs.length - 1) / 2) * hubGap },
   }));
   const ownerOf = (card: Card) => card.owner ?? (card.kind === "bridge" ? hubs[0]! : LOCAL);
   const positions: Record<string, Point> = { [LOCAL]: topLeft(localCenter, NODE_SIZES.local) };
   for (const { id, center } of hubCenters) positions[id] = topLeft(center, NODE_SIZES.bridge);
-  const nextSlot = new Map<string, number>();
+  const groups = new Map<string, Card[]>();
   for (const card of [...cards].sort(compareId)) {
     if (card.kind === "local") continue;
     const owner = ownerOf(card);
-    const index = nextSlot.get(owner) ?? 0;
-    nextSlot.set(owner, index + 1);
-    const size = cardSize(card.kind);
+    const list = groups.get(owner) ?? [];
+    list.push(card);
+    groups.set(owner, list);
+  }
+  for (const [owner, list] of groups) {
     if (owner === LOCAL) {
-      positions[card.id] = topLeft({ x: localCenter.x, y: localCenter.y + 122 + index * stackStep }, size);
+      list.forEach((card, index) => {
+        positions[card.id] = topLeft({ x: localCenter.x, y: localCenter.y + 132 + index * peerGap }, cardSize(card.kind));
+      });
     } else {
       const hub = hubCenters.find(item => item.id === owner) ?? hubCenters[0]!;
-      positions[card.id] = topLeft({ x: hub.center.x, y: hub.center.y - 120 - index * stackStep }, size);
+      list.forEach((card, index) => {
+        const y = hub.center.y + (index - (list.length - 1) / 2) * peerGap;
+        positions[card.id] = topLeft({ x: hub.center.x + 360, y }, cardSize(card.kind));
+      });
     }
   }
   return positions;

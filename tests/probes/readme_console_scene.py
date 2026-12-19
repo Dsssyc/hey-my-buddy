@@ -129,14 +129,14 @@ def configure(p: ModuleType, language: str) -> None:
     accept(tokenizer, p.instant(9, 27), lead_actor)
 
     ranking = task("readme-ranking", "Benchmark fuzzy ranking", "评测容错排序", p.instant(8, 12),
-                   buddy=glm, state="concluded", status="concluded", category="ended", result=True)
+                   buddy=glm, state="cancelled", status="cancelled", category="ended", result=True)
     dispatch(ranking)
     failure = text("The sample corpus could not be decoded.", "样例语料解码失败。")
     aid = execution(ranking, p.instant(8, 13), p.instant(8, 24), glm, error=failure)
-    ranking["hostConclusion"] = p.host_conclusion("readme-ranking-conclusion", attempt_id=aid,
+    ranking["cancellation"] = p.cancellation_record("readme-ranking-cancellation", attempt_id=aid,
         execution_status="failed", note=failure, artifact_id=None, actor=host, created_at=p.instant(8, 26))
     ranking["updatedAt"] = p.instant(8, 26)
-    ranking["markers"].append(p.marker(p.instant(8, 26), "conclude", actor=host, attempt_id=aid))
+    ranking["markers"].append(p.marker(p.instant(8, 26), "cancel", actor=host, attempt_id=aid))
 
     samples = task("readme-samples", "Validate the sample corpus", "核对样例语料", p.instant(8, 17),
                    buddy=codex, result=True, continuation_count=1)

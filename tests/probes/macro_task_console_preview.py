@@ -2760,7 +2760,7 @@ def macro_task_timeline(params: dict, scenario: str, state: PreviewState | None 
     matching = group_matching(group, applied, state)
     selected = sorted((entry for entry in entries if entry["runId"] in matching),
                       key=lambda entry: (entry["createdAt"], entry["runId"]))
-    row_cap, span_cap, event_cap = CAPS[scenario]
+    row_cap, span_cap, event_cap = CAPS.get(scenario, CAPS["normal"])
     shown = selected[:min(limit, row_cap)]
     spans = sorted((item for entry in shown for item in span_views(entry, state)),
                    key=lambda item: (item["startAt"] or "", item["runId"], item["spanId"]))

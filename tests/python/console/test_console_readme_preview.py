@@ -111,10 +111,10 @@ class ReadmeSceneTests(unittest.TestCase):
         self.assertEqual(entry["attempts"][1]["attemptId"], p.workflow_view(entry)["finalAttemptId"])
         self.assertEqual("readme-tokenizer-v2", p.workflow_view(entry)["finalArtifactId"])
         target = p.FIXTURES["runs"][p.PREVIEW_FIXES["readme-corpus-fix"]]
-        self.assertEqual("failed", target["hostConclusion"]["executionStatus"])
-        self.assertEqual(("concluded", "concluded"), (target["state"], target["status"]))
-        conclusion = next(event for event in target["markers"] if event["kind"] == "conclude")
-        self.assertEqual(target["attempts"][0]["attemptId"], conclusion["attemptId"])
+        self.assertEqual("failed", target["cancellation"]["executionStatus"])
+        self.assertEqual(("cancelled", "cancelled"), (target["state"], target["status"]))
+        cancellation = next(event for event in target["markers"] if event["kind"] == "cancel")
+        self.assertEqual(target["attempts"][0]["attemptId"], cancellation["attemptId"])
 
     def test_authored_titles_and_clock_are_localized_and_repeatable(self):
         for language, title in (("en", "Ship offline search"), ("zh", "交付离线搜索")):
