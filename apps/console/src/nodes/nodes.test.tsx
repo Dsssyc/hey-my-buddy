@@ -194,3 +194,18 @@ it("counts remote outbound work on the local card excluding local-node attempts"
   open(live);
   expect(document.querySelector('[data-mesh-target="local"]')?.textContent).toContain("入站 1 · 出站 2");
 });
+
+it("keeps Configure Bridge reachable when already networked, places its form first, and uses bridge terminology", async () => {
+  const user = userEvent.setup();
+  open(liveMesh);
+  const stage = document.querySelector('[data-slot="mesh-stage"]') as HTMLElement;
+  expect(stage.textContent).toContain("桥接转发");
+  expect(stage.textContent).not.toContain("Bridge 中继");
+  await user.click(within(stage).getByRole("button", { name: "配置 Bridge" }));
+  const inspector = screen.getByLabelText("节点检查器");
+  const headings = [...inspector.querySelectorAll("h3")].map(el => el.textContent);
+  expect(headings).toEqual(["连接状态", "配置 Bridge", "输入票据加入"]);
+  await user.click(within(stage).getByRole("button", { name: "输入票据加入" }));
+  const joinHeadings = [...inspector.querySelectorAll("h3")].map(el => el.textContent);
+  expect(joinHeadings).toEqual(["输入票据加入", "连接状态", "配置 Bridge"]);
+});

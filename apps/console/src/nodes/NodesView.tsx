@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Plus, Ticket } from "lucide-react";
+import { Globe, Plus, Ticket } from "lucide-react";
 import { useTranslation, type UseTranslationResponse } from "react-i18next";
 import { errorText, type ConsoleApi } from "../api";
 import { Button } from "../components/ui/button";
@@ -103,7 +103,7 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
             {network.configured && <p>{t("meshCounts", {
               paired: tally(["p2p", "bridge", "online", "offline"]),
               direct: tally(["p2p"]),
-              relayed: tally(["bridge"]),
+              bridged: tally(["bridge"]),
               offline: tally(["offline"]),
             })}</p>}
           </div>
@@ -113,10 +113,12 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
             </ul> : <p>{t("singleNodeHint")}</p>}
         </div>
         <div className="node-actions mesh-hud-actions">
+          <Button variant={network.configured ? "outline" : "default"} size="sm" onClick={() => select(BRIDGE)}>
+            <Globe aria-hidden="true" />{t("configure")}
+          </Button>
           <Button variant="outline" size="sm" onClick={() => select(JOIN)}><Plus aria-hidden="true" />{t("join")}</Button>
-          {network.configured ? (shareable && <Button size="sm" disabled={!actions.canWrite}
-            onClick={() => { select(LOCAL); void sharing.makeTicket(); }}><Ticket aria-hidden="true" />{t("inviteDevice")}</Button>)
-            : <Button size="sm" onClick={() => select(BRIDGE)}>{t("configure")}</Button>}
+          {network.configured && shareable && <Button size="sm" disabled={!actions.canWrite}
+            onClick={() => { select(LOCAL); void sharing.makeTicket(); }}><Ticket aria-hidden="true" />{t("inviteDevice")}</Button>}
         </div>
       </header>
       {readError != null && <div className="mesh-read-notice" role="alert">
