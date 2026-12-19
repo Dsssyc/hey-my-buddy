@@ -15,12 +15,12 @@ export const tasks = {
     expected: "Expected {{duration}}", silent: "Possibly stalled · silent {{duration}}", silentLegend: "Possibly stalled",
     waiting: "{{kind}} {{duration}}", inquiry: "Inquiry", inquiryReadout: "Inquiry · {{at}} · {{state}}",
     gap: "Idle {{start}}–{{end}} · {{duration}}", routingMode: "Routing · {{mode}}",
-    events: { dispatch: "Dispatched", decide: "Decision", continue: "Continuation", integrate: "Integration", accept: "Accepted", reject: "Rejected", conclude: "Conclusion", takeover: "Takeover" },
+    events: { dispatch: "Dispatched", decide: "Decision", continue: "Continuation", integrate: "Integration", accept: "Accepted", reject: "Rejected", cancel: "Cancel", interrupt: "Interrupt", takeover: "Takeover" },
   },
   legendMeaning: {
     execution: "Time a buddy spent working; colours distinguish buddies.", wait: "Time between two activities.", waiting: "The filled diamond marks where work passed to the Host or Lead; a dashed line means it is still waiting.", review: "The outlined orange diamond marks the start of waiting for acceptance; a dashed line means it is still waiting.",
     silent: "Execution continues, but no native activity has been seen for some time.", inquiry: "A question from the Host to a running turn.", event: "A recorded decision or other action.",
-    accepted: "The micro task passed acceptance.", failed: "The micro task ended with a failed conclusion.", cluster: "Nearby marks are merged; the number counts them. Click to list each.", idle: "A long inactive stretch folded on the timeline.",
+    accepted: "The micro task passed acceptance.", failed: "The micro task ended with a failed result.", cluster: "Nearby marks are merged; the number counts them. Click to list each.", idle: "A long inactive stretch folded on the timeline.",
   },
 
   waiting: "Waiting for Host or Lead", failed: "Failed",

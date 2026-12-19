@@ -15,10 +15,10 @@ const FINAL_KINDS = ["output", "resolved-output", "result"];
 
 /**
  * The end of a micro task: the output it was accepted on and the evidence that
- * it was integrated, the review that sent it back, and, for one that failed or
- * was cancelled, what the Host concluded, which never counts as acceptance.
- * Only exceptions are written: a stop that is not confirmed, or an ending that was
- * not the normal one.
+ * it was integrated, the review that sent it back, and, for a terminal
+ * cancellation, the cancellation that closed it, which never counts as
+ * acceptance. Only exceptions are written: a stop that is not confirmed, or an
+ * ending that was not the normal one.
  */
 export function AcceptancePane({ step, ctx }: { step: Step; ctx: Context }) {
   const { t } = useTranslation("taskDetail");
@@ -28,11 +28,11 @@ export function AcceptancePane({ step, ctx }: { step: Step; ctx: Context }) {
   const unrecorded = t("unrecorded");
   const artifact = workflow.artifacts.find(item => item.artifactId === workflow.finalArtifactId && FINAL_KINDS.includes(item.kind)) ?? null;
   const integration = artifact ? workflow.integrations.find(item => item.artifactId === artifact.artifactId && ["verified", "not-required"].includes(item.state)) ?? null : null;
-  const conclusion = workflow.hostConclusion;
+  const cancellation = workflow.cancellation;
   const accepted = !!(row?.acceptedAt ?? task.acceptedAt);
   const rejectedAt = row?.reviewRejectedAt ?? task.reviewRejectedAt;
   const rejection = row?.reviewRejectionNote ?? task.reviewRejectionNote;
-  const settledAt = row?.acceptedAt ?? task.acceptedAt ?? rejectedAt ?? conclusion?.createdAt ?? null;
+  const settledAt = row?.acceptedAt ?? task.acceptedAt ?? rejectedAt ?? cancellation?.createdAt ?? null;
   const ending = view.attempt?.ending ?? null;
   const unconfirmed = workflow.shutdown && (!workflow.shutdown.selfConfirmed || workflow.shutdown.unconfirmedCount > 0);
   const state = step.pending ? t("wait.acceptance") : accepted ? t("state.accepted") : rejectedAt && !accepted ? t("acceptance.rejected") : t("state.ended");
@@ -41,18 +41,18 @@ export function AcceptancePane({ step, ctx }: { step: Step; ctx: Context }) {
       ? event.integrationId === integration?.integrationId : when && Date.parse(event.at) === Date.parse(when)));
     return event ? `event:${event.seq}` : undefined;
   };
-  const actor = !accepted && !rejectedAt ? conclusion?.actor : step.events.find(event => event.kind === (accepted ? "accept" : "reject"))?.actor;
+  const actor = !accepted && !rejectedAt ? cancellation?.actor : step.events.find(event => event.kind === (accepted ? "accept" : "reject"))?.actor;
   const acceptanceKey = keyFor("accept", row?.acceptedAt ?? task.acceptedAt);
   const integrationKey = keyFor("integrate", integration?.createdAt);
   const rejectionKey = keyFor("reject", rejectedAt);
-  const conclusionKey = keyFor("conclude", conclusion?.createdAt);
-  const shown = new Set([acceptanceKey, artifact ? integrationKey : undefined, rejectedAt ? rejectionKey : undefined, conclusion ? conclusionKey : undefined]);
+  const cancellationKey = keyFor("cancel", cancellation?.createdAt);
+  const shown = new Set([acceptanceKey, artifact ? integrationKey : undefined, rejectedAt ? rejectionKey : undefined, cancellation ? cancellationKey : undefined]);
   const otherEvents = step.events.filter(event => links.items.has(`event:${event.seq}`) && !shown.has(`event:${event.seq}`));
   return <Pane title={
     <DetailItem itemKey={acceptanceKey} label={t("step.acceptance")} frame="edge">
     <PaneTitle title={t("step.acceptance")} state={state} tone={step.pending ? "hand" : "past"}>
       {actor && <span>{actorText(actor)}</span>}
-      {settledAt && <Moment at={settledAt} itemKey={accepted ? acceptanceKey : rejectedAt ? rejectionKey : conclusionKey} label={t("step.acceptance")} />}
+      {settledAt && <Moment at={settledAt} itemKey={accepted ? acceptanceKey : rejectedAt ? rejectionKey : cancellationKey} label={t("step.acceptance")} />}
     </PaneTitle>
     </DetailItem>}>
     {otherEvents.map(event => <DetailItem key={event.seq} itemKey={`event:${event.seq}`} label={eventName(event)} frame="edge" className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1 border-b px-6 py-3 text-xs text-ink2">
@@ -70,14 +70,14 @@ export function AcceptancePane({ step, ctx }: { step: Step; ctx: Context }) {
         [t("acceptance.note"), rejection ? <Fold key="note" text={rejection} /> : unrecorded],
       ]} />
     </Section></DetailItem>}
-    {conclusion && <DetailItem itemKey={conclusionKey} label={t("acceptance.conclusion")} frame="edge" className="border-b last:border-b-0"><Section name={t("acceptance.conclusion")}>
+    {cancellation && <DetailItem itemKey={cancellationKey} label={t("acceptance.cancellation")} frame="edge" className="border-b last:border-b-0"><Section name={t("acceptance.cancellation")}>
       <div className="space-y-3">
         <Facts items={[
-          [t("acceptance.outcome"), `${t(`acceptance.status.${conclusion.executionStatus}`, { defaultValue: conclusion.executionStatus })} · ${t("acceptance.notCounted")}`],
-          ...(conclusion.attemptId ? [[t("acceptance.attempt"), conclusion.attemptId, true] as [string, string, boolean]] : []),
-          ...(conclusion.artifactId ? [[t("acceptance.artifactRef"), conclusion.artifactId, true] as [string, string, boolean]] : []),
+          [t("acceptance.outcome"), `${t(`acceptance.status.${cancellation.executionStatus}`, { defaultValue: cancellation.executionStatus })} · ${t("acceptance.notCounted")}`],
+          ...(cancellation.attemptId ? [[t("acceptance.attempt"), cancellation.attemptId, true] as [string, string, boolean]] : []),
+          ...(cancellation.artifactId ? [[t("acceptance.artifactRef"), cancellation.artifactId, true] as [string, string, boolean]] : []),
         ]} />
-        <Fold text={conclusion.reason ? "" : conclusion.note ?? unrecorded}>{conclusion.reason && <ReasonMessage reason={conclusion.reason} />}</Fold>
+        <Fold text={cancellation.reason ? "" : cancellation.note ?? unrecorded}>{cancellation.reason && <ReasonMessage reason={cancellation.reason} />}</Fold>
       </div>
     </Section></DetailItem>}
     {(unconfirmed || ending?.cause) && <Section name={t("acceptance.exception")}>

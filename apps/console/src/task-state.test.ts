@@ -17,8 +17,8 @@ describe("awaiting review", () => {
     });
     expect(needsReview(delivered)).toBe(true);
     expect(needsReview({ ...delivered, workflow: undefined, workflowShutdown: undefined })).toBe(true);
-    expect(needsReview({ ...delivered, workflow: { ...delivered.workflow!, state: "concluded" } })).toBe(false);
-    expect(needsReview({ ...delivered, state: "concluded" })).toBe(false);
+    expect(needsReview({ ...delivered, workflow: { ...delivered.workflow!, state: "cancelled" } })).toBe(false);
+    expect(needsReview({ ...delivered, state: "cancelled" })).toBe(false);
     expect(needsReview({ ...delivered, workflowShutdown: undefined })).toBe(false);
     expect(needsReview({ ...delivered, resultAvailable: false })).toBe(false);
   });

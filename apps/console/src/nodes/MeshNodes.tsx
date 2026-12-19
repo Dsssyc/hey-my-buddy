@@ -20,6 +20,7 @@ export type BridgeNodeData = {
   online: boolean;
   label: string;
   selected: boolean;
+  bridgeId: string | null;
   onSelect: (id: string) => void;
 };
 
@@ -95,7 +96,7 @@ const hubShape = "-84,-22 -72,-34 72,-34 84,-22 84,22 72,34 -72,34 -84,22";
 const hubHalo = "-90,-25 -75,-40 75,-40 90,-25 90,25 75,40 -75,40 -90,25";
 
 export const MeshBridgeNode = memo(function MeshBridgeNode({ data }: NodeProps<MeshBridgeNodeType>) {
-  const { targetId, title, subtitle, configured, online, label, selected, onSelect } = data;
+  const { targetId, title, subtitle, configured, online, label, selected, bridgeId, onSelect } = data;
   const kind = configured ? (online ? "bridge" : "offline") : "ghost";
   return <div
     role="button"
@@ -104,6 +105,7 @@ export const MeshBridgeNode = memo(function MeshBridgeNode({ data }: NodeProps<M
     aria-pressed={selected}
     data-mesh-target={targetId}
     data-mesh-kind={kind}
+    data-bridge-id={bridgeId ?? undefined}
     data-mesh-frame
     data-selected={selected}
     className="mesh-bridge-node"

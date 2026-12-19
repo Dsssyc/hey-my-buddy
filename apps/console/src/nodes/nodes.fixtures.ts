@@ -1,20 +1,19 @@
-import { localNode, offlineNetwork, remoteNode } from "../node-fixtures";
+import { fixtureBridge, localNode, remoteNode } from "../node-fixtures";
 import type { NodesLive } from "./types";
 
 export const emptyLive: NodesLive = {
-  network: { ...offlineNetwork, seedUrl: null, peers: [] },
+  boardId: "00000000-0000-4000-8000-000000000048",
+  bridges: [],
+  c4: { available: true, version: "0.9.0-rc.7", pinnedVersion: "0.9.0-rc.7",
+    minimumVersion: "0.9.0-rc.7", source: "private" },
   inboundPeers: [], inboundExecutions: [], activeExecutionsByNode: {},
 };
 
 export const liveMesh: NodesLive = {
   ...emptyLive,
-  network: { ...emptyLive.network, configured: true, state: "online", bridgeUrl: "https://bridge.synthetic.invalid",
-    seedUrl: "iroh://test", relayId: "hmb-node-node-local", peers: [{
-      nodeId: remoteNode.nodeId, relayId: remoteNode.relayRoute, status: "Alive", routeCount: 3,
-      selectedPath: { kind: "direct_ipv6", rttMs: 12.5, sentBytes: 120, receivedBytes: 300 },
-    }] },
+  bridges: [fixtureBridge],
   inboundPeers: [{ boardId: remoteNode.peerBoardId!, peerNodeId: remoteNode.nodeId, peerNodeName: remoteNode.nodeName,
-    pairedAt: "2026-12-19T00:00:00Z", activeCount: 1, state: "active" }],
+    pairedAt: "2026-12-19T00:00:00Z", activeCount: 1, state: "active", bridgeId: fixtureBridge.bridgeId }],
   inboundExecutions: [{
     boardId: remoteNode.peerBoardId!, nodeId: localNode.nodeId, taskId: "task", attemptId: "attempt", generation: 3,
     ledgerId: "ledger", status: "running", stopped: false, cancelRequested: false, stopInitiator: null, terminationReason: null,

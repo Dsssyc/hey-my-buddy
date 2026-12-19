@@ -40,7 +40,7 @@ export async function openNodes(page: Page, context: BrowserContext, caseId: str
   const response = await read;
   expect(response.ok()).toBe(true);
   expect(response.headers()["x-hey-my-buddy-preview"]).toBe("synthetic-fixture-data");
-  expect((await response.json()).network.configured).toBe(configured);
+  expect(((await response.json()).bridges as unknown[]).length > 0).toBe(configured);
   const inspector = page.locator('[data-slot="node-inspector"]');
   await expect(inspector).toBeVisible();
   return { inspector, canvas: page.locator('[data-slot="mesh-canvas"]'), stage: page.locator('[data-slot="mesh-stage"]') };

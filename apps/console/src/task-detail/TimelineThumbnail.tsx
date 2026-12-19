@@ -75,7 +75,7 @@ export function TimelineThumbnail({ input, width, spans, events, steps, runId, s
     </g>)}
     {eventActions(events).map(({ event, relatedEvents }) => {
       const at = x(instant(event.at)!);
-      const conclusion = event.kind === "accept" || event.kind === "conclude" && failed;
+      const conclusion = event.kind === "accept" || event.kind === "cancel" && failed;
       const key = relatedEvents?.some(item => `event:${item.seq}` === selectedKey) ? selectedKey! : `event:${event.seq}`;
       return <g key={event.seq}>
         {conclusion ? <g transform={`translate(${at} ${MIDDLE}) scale(.65)`}><ConclusionMark kind={event.kind === "accept" ? "accepted" : "failed"} x={0} y={0}/></g>

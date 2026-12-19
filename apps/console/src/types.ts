@@ -108,13 +108,28 @@ const executionNodeSchema = executionTargetSchema.extend({
   platform: nonblankString, arch: nonblankString, createdAt: dateString, updatedAt: dateString,
   trustState: z.enum(["active", "revoked"]), relayRoute: nonblankString.nullable(),
   accountScope: z.enum(["shared", "separate"]), peerBoardId: nonblankString.nullable(),
+  bridgeId: nonblankString.nullable(),
 });
 export type ExecutionNode = z.infer<typeof executionNodeSchema>;
-export const nodeNetworkSchema = z.strictObject({
-  configured: z.boolean(), state: z.enum(["online", "offline"]),
-  boardId: nonblankString, relayId: nonblankString.nullable(), bridgeUrl: nonblankString.nullable(),
+
+const selectedPathSchema = z.strictObject({
+  kind: nonblankString.nullable(), rttMs: z.number().nonnegative().nullable(),
+  sentBytes: z.number().nonnegative().nullable(), receivedBytes: z.number().nonnegative().nullable(),
 });
-export type NodeNetwork = z.infer<typeof nodeNetworkSchema>;
+export type SelectedPath = z.infer<typeof selectedPathSchema>;
+export const livePeerSchema = z.strictObject({
+  relayId: nonblankString.nullable(), nodeId: nonblankString.nullable(),
+  status: nonblankString.nullable(), routeCount: safeCount, selectedPath: selectedPathSchema.nullable(),
+});
+export type LivePeer = z.infer<typeof livePeerSchema>;
+/** One locally managed personal-mesh Bridge and its live relay peers. */
+export const bridgeViewSchema = z.strictObject({
+  bridgeId: nonblankString, label: z.string().nullable(), configured: z.boolean(),
+  state: z.enum(["online", "offline", "error"]), bridgeUrl: nonblankString.nullable(),
+  relayId: nonblankString.nullable(), seedUrl: nonblankString.nullable(),
+  peers: z.array(livePeerSchema), lastError: nonblankString.nullable(),
+});
+export type BridgeView = z.infer<typeof bridgeViewSchema>;
 
 export type Buddy = {
   nodeId: string;
@@ -318,6 +333,11 @@ export type Task = {
     title?: string | null;
     /** The macro task the micro task belongs to; absent for a standalone one, which is its own group. */
     macroTaskId?: string | null;
+    /** Host verbs currently allowed on the micro task (`interrupt` while active, `cancel` once stopped). */
+    actions?: string[];
+    /** Terminal cancellation and interrupt request, when recorded. */
+    cancellation?: { cancellationId: string; executionStatus: string; note: string | null; artifactId: string | null; attemptId: string | null; createdAt: string } | null;
+    interruption?: { eventId: number; note: string | null } | null;
   };
   workflowShutdown?: Shutdown;
   [key: string]: unknown;
@@ -487,7 +507,7 @@ const buddyNodeSchema = z.object({
 
 export const snapshotReadSchema = z.object({
   csrfToken: z.string(), runtimeIdentity: nonblankString, eventCursor: safeCount, configuration: configurationSchema.nullable(),
-  executionNodes: z.array(executionNodeSchema), nodeNetwork: nodeNetworkSchema,
+  executionNodes: z.array(executionNodeSchema), bridges: z.array(bridgeViewSchema),
   harnessesByNode: z.record(nonblankString, z.array(z.unknown())),
   buddies: z.array(buddyReadSchema), preferences: preferencesSchema,
   models: z.array(modelSchema),

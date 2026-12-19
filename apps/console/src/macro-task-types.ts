@@ -69,8 +69,8 @@ export type TimelineRow = z.infer<typeof timelineRowSchema> & {
   /** Execution task status (queued, running, completed, failed, cancelled, ...). */
   status: string;
   queueReason?: string | null;
-  /** Recorded Host conclusion; null until the Host closes the micro task. */
-  conclusionStatus: "failed" | "cancelled" | "delivered" | null;
+  /** Execution outcome recorded by a terminal cancellation (`workflow_cancellations.execution_status`). */
+  conclusionStatus: "failed" | "interrupted" | "delivered" | "awaiting-host" | null;
   category: MacroTaskCategory;
   /** Every recorded attempt proved its stop; unknown is never reported as stopped. */
   shutdownConfirmed: boolean;

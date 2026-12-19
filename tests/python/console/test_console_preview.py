@@ -83,11 +83,25 @@ class LeadStopPreviewTests(unittest.TestCase):
         nodes = {node['nodeId']: node for node in snapshot['executionNodes']}
         self.assertEqual(nodes[preview.REMOTE_NODE_ID]['trustState'], 'active')
         self.assertNotIn(preview.REVOKED_NODE_ID, nodes)
-        self.assertEqual(set(snapshot['harnessesByNode']), {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID})
+        self.assertEqual(set(snapshot['harnessesByNode']),
+                         {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID, preview.BRIDGE_NODE_ID})
         shared = next(group for group in snapshot['concurrencyGroups'] if group['name'] == 'Codex subscription')
         self.assertEqual(shared['active'], 2)
         self.assertEqual({row['nodeId'] for row in shared['members']}, {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID})
-        self.assertEqual(snapshot['bridges'][0]['state'], 'online')
+        self.assertEqual([bridge['state'] for bridge in snapshot['bridges']], ['online', 'online'])
+        self.assertEqual([bridge['label'] for bridge in snapshot['bridges']], ['Home Bridge', 'Lab Bridge'])
+        live = preview.nodes_live(preview.PreviewState(multinode=True))
+        self.assertEqual([bridge['bridgeId'] for bridge in live['bridges']],
+                         [preview.PREVIEW_BRIDGE_ID, preview.SECOND_BRIDGE_ID])
+        self.assertEqual({bridge['bridgeId']: {peer['nodeId'] for peer in bridge['peers']}
+                          for bridge in live['bridges']},
+                         {preview.PREVIEW_BRIDGE_ID: {preview.REMOTE_NODE_ID},
+                          preview.SECOND_BRIDGE_ID: {preview.BRIDGE_NODE_ID}})
+        self.assertEqual(live['c4'], {'available': True, 'version': '0.9.0-rc.7',
+                                      'pinnedVersion': '0.9.0-rc.7',
+                                      'minimumVersion': '0.9.0-rc.7', 'source': 'private'})
+        self.assertEqual(nodes[preview.REMOTE_NODE_ID]['bridgeId'], preview.PREVIEW_BRIDGE_ID)
+        self.assertEqual(nodes[preview.BRIDGE_NODE_ID]['bridgeId'], preview.SECOND_BRIDGE_ID)
 
     def test_preview_policy_publishes_node_scoped_changes_and_replays_receipts(self):
         state = preview.PreviewState()
@@ -250,16 +264,29 @@ class LeadStopPreviewTests(unittest.TestCase):
                        if item['macroTaskId'] == preview.MACRO_C)
         self.assertEqual(summary['state'], 'host')
         self.assertEqual({key: summary['counts'][key] for key in ('host', 'failed', 'ended', 'accepted')},
-                         {'host': 2, 'failed': 2, 'ended': 5, 'accepted': 2})
+                         {'host': 2, 'failed': 2, 'ended': 6, 'accepted': 2})
         filtered = preview.macro_task_timeline({'macroTaskId': preview.MACRO_C, 'filter': 'host'}, 'normal')
         self.assertEqual({row['runId'] for row in filtered['rows']}, {'preview-run-d2', 'preview-run-d3'})
         self.assertEqual({row['category'] for row in filtered['rows']}, {'host'})
         for run_id in ('preview-run-d2', 'preview-run-d3'):
-            self.assertIsNone(preview.workflow_get({'runId': run_id})['hostConclusion'])
-        concluded = preview.workflow_get({'runId': 'preview-run-d4'})
-        self.assertEqual(concluded['state'], 'concluded')
-        self.assertEqual(concluded['hostConclusion']['executionStatus'], 'failed')
+            self.assertIsNone(preview.workflow_get({'runId': run_id})['cancellation'])
+        self.assertIsNone(preview.workflow_get({'runId': 'preview-run-d2'})['interruption'])
+        self.assertEqual(preview.workflow_get({'runId': 'preview-run-d3'})['interruption']['actor'],
+                         {'role': 'host'})
+        cancelled = preview.workflow_get({'runId': 'preview-run-d4'})
+        self.assertEqual(cancelled['state'], 'cancelled')
+        self.assertEqual(cancelled['cancellation']['executionStatus'], 'failed')
         self.assertEqual(preview.pending_root_count(), 7)
+        statuses = {row['conclusionStatus'] for row in preview.macro_task_timeline(
+            {'macroTaskId': preview.MACRO_C}, 'normal')['rows']}
+        self.assertEqual(statuses, {None, 'failed', 'interrupted', 'delivered'})
+        self.assertTrue({'cancelled', 'interrupted'} <= {row['state'] for row in preview.macro_task_timeline(
+            {'macroTaskId': preview.MACRO_C}, 'normal')['rows']})
+        self.assertNotIn('concluded', {row['state'] for group in preview.FIXTURES['groups']
+                                       for row in preview.macro_task_timeline({'macroTaskId': group}, 'normal')['rows']})
+        audit = preview.workflow_get({'runId': 'preview-run-d4', 'includeAudit': True})['audit']
+        self.assertEqual([item['cancellationId'] for item in audit['cancellations']], ['preview-conclusion-d4'])
+        self.assertIs(audit['cancellationsTruncated'], False)
         for run_id in ('preview-run-d5-h1', 'preview-run-d5-h2'):
             self.assertEqual(preview.FIXTURES['runs'][run_id]['category'], 'ended')
             self.assertFalse(preview.matches(preview.FIXTURES['runs'][run_id], {'filter': 'active'}))
@@ -303,16 +330,20 @@ class LeadStopPreviewTests(unittest.TestCase):
                                        'micro_task_run_id': entry['runId'], 'review_ready': 0})
                     self.assertEqual(entry['category'], expected, (owned, run_state, status))
 
-    def test_lead_stop_is_attributed_in_the_execution_event_and_cancellation(self):
+    def test_lead_stop_is_attributed_in_the_execution_event_and_interruption(self):
         view = preview.workflow_get({"runId": "preview-run-b6"})
         task = view["task"]
         actor = {"role": "lead", "id": "preview-run-b3"}
         self.assertEqual(actor["id"], task["lineage"]["leadOwnership"]["leadRunId"])
-        self.assertEqual("cancelled", view["state"])
-        self.assertEqual("cancelled", task["state"])
+        self.assertEqual("interrupted", view["state"])
+        self.assertEqual("interrupted", task["state"])
         self.assertIsNone(view["finalAttemptId"])
         self.assertEqual("lead", task["stopInitiator"])
-        self.assertEqual(actor, task["cancellation"]["actor"])
+        self.assertIsNone(view["cancellation"])
+        self.assertIsNone(task["cancellation"])
+        self.assertEqual(actor, view["interruption"]["actor"])
+        self.assertEqual(actor, task["workflow"]["interruption"]["actor"])
+        self.assertEqual({"eventId", "actor", "note"}, set(view["interruption"]))
         attempt = task["selectedAttempt"]
         self.assertEqual("lead", attempt["stopInitiator"])
         self.assertTrue(attempt["cancelRequested"])
@@ -323,11 +354,12 @@ class LeadStopPreviewTests(unittest.TestCase):
         self.assertEqual("cancelled", attempt["result"]["status"])
         self.assertEqual("wrap-up", attempt["result"]["terminationReason"])
         timeline = preview.macro_task_timeline({"macroTaskId": preview.MACRO_B}, "normal")
-        events = [event for event in timeline["events"] if event["runId"] == view["runId"] and event["kind"] == "cancel"]
+        events = [event for event in timeline["events"] if event["runId"] == view["runId"] and event["kind"] == "interrupt"]
         self.assertEqual(1, len(events))
         self.assertEqual(actor, events[0]["actor"])
         self.assertEqual("lead", events[0]["stopInitiator"])
         self.assertEqual(attempt["cancelRequestedAt"], events[0]["at"])
+        self.assertTrue(all(event["eventKind"] in HOST_MARKERS for event in events))
 
     def test_an_unconfirmed_owned_stop_keeps_the_lead_shutdown_open(self):
         lead = preview.workflow_get({"runId": "preview-run-b7"})
@@ -335,7 +367,7 @@ class LeadStopPreviewTests(unittest.TestCase):
         attempt = owned["task"]["selectedAttempt"]
         self.assertEqual(lead["runId"], owned["task"]["lineage"]["leadOwnership"]["leadRunId"])
         self.assertEqual("turn-att-b7-1", owned["task"]["lineage"]["leadOwnership"]["leadTurnId"])
-        self.assertEqual("cancelled", owned["state"])
+        self.assertEqual("interrupted", owned["state"])
         self.assertEqual("cancelling", owned["task"]["state"])
         self.assertEqual("executing", attempt["executionState"])
         self.assertEqual("lead", attempt["stopInitiator"])
@@ -343,7 +375,10 @@ class LeadStopPreviewTests(unittest.TestCase):
         self.assertFalse(attempt["shutdownConfirmed"])
         self.assertIsNone(attempt["finishedAt"])
         self.assertGreater(attempt["graceDeadline"], preview.OBSERVED_AT)
-        self.assertEqual({"role": "lead", "id": lead["runId"]}, owned["task"]["cancellation"]["actor"])
+        self.assertIsNone(owned["cancellation"])
+        self.assertIsNone(owned["task"]["cancellation"])
+        self.assertEqual({"role": "lead", "id": lead["runId"]}, owned["interruption"]["actor"])
+        self.assertEqual({"role": "lead", "id": lead["runId"]}, owned["task"]["workflow"]["interruption"]["actor"])
         self.assertEqual({"selfConfirmed": True, "descendantsConfirmed": False,
                           "unconfirmedRunIds": [owned["runId"]], "unconfirmedCount": 1, "truncated": False},
                          lead["shutdown"])
@@ -351,16 +386,16 @@ class LeadStopPreviewTests(unittest.TestCase):
         self.assertIsNone(lead["finalAttemptId"])
         timeline = preview.macro_task_timeline({"macroTaskId": preview.MACRO_B}, "normal")
         row = next(row for row in timeline["rows"] if row["runId"] == owned["runId"])
-        self.assertEqual(("cancelled", "cancelling", "active", False),
+        self.assertEqual(("interrupted", "cancelling", "active", False),
                          (row["state"], row["status"], row["category"], row["shutdownConfirmed"]))
         self.assertEqual("host", timeline["macroTask"]["state"])
-        events = [event for event in timeline["events"] if event["runId"] == owned["runId"] and event["kind"] == "cancel"]
+        events = [event for event in timeline["events"] if event["runId"] == owned["runId"] and event["kind"] == "interrupt"]
         self.assertEqual(["lead"], [event["actor"]["role"] for event in events])
         self.assertEqual(attempt["cancelRequestedAt"], events[0]["at"])
-        self.assertTrue(all(event["eventKind"] in HOST_MARKERS for event in timeline["events"] if event["kind"] == "cancel"))
-        lead_stops = [event for event in timeline["events"] if event["runId"] == lead["runId"] and event["kind"] == "cancel"]
-        self.assertEqual(["host"], [event["actor"]["role"] for event in lead_stops])
-        self.assertGreater(lead_stops[0]["at"], attempt["cancelRequestedAt"])
+        self.assertTrue(all(event["eventKind"] in HOST_MARKERS for event in timeline["events"] if event["kind"] == "interrupt"))
+        lead_interrupts = [event for event in timeline["events"] if event["runId"] == lead["runId"] and event["kind"] == "interrupt"]
+        self.assertEqual(["host"], [event["actor"]["role"] for event in lead_interrupts])
+        self.assertGreater(lead_interrupts[0]["at"], attempt["cancelRequestedAt"])
         files = preview.fixture_payloads()
         for run_id in ("preview-run-b6", "preview-run-b7", "preview-run-b8"):
             self.assertIn(f"normal/workflow-{run_id}.json", files)

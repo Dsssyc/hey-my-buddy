@@ -38,7 +38,6 @@ export default {
   "routingFailed": "路由失败",
   "completed": "已完成",
   "awaitingAcceptance": "等待验收",
-  "ended": "已结束",
   "queued": "排队中",
   "cancelling": "正在取消",
   "awaitingReconciliation": "等待核对",

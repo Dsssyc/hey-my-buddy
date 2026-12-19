@@ -2,7 +2,7 @@ import i18n from "i18next";
 import { dateTimeFormat } from "./i18n/format";
 import { parseTimelineInstant } from "./timeline/instant";
 import { excerpt } from "./task-state";
-import { stopActorText } from "./actor";
+import { cancelActorText, interruptActorText } from "./actor";
 import type { TimelineBuddy, TimelineEvent, TimelineRow, TimelineSpan } from "./macro-task-types";
 
 /** Stable identity for an execution buddy's palette colour. */
@@ -12,8 +12,9 @@ export function buddyColorKey(buddy: TimelineBuddy | null): string {
 
 /** The same recorded event has one name on the timeline and in its detail. */
 export function eventName(event: TimelineEvent): string {
-  return event.kind === "cancel" ? stopActorText(event.actor?.role)
-    : i18n.t(`tasks:drawing.events.${event.kind}`);
+  return event.kind === "interrupt" ? interruptActorText(event.actor?.role)
+    : event.kind === "cancel" ? cancelActorText(event.actor?.role)
+      : i18n.t(`tasks:drawing.events.${event.kind}`);
 }
 
 /** An event carries its own decision facts and authored note, without service prose. */
@@ -81,7 +82,8 @@ const ROW_STATE_STYLE: Record<string, { tone: "green" | "amber" | "red" | "neutr
   "waiting-owned": { tone: "amber", glyph: "◆", glyphClass: "warn" },
   delivered: { tone: "neutral", glyph: "✓", glyphClass: "muted" },
   accepted: { tone: "neutral", glyph: "✓", glyphClass: "ok" },
-  cancelled: { tone: "amber", glyph: "◆", glyphClass: "warn" },
+  interrupted: { tone: "amber", glyph: "◆", glyphClass: "warn" },
+  cancelled: { tone: "neutral", glyph: "■", glyphClass: "muted" },
   cancelling: { tone: "green", glyph: "▸", glyphClass: "running" },
   failed: { tone: "amber", glyph: "◆", glyphClass: "warn" },
   "reconciliation-needed": { tone: "amber", glyph: "?", glyphClass: "warn" },
@@ -92,25 +94,31 @@ const STATE_LABELS: Record<string, string> = {
   get "reconciliation-needed"() { return i18n.t("console:awaitingReconciliation"); },
   get executing() { return i18n.t("console:executing"); }, get "awaiting-host"() { return i18n.t("console:waitingForHost"); },
   get "waiting-owned"() { return i18n.t("console:waitingForOwnedMicroTasks"); },
-  get delivered() { return i18n.t("console:awaitingAcceptance"); }, get accepted() { return i18n.t("console:accepted"); }, get concluded() { return i18n.t("console:ended"); },
+  get delivered() { return i18n.t("console:awaitingAcceptance"); }, get accepted() { return i18n.t("console:accepted"); },
 };
 
 /** Settled terminal states need no Host action. */
-const SETTLED_STATES = new Set(["accepted", "concluded", "completed"]);
+const SETTLED_STATES = new Set(["accepted", "cancelled", "completed"]);
+const STOPPED_RESULT_STATES = new Set(["failed", "interrupted"]);
+const ACTIVE_TASK_STATUSES = new Set(["queued", "running", "cancelling", "reconciliation-needed"]);
 
 export function rowStateInfo(row: TimelineRow, rows: readonly TimelineRow[] = []): { label: string; tone: "green" | "amber" | "red" | "neutral"; glyph: string; glyphClass: string; settled: boolean } {
   if (row.status === "queued" && row.queueReason === "paused") return {
     label: i18n.t("shell:macroWork.paused"), tone: "neutral", glyph: "Ⅱ", glyphClass: "muted", settled: false,
   };
-  const key = row.status === "cancelling" || row.state === "cancelled" && rows.some(owned => owned.rootLeadRunId === row.runId && !owned.shutdownConfirmed)
-    ? "cancelling"
-    : (row.state === "failed" || row.state === "cancelled") && ["queued", "running", "reconciliation-needed"].includes(row.status)
+  const leadStopping = (row.state === "failed" || row.state === "interrupted" || row.state === "cancelled")
+    && rows.some(owned => owned.rootLeadRunId === row.runId && !owned.shutdownConfirmed);
+  const key = row.status === "cancelling" || leadStopping ? "cancelling"
+    : (STOPPED_RESULT_STATES.has(row.state) || row.state === "cancelled") && ACTIVE_TASK_STATUSES.has(row.status)
       ? row.status : row.state || row.status;
   const style = ROW_STATE_STYLE[key];
+  const label = key === "cancelling" ? i18n.t("tasks:stopping")
+    : key === "failed" || key === "interrupted" ? i18n.t(`taskDetail:state.${key}${row.rootLeadRunId ? "Lead" : "Host"}`)
+      : key === "cancelled" ? i18n.t("taskDetail:state.cancelled")
+        : key === "awaiting-host" && row.rootLeadRunId ? i18n.t("console:waitingForLead")
+          : STATE_LABELS[key] || key || i18n.t("console:unknown");
   return {
-    label: key === "cancelling" ? i18n.t("tasks:stopping")
-      : key === "failed" || key === "cancelled" ? i18n.t(`taskDetail:state.${key}${row.rootLeadRunId ? "Lead" : "Host"}`)
-      : key === "awaiting-host" && row.rootLeadRunId ? i18n.t("console:waitingForLead") : STATE_LABELS[key] || key || i18n.t("console:unknown"),
+    label,
     tone: style?.tone ?? "neutral",
     glyph: style?.glyph ?? "■",
     glyphClass: style?.glyphClass ?? "muted",

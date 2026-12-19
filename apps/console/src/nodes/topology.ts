@@ -1,23 +1,57 @@
-import type { ExecutionNode } from "../types";
-import type { LivePeer, NodesLive } from "./types";
-
-export function peerFor(node: ExecutionNode, live: NodesLive | null): LivePeer | undefined {
-  return live?.network.peers.find(peer => peer.nodeId === node.nodeId
-    || (node.relayRoute !== null && peer.relayId === node.relayRoute));
-}
+import type { BridgeView, ExecutionNode, LivePeer } from "../types";
 
 export type LinkKind = "p2p" | "bridge" | "offline" | "online";
 
-export function linkKind(node: ExecutionNode, live: NodesLive): LinkKind {
-  const peer = peerFor(node, live);
-  if (node.trustState === "revoked" || live.network.state === "offline" || peer?.status !== "Alive") return "offline";
+function peerMatches(node: ExecutionNode, peer: LivePeer): boolean {
+  return peer.nodeId === node.nodeId || (node.relayRoute !== null && peer.relayId === node.relayRoute);
+}
+
+/** The configured Bridge that owns a paired node, when one is recorded. */
+export function bridgeFor(node: ExecutionNode, bridges: readonly BridgeView[]): BridgeView | undefined {
+  if (node.isLocal || node.trustState !== "active") return undefined;
+  if (node.bridgeId !== null) return bridges.find(bridge => bridge.bridgeId === node.bridgeId);
+  const byPeer = bridges.find(bridge => bridge.peers.some(peer => peerMatches(node, peer)));
+  return byPeer ?? (bridges.length === 1 ? bridges[0] : undefined);
+}
+
+/** The node's live peer row, looked up inside its owning Bridge's peers list. */
+export function peerFor(node: ExecutionNode, bridges: readonly BridgeView[]): LivePeer | undefined {
+  if (node.isLocal || node.trustState !== "active") return undefined;
+  const owner = bridgeFor(node, bridges);
+  if (owner) return owner.peers.find(peer => peerMatches(node, peer));
+  if (node.bridgeId !== null) return undefined;
+  for (const bridge of bridges) {
+    const peer = bridge.peers.find(item => peerMatches(node, item));
+    if (peer) return peer;
+  }
+  return undefined;
+}
+
+export function peerForLive(node: ExecutionNode, live: { bridges: readonly BridgeView[] } | null): LivePeer | undefined {
+  return live ? peerFor(node, live.bridges) : undefined;
+}
+
+export function linkKind(node: ExecutionNode, live: { bridges: readonly BridgeView[] } | null): LinkKind {
+  if (node.isLocal || node.trustState !== "active") return "offline";
+  if (!live) return "offline";
+  const owner = bridgeFor(node, live.bridges);
+  if (!owner || owner.state !== "online") return "offline";
+  const peer = peerFor(node, live.bridges);
+  if (!peer || peer.status !== "Alive") return "offline";
   const kind = peer.selectedPath?.kind;
   if (kind === "direct_ipv4" || kind === "direct_ipv6") return "p2p";
   if (kind === "bridge") return "bridge";
   return "online";
 }
 
-export function offlineNodeIds(nodes: ExecutionNode[], live: NodesLive | null, networkOffline: boolean): ReadonlySet<string> {
-  return new Set(nodes.filter(node => !node.isLocal && (node.trustState === "revoked"
-    || (live ? linkKind(node, live) === "offline" : networkOffline))).map(node => node.nodeId));
+/** Every remote node whose owning Bridge is offline or whose peer is not alive. */
+export function offlineNodeIds(nodes: readonly ExecutionNode[], bridges: readonly BridgeView[]): ReadonlySet<string> {
+  return new Set(nodes.filter(node => {
+    if (node.isLocal) return false;
+    if (node.trustState !== "active") return true;
+    const owner = bridgeFor(node, bridges);
+    if (!owner || owner.state !== "online") return true;
+    const peer = peerFor(node, bridges);
+    return !peer || peer.status !== "Alive";
+  }).map(node => node.nodeId));
 }

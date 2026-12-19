@@ -4,7 +4,16 @@ import { expectNoSidewaysScroll, expectTextUncut, open, openNodes, test } from "
 const macroTask = "macro-11111111-1111-4111-8111-111111111111";
 const target = `#tasks/${macroTask}/preview-run-a1/2`;
 const windows = "00000000-0000-4000-8000-000000000046";
+const homeBridge = "00000000-0000-4000-8000-000000000061";
+const labBridge = "00000000-0000-4000-8000-000000000062";
 const node = (page: Page, id: string) => page.locator(`[data-mesh-target="${id}"]`);
+const bridgeHub = (page: Page, id: string) => page.locator(`[data-bridge-id="${id}"]`);
+const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
+  : value !== null && typeof value === "object"
+    ? Object.fromEntries(Object.keys(value as Record<string, unknown>).sort().map(key => [key, canonical((value as Record<string, unknown>)[key])]))
+    : value;
+const meshLink = (scheme: "hmb-pair" | "hmb-bridge", payload: unknown) =>
+  `${scheme}://${Buffer.from(JSON.stringify(canonical(payload))).toString("base64url")}`;
 const command = (page: Page, operation: string) => page.waitForResponse(response =>
   new URL(response.url()).pathname === "/api/command" && response.request().postDataJSON().operation === operation);
 
@@ -41,6 +50,7 @@ test("configures a Bridge and generates a one-step pairing ticket with mesh conf
   const configure = command(page, "mesh_configure");
   await inspector.getByRole("button", { name: "Apply Bridge settings" }).click();
   expect((await configure).request().postDataJSON().params).toEqual({
+    action: "add",
     network: { bridge: "https://bridge-new.synthetic.invalid", bridgeToken: "synthetic-token", clusterSecret: "a".repeat(64) },
   });
   await expect(canvas.getByRole("button", { name: "c4 Bridge", exact: true })).toBeVisible();
@@ -61,11 +71,11 @@ for (const [theme, language] of [["dark", "en-US"], ["light", "zh-CN"]] as const
       const { canvas, inspector } = await openNodes(page, context, testInfo.testId, true);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(inspector).toHaveCSS("border-radius", "0px");
-      await expect(canvas.locator("[data-mesh-target]")).toHaveCount(5);
-      await expect(canvas.locator("[data-mesh-pill]")).toHaveText(["38.2 ms · Bridge", "1.4 ms · P2P"]);
+      await expect(canvas.locator("[data-mesh-target]")).toHaveCount(6);
+      await expect(canvas.locator("[data-mesh-pill]")).toHaveText(language === "zh-CN" ? ["38.2 ms · 桥接转发", "1.4 ms · P2P"] : ["38.2 ms · Bridge", "1.4 ms · P2P"]);
 
       // Bridge shows an unmistakable visual change when selected vs unselected.
-      const bridgeNode = node(page, "bridge");
+      const bridgeNode = bridgeHub(page, homeBridge);
       const bridgeFrame = bridgeNode.locator(".mesh-hub-frame");
       const unselectedFill = await bridgeFrame.evaluate(el => getComputedStyle(el).fill);
       const unselectedStroke = await bridgeFrame.evaluate(el => getComputedStyle(el).strokeWidth);
@@ -108,6 +118,56 @@ for (const [theme, language] of [["dark", "en-US"], ["light", "zh-CN"]] as const
   });
 }
 
+test.describe("multi-bridge topology", () => {
+  test.use({ locale: "en-US", colorScheme: "dark", viewport: { width: 1440, height: 900 } });
+
+  test("renders one hub per configured Bridge, joins each peer to its owning Bridge, and uses the selected Bridge for invitations", async ({ page, context }, testInfo) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const { canvas, inspector, stage } = await openNodes(page, context, testInfo.testId, true);
+    await expect(canvas.locator("[data-mesh-kind=bridge][data-bridge-id]")).toHaveCount(2);
+    await expect(bridgeHub(page, homeBridge)).toHaveAccessibleName("Home Bridge · c4 Bridge");
+    await expect(bridgeHub(page, labBridge)).toHaveAccessibleName("Lab Bridge · c4 Bridge");
+    await expect(canvas.locator('[data-link="bridge-uplink"]')).toHaveCount(2);
+    await expect(canvas.locator('[data-link="bridge"]')).toHaveCount(1);
+    await expect(canvas.locator('[data-link="p2p"]')).toHaveCount(1);
+
+    await bridgeHub(page, labBridge).click();
+    await expect(inspector.getByRole("heading", { name: "Lab Bridge" })).toBeVisible();
+    await expect(inspector).toContainText("https://bridge-two.synthetic.invalid");
+    const invite = command(page, "mesh_invite");
+    await stage.getByRole("button", { name: "Invite device" }).click();
+    expect((await invite).request().postDataJSON().params).toEqual({ bridgeId: labBridge });
+    await expect(inspector.getByRole("textbox", { name: "Pairing ticket" })).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
+
+    // Updating through a Bridge link reaches the selected Bridge.
+    await bridgeHub(page, labBridge).click();
+    const link = meshLink("hmb-bridge", { v: 1, bridge: "https://bridge-two.synthetic.invalid", bridgeToken: "rotated-token", label: "Renamed Lab" });
+    const updateForm = inspector.getByRole("textbox", { name: "Bridge link" });
+    await updateForm.fill(link);
+    const update = command(page, "mesh_configure");
+    await inspector.getByRole("button", { name: "Apply bridge link" }).click();
+    expect((await update).request().postDataJSON().params).toEqual({ action: "update", bridgeId: labBridge, bridgeLink: link });
+    await expect(bridgeHub(page, labBridge)).toHaveAccessibleName("Renamed Lab · c4 Bridge");
+
+    // Adding a Bridge from a link adds its own hub, and an unused Bridge can be removed.
+    await stage.getByRole("button", { name: "Configure Bridge" }).click();
+    const tempLink = meshLink("hmb-bridge", { v: 1, bridge: "https://bridge-temp.synthetic.invalid", bridgeToken: "temp-token", label: "Temp Bridge" });
+    await inspector.getByRole("textbox", { name: "Bridge link" }).fill(tempLink);
+    const add = command(page, "mesh_configure");
+    await inspector.getByRole("button", { name: "Add from link" }).click();
+    expect((await add).request().postDataJSON().params).toEqual({ action: "add", bridgeLink: tempLink });
+    await expect(canvas.locator("[data-mesh-kind=bridge][data-bridge-id]")).toHaveCount(3);
+    await expect(canvas.getByRole("button", { name: "Temp Bridge · c4 Bridge" })).toBeVisible();
+    await canvas.getByRole("button", { name: "Temp Bridge · c4 Bridge" }).click();
+    await inspector.getByRole("button", { name: "Remove Bridge" }).click();
+    const removal = page.getByRole("dialog", { name: "Remove this Bridge?" });
+    const remove = command(page, "mesh_configure");
+    await removal.getByRole("button", { name: "Remove Bridge" }).click();
+    expect((await remove).request().postDataJSON().params).toMatchObject({ action: "remove", bridgeId: expect.any(String) });
+    await expect(canvas.locator("[data-mesh-kind=bridge][data-bridge-id]")).toHaveCount(2);
+  });
+});
+
 test("keeps cards legible on a narrow phone and follows reduced motion", async ({ page, context }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -144,6 +204,7 @@ test("redeems a pairing ticket in one step and shows the paired node immediately
   const ticketPayload = {
     v: 1,
     nodeId: "00000000-0000-4000-8000-000000000053",
+    boardId: "00000000-0000-4000-8000-000000000057",
     nodeName: "Dev VM",
     pairRoute: "hmb-pair-00000000-0000-4000-8000-000000000053",
     seedUrl: "iroh://" + "5".repeat(64),
@@ -157,8 +218,7 @@ test("redeems a pairing ticket in one step and shows the paired node immediately
       seeds: ["iroh://" + "5".repeat(64)],
     },
   };
-  const encoded = Buffer.from(JSON.stringify(ticketPayload)).toString("base64url");
-  const ticket = `hmb-pair://${encoded}`;
+  const ticket = meshLink("hmb-pair", ticketPayload);
   await page.getByRole("button", { name: "Join with ticket" }).click();
   await inspector.getByRole("textbox", { name: "Pairing ticket" }).fill(ticket);
   await inspector.getByRole("radio", { name: "One-way" }).click();
@@ -197,7 +257,8 @@ test("locks only enablement when a paired node goes offline", async ({ page, con
   await page.route("**/api/nodes/live", async route => {
     const response = await route.fetch();
     const body = await response.json();
-    const peer = body.network.peers.find((row: { nodeId: string }) => row.nodeId === windows);
+    const peer = body.bridges.flatMap((bridge: { peers: { nodeId: string }[] }) => bridge.peers)
+      .find((row: { nodeId: string }) => row.nodeId === windows);
     Object.assign(peer, { status: "Dead", selectedPath: null });
     await route.fulfill({ response, json: body });
   });

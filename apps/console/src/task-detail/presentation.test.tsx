@@ -10,9 +10,9 @@ afterEach(cleanup);
 describe("the common step presentation", () => {
   it("puts the title before waits, tabs and content for every kind of step", async () => {
     const recorded = timeline();
-    recorded.events.push(event(4, "takeover", at("10:50")), event(5, "cancel", at("10:55")));
+    recorded.events.push(event(4, "takeover", at("10:50")), event(5, "interrupt", at("10:55")));
     const steps = buildSteps(recorded, "m1", Date.parse(at("11:30"))).steps;
-    expect(new Set(steps.map(step => step.kind))).toEqual(new Set(["delegation", "routing", "turn", "decision", "continue", "handoff", "takeover", "cancel", "acceptance"]));
+    expect(new Set(steps.map(step => step.kind))).toEqual(new Set(["delegation", "routing", "turn", "decision", "continue", "handoff", "takeover", "interrupt", "acceptance"]));
     const f = open({ step: 1, timeline: recorded });
     await ready();
     for (const [index, step] of steps.entries()) {

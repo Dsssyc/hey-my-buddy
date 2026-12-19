@@ -6,11 +6,11 @@ import { Button } from "../components/ui/button";
 import { formatNumber } from "../i18n/format";
 import { useDocumentVisible } from "../page-visibility";
 import type { ExecutionNode, Snapshot } from "../types";
-import { BRIDGE, JOIN, LOCAL, type Card } from "./layout";
+import { BRIDGE, JOIN, LOCAL, bridgeNodeId, type Card } from "./layout";
 import { MeshCanvas } from "./MeshCanvas";
 import { NodeInspector, type Inspection } from "./NodeInspector";
 import { formatRtt } from "./PeerInspectors";
-import { linkKind, peerFor } from "./topology";
+import { bridgeFor, linkKind, peerFor } from "./topology";
 import type { NodesLive } from "./types";
 import { useNodeActions } from "./use-node-actions";
 import { useMeshSharing } from "./use-mesh-sharing";
@@ -38,16 +38,18 @@ function meshTiles(snapshot: Snapshot, live: NodesLive, t: Translate): Tile[] {
       enabled: enabledTag(local.nodeId), inbound: inbound.length > 0, outbound: localOutbound > 0,
     },
   }];
-  if (!live.network.configured) return tiles;
+  if (!live.bridges.length) return tiles;
 
   const paired = snapshot.executionNodes.filter(node => !node.isLocal && node.trustState === "active");
   for (const node of paired) {
     const kind = linkKind(node, live);
+    const owner = bridgeFor(node, live.bridges);
     const outbound = live.activeExecutionsByNode[node.nodeId] ?? 0;
     const boardId = node.peerBoardId ?? live.inboundPeers.find(peer => peer.peerNodeId === node.nodeId)?.boardId;
     const fromPeer = inbound.filter(execution => execution.boardId === boardId).length;
-    const rtt = peerFor(node, live)?.selectedPath?.rttMs;
-    const transport = kind === "p2p" ? "P2P" : kind === "bridge" ? "Bridge" : undefined;
+    const rtt = peerFor(node, live.bridges)?.selectedPath?.rttMs;
+    const transport = kind === "p2p" ? t("transport.p2p") : kind === "bridge" ? t("transport.bridge") : undefined;
+    const ownerId = owner && kind !== "p2p" ? bridgeNodeId(owner.bridgeId) : LOCAL;
     tiles.push({
       subject: { kind: "paired", node },
       card: {
@@ -57,6 +59,7 @@ function meshTiles(snapshot: Snapshot, live: NodesLive, t: Translate): Tile[] {
           : t(kind === "offline" ? "offline" : "idle"),
         enabled: enabledTag(node.nodeId), outbound: outbound > 0, inbound: fromPeer > 0,
         edgeLabel: transport && (rtt == null ? transport : `${formatRtt(rtt)} · ${transport}`),
+        owner: ownerId,
       },
     });
   }
@@ -82,50 +85,61 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
       : <p role="status">{t("loading")}</p>}
   </div>;
 
-  const { network } = live;
+  const bridgeIds = live.bridges.map(bridge => bridgeNodeId(bridge.bridgeId));
+  const configured = bridgeIds.length > 0;
   const local = tiles[0];
-  const selected = selection === BRIDGE || selection === JOIN ? selection : tiles.some(tile => tile.card.id === selection) ? selection
-    : network.configured ? BRIDGE : LOCAL;
-  const subject: Inspection = selected === BRIDGE || selected === JOIN ? { kind: "bridge", join: selected === JOIN }
-    : tiles.find(tile => tile.card.id === selected)?.subject ?? local.subject;
+  const selected = selection === BRIDGE || selection === JOIN || bridgeIds.includes(selection)
+    || tiles.some(tile => tile.card.id === selection) ? selection : bridgeIds[0] ?? LOCAL;
+  const selectedBridge = live.bridges.find(bridge => bridgeNodeId(bridge.bridgeId) === selected) ?? null;
+  const subject: Inspection = selected === BRIDGE || selected === JOIN ? { kind: "bridge", bridgeId: null, join: selected === JOIN }
+    : selectedBridge ? { kind: "bridge", bridgeId: selectedBridge.bridgeId, join: false }
+      : tiles.find(tile => tile.card.id === selected)?.subject ?? local.subject;
   const tally = (kinds: string[]) => formatNumber(cards.filter(card => kinds.includes(card.kind)).length);
-  const shareable = network.state === "online" && network.seedUrl !== null;
-  // bridgeUrl is already an origin with credentials and path stripped by the read surface.
-  const bridgeHost = network.bridgeUrl?.replace(/^https?:\/\//, "") ?? null;
+  const online = live.bridges.some(bridge => bridge.state === "online");
+  const shareableBridges = live.bridges.filter(bridge => bridge.state === "online" && bridge.seedUrl !== null);
+  const inviteBridge = selectedBridge && shareableBridges.some(bridge => bridge.bridgeId === selectedBridge.bridgeId)
+    ? selectedBridge : shareableBridges[0] ?? null;
+  const invite = () => {
+    if (!inviteBridge) return;
+    select(LOCAL);
+    void sharing.makeTicket(live.bridges.length > 1 ? inviteBridge.bridgeId : undefined);
+  };
 
   return <div className="nodes-workspace" data-slot="nodes-workspace">
     <div className="mesh-stage" data-slot="mesh-stage">
       <header className="mesh-hud">
         <div className="mesh-summary">
           <div className="mesh-summary-line">
-            <i data-online={network.state === "online"} aria-hidden="true" />
-            <h2>{t(network.configured ? "mesh" : "singleNode")}</h2>
-            {network.configured && <p>{t("meshCounts", {
+            <i data-online={online} aria-hidden="true" />
+            <h2>{t(configured ? "mesh" : "singleNode")}</h2>
+            {configured && <p>{t("meshCounts", {
               paired: tally(["p2p", "bridge", "online", "offline"]),
               direct: tally(["p2p"]),
               bridged: tally(["bridge"]),
               offline: tally(["offline"]),
             })}</p>}
           </div>
-          {network.configured ? <ul className="mesh-legend" aria-label={t("legend")}>
+          {configured ? <ul className="mesh-legend" aria-label={t("legend")}>
               {(["p2p", "bridge", "offline"] as const).map(kind =>
                 <li key={kind} data-mesh-kind={kind}><i aria-hidden="true" />{t(`link.${kind}`)}</li>)}
             </ul> : <p>{t("singleNodeHint")}</p>}
+          {!live.c4.available && <p className="mesh-c4-hint" role="status">
+            {t("c4InstallHint", { version: live.c4.pinnedVersion })}
+          </p>}
         </div>
         <div className="node-actions mesh-hud-actions">
-          <Button variant={network.configured ? "outline" : "default"} size="sm" onClick={() => select(BRIDGE)}>
+          <Button variant={configured ? "outline" : "default"} size="sm" onClick={() => select(BRIDGE)}>
             <Globe aria-hidden="true" />{t("configure")}
           </Button>
           <Button variant="outline" size="sm" onClick={() => select(JOIN)}><Plus aria-hidden="true" />{t("join")}</Button>
-          {network.configured && shareable && <Button size="sm" disabled={!actions.canWrite}
-            onClick={() => { select(LOCAL); void sharing.makeTicket(); }}><Ticket aria-hidden="true" />{t("inviteDevice")}</Button>}
+          {configured && inviteBridge && <Button size="sm" disabled={!actions.canWrite}
+            onClick={invite}><Ticket aria-hidden="true" />{t("inviteDevice")}</Button>}
         </div>
       </header>
       {readError != null && <div className="mesh-read-notice" role="alert">
         <span>{errorText(readError)}</span><Button size="sm" variant="outline" onClick={() => void refreshLive()}>{t("retry")}</Button>
       </div>}
-      <MeshCanvas cards={cards} configured={network.configured} bridgeHost={bridgeHost}
-        bridgeOnline={network.state === "online"} selected={selected} onSelect={select} active={active && visible} />
+      <MeshCanvas cards={cards} bridges={live.bridges} selected={selected} onSelect={select} active={active && visible} />
     </div>
     <NodeInspector subject={subject} live={live} nodes={snapshot.executionNodes} actions={actions} sharing={sharing} active={active}
       onSetup={() => select(BRIDGE)} />

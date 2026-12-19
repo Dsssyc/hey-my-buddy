@@ -113,10 +113,10 @@ describe("the lanes and the detail workspace", () => {
   });
   it("writes the state word only while someone must act or something runs; the settled band speaks alone", () => {
     const settled = macroTaskTimelineFixture();
-    Object.assign(settled.rows.find(row => row.runId === "r5")!, { state: "concluded", conclusionStatus: "cancelled" });
+    Object.assign(settled.rows.find(row => row.runId === "r5")!, { state: "cancelled", conclusionStatus: "interrupted" });
     setup({ timeline: settled });
     // Settled terminal states: the word is gone from the row and stays in the accessible name.
-    for (const [id, word] of [["r1", "已验收"], ["r2", "已验收"], ["r3", "执行完成"], ["r5", "已结束"]] as const) {
+    for (const [id, word] of [["r1", "已验收"], ["r2", "已验收"], ["r3", "执行完成"], ["r5", "已取消"]] as const) {
       expect(within(row(id)).queryByText(word, { exact: true })).toBeNull();
       expect(row(id).getAttribute("aria-label")).toContain(word);
     }
@@ -561,7 +561,7 @@ it("gives each settled or active name a three-pixel state edge and distinguishes
     else expect(name.querySelector('[data-slot=row-state-edge]')?.className).toContain("w-[3px]");
     expect(name.querySelector('[data-slot=row-state][data-kind=idle]')).toBeNull();
   }
-  expect(row("r5").querySelector('[data-slot=row-state]')?.getAttribute("data-kind")).toBe("hand");
+  expect(row("r5").querySelector('[data-slot=row-state]')?.getAttribute("data-kind")).toBeUndefined();
   expect(row("r6").querySelector('[data-slot=row-state]')?.getAttribute("data-kind")).toBe("review");
   expect(row("r6").querySelector('[data-slot=state-mark] path')?.getAttribute("fill")).toBe("none");
 });

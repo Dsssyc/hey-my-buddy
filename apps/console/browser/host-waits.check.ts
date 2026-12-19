@@ -11,7 +11,7 @@ for (const { locale, width, theme } of [
   { locale: "en-US", width: 390, theme: "dark" },
 ] as const) test.describe(`unconcluded work ${locale} ${width}px ${theme}`, () => {
   test.use({ locale, viewport: { width, height: 900 }, colorScheme: theme, reducedMotion: "reduce" });
-  test("counts open failures and cancellations as Host waits and distinguishes concluded failure", async ({ page }) => {
+  test("counts open failures and interrupts as Host waits and distinguishes cancelled failure", async ({ page }) => {
     const zh = locale === "zh-CN";
     const name = `${locale}-${width}-${theme}`;
     await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
@@ -32,9 +32,9 @@ for (const { locale, width, theme } of [
     await expect(host.locator("dd")).toHaveText("2");
     await expect(host.locator("dt")).toHaveText(zh ? "等待 Host" : "Waiting for Host");
     await expect(host.locator('[data-kind="hand"]')).toHaveCount(1);
-    // Two failed conclusions, two acceptances and one cancelled conclusion make up the ended rows.
+    // Two failed cancellations, two acceptances and one interrupted cancellation make up the ended rows.
     await expect(header.locator("[data-slot=macro-overview-count-failed] dd")).toHaveText("2");
-    await expect(header.locator("[data-slot=macro-overview-count-ended] dd")).toHaveText("1");
+    await expect(header.locator("[data-slot=macro-overview-count-ended] dd")).toHaveText("2");
     await settle(page);
     await expectTextUncut(header.locator("[data-slot=macro-overview-counts] dt, [data-slot=macro-overview-counts] dd"));
     await page.screenshot({ path: `${captures}/${name}-macro.png`, animations: "disabled" });
@@ -49,7 +49,7 @@ for (const { locale, width, theme } of [
 
     for (const [run, label, mark] of [
       ["preview-run-d2", zh ? "失败，等待 Host" : "Failed, waiting for Host", "hand"],
-      ["preview-run-d3", zh ? "已取消，等待 Host" : "Cancelled, waiting for Host", "hand"],
+      ["preview-run-d3", zh ? "已打断，等待 Host" : "Interrupted, waiting for Host", "hand"],
       ["preview-run-d4", zh ? "失败" : "Failed", "fail"],
     ]) {
       await page.goto(`#tasks/${macro}/${run}`);
@@ -66,17 +66,17 @@ for (const { locale, width, theme } of [
     }
 
   });
-  test("keeps concluded failures and cancellations terminal", async ({ page }) => {
+  test("keeps cancelled failures and interrupts terminal", async ({ page }) => {
     const zh = locale === "zh-CN";
     await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
     await open(page, `#tasks/${macro}`);
     const failed = page.locator('[data-slot=timeline-row-name][data-run-id="preview-run-d5-h1"]:visible');
     const cancelled = page.locator('[data-slot=timeline-row-name][data-run-id="preview-run-d5-h2"]:visible');
-    await expect(failed).toHaveAccessibleName(new RegExp(zh ? "已结束" : "Ended"));
+    await expect(failed).toHaveAccessibleName(new RegExp(zh ? "已取消" : "Cancelled"));
     await expect(failed).toHaveAttribute("data-state-tone", "fail");
-    await expect(cancelled).toHaveAccessibleName(new RegExp(zh ? "已结束" : "Ended"));
+    await expect(cancelled).toHaveAccessibleName(new RegExp(zh ? "已取消" : "Cancelled"));
     await expect(cancelled).toHaveAttribute("data-state-tone", "past");
-    await expect(cancelled.getByText(zh ? "已结束" : "Ended", { exact: true })).toHaveCount(0);
+    await expect(cancelled.getByText(zh ? "已取消" : "Cancelled", { exact: true })).toHaveCount(0);
     await expect(cancelled.locator("[data-slot=row-state]")).toHaveCount(0);
     await expect(cancelled.locator("[data-slot=row-state-edge]")).toBeVisible();
     await expect(page.locator('[data-key="span:execution:att-d5h1-1"] [data-slot=execution-failed]')).toBeVisible();
@@ -84,11 +84,11 @@ for (const { locale, width, theme } of [
       await mkdir(captures, { recursive: true });
       await expect(page.locator(`[data-macro-task-id="${macro}"] [data-slot=macro-entry]`)).toBeVisible();
       await settle(page);
-      await page.screenshot({ path: `${captures}/${locale}-${width}-${theme}-concluded.png`, animations: "disabled" });
+      await page.screenshot({ path: `${captures}/${locale}-${width}-${theme}-cancelled.png`, animations: "disabled" });
     }
     for (const [run, label, mark] of [
       ["preview-run-d5-h1", zh ? "失败" : "Failed", "fail"],
-      ["preview-run-d5-h2", zh ? "已结束" : "Ended", "idle"],
+      ["preview-run-d5-h2", zh ? "已取消" : "Cancelled", "idle"],
     ]) {
       await page.goto(`#tasks/${macro}/${run}`);
       const status = page.locator("[data-slot=detail-status]");

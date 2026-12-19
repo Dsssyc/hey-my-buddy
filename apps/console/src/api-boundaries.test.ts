@@ -58,7 +58,7 @@ describe("authenticated snapshot read boundaries", () => {
         code: "INVALID_RESPONSE", message: i18n.t(`common:error.${error}`),
       });
     }
-    for (const key of ["eventCursor", "csrfToken", "configuration", "executionNodes", "buddies", "preferences", "models", "modelCorrespondences", "concurrencyGroups", "coolingGroups", "standaloneCooling", "nodeNetwork", "harnessesByNode", "tasks"]) {
+    for (const key of ["eventCursor", "csrfToken", "configuration", "executionNodes", "buddies", "preferences", "models", "modelCorrespondences", "concurrencyGroups", "coolingGroups", "standaloneCooling", "bridges", "harnessesByNode", "tasks"]) {
       await expect(apiFor(without(snapshot, key)).snapshot()).rejects.toMatchObject({
         code: "INVALID_RESPONSE", message: i18n.t("common:error.snapshot"),
       });

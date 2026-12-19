@@ -39,8 +39,11 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
   const { t } = useTranslation("nodes");
   const [stop, setStop] = useState<{ execution: InboundExecution; trigger: HTMLButtonElement } | null>(null);
   const [showRecent, setShowRecent] = useState(false);
-  const bridged = Boolean(live.network.bridgeUrl);
-  const shareable = live.network.state === "online" && live.network.seedUrl !== null;
+  const [inviteBridgeId, setInviteBridgeId] = useState<string | null>(null);
+  const shareableBridges = live.bridges.filter(bridge => bridge.state === "online" && bridge.seedUrl !== null);
+  const inviteBridge = shareableBridges.find(bridge => bridge.bridgeId === inviteBridgeId) ?? shareableBridges[0] ?? null;
+  const bridged = Boolean(inviteBridge?.bridgeUrl);
+  const shareable = inviteBridge !== null;
   const executions = live.inboundExecutions.filter(execution => !execution.stopped || execution.status === "sealing");
   const recent = live.inboundExecutions.length - executions.length;
   const inbound = new Map(live.inboundPeers.map(peer => [peer.boardId, peer]));
@@ -98,8 +101,17 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
     </InspectorSection>
     <InspectorSection title={t("share")}>
       {shareable ? <>
+        {shareableBridges.length > 1 && <div className="node-actions" role="group" aria-label={t("inviteBridge")}>
+          {shareableBridges.map(bridge => {
+            const bridgeName = bridge.label || bridge.bridgeUrl?.replace(/^https?:\/\//, "") || t("bridge");
+            return <Button key={bridge.bridgeId} size="sm" variant={inviteBridge?.bridgeId === bridge.bridgeId ? "default" : "outline"}
+              aria-pressed={inviteBridge?.bridgeId === bridge.bridgeId} disabled={!actions.canWrite}
+              onClick={() => setInviteBridgeId(bridge.bridgeId)}>{bridgeName}</Button>;
+          })}
+        </div>}
         <div className="node-actions">
-          <Button size="sm" disabled={!actions.canWrite} onClick={() => void sharing.makeTicket()}>{t("generateTicket")}</Button>
+          <Button size="sm" disabled={!actions.canWrite}
+            onClick={() => void sharing.makeTicket(live.bridges.length > 1 ? inviteBridge!.bridgeId : undefined)}>{t("generateTicket")}</Button>
         </div>
         {bridged && <p className="node-note">{t("ticketAutoMesh")}</p>}
         {sharing.ticket && <>

@@ -1,6 +1,6 @@
 import { BaseEdge, EdgeLabelRenderer, useInternalNode, type Edge, type EdgeProps, type InternalNode } from "@xyflow/react";
 import { memo } from "react";
-import { BRIDGE, JOIN, LOCAL, NODE_SIZES } from "./layout";
+import { BRIDGE, JOIN, LOCAL, NODE_SIZES, isBridgeNodeId } from "./layout";
 import type { LinkKind } from "./topology";
 
 export type MeshEdgeKind = LinkKind | "bridge-uplink" | "ghost";
@@ -19,7 +19,7 @@ export type MeshFlowEdge = Edge<MeshEdgeData, "meshEdge">;
 
 function fallbackSize(id: string) {
   if (id === LOCAL) return NODE_SIZES.local;
-  if (id === BRIDGE) return NODE_SIZES.bridge;
+  if (id === BRIDGE || isBridgeNodeId(id)) return NODE_SIZES.bridge;
   if (id === JOIN) return NODE_SIZES.join;
   return NODE_SIZES.remote;
 }

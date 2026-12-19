@@ -216,7 +216,7 @@ export default {
       "awaiting-host": "Awaiting Host",
       "delivered": "Awaiting acceptance",
       "accepted": "Accepted",
-      "concluded": "Concluded",
+      "interrupted": "Interrupted",
       "cancelled": "Cancelled",
       "failed": "Failed"
     }
@@ -237,6 +237,8 @@ export default {
     markerIdentity: "{{sentence}}, recorded by {{actor}}", origin: "Initiating {{role}}", reason: "Stop reason",
     roles: { host: "Host", lead: "Lead", console: "Console", service: "Service", workflow: "Blackboard", bridge: "Bridge" },
     stop: { host: "Stopped by Host", lead: "Stopped by Lead", console: "Stopped from the console", service: "Stopped by the service", workflow: "Stopped by Blackboard", bridge: "Stopped by Bridge", "node-owner": "Stopped by the remote node owner", unknown: "Stopped (initiator unknown)" },
+    interrupt: { host: "Interrupted by Host", lead: "Interrupted by Lead", console: "Interrupted from the console", service: "Interrupted by the service", workflow: "Interrupted by Blackboard", bridge: "Interrupted by Bridge", "node-owner": "Interrupted by the remote node owner", unknown: "Interrupted (initiator unknown)" },
+    cancel: { host: "Cancelled by Host", lead: "Cancelled by Lead", console: "Cancelled from the console", service: "Cancelled by the service", workflow: "Cancelled by Blackboard", bridge: "Cancelled by Bridge", "node-owner": "Cancelled by the remote node owner", unknown: "Cancelled (initiator unknown)" },
   },
   duration: { hour: "{{n}} h", minute: "{{n}} min", second: "{{n}} s" },
   relative: { second: "{{n}} s ago", minute: "{{n}} min ago", hour: "{{n}} h ago", day: "{{n}} d ago" },
@@ -270,7 +272,7 @@ export default {
     pause: "Pause", resume: "Resume", end: "End",
     pausing: "Pausing", paused: "Paused",
     title: "End macro task", cancel: "Cancel", confirm: "End",
-    scope: "Unfinished micro tasks stop and are concluded as ended by you from the console, and their checkouts are reclaimed. Delivered ones are left for the Host to accept. Ending cannot be undone.",
+    scope: "Unfinished micro tasks are interrupted and then cancelled as ended by you from the console, and their checkouts are reclaimed. Delivered ones are left for the Host to accept. Ending cannot be undone.",
     scopeUnfinished: "End {{count}} micro tasks", scopeDelivered: "Keep {{count}} delivered micro tasks",
     pauseUnknown: "The pause result is unknown and may have taken effect; retry the same request or refresh to check.",
     resumeUnknown: "The resume result is unknown and may have taken effect; retry the same request or refresh to check.",

@@ -20,6 +20,14 @@ function readReply<T>(result: unknown, schema: z.ZodType<T>) {
 
 type Options<T> = { schema?: z.ZodType<T>; snapshot?: boolean; read?: boolean };
 
+/** Multi-bridge refusals whose meaning belongs beside the form that caused them. */
+const MeshErrorCopy: Record<string, string> = {
+  BRIDGE_IN_USE: "nodes:bridgeInUse",
+  BRIDGE_TOKEN_MISMATCH: "nodes:bridgeTokenMismatch",
+  BRIDGE_ALREADY_EXISTS: "nodes:bridgeAlreadyExists",
+  PAIRING_CONFLICT: "nodes:pairingConflict",
+};
+
 export function useNodeActions({ api, csrf, writable, refreshLive, refreshSnapshot, onExpired }: Commands) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -35,13 +43,9 @@ export function useNodeActions({ api, csrf, writable, refreshLive, refreshSnapsh
       return { value: options.schema ? readReply(result, options.schema) : result as T };
     } catch (failure) {
       if (isSessionExpiredRefusal(failure)) onExpired();
-      if (operation === "node_network" && failure instanceof ApiError && failure.code === "FORBIDDEN") {
-        setError(new ApiError("MESH_DISABLE_FORBIDDEN", () => i18n.t("nodes:disableRefusal")));
-      } else if (operation === "mesh_pair" && failure instanceof ApiError && failure.code === "MESH_CONFLICT") {
-        setError(new ApiError("MESH_CONFLICT", () => i18n.t("nodes:meshConflict")));
-      } else {
-        setError(failure);
-      }
+      const key = failure instanceof ApiError && MeshErrorCopy[failure.code];
+      if (key) setError(new ApiError(failure.code, () => i18n.t(key)));
+      else setError(failure);
       return null;
     } finally {
       try {

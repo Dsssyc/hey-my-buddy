@@ -101,8 +101,9 @@ export type Integration = {
   createdAt: string;
 };
 
-export type HostConclusion = {
-  conclusionId: string;
+/** A Host or Lead terminal cancellation of a stopped micro task (`workflow_cancellations`). */
+export type Cancellation = {
+  cancellationId: string;
   executionStatus: string;
   note: string | null;
   reason: Reason | null;
@@ -110,6 +111,13 @@ export type HostConclusion = {
   attemptId: string | null;
   actor: Actor;
   createdAt: string;
+};
+
+/** A recorded non-terminal interrupt request (`workflow.interrupted` or its helpers). */
+export type Interruption = {
+  eventId: number;
+  actor: Actor | null;
+  note: string | null;
 };
 
 export type Routing = {
@@ -144,7 +152,8 @@ export type Workflow = {
   artifacts: Artifact[];
   integrations: Integration[];
   finalArtifactId: string | null;
-  hostConclusion: HostConclusion | null;
+  cancellation: Cancellation | null;
+  interruption: Interruption | null;
   cwd: string | null;
   shutdown: { selfConfirmed: boolean; descendantsConfirmed: boolean; unconfirmedCount: number } | null;
 };
@@ -181,7 +190,8 @@ export type Audit = {
   turns: ResultTurn[];
   continuations: Continuation[];
   requests: AuditRequest[];
-  hostConclusions: HostConclusion[];
+  cancellations: Cancellation[];
+  cancellationsTruncated: boolean;
 };
 
 /** One recorded routing decision of a micro task (`workflow_get`'s `routingHistory`). */

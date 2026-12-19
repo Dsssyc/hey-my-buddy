@@ -146,9 +146,10 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
   // The server's board-wide count of micro tasks awaiting their Host —
   // computed over every run, never inferred from a page of recent rows.
   const pending = snapshot.tasks.pendingCount;
-  const { live, error: topologyError, refresh: refreshNodes } = useNodesLive(api, tab === "nodes", snapshot.nodeNetwork.configured);
-  const offlineNodes = useMemo(() => offlineNodeIds(snapshot.executionNodes, live, snapshot.nodeNetwork.state === "offline"),
-    [snapshot.executionNodes, snapshot.nodeNetwork.state, live]);
+  const { live, error: topologyError, refresh: refreshNodes } = useNodesLive(api, tab === "nodes", snapshot.bridges.length > 0);
+  const topologyBridges = live?.bridges ?? snapshot.bridges;
+  const offlineNodes = useMemo(() => offlineNodeIds(snapshot.executionNodes, topologyBridges),
+    [snapshot.executionNodes, snapshot.bridges, live]);
   const saveRefusal = editor.saveBlockedReason;
   // Draft banners belong to the Buddy settings page.
   const draftTab = tab === "buddies";

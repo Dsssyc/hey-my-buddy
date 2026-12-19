@@ -14,7 +14,7 @@ import type { ExecutionNode } from "../types";
 import { ConfirmNodeAction, Facts, InspectorSection } from "./InspectorParts";
 import { NodeAlias } from "./LocalInspector";
 import { accountScopePreview, type NodesLive } from "./types";
-import { linkKind, peerFor } from "./topology";
+import { bridgeFor, linkKind, peerFor } from "./topology";
 import type { NodeActions } from "./use-node-actions";
 
 export function formatRtt(ms: number) {
@@ -33,8 +33,10 @@ export function PairedInspector({ node, live, actions, active }: {
   const [scopePreview, setScopePreview] = useState<z.infer<typeof accountScopePreview> | null>(null);
   const [revoke, setRevoke] = useState<HTMLButtonElement | null>(null);
   const kind = linkKind(node, live);
-  const path = peerFor(node, live)?.selectedPath;
+  const path = peerFor(node, live.bridges)?.selectedPath;
   const telemetry = kind !== "offline" ? path : null;
+  const owner = bridgeFor(node, live.bridges);
+  const bridgeName = owner ? owner.label || owner.bridgeUrl?.replace(/^https?:\/\//, "") || t("bridge") : null;
 
   async function scope(next: string) {
     if (next === node.accountScope) return;
@@ -58,7 +60,8 @@ export function PairedInspector({ node, live, actions, active }: {
       <Facts rows={[
         [t("nodeName"), node.nodeName], [t("nodeId"), <CopyableIdentifier value={node.nodeId} />],
         [t("platform"), <code>{node.platform} / {node.arch}</code>],
-        [t("transport"), <span data-mesh-kind={kind}>{t(`link.${kind}`)}{telemetry?.kind ? ` · ${telemetry.kind}` : ""}</span>],
+        [t("bridge"), <code>{bridgeName ?? "—"}</code>],
+        [t("transportPath"), <span data-mesh-kind={kind}>{t(`link.${kind}`)}{telemetry?.kind ? ` · ${telemetry.kind}` : ""}</span>],
         [t("rtt"), <code>{telemetry?.rttMs != null ? formatRtt(telemetry.rttMs) : "—"}</code>],
         [t("sent"), <code>{bytes(telemetry?.sentBytes)}</code>], [t("received"), <code>{bytes(telemetry?.receivedBytes)}</code>],
       ]} />

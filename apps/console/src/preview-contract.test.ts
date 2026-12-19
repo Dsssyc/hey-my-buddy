@@ -137,8 +137,9 @@ async function parseEntry(entry: ManifestEntry): Promise<Outcome> {
       };
     } else if (entry.kind === "nodes-live") {
       const live = await api.nodesLive();
-      outcome.facts = { configured: live.network.configured, peers: live.network.peers.map(peer => peer.selectedPath?.kind ?? null),
-        inboundPeers: live.inboundPeers.length };
+      outcome.facts = { bridges: live.bridges.length,
+        peers: live.bridges.flatMap(bridge => bridge.peers.map(peer => peer.selectedPath?.kind ?? null)),
+        inboundPeers: live.inboundPeers.length, c4: live.c4.available };
     } else if (entry.kind === "lineage-records") {
       // Internal task views support the probe's lineage checks; this is no HTTP read.
       const records = bodyFor(entry) as { runs: import("./types").Task[]; total: number; nextCursor: string | null };
@@ -176,17 +177,19 @@ async function parseEntry(entry: ManifestEntry): Promise<Outcome> {
     } else {
       const runId = entry.request?.runId ?? "";
       const { value: workflow } = await createTaskDetailClient(api, "fixture-csrf").workflow(runId);
-      if (workflow.hostConclusion?.actor) expect(parseActor(workflow.hostConclusion.actor)).toEqual(workflow.hostConclusion.actor);
+      if (workflow.cancellation?.actor) expect(parseActor(workflow.cancellation.actor)).toEqual(workflow.cancellation.actor);
+      if (workflow.interruption?.actor) expect(parseActor(workflow.interruption.actor)).toEqual(workflow.interruption.actor);
       for (const record of workflow.integrations) if (record.actor) expect(parseActor(record.actor)).toEqual(record.actor);
       const t = i18n.getFixedT(null, "taskDetail");
-      const conclusion = workflow.hostConclusion;
+      const cancellation = workflow.cancellation;
       outcome.facts = {
         runId: workflow.runId,
-        hostConclusion: conclusion && {
-          executionStatus: conclusion.executionStatus,
-          statusLabel: t(`acceptance.status.${conclusion.executionStatus}` as "acceptance.status.failed", { defaultValue: conclusion.executionStatus }),
-          failed: conclusion.executionStatus === "failed", cancelled: conclusion.executionStatus === "cancelled",
+        cancellation: cancellation && {
+          executionStatus: cancellation.executionStatus,
+          statusLabel: t(`acceptance.status.${cancellation.executionStatus}` as "acceptance.status.failed", { defaultValue: cancellation.executionStatus }),
+          failed: cancellation.executionStatus === "failed", interrupted: cancellation.executionStatus === "interrupted",
         },
+        interruption: workflow.interruption && { eventId: workflow.interruption.eventId, note: workflow.interruption.note },
         turns: workflow.turns.map(turn => ({
           turnIndex: turn.turnIndex,
           attemptId: turn.attemptId,
@@ -263,7 +266,7 @@ describe("synthetic preview fixtures through the real console parsers", () => {
       accepted: true, facts: { macroTaskId: "macro-55555555-5555-4555-8555-555555555555", rows: 2 },
     });
     expect(outcomes.find(outcome => outcome.path === "normal/timeline-macro-c.json")).toMatchObject({
-      accepted: true, facts: { macroTaskId: "macro-33333333-3333-4333-8333-333333333333", rows: 7 },
+      accepted: true, facts: { macroTaskId: "macro-33333333-3333-4333-8333-333333333333", rows: 8 },
     });
 
     // A preview snapshot must carry the current Router and profile settings.
@@ -295,10 +298,12 @@ describe("synthetic preview fixtures through the real console parsers", () => {
     expect(turns.some(turn => turn.tokenUsage.includes("含缓存"))).toBe(true);
     expect(turns.some(turn => turn.tokenUsage.includes("未知"))).toBe(true);
 
-    // Host conclusion, partial output, cumulative patch and Host paths.
-    const concluded = workflows.find(workflow => workflow.facts.hostConclusion !== null)!;
-    const conclusion = concluded.facts.hostConclusion as { executionStatus?: string; statusLabel: string };
-    expect(["失败", "已取消"]).toContain(conclusion.statusLabel);
+    // Terminal cancellation, interruption, partial output, cumulative patch and Host paths.
+    const cancelled = workflows.find(workflow => workflow.facts.cancellation !== null)!;
+    const cancellation = cancelled.facts.cancellation as { executionStatus?: string; statusLabel: string };
+    expect(["失败", "已打断", "待验收"]).toContain(cancellation.statusLabel);
+    const interrupted = workflows.find(workflow => workflow.facts.interruption !== null)!;
+    expect(interrupted.facts.interruption).toMatchObject({ eventId: expect.any(Number) });
 
     const artifacts = workflows.flatMap(workflow => (workflow.facts.artifacts as {
       state: { partial: boolean; verified: boolean; final: boolean }; cumulativePatch: { complete: boolean } | null;

@@ -59,7 +59,7 @@ describe("macro task deletion confirmation", () => {
   it("names the fixed target, reads complete backend counts and safely focuses cancel", async () => {
     const f = dialogHarness();
     const dialog = await screen.findByRole("dialog", { name: `删除「${f.props.summary.title}」` });
-    await screen.findByText("73 个，其中 2 个已取消或失败且无结论");
+    await screen.findByText("73 个，其中 2 个失败或已打断，等待 Host 处置");
     expect(f.command).toHaveBeenCalledWith("macro_task_deletion_preview", { macroTaskId: "macro-1" }, "synthetic-csrf");
     expect(dialog.querySelector("[data-slot=macro-delete-scope]")?.textContent).toContain("封存的产物14 份，共 6.2 MB会话11 个，共 48.0 MB检出与 Git 引用3 个检出，12 个引用");
     expect(dialog.textContent).toContain("备份轮换");
@@ -109,7 +109,7 @@ describe("macro task deletion confirmation", () => {
     const dialog = await screen.findByRole("dialog", { name: /暂不能删除/ });
     expect(dialog.textContent).toContain("名下有 5 个微任务或路由计算尚未了结");
     expect(dialog.querySelectorAll("[data-slot=macro-delete-blockers] > li")).toHaveLength(5);
-    for (const text of ["排队中", "路由中", "进行中", "等待验收", "等待 Host", "停止未确认", "由 Host 验收、打回或给出结论"]) expect(dialog.textContent).toContain(text);
+    for (const text of ["排队中", "路由中", "进行中", "等待验收", "等待 Host", "停止未确认", "由 Host 验收、打回或取消微任务"]) expect(dialog.textContent).toContain(text);
     expect(within(dialog).queryByRole("button", { name: "删除" })).toBeNull();
     expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "关闭" }));
     await f.user.keyboard("{Escape}");
@@ -271,7 +271,7 @@ describe("macro task deletion confirmation", () => {
     expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
     f.command.mockResolvedValueOnce(preview({ microTaskCount: 74 }));
     await f.user.click(screen.getByRole("button", { name: "重新读取" }));
-    await screen.findByText("74 个，其中 2 个已取消或失败且无结论");
+    await screen.findByText("74 个，其中 2 个失败或已打断，等待 Host 处置");
     expect(f.onDeleted).not.toHaveBeenCalled();
     f.command.mockResolvedValueOnce(receipt({ microTaskCount: 74 }));
     await confirm();
@@ -376,7 +376,7 @@ describe("macro task deletion confirmation", () => {
     await screen.findByRole("button", { name: "删除" });
     await act(async () => { await i18n.changeLanguage("en"); });
     expect(screen.getByRole("dialog", { name: `Delete “${f.props.summary.title}”` })).toBeTruthy();
-    expect(screen.getByText("73 total; 2 cancelled or failed without a conclusion")).toBeTruthy();
+    expect(screen.getByText("73 total; 2 failed or interrupted, awaiting the Host")).toBeTruthy();
     expect([...document.querySelectorAll("[data-slot=macro-delete-scope] dd")].slice(1).map(node => node.textContent))
       .toEqual(["14; total 6.2 MB", "11; total 48.0 MB", "Checkouts: 3; Git refs: 12"]);
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();

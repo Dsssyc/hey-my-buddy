@@ -46,19 +46,21 @@ const turn = { turnId: "t1", turnIndex: 1, attemptId: "a1", expectedSeconds: 180
 const reply = (overrides: Record<string, unknown> = {}) => ({
   executionTarget: LOCAL_TARGET, runId: "m1", state: "executing", checkout: "worktree", project: { kind: "git" }, buddy: null, delegationAuthority: false, routing: null,
   turns: [], currentTurn: null, activeRequest: null, requests: [], counts: { turns: 0, openRequests: 0 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [],
-  finalArtifactId: null, hostConclusion: null, shutdown: null, workspace: null, task: { revision: 3 }, ...overrides,
+  finalArtifactId: null, cancellation: null, interruption: null, shutdown: null, workspace: null, task: { revision: 3 }, ...overrides,
 });
 
 describe("the compact collaboration record", () => {
-  it("reads a system request and an automatic conclusion with null authored text", () => {
+  it("reads a system request, a cancellation and an interrupt request with null authored text", () => {
     const reason = { code: "lead.result-refused", params: { disposition: "completed", unfinished: [{ runId: "child", state: "executing" }], total: 1 } };
-    const conclusion = { conclusionId: "c", executionStatus: "failed", note: null, reason: { code: "lead.owned-concluded", params: { leadRunId: "lead" } },
+    const cancellation = { cancellationId: "c", executionStatus: "failed", note: null, reason: { code: "lead.owned-cancelled", params: { leadRunId: "lead" } },
       artifactId: null, attemptId: null, actor: HOST, createdAt: "t" };
+    const interruption = { eventId: 4, actor: null, note: null };
     const parsed = parseWorkflow(reply({ activeRequest: { requestId: "r", kind: "attention", state: "open", createdAt: "t", decidedAt: null,
       routing: false, summary: null, reason, attempted: null, neededWork: [], expectedArtifacts: [], acceptance: null, preparationError: null },
-      hostConclusion: conclusion }), "m1");
+      cancellation, interruption }), "m1");
     expect(parsed.activeRequest).toMatchObject({ summary: null, reason });
-    expect(parsed.hostConclusion).toEqual({ ...conclusion, actor: { role: "host" } });
+    expect(parsed.cancellation).toEqual({ ...cancellation, actor: { role: "host" } });
+    expect(parsed.interruption).toEqual(interruption);
   });
   it("belongs to the run asked for, with a revision", () => {
     expect(parseWorkflow(reply(), "m1")).toMatchObject({ runId: "m1", taskRevision: 3, delegationAuthority: false, counts: { turns: 0, openRequests: 0 } });
@@ -106,13 +108,14 @@ describe("the compact collaboration record", () => {
       excluded: [{ buddy: { harness: "dsh", provider: "p", model: "m", effort: "off" }, note: "排除低强度" }], overloadedModelServices: [], cooling: [], preferences: [] });
   });
 
-  it("refuses a Host conclusion without its actor, and an actor that is not one", () => {
-    const conclusion = { conclusionId: "c", attemptId: null, executionStatus: "failed", note: "n", artifactId: null,
+  it("refuses a cancellation without its actor, and an actor that is not one", () => {
+    const cancellation = { cancellationId: "c", attemptId: null, executionStatus: "failed", note: "n", artifactId: null,
       actor: { role: "host" }, createdAt: "t" };
-    expect(parseWorkflow(reply({ hostConclusion: conclusion }), "m1").hostConclusion?.actor).toEqual({ role: "host" });
+    expect(parseWorkflow(reply({ cancellation }), "m1").cancellation?.actor).toEqual({ role: "host" });
     for (const actor of [null, { role: "robot", id: "x" }, { role: "lead" }]) {
-      expect(() => parseWorkflow(reply({ hostConclusion: { ...conclusion, actor } }), "m1")).toThrow(ApiError);
+      expect(() => parseWorkflow(reply({ cancellation: { ...cancellation, actor } }), "m1")).toThrow(ApiError);
     }
+    expect(() => parseWorkflow(reply({ interruption: { eventId: "4", actor: null, note: null } }), "m1")).toThrow(ApiError);
   });
 
   it("reads an integration that needed none, with no target, and one that was verified", () => {
@@ -130,7 +133,7 @@ describe("the audit", () => {
   const result = { ...turn, summary: "结果", remaining: ["还差一项"] };
   const entry = { decisionId: "d1", status: "completed", source: "single-candidate", selectedBuddy: { nodeId: "node-local", nodeAlias: "local", harness: "dsh", provider: "p", model: "m", effort: "off", alias: "研究员" },
     routerBuddy: null, routerIndex: null, exploration: { quota: false, reselected: false, preferredBuddyId: null }, routingMode: "review", reason: null, note: null };
-  const audit = { runId: "m1", audit: { turns: [result], continuations: [], requests: [], hostConclusions: [] }, routingHistory: { entries: [entry], nextCursor: 12, total: 40 } };
+  const audit = { runId: "m1", audit: { turns: [result], continuations: [], requests: [], cancellations: [], cancellationsTruncated: false }, routingHistory: { entries: [entry], nextCursor: 12, total: 40 } };
 
   it("carries every turn with its result, the Host's inputs, the requests and the first page of the routes", () => {
     const parsed = parseAudit(audit, "m1");

@@ -156,10 +156,10 @@ for (const { locale, language, tasks } of [
       expect(updatedResponse.status()).toBe(200);
       const updated = await updatedResponse.json() as MacroTaskTimeline;
       expect(updated.macroTask.counts.unfinished).toBeLessThan(summary.counts.unfinished);
-      expect(updated.rows.filter(item => item.state === "concluded").length)
-        .toBeGreaterThan(timeline.rows.filter(item => item.state === "concluded").length);
-      const concluded = updated.rows.find(item => item.state === "concluded")!;
-      await expect(row(page, concluded.runId)).toHaveAccessibleName(new RegExp(zh ? "已结束" : "Ended"));
+      expect(updated.rows.filter(item => item.state === "cancelled").length)
+        .toBeGreaterThan(timeline.rows.filter(item => item.state === "cancelled").length);
+      const cancelled = updated.rows.find(item => item.state === "cancelled")!;
+      await expect(row(page, cancelled.runId)).toHaveAccessibleName(new RegExp(zh ? "已取消" : "Cancelled"));
       await expectNoSidewaysScroll(page);
       expect(errors.page).toEqual([]);
       expect(errors.console).toEqual([]);

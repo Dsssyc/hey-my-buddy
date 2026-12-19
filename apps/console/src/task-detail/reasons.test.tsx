@@ -37,10 +37,10 @@ describe("program reasons alongside authored notes", () => {
       cleanup();
 
       const ended = timeline();
-      ended.events.push(event(4, "conclude", at("11:07")));
-      ended.rows = [row({ state: "concluded", status: "cancelled", conclusionStatus: "cancelled" })];
-      open({ step: 8, timeline: ended, replies: { workflow: workflow({ state: "concluded", hostConclusion: {
-        conclusionId: "c1", reason: { code: "macro-task-ended", params: {} }, executionStatus: "cancelled", note: null,
+      ended.events.push(event(4, "cancel", at("11:07")));
+      ended.rows = [row({ state: "cancelled", status: "cancelled", conclusionStatus: "interrupted" })];
+      open({ step: 8, timeline: ended, replies: { workflow: workflow({ state: "cancelled", cancellation: {
+        cancellationId: "c1", reason: { code: "macro-task-ended", params: {} }, executionStatus: "interrupted", note: null,
         artifactId: null, attemptId: "att-2", actor: { role: "console", id: "console" }, createdAt: at("11:07"),
       } }) } });
       await ready();
@@ -72,7 +72,7 @@ describe("program reasons alongside authored notes", () => {
     const cause = { code: "router-input-too-large", params: { bytes: 12345, limit: 12000 } };
     const model = timeline();
     model.spans.find(span => span.kind === "routing")!.routing = { reason: cause, note: notes.router };
-    model.events.push(event(20, "cancel", at("11:15"), { note: notes.user, state: "cancelled" }));
+    model.events.push(event(20, "interrupt", at("11:15"), { note: notes.user, state: "interrupted" }));
     const history = audit();
     history.continuations[0]!.note = notes.host;
     history.requests[0]!.summary = null;
@@ -86,7 +86,7 @@ describe("program reasons alongside authored notes", () => {
       <RoutingPane ctx={ctx} step={steps.find(step => step.kind === "routing")!} />
       <DecisionPane ctx={ctx} step={steps.find(step => step.kind === "decision")!} />
       <DecisionPane ctx={ctx} step={steps.find(step => step.kind === "continue")!} />
-      <EventPane ctx={ctx} step={steps.find(step => step.kind === "cancel")!} />
+      <EventPane ctx={ctx} step={steps.find(step => step.kind === "interrupt")!} />
     </TooltipProvider>);
     const unchanged = () => { for (const note of Object.values(notes)) expect(document.body.textContent).toContain(note); };
     expect(screen.getByText(reasonText(cause), { exact: false })).toBeTruthy();

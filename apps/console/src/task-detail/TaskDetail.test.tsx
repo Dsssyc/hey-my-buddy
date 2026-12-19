@@ -219,7 +219,7 @@ describe("the head of the detail", () => {
   });
 
   it("marks a micro task that waits for acceptance, one that is running and one that failed with their own words", async () => {
-    for (const [state, status, word] of [["accepted", "completed", "已验收"], ["failed", "failed", "失败"], ["executing", "running", "进行中"], ["concluded", "completed", "已结束"]] as const) {
+    for (const [state, status, word] of [["accepted", "completed", "已验收"], ["failed", "failed", "失败"], ["executing", "running", "进行中"], ["interrupted", "interrupted", "已打断，等待 Host"], ["cancelled", "cancelled", "已取消"]] as const) {
       cleanup();
       open({ replies: { workflow: workflow({ state }), task: task({ status, workflow: { ...task().workflow, state }, activeAttemptId: null }) } });
       await ready();
@@ -638,12 +638,12 @@ describe("a Host's decision", () => {
     expect(pane().textContent).toContain("Host");
   });
 
-  it("is told apart from a handoff, a takeover and a cancellation, which each have their own step", async () => {
+  it("is told apart from a handoff, a takeover and an interrupt, which each have their own step", async () => {
     const changed = timeline();
-    changed.events.push(event(4, "takeover", at("10:50")), event(5, "cancel", at("10:55"), { actor: HOST, note: "不再需要" }));
-    const f = open({ timeline: changed, replies: { task: task({ state: "cancelled", cancellation: { actor: HOST, note: "不再需要" }, selectedAttempt: { result: { terminationReason: "forced-stop" } } }) } });
+    changed.events.push(event(4, "takeover", at("10:50")), event(5, "interrupt", at("10:55"), { actor: HOST, note: "暂时停下" }));
+    const f = open({ timeline: changed, replies: { task: task({ state: "interrupted", workflow: { ...task().workflow, state: "interrupted" }, selectedAttempt: { result: { terminationReason: "forced-stop" } } }), workflow: workflow({ state: "interrupted", interruption: { eventId: 5, actor: HOST, note: "暂时停下" } }) } });
     await ready();
-    // A change of buddy is the boundary between two turns; the takeover and the cancellation are their own marks.
+    // A change of buddy is the boundary between two turns; the takeover and the interrupt are their own marks.
     f.atStep(6);
     expect(pane().textContent).toContain("gpt-6.1-sol");
     expect(pane().textContent).toContain("claude-opus-5-5");
@@ -651,9 +651,9 @@ describe("a Host's decision", () => {
     fireEvent.click(stripSlice("event:4")!);
     await waitFor(() => expect(within(pane()).getByRole("heading", { level: 3, name: "接管" })).toBeTruthy());
     fireEvent.click(stripSlice("event:5")!);
-    await waitFor(() => expect(within(pane()).getByRole("heading", { level: 3, name: "由 Host 停止" })).toBeTruthy());
-    expect(within(pane()).getByText("停止发起", { selector: "dt" }).nextElementSibling?.textContent).toBe("由 Host 停止");
-    expect(pane().textContent).toContain("不再需要");
+    await waitFor(() => expect(within(pane()).getByRole("heading", { level: 3, name: "由 Host 打断" })).toBeTruthy());
+    expect(within(pane()).getByText("打断发起", { selector: "dt" }).nextElementSibling?.textContent).toBe("由 Host 打断");
+    expect(pane().textContent).toContain("暂时停下");
   });
 });
 
@@ -723,16 +723,16 @@ describe("the acceptance", () => {
     expect(pane().textContent).not.toContain("已验收");
   });
 
-  it("is, for a failed micro task, the Host's conclusion as its own record, which does not count as acceptance", async () => {
+  it("is, for a terminally cancelled micro task, the recorded cancellation as its own record, which does not count as acceptance", async () => {
     const failed = timeline();
-    failed.events.push(event(4, "conclude", at("11:07")));
-    failed.rows = [row({ state: "failed", status: "failed" })];
-    const conclusion = { conclusionId: "c1", reason: null, executionStatus: "failed", note: "额度耗尽前把改动提取为部分成果",
-      artifactId: "art-partial", attemptId: "att-2", actor: { role: "host" as const, id: "host-a" }, createdAt: at("11:07") };
-    open({ timeline: failed, step: 8, replies: { workflow: workflow({ state: "failed", hostConclusion: conclusion }), task: task({ state: "failed", workflow: { ...task().workflow, state: "failed" } }) } });
+    failed.events.push(event(4, "cancel", at("11:07")));
+    failed.rows = [row({ state: "cancelled", status: "cancelled", conclusionStatus: "failed" })];
+    const cancellation = { cancellationId: "c1", reason: null, executionStatus: "failed", note: "额度耗尽前把改动提取为部分成果",
+      artifactId: "art-partial", attemptId: "att-2", actor: { role: "host" as const }, createdAt: at("11:07") };
+    open({ timeline: failed, step: 8, replies: { workflow: workflow({ state: "cancelled", cancellation }), task: task({ state: "cancelled", workflow: { ...task().workflow, state: "cancelled" } }) } });
     await ready();
     const text = pane().textContent!;
-    expect(text).toContain("Host 的结论");
+    expect(text).toContain("取消决定");
     expect(text).toContain("失败 · 不计入验收");
     expect(text).toContain("Host");
     expect(text).toContain("att-2");
@@ -740,9 +740,9 @@ describe("the acceptance", () => {
     expect(text).toContain("额度耗尽前把改动提取为部分成果");
     expect(text).not.toContain("已验收");
     cleanup();
-    open({ timeline: failed, step: 8, replies: { workflow: workflow({ state: "cancelled", hostConclusion: { ...conclusion, executionStatus: "cancelled" } }) } });
+    open({ timeline: failed, step: 8, replies: { workflow: workflow({ state: "cancelled", cancellation: { ...cancellation, executionStatus: "interrupted" } }) } });
     await ready();
-    expect(pane().textContent).toContain("已取消 · 不计入验收");
+    expect(pane().textContent).toContain("已打断 · 不计入验收");
   });
 
   it("writes only exceptions: a stop that is not confirmed, an ending that was not the normal one", async () => {

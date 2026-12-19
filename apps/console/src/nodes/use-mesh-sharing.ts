@@ -11,9 +11,9 @@ export function useMeshSharing({ run }: NodeActions) {
     catch { setFeedback("copyFailed"); }
   }
 
-  async function makeTicket() {
+  async function makeTicket(bridgeId?: string) {
     setFeedback(null);
-    const result = await run("mesh_invite", {}, { schema: meshInviteReply });
+    const result = await run("mesh_invite", bridgeId ? { bridgeId } : {}, { schema: meshInviteReply });
     if (result) {
       setTicket(result.value);
       await copy(result.value.link);

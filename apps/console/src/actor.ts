@@ -27,6 +27,16 @@ export function stopActorText(role: ActorRole | "node-owner" | "unknown" | null 
   return i18n.t(`shell:actor.stop.${role ?? "unknown"}`);
 }
 
+/** One attribution for a non-terminal interrupt request. */
+export function interruptActorText(role: ActorRole | "node-owner" | "unknown" | null | undefined): string {
+  return i18n.t(`shell:actor.interrupt.${role ?? "unknown"}`);
+}
+
+/** One attribution for a terminal cancellation decision. */
+export function cancelActorText(role: ActorRole | "node-owner" | "unknown" | null | undefined): string {
+  return i18n.t(`shell:actor.cancel.${role ?? "unknown"}`);
+}
+
 export function actorText(actor: Actor | null | undefined): string {
   if (!actor) return i18n.t("shell:actor.unrecorded");
   if (actor.role === "host") return actorRoleText("host");

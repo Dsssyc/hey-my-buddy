@@ -6,7 +6,7 @@ import { expandDetailTimeline, contrastOf, expectNoSidewaysScroll, expectTextUnc
 
 // The detail of a micro task on the synthetic preview. Macro task A holds a1 (accepted, two turns, a change
 // of buddy, an answered inquiry and one that could not be delivered), a2 (waiting for its Host), a3 (running,
-// silent for 19 minutes, with an inquiry delivered and not answered). Macro task B holds b2 (failed, concluded).
+// silent for 19 minutes, with an inquiry delivered and not answered). Macro task B holds b2 (failed, terminally cancelled).
 const A = "macro-11111111-1111-4111-8111-111111111111";
 
 test("omits the execution target label for a local task", async ({ page }) => {
@@ -21,13 +21,13 @@ const languages = [
   {
     locale: "zh-CN", refresh: "重新读取", turn: (n: number) => `回合 ${n}`, delegate: "委派", acceptance: "验收",
     running: "进行中", stuck: "疑似停滞", overdue: "已超过预期", waitingHost: "等待 Host", failed: "失败", mode: "快速",
-    answered: "已答复", unavailable: "问询已结束", delivered: "已送达，等待答复", conclusion: "Host 的结论", notCounted: "不计入验收",
+    answered: "已答复", unavailable: "问询已结束", delivered: "已送达，等待答复", conclusion: "取消决定", notCounted: "不计入验收",
     integration: "整合", reported: /上报 \d+ 分钟前/, handoff: "换手", unsure: "结束未确认", ask: "上一轮停下了吗？",
   },
   {
     locale: "en-US", refresh: "Read again", turn: (n: number) => `Turn ${n}`, delegate: "Delegate", acceptance: "Acceptance",
     running: "Running", stuck: "Possibly stalled", overdue: "Overdue", waitingHost: "Waiting for Host", failed: "Failed", mode: "Fast",
-    answered: "Answered", unavailable: "Inquiry ended", delivered: "Delivered, awaiting answer", conclusion: "Host's conclusion", notCounted: "not counted as accepted",
+    answered: "Answered", unavailable: "Inquiry ended", delivered: "Delivered, awaiting answer", conclusion: "Cancellation", notCounted: "not counted as accepted",
     integration: "Integration", reported: /Reported \d+ min ago/, handoff: "Handoff", unsure: "Stop not confirmed", ask: "上一轮停下了吗？",
   },
 ];
@@ -406,13 +406,13 @@ for (const { locale, refresh, turn, delegate, acceptance, running, stuck, overdu
         await expectDetailWhole(page, { skipTitle: true });
       });
 
-      test("a failed micro task: its error and the Host's conclusion, not counted as accepted", async ({ page }) => {
+      test("a failed micro task: its error and the Host's cancellation, not counted as accepted", async ({ page }) => {
         await open(page, `#tasks/${B}/preview-run-b2`);
         await expect(detail(page)).toBeVisible();
         await expect(detail(page).locator("[data-slot=detail-header]")).toContainText(failed);
         await expect(pane(page)).toContainText("synthetic preview: harness quota exhausted before completion");
         await expandDetailTimeline(page);
-        await step(page, locale === "zh-CN" ? "结论" : "Conclusion").click();
+        await step(page, locale === "zh-CN" ? "等待验收" : "Awaiting acceptance").click();
         const section = pane(page).getByRole("group", { name: conclusion });
         await expect(section).toContainText(notCounted);
         await expect(section).toContainText("art-b2-partial");

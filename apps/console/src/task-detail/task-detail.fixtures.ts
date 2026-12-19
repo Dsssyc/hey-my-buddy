@@ -75,7 +75,7 @@ export function workflow(overrides: Partial<Workflow> = {}): Workflow {
     turns, currentTurn: result(2, "第二轮：详情页已经按回合重做。", ["浏览器检查还要补两项"]),
     activeRequest: null,
     requests: [{ requestId: "req-1", state: "resolved", createdAt: at("10:30"), decidedAt: at("10:40"), decisionId: null, routing: false }],
-    counts: { turns: 2, openRequests: 0 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [], finalArtifactId: null, hostConclusion: null, cwd: "/work/m1",
+    counts: { turns: 2, openRequests: 0 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [], finalArtifactId: null, cancellation: null, interruption: null, cwd: "/work/m1",
     shutdown: { selfConfirmed: true, descendantsConfirmed: true, unconfirmedCount: 0 },
     ...overrides,
   };
@@ -89,7 +89,8 @@ export function audit(overrides: Partial<Audit> = {}): Audit {
     requests: [{ requestId: "req-1", state: "resolved", createdAt: at("10:30"), decidedAt: at("10:40"), decisionId: null, routing: false,
       summary: "需要读取样例目录", reason: null, attempted: "已读完工作树", neededWork: ["核对样例目录"], expectedArtifacts: [], acceptance: "读取后继续",
       preparationError: null, turnId: "turn-1", resolution: { conflictId: "conflict-1", state: "restored", action: "restore", note: "已恢复授权范围", actor: HOST, continuationBlocked: false } }],
-    hostConclusions: [],
+    cancellations: [],
+    cancellationsTruncated: false,
     ...overrides,
   };
 }

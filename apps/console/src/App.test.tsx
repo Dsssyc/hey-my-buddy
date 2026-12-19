@@ -1,4 +1,4 @@
-import { localNode, remoteNode, nodeSnapshotFields } from "./node-fixtures";
+import { fixtureBridge, localNode, remoteNode, nodeSnapshotFields } from "./node-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -109,7 +109,7 @@ describe("console interactions", () => {
   it("opens the Nodes tab and navigates to Models scoped to the selected node", async () => {
     const state = initial();
     state.executionNodes = [localNode, remoteNode];
-    state.nodeNetwork = { ...state.nodeNetwork, configured: true, state: "online" };
+    state.bridges = [fixtureBridge];
     const api = {
       snapshot: vi.fn(async () => state), nodesLive: vi.fn(async () => liveMesh),
       command: vi.fn(), macroTasks: vi.fn(async () => emptyMacroTasks()),

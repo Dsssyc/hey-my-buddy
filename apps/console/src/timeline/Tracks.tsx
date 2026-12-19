@@ -214,7 +214,7 @@ const TrackView = memo(function Track({ row, spans, events, scale, nowMs, onOpen
   const wait = acceptanceInterval(row, spans, nowMs);
   const acceptanceOpen = wait?.open ?? false;
   const acceptance = wait ? { start: scale.toX(wait.startMs)!, end: scale.toX(wait.endMs)!, duration: formatDuration(wait.endMs - wait.startMs, "minutes") } : null;
-  const isConclusion = (event: TimelineEvent) => event.kind === "accept" || event.kind === "conclude" && isFailedRow(row);
+  const isConclusion = (event: TimelineEvent) => event.kind === "accept" || event.kind === "cancel" && isFailedRow(row);
   const markers = eventActions(events).map(action => ({ ...action, x: scale.toX(instant(action.event.at)!)! }));
   const inquiries = positioned.flatMap(({ span }) => (span.inquiries ?? []).map(inquiry => ({ inquiry, span, x: scale.toX(instant(inquiry.createdAt)!)! })));
   const allMarkers: TimelineMarker[] = [

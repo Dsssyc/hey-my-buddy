@@ -33,7 +33,7 @@ export function useNodesLive(api: Pick<ConsoleApi, "nodesLive">, active: boolean
   useEffect(() => () => inFlight.current?.abort(), []);
   // One foreground read cadence keeps the badge and offline controls current
   // even if the user disables the mesh from a different console.
-  const watchMesh = configured || live?.network.configured === true;
+  const watchMesh = configured || (live?.bridges.length ?? 0) > 0;
   useEffect(() => {
     if (!visible || (!active && !watchMesh)) return;
     const read = () => { if (documentVisibleNow()) void refresh(false); };

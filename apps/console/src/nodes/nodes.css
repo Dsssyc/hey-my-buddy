@@ -58,6 +58,12 @@
   block-size: 6px;
   flex: none;
 }
+.mesh-c4-hint {
+  margin: 0;
+  color: var(--ink3);
+  font-size: 11px;
+  line-height: 1.4;
+}
 .mesh-summary-line i { color: var(--past); }
 .mesh-summary-line i[data-online="true"] {
   color: var(--live);

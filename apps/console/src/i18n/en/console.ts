@@ -40,7 +40,6 @@ export default {
   "routingFailed": "Routing failed",
   "completed": "Completed",
   "awaitingAcceptance": "Awaiting acceptance",
-  "ended": "Ended",
   "queued": "Queued",
   "cancelling": "Cancelling",
   "awaitingReconciliation": "Awaiting reconciliation",

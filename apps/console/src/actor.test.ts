@@ -36,10 +36,13 @@ describe("recorded actor roles", () => {
 
 it("uses one stop attribution in both languages and keeps the event actor as its source", async () => {
   const source = macroTaskTimelineFixture().events[0]!;
-  for (const [language, consoleWords, hostWords] of [["zh", "从控制台停止", "由 Host 停止"], ["en", "Stopped from the console", "Stopped by Host"]]) {
+  for (const [language, stopWords, cancelWords, interruptWords] of [
+    ["zh", "从控制台停止", "从控制台取消", "由 Host 打断"],
+    ["en", "Stopped from the console", "Cancelled from the console", "Interrupted by Host"],
+  ] as const) {
     await i18n.changeLanguage(language);
-    expect(stopActorText("console")).toBe(consoleWords);
-    expect(eventName({ ...source, kind: "cancel", actor: { role: "console", id: "console-session" } })).toBe(consoleWords);
-    expect(eventName({ ...source, kind: "cancel", actor: { role: "host", id: "host-session" }, stopInitiator: "console" })).toBe(hostWords);
+    expect(stopActorText("console")).toBe(stopWords);
+    expect(eventName({ ...source, kind: "cancel", actor: { role: "console", id: "console-session" } })).toBe(cancelWords);
+    expect(eventName({ ...source, kind: "interrupt", actor: { role: "host", id: "host-session" } })).toBe(interruptWords);
   }
 });
