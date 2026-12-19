@@ -21,6 +21,14 @@ _Avoid_: worker node, agent node, 执行器 / executor (for the node service)
 **节点别名 / node alias**:
 The user-editable name of an execution node, unique on its blackboard. The console displays it as `nodeAlias` in complete buddy names, and a Host may use it to name an explicit execution target. The node's immutable `nodeId` preserves identity through a rename.
 
+**桥接器 / Bridge**:
+A publicly reachable `c4 bridge` hub that coordinates NAT-traversal handshakes for a personal mesh and forwards traffic as a fallback when direct peer-to-peer connectivity is unavailable.
+_Avoid_: 中继 / relay (for a Bridge hub or bridged forwarding)
+
+**中继器 / Relay**:
+The local `c4 relay` process managed by a blackboard on each participating machine to mount local IPC routes and exchange iroh mesh traffic with peers.
+_Avoid_: 桥接器 / Bridge (for the local relay daemon)
+
 **状态目录 / state directory**:
 The private directory where one blackboard keeps its data on disk. It lies under the user's home by default; `HMB_STATE_DIR` selects another one.
 _Avoid_: 状态根 / state root
