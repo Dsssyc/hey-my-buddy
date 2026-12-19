@@ -191,7 +191,7 @@ def _add_defect(connection, kind, cell):
 
 def defect_kinds(connection, run_id):
     """The kinds whose sample holds this run's accepted delivery; one at most."""
-    return [kind for kind, sample in samples_for_run(connection, run_id).items() if sample["success"]]
+    return [kind for kind, sample in samples_for_run(connection, run_id, accepted_only=True).items() if sample["success"]]
 
 
 def accumulate_defect(connection, fixed_run_id):

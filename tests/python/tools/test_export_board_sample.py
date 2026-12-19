@@ -603,12 +603,21 @@ class ExportBoardSampleTests(WorkflowTestCase):
                 STEPS[version](db)
             db.execute("UPDATE attempts SET execution_state='finished',shutdown_confirmed=1,cleanup_pending=0")
             db.execute("UPDATE tasks SET active_attempt_id=NULL WHERE active_attempt_id IS NOT NULL")
+            accepted_runs = [row[0] for row in db.execute(
+                "SELECT r.run_id FROM workflow_runs r JOIN tasks t ON t.task_id=r.run_id "
+                "WHERE r.state='accepted' AND t.accepted_at IS NOT NULL AND r.checkout='existing' ORDER BY r.rowid")]
+            self.assertGreaterEqual(len(accepted_runs), 2)
+            db.execute(
+                "INSERT INTO workflow_fixes(run_id,fixed_run_id,created_at) VALUES(?,?,?)",
+                (accepted_runs[-1], accepted_runs[0], '2026-01-01T00:02:00.000Z'),
+            )
         output = export_sample(fixture['state'], self.directory / 'schema49-export')
         with closing(sqlite3.connect(output / DB_FILE)) as db:
             self.assertEqual(dict(db.execute('SELECT key,value FROM meta'))['schema_version'], '49')
             self.assertFalse(db.execute("SELECT 1 FROM workflow_runs WHERE state!='accepted'").fetchone())
             self.assertTrue(db.execute("SELECT 1 FROM workflow_runs WHERE state='accepted'").fetchone())
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='workflow_cancellations'").fetchone())
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM workflow_fixes").fetchone()[0], 1)
         self.assertEqual(upgrade_state(output), {'sourceSchema': 49, 'targetSchema': 50})
 
     def test_schema46_recounts_failed_turns_for_removed_buddies_on_both_nodes(self):
