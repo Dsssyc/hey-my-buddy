@@ -250,6 +250,47 @@ class StateRootACLTests(unittest.TestCase):
         self.assertTrue(self.reader.closed)
         self.assertTrue(self.writer.closed)
 
+    def test_token_user_only_dacl_applies_to_directory_and_nested_files(self):
+        self.root.mkdir()
+        child = self.root / 'identity'
+        child.write_text('secret', encoding='utf-8')
+        dir_handle, file_handle = FakeHandle(10), FakeHandle(11)
+        self.api._open.side_effect = [dir_handle, file_handle]
+        self.api.info.side_effect = [(files.FILE_ATTRIBUTE_DIRECTORY, 0), (files.FILE_ATTRIBUTE_NORMAL, 0)]
+        self.security.GetSecurityInfo.side_effect = [
+            self.descriptor(owner=files.ADMINISTRATORS_SID),
+            self.descriptor(owner=files.ADMINISTRATORS_SID),
+        ]
+        dacl = self.security.ACL.return_value
+        files.set_token_user_only_dacl(self.root)
+        self.assertEqual(self.api._open.call_args_list, [
+            mock.call(self.root, files.READ_CONTROL | files.FILE_READ_ATTRIBUTES | files.WRITE_DAC,
+                      files.OPEN_EXISTING, share_delete=True),
+            mock.call(child, files.READ_CONTROL | files.FILE_READ_ATTRIBUTES | files.WRITE_DAC,
+                      files.OPEN_EXISTING, share_delete=True),
+        ])
+        self.assertEqual(dacl.AddAccessAllowedAceEx.call_args_list, [
+            mock.call(2, files.OBJECT_INHERIT_ACE | files.CONTAINER_INHERIT_ACE, files.FILE_ALL_ACCESS, USER),
+            mock.call(2, 0, files.FILE_ALL_ACCESS, USER),
+        ])
+        self.assertEqual(self.security.SetSecurityInfo.call_args_list, [
+            mock.call(dir_handle, 1, 4 | -0x80000000, None, None, dacl, None),
+            mock.call(file_handle, 1, 4 | -0x80000000, None, None, dacl, None),
+        ])
+        self.assertTrue(dir_handle.closed)
+        self.assertTrue(file_handle.closed)
+
+    def test_token_user_only_dacl_refuses_foreign_owner(self):
+        self.root.mkdir()
+        dir_handle = FakeHandle(12)
+        self.api._open.side_effect = [dir_handle]
+        self.api.info.side_effect = [(files.FILE_ATTRIBUTE_DIRECTORY, 0)]
+        self.security.GetSecurityInfo.return_value = self.descriptor(owner=FOREIGN)
+        with self.assertRaisesRegex(BoardError, 'foreign owner'):
+            files.set_token_user_only_dacl(self.root)
+        self.security.SetSecurityInfo.assert_not_called()
+        self.assertTrue(dir_handle.closed)
+
     def test_failed_post_write_check_propagates_and_closes_handle(self):
         self.security.GetSecurityInfo.return_value = self.descriptor(aces=None)
         with self.assertRaisesRegex(BoardError, 'non-NULL DACL') as raised:

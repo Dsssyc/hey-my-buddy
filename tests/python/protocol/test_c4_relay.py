@@ -121,13 +121,18 @@ class RelayTests(BoardTestCase):
             relay = C4RelaySupervisor(self.directory, {"bridge": "https://example.test", "clusterSecret": "secret"},
                                       Mock())
         with patch(f"{module}.os") as windows, \
-                patch(f"{module}.ensure_private_dir", side_effect=lambda path: path) as ensure:
+                patch(f"{module}.ensure_private_dir", side_effect=lambda path: path) as ensure, \
+                patch("hey_my_buddy.windows_files.set_token_user_only_dacl") as tighten:
             windows.name = "nt"
             argv = relay._command(12345)
             self.assertNotIn("--ipc-root", argv)
             self.assertEqual(argv[argv.index("--state-dir") + 1], str(relay.state_dir))
             ensure.assert_called_once_with(relay.state_dir.parent)
             self.assertFalse(relay.state_dir.exists())
+            tighten.assert_not_called()
+            relay.state_dir.mkdir(parents=True)
+            relay._command(12345)
+            tighten.assert_called_once_with(relay.state_dir)
         with patch(f"{module}.os") as posix, patch(f"{module}.ensure_private_dir", side_effect=lambda path: path):
             posix.name = "posix"
             self.assertIn("--ipc-root", relay._command(12345))

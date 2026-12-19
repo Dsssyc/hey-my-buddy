@@ -7,6 +7,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import os
+from pathlib import Path
 import struct
 
 from .errors import BoardError
@@ -327,6 +328,53 @@ def check_state_root(path, *, create=False):
     except BoardError as error:
         error.details['path'] = str(path)
         raise
+
+
+def _apply_token_user_dacl(api, path, *, directory):
+    handle = api._open(path, READ_CONTROL | FILE_READ_ATTRIBUTES | WRITE_DAC, OPEN_EXISTING, share_delete=True)
+    try:
+        attributes, _ = api.info(handle)
+        if bool(attributes & FILE_ATTRIBUTE_DIRECTORY) != directory or attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+            raise BoardError('PRIVATE_PATH_UNSAFE',
+                             'Path is not an ordinary directory' if directory else 'Path is not an ordinary file',
+                             path=str(path))
+        security, user, owner, _ = _root_security(api, handle, include_dacl=False)
+        _validate_root_owner(owner, user)
+        dacl = security.ACL()
+        flags = (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) if directory else 0
+        api._call(dacl.AddAccessAllowedAceEx, security.ACL_REVISION, flags,
+                  FILE_ALL_ACCESS, security.ConvertStringSidToSid(user))
+        api._call(security.SetSecurityInfo, handle, security.SE_FILE_OBJECT,
+                  security.DACL_SECURITY_INFORMATION | security.PROTECTED_DACL_SECURITY_INFORMATION,
+                  None, None, dacl, None)
+    finally:
+        api.close(handle)
+
+
+def set_token_user_only_dacl(path):
+    """Enforce a protected TokenUser-only DACL on an existing Windows directory tree.
+
+    c4 --state-dir requires a protected DACL granting access only to the current
+    process's TokenUser, without inherited ACEs, SYSTEM, or Administrators.
+    """
+    from .private_dirs import _absolute, linked
+    path = _absolute(path)
+    if linked(path):
+        raise BoardError('PRIVATE_PATH_UNSAFE', 'Directory must not be linked', path=str(path))
+    api = WindowsFileAPI()
+    _apply_token_user_dacl(api, path, directory=True)
+    for root, directories, files in os.walk(native_path(path), followlinks=False):
+        base = Path(root)
+        for name in directories:
+            entry = base / name
+            if linked(entry):
+                raise BoardError('PRIVATE_PATH_UNSAFE', 'Directory must not be linked', path=str(entry))
+            _apply_token_user_dacl(api, entry, directory=True)
+        for name in files:
+            entry = base / name
+            if linked(entry):
+                raise BoardError('PRIVATE_PATH_UNSAFE', 'Path must not be linked', path=str(entry))
+            _apply_token_user_dacl(api, entry, directory=False)
 
 
 def open_regular_fd(path, flags, mode=0o600, *, delete=False, api=None):
