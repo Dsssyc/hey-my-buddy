@@ -1,0 +1,13 @@
+{
+  "version": "0.9.0-rc.7",
+  "minimumVersion": "0.9.0-rc.7",
+  "baseUrl": "https://github.com/world-in-progress/c-two/releases/download/c4-v0.9.0-rc.7/",
+  "platforms": {
+    "darwin-arm64": {"filename": "c4-aarch64-apple-darwin", "bytes": 28653200, "sha256": "2bdf288cfdafb95078784f65e168da1b24bf26d9d3aade12e4f4e796ceb35f44"},
+    "darwin-x64": {"filename": "c4-x86_64-apple-darwin", "bytes": 29412160, "sha256": "3d63b2459fd18bf25b6c711a1d491357a72a4a044dd0e5f84c02119730290b7c"},
+    "linux-arm64": {"filename": "c4-aarch64-unknown-linux-gnu", "bytes": 35393064, "sha256": "cee9bcf1937949406a7046cf61549ff6b5f35f6efac8d252540ef2090b81e31d"},
+    "linux-x64": {"filename": "c4-x86_64-unknown-linux-gnu", "bytes": 36564840, "sha256": "7c6e5692794357c38f84cef17aae81c897302348047d7cb29b19346f2e3162c2"},
+    "win32-arm64": {"filename": "c4-aarch64-pc-windows-msvc.exe", "bytes": 21254144, "sha256": "e2c6880d7add3ccd8423a98dcf11b1b125e9e4a7b2e5db9823e50623b49b3ade"},
+    "win32-x64": {"filename": "c4-x86_64-pc-windows-msvc.exe", "bytes": 25193472, "sha256": "18a341a5a2f4c951f42a5060941037a45d298ac4c6dfca5ecf5e333fe40cc509"}
+  }
+}

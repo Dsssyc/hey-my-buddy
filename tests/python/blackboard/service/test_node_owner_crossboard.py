@@ -95,10 +95,10 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
         )
         executable = str(make_fake_executable(self.workdir("owner-bin"), "codex", source=source))
         with bridge(self.directory, test_binary(self)) as mesh, self.daemon(), self.owner_daemon(owner, executable):
-            origin_network = self.call(self.directory, "node-network", action="configure", network=mesh)
-            self.call(owner, "node-network", action="configure", network=mesh | {
-                "seeds": [origin_network["seedUrl"]]})
-            peer = self.grant_peer(owner, origin_network["boardId"])
+            origin_network = self.call(self.directory, "mesh-configure", action="add", network=mesh)
+            owner_network = self.call(owner, "mesh-configure", action="add", network=mesh | {
+                "seeds": [origin_network["bridges"][0]["seedUrl"]]})
+            peer = self.grant_peer(owner, origin_network["boardId"], owner_network["bridgeId"])
             paired = until(lambda: self.call(self.directory, "node-pair", **peer), timeout=35)
             node_id = peer["nodeId"]
             self.assertEqual(paired["trustState"], "active")
@@ -109,7 +109,7 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
             credentials = read_private_json(node_credential_path(self.directory, node_id))
 
             def endpoint():
-                relay = read_private_json(self.directory / "network" / "relay.json")
+                relay = read_private_json(self.directory / "network" / "bridges" / origin_network["bridgeId"] / "relay.json")
                 return NodeEndpoint(node_id, relay["url"], relay["ipcRoot"], peer["relayRoute"])
 
             client = NodeClient(origin_network["boardId"], {
@@ -164,13 +164,12 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
         return self.call(owner, "inbound-stop", **binding, ledgerId=ledger)
 
     @staticmethod
-    def grant_peer(owner, board_id):
+    def grant_peer(owner, board_id, bridge_id):
         path = owner / "local-node" / "node-config.json"
         config = read_private_json(path)
-        config.setdefault("boardInputs", {})
         config.setdefault("relayRoute", f"hmb-node-{config['nodeId']}")
         write_private_json(path, config)
-        return configure_peer({"stateDir": str(owner / "local-node"), "nodeName": "Owner", "boardId": board_id})
+        return configure_peer({"stateDir": str(owner / "local-node"), "nodeName": "Owner", "boardId": board_id, "bridgeId": bridge_id})
 
     def settled(self, run, *, status, reason):
         row = until(lambda: value if (value := self.row(run)).get("shutdown_confirmed")
@@ -263,10 +262,10 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
         executable = str(make_fake_executable(self.workdir("owner-bin"), "codex", source=source))
         with bridge(self.directory, test_binary(self)) as mesh, self.owner_daemon(owner, executable):
             with self.daemon():
-                origin_network = self.call(self.directory, "node-network", action="configure", network=mesh)
-                self.call(owner, "node-network", action="configure", network=mesh | {
-                    "seeds": [origin_network["seedUrl"]]})
-                peer = self.grant_peer(owner, origin_network["boardId"])
+                origin_network = self.call(self.directory, "mesh-configure", action="add", network=mesh)
+                owner_network = self.call(owner, "mesh-configure", action="add", network=mesh | {
+                    "seeds": [origin_network["bridges"][0]["seedUrl"]]})
+                peer = self.grant_peer(owner, origin_network["boardId"], owner_network["bridgeId"])
                 until(lambda: self.call(self.directory, "node-pair", **peer), timeout=35)
                 health = self.call(self.directory, "capabilities", nodeId=peer["nodeId"],
                                    harness="codex", refresh=True)
@@ -275,7 +274,7 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
                 credentials = read_private_json(node_credential_path(self.directory, peer["nodeId"]))
 
                 def endpoint():
-                    relay = read_private_json(self.directory / "network" / "relay.json")
+                    relay = read_private_json(self.directory / "network" / "bridges" / origin_network["bridgeId"] / "relay.json")
                     return NodeEndpoint(peer["nodeId"], relay["url"], relay["ipcRoot"], peer["relayRoute"])
 
                 client = NodeClient(origin_network["boardId"], {
@@ -301,11 +300,21 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
             until((native / "held").exists, timeout=45)
             barrier = threading.Barrier(3)
             failures = []
+            already_settled = []
 
-            def cancel_board():
+            with self.assertRaises(BoardError) as active:
+                self.call(self.directory, "cancel", runId=run, note="Cannot cancel an active turn")
+            self.assertIn(active.exception.code, ("CONFLICT", "SHUTDOWN_UNCONFIRMED"))
+
+            def interrupt_board():
                 try:
                     barrier.wait()
-                    self.call(self.directory, "cancel", runId=run, note="Concurrent board cancel")
+                    self.call(self.directory, "interrupt", runId=run, note="Concurrent board interrupt")
+                except BoardError as error:
+                    if error.code == "CONFLICT":
+                        already_settled.append(error)
+                    else:
+                        failures.append(error)
                 except BaseException as error:
                     failures.append(error)
 
@@ -316,7 +325,7 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
                 except BaseException as error:
                     failures.append(error)
 
-            threads = [threading.Thread(target=cancel_board), threading.Thread(target=stop_owner)]
+            threads = [threading.Thread(target=interrupt_board), threading.Thread(target=stop_owner)]
             for thread in threads:
                 thread.start()
             barrier.wait()
@@ -331,6 +340,8 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
             reason = json.loads(done["result_json"])["terminationReason"]
             self.assertIn(reason, ("node-owner-stop", "forced-stop", "grace-expired"))
             row, _, proof = self.settled(run, status="cancelled", reason=reason)
+            if already_settled:
+                self.assertEqual(self.call(self.directory, "get", runId=run)["state"], "interrupted")
             self.assertEqual({name: proof[name] for name in binding}, binding)
             self.assertEqual((proof["ledgerId"], row["ledger_id"]), (peer["ledgerId"], peer["ledgerId"]))
             self.assertEqual((proof["archiveSha256"], row["archive_sha256"]),

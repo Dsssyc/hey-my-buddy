@@ -24,22 +24,7 @@ from urllib.parse import urlsplit
 from ..blackboard.routing.evidence import kind_domain_statistics
 from ..blackboard.routing.maintenance_data import pending_count
 from ..protocol.reasons import reason_from_json
-
-
-def node_network_view(status: dict) -> dict:
-    """Expose the relay state and bridge origin without credentials or peer routes."""
-    bridge = None
-    if status.get("bridgeUrl"):
-        try:
-            url = urlsplit(status["bridgeUrl"])
-            if url.scheme in {"http", "https"} and url.hostname:
-                bridge = f"{url.scheme}://{url.netloc.rsplit('@', 1)[-1]}"
-        except ValueError:
-            pass
-    return {
-        "configured": status["configured"], "state": "online" if status["running"] else "offline",
-        "boardId": status["boardId"], "relayId": status["relayId"], "bridgeUrl": bridge,
-    }
+from ..protocol.c4_relay import cached_c4_status
 
 
 _UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
@@ -107,12 +92,29 @@ def _live_peers(status: dict) -> list[dict]:
     return peers
 
 
+def bridge_views(statuses: list[dict]) -> list[dict]:
+    views = []
+    for status in statuses:
+        bridge = None
+        if status.get('bridgeUrl'):
+            try:
+                url = urlsplit(status['bridgeUrl'])
+                if url.scheme in {'http', 'https'} and url.hostname:
+                    bridge = f"{url.scheme}://{url.netloc.rsplit('@', 1)[-1]}"
+            except ValueError:
+                pass
+        views.append({'bridgeId': status['bridgeId'], 'label': status.get('label'),
+                      'configured': status['configured'], 'state': status['state'], 'bridgeUrl': bridge,
+                      'relayId': status['relayId'], 'seedUrl': status.get('seedUrl'),
+                      'peers': _live_peers(status), 'lastError': status.get('lastError')})
+    return views
+
+
 def nodes_live(service) -> dict:
     """The independent live node/topology read surface; no board cursor or cache."""
     status = service.network_status()
-    network = node_network_view(status)
-    network["seedUrl"] = status.get("seedUrl")
-    network["peers"] = _live_peers(status)
+    bridges = bridge_views(status['bridges'])
+    probe = cached_c4_status()
     local_node = getattr(service, "node", None) or getattr(service.store, "local_node", None)
     inbound_peers = []
     inbound_executions = []
@@ -130,7 +132,9 @@ def nodes_live(service) -> dict:
                 f" WHERE {BoardStore.UNRESOLVED_SQL} GROUP BY a.node_id")
         }
     return {
-        "network": network,
+        "boardId": status['boardId'],
+        "bridges": bridges,
+        "c4": {key: probe[key] for key in ('available', 'version', 'pinnedVersion', 'minimumVersion', 'source')},
         "inboundPeers": inbound_peers,
         "inboundExecutions": inbound_executions,
         "activeExecutionsByNode": active,
@@ -265,7 +269,7 @@ def console_snapshot_projection(service, *, clock=_time.time) -> tuple[dict, flo
         node["nodeId"]: projection["harnesses"] if node["isLocal"] else service.harnesses.all(node_id=node["nodeId"])
         for node in projection["executionNodes"] if node["trustState"] == "active"
     }
-    projection["nodeNetwork"] = node_network_view(service.network_status())
+    projection["bridges"] = bridge_views(service.network_status()['bridges'])
     projection["routingHealth"] = service.decisions.health_summary()
     projection["capabilities"] = service.evaluation.capabilities()
     projection["reminderSettings"] = service.reminder_settings_view()

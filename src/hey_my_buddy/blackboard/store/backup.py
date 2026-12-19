@@ -93,7 +93,16 @@ def _regular_files(root: Path):
     yield from visit(root)
 
 
-STATE_FILES = ('console-settings.json',)
+STATE_FILES = ('console-settings.json', 'local-node/node-config.json', 'network/config.json',
+               'network/pairing.json', 'network/bridges.json')
+
+
+def _guard_relative(root: Path, relative: str) -> None:
+    current = root
+    _guard(current)
+    for part in Path(relative).parts:
+        current = current / part
+        _guard(current)
 
 
 def _private_copy(source: Path, target: Path) -> None:
@@ -169,10 +178,10 @@ def _verify(directory: Path) -> dict:
         raise BoardError('BACKUP_INVALID', 'Backup manifest is incomplete')
     if manifest.get('format') != 1 or type(manifest.get('schema')) is not int or not UPGRADE_FLOOR_SCHEMA <= manifest['schema'] <= SCHEMA_VERSION:
         raise BoardError('BACKUP_INVALID', 'Unsupported backup format or schema')
-    allowed = {'board.sqlite3.gz', *(str(Path('state') / name) for name in STATE_FILES)}
+    allowed = {'board.sqlite3.gz', *(f'state/{name}' for name in STATE_FILES)}
     if 'board.sqlite3.gz' not in manifest['files'] or set(manifest['files']) - allowed:
         raise BoardError('BACKUP_INVALID', 'Backup contains files outside the rollback inventory')
-    actual = {str(p.relative_to(directory)) for p in _regular_files(directory) if p != directory / 'manifest.json'}
+    actual = {p.relative_to(directory).as_posix() for p in _regular_files(directory) if p != directory / 'manifest.json'}
     if actual != set(manifest['files']):
         raise BoardError('BACKUP_INVALID', 'Backup inventory mismatch')
     for relative, row in manifest['files'].items():
@@ -382,9 +391,10 @@ def create(state: Path, *, runtime_identity: dict | None, plugin_commit: str | N
         snapshot.unlink()
         for name in STATE_FILES:
             path = state / name
+            _guard_relative(state, name)
             if path.exists() or _linked(path):
                 _private_copy(path, incoming / 'state' / name)
-        files = {str(path.relative_to(incoming)): {'bytes': path.lstat().st_size, 'sha256': digest(path)} for path in _regular_files(incoming)}
+        files = {path.relative_to(incoming).as_posix(): {'bytes': path.lstat().st_size, 'sha256': digest(path)} for path in _regular_files(incoming)}
         manifest = {'format': 1, 'createdAt': utc_now(), 'schema': schema, 'contract': contract_version, 'backupToolContract': CONTRACT_VERSION,
                     'databaseSnapshot':snapshot_metadata, 'runtime': runtime_identity, 'pluginCommit': plugin_commit, 'pluginCommitStatus': 'recorded' if plugin_commit else 'unavailable-in-runtime-metadata',
                     'files': files}

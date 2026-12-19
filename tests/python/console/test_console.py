@@ -6,6 +6,7 @@ Python operation the CLI and C-Two use.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import http.client
 import json
 import os
@@ -244,7 +245,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         status, headers, body = browser.get("/api/console")
         self.assertEqual(status, 200)
         snapshot = json.loads(body)
-        self.assertEqual(sorted(snapshot), sorted(["consoleSession", "consoleAccess", "concurrencyGroups", "coolingGroups", "standaloneCooling", "reminderSettings", "harnesses", "harnessesByNode", "nodeNetwork", "csrfToken", "runtimeIdentity", "eventCursor", "executionNodes", "configuration", "buddies", "routingHealth", "unavailableBuddyCount", "models", "modelCorrespondences", "preferences", "decisions", "tasks", "capabilities", "maintenance", "domainNodes", "kindEvaluations"]))
+        self.assertEqual(sorted(snapshot), sorted(["consoleSession", "consoleAccess", "concurrencyGroups", "coolingGroups", "standaloneCooling", "reminderSettings", "harnesses", "harnessesByNode", "bridges", "csrfToken", "runtimeIdentity", "eventCursor", "executionNodes", "configuration", "buddies", "routingHealth", "unavailableBuddyCount", "models", "modelCorrespondences", "preferences", "decisions", "tasks", "capabilities", "maintenance", "domainNodes", "kindEvaluations"]))
         self.assertEqual(snapshot["runtimeIdentity"], board.control["runtime"])
         self.assertEqual(snapshot["reminderSettings"]["silenceSeconds"], 900)
         self.assertEqual(snapshot["routingHealth"], board.call("health", {})["routingHealth"])
@@ -438,23 +439,26 @@ class ConsoleSecurityTests(ConsoleTestCase):
         _, browser = self.open_console(board)
         snapshot = browser.bootstrap()
         csrf = snapshot["csrfToken"]
-        board_id = snapshot["nodeNetwork"]["boardId"]
-        self.assertEqual(snapshot["nodeNetwork"], {
-            "configured": False, "state": "offline", "boardId": board_id, "relayId": None, "bridgeUrl": None,
-        })
+        from hey_my_buddy.blackboard.store.db import board_id as read_board_id
+        with board.store.db.read() as db:
+            board_id = read_board_id(db)
+        self.assertEqual(snapshot["bridges"], [])
         token = "a" * 64
         node_id = "00000000-0000-4000-8000-000000000099"
         peer_board_id = "00000000-0000-4000-8000-000000000097"
         route = f"hmb-node-{node_id}"
-        status = {"configured": True, "running": True, "boardId": board_id, "relayId": "fixture-relay",
+        bridge_id = "00000000-0000-4000-8000-000000000095"
+        status = {"boardId": board_id, "bridges": [{"bridgeId": bridge_id, "label": None,
+                  "configured": True, "state": "online", "relayId": "fixture-relay",
                   "bridgeUrl": "https://identity:private@bridge.synthetic.invalid:443/path?query=private",
-                  "peers": [{"token": token}], "routes": []}
-        offline = {"configured": False, "running": False, "boardId": board_id, "relayId": None,
-                   "bridgeUrl": None, "peers": [], "routes": []}
+                  "seedUrl": None, "peers": [{"token": token}], "lastError": None}]}
+        offline = {"boardId": board_id, "bridges": []}
         board.service.network = mock.Mock(
             network_status=lambda: status,
             configure_network=mock.Mock(return_value=offline),
         )
+        board.service.network.bridges.select.return_value = bridge_id
+        board.service.network.bridges.pin.return_value = nullcontext()
         board.service.nodes = mock.Mock()
         candidate = board.service.nodes.candidate.return_value
         candidate.call.return_value = {"ledgerId": "00000000-0000-4000-8000-000000000098",
@@ -478,7 +482,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         accepted, _, body = browser.command("node_pair", params, csrf=csrf)
         self.assertEqual(accepted, 200, body)
         self.assertNotIn(token.encode(), body)
-        board.service.nodes.candidate.assert_called_with(node_id, route, token)
+        board.service.nodes.candidate.assert_called_with(node_id, route, token, bridge_id=bridge_id)
         candidate.client.close.assert_called()
         paired = browser.bootstrap()
         self.assertNotIn(token, json.dumps(paired))
@@ -488,26 +492,25 @@ class ConsoleSecurityTests(ConsoleTestCase):
         self.assertEqual(paired["harnessesByNode"][local["nodeId"]], paired["harnesses"])
         self.assertIn(node_id, paired["harnessesByNode"])
 
-        public = {"configured": True, "state": "online", "boardId": board_id, "relayId": "fixture-relay",
-                  "bridgeUrl": "https://bridge.synthetic.invalid:443"}
-        self.assertEqual(paired["nodeNetwork"], public)
-        for operation in ("node_network", "node_list"):
+        public = {"bridgeId": bridge_id, "label": None, "configured": True, "state": "online",
+                  "relayId": "fixture-relay", "bridgeUrl": "https://bridge.synthetic.invalid:443",
+                  "seedUrl": None, "peers": [{"relayId": None, "nodeId": None, "status": None,
+                                                "routeCount": 0, "selectedPath": None}], "lastError": None}
+        self.assertEqual(paired["bridges"], [public])
+        for operation in ("node_list",):
             with self.subTest(operation=operation):
                 accepted, _, body = browser.command(operation, {}, csrf=csrf)
                 self.assertEqual(accepted, 200, body)
                 self.assertNotIn(token.encode(), body)
                 reply = json.loads(body)["result"]
-                self.assertEqual(reply if operation == "node_network" else reply["network"], public)
-        accepted, _, body = browser.command("node_network", {"action": "disable"}, csrf=csrf)
+                self.assertEqual(reply["bridges"], [public])
+        accepted, _, body = browser.command("mesh_configure", {"action": "remove", "bridgeId": bridge_id}, csrf=csrf)
         self.assertEqual(accepted, 200, body)
         self.assertNotIn(token.encode(), body)
-        self.assertEqual(json.loads(body)["result"], {
-            "configured": False, "state": "offline", "boardId": board_id, "relayId": None, "bridgeUrl": None,
-        })
-        board.service.network.configure_network.assert_called_once_with({"action": "disable"})
-        refused, _, _ = browser.command("node_network", {"action": "configure", "network": {
-            "bridge": "https://bridge.synthetic.invalid:443", "bridgeToken": "token"}}, csrf=csrf)
-        self.assertEqual(refused, 403)
+        self.assertEqual(json.loads(body)["result"], offline)
+        board.service.network.configure_network.assert_called_once_with({"action": "remove", "bridgeId": bridge_id})
+        refused, _, _ = browser.command("node_network", {}, csrf=csrf)
+        self.assertEqual(refused, 404)
         refused, _, _ = browser.command("node_stop", {"nodeId": local["nodeId"], "requireIdle": True}, csrf=csrf)
         self.assertEqual(refused, 404)
         refused, _, _ = browser.command("node_stop", {"nodeId": node_id, "requireIdle": True}, csrf=csrf)
@@ -1101,7 +1104,7 @@ class ConsoleDecisionBrowseTests(ConsoleTestCase):
             import macro_task_console_preview as preview
         finally:
             sys.path.remove(str(probes))
-        retired_mesh = {"mesh_link", "mesh_join", "mesh_complete", "mesh_requests",
+        retired_mesh = {"node_network", "mesh_link", "mesh_join", "mesh_complete", "mesh_requests",
                         "mesh_approve", "mesh_reject", "mesh_discover"}
         self.assertTrue(set(CONSOLE_OPERATIONS).isdisjoint(retired_mesh))
         self.assertTrue((set(preview.ALLOWED_OPERATIONS) - retired_mesh) <= set(CONSOLE_OPERATIONS))

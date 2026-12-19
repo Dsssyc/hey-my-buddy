@@ -26,7 +26,7 @@ class AccountScopeTests(BoardTestCase):
         node_id = str(uuid.uuid4())
         self.store.pair_node({
             "nodeId": node_id, "nodeName": name, "relayRoute": f"hmb-node-{node_id}",
-            "token": uuid.uuid4().hex + uuid.uuid4().hex, "accountScope": scope,
+            "bridgeId": "00000000-0000-4000-8000-0000000000bb", "token": uuid.uuid4().hex + uuid.uuid4().hex, "accountScope": scope,
         }, {"nodeName": name, "platform": "linux", "arch": "x86_64", "ledgerId": str(uuid.uuid4())})
         return node_id
 

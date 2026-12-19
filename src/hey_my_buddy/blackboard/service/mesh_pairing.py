@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
 import hashlib
 import platform
@@ -18,9 +18,7 @@ from c_two import error as rpc_error
 
 from ...errors import BoardError
 from ...json_codec import canonical_json
-from ...protocol.c4_relay import (
-    network_config_path, node_credential_path, read_private_json, write_private_json,
-)
+from ...protocol.c4_relay import node_credential_path, read_private_json, write_private_json
 from ...protocol.contracts import CONTRACT_VERSION
 from ...protocol.mesh_link import decode_link, encode_link
 from ...protocol.node_control import (
@@ -42,13 +40,14 @@ def _paired_at(timestamp: int) -> str:
 
 
 class _PairingResource:
-    def __init__(self, owner: MeshPairing):
+    def __init__(self, owner: MeshPairing, bridge_id):
         self.owner = owner
+        self.bridge_id = bridge_id
 
     def _call(self, method, payload):
         try:
             fact = decode_pairing_fact(method, "request", payload)
-            result = getattr(self.owner, "_in_" + method)(fact)
+            result = getattr(self.owner, "_in_" + method)(fact, bridge_id=self.bridge_id)
         except BoardError as error:
             result = {"error": {"code": error.code, "message": error.message}}
         except ValueError:
@@ -65,15 +64,15 @@ class _PairingResource:
 
 
 class MeshPairing:
-    def __init__(self, directory, *, node_id, board_id, node_name, network_status,
-                 configure_network, grant_inbound, verify_node, commit_outbound, upgrading, local_info,
+    def __init__(self, directory, *, node_id, board_id, node_name, bridges,
+                 grant_inbound, verify_node, commit_outbound, upgrading, local_info, conflict,
                  revoke_inbound=None):
         self.directory = directory
         self.node_id = node_id
         self.board_id = board_id
         self.node_name = node_name
-        self.network_status = network_status
-        self.configure_network = configure_network
+        self.bridges = bridges
+        self.conflict = conflict
         self.grant_inbound = grant_inbound
         self.revoke_inbound = revoke_inbound
         self.verify_node = verify_node
@@ -82,6 +81,9 @@ class MeshPairing:
         self.upgrading = upgrading
         self.path = directory / "network" / "pairing.json"
         self._lock = threading.RLock()
+        self._peer_reservations = set()
+        self._peer_changed = threading.Event()
+        self._peer_changed.set()
         self._rates = {}
         try:
             state = read_private_json(self.path)
@@ -134,7 +136,25 @@ class MeshPairing:
                 "platform": sys.platform, "arch": platform.machine(), "contractVersion": CONTRACT_VERSION,
                 "relayRoute": f"hmb-node-{self.node_id}"}
 
-    def register_relay(self, url, ipc_root):
+    @contextmanager
+    def _peer_guard(self, node_id, board_id):
+        """Reserve overlapping peer identities without holding a lock over RPC."""
+        keys = {('node', node_id), ('board', board_id)}
+        while True:
+            with self._lock:
+                if self._peer_reservations.isdisjoint(keys):
+                    self._peer_reservations.update(keys)
+                    break
+                self._peer_changed.clear()
+            self._peer_changed.wait()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._peer_reservations.difference_update(keys)
+                self._peer_changed.set()
+
+    def register_relay(self, bridge_id, url, ipc_root):
         runtime = cc.Runtime(inherit_env=False)
         try:
             if ipc_root is not None:
@@ -143,21 +163,18 @@ class MeshPairing:
             runtime.set_server(admission_hook=lambda _: cc.AdmissionDecision.allow(),
                                max_payload_size=2 * MAX_PAIRING_BYTES,
                                outcome_max_retained_bytes=4 * MAX_PAIRING_BYTES)
-            runtime.register(NodePairing, _PairingResource(self), name=f"hmb-pair-{self.node_id}",
+            runtime.register(NodePairing, _PairingResource(self, bridge_id), name=f"hmb-pair-{self.node_id}",
                              concurrency=cc.ConcurrencyConfig(mode="parallel"))
         except BaseException:
             runtime.shutdown(timeout=5)
             raise
         return runtime
 
-    def _rpc(self, route: str, method: str, fact: dict):
+    def _rpc(self, bridge_id: str, route: str, method: str, fact: dict):
         if _PAIR_ROUTE.fullmatch(route) is None or route == f"hmb-pair-{self.node_id}":
             raise BoardError("INVALID_ARGUMENT", "Invalid pairing route")
         self._ready()
-        try:
-            endpoint = read_private_json(self.directory / "network" / "relay.json")
-        except FileNotFoundError:
-            raise BoardError("C4_UNAVAILABLE", "Local mesh relay is offline") from None
+        endpoint = self.bridges.endpoint(bridge_id)
         runtime = cc.Runtime(inherit_env=False)
         with ExitStack() as resources:
             resources.callback(runtime.shutdown, timeout=5)
@@ -176,7 +193,7 @@ class MeshPairing:
             raise BoardError("NODE_IDENTITY_MISMATCH", "Pairing preview names another node or contract")
         return preview
 
-    def _in_preview(self, _fact):
+    def _in_preview(self, _fact, *, bridge_id):
         self._ready()
         self._rate("preview")
         return self._identity()
@@ -192,7 +209,7 @@ class MeshPairing:
             self._save()
         return record["response"].copy()
 
-    def _commit(self, peer, token):
+    def _commit(self, peer, token, bridge_id):
         node_id, board_id = peer["nodeId"], peer["boardId"]
         path = node_credential_path(self.directory, node_id)
         try:
@@ -201,14 +218,19 @@ class MeshPairing:
             existing = None
         if existing is not None and existing["token"] != token:
             raise BoardError("PAIRING_CONFLICT", "Existing node credentials cannot rotate during pairing")
-        info = self.verify_node(node_id, token, board_id)
+        info = self.verify_node(node_id, token, board_id, bridge_id)
         if info["nodeId"] != node_id or info["nodeBoardId"] != board_id:
             raise BoardError("NODE_IDENTITY_MISMATCH", "Verified node differs from the frozen peer")
         params = {"nodeId": node_id, "nodeName": info["nodeName"], "relayRoute": f"hmb-node-{node_id}",
-                  "token": token, "peerBoardId": board_id}
+                  "token": token, "peerBoardId": board_id, "bridgeId": bridge_id}
         return self.commit_outbound(params, info)
 
-    def _in_claim_invite(self, fact):
+    def _in_claim_invite(self, fact, *, bridge_id):
+        with self._peer_guard(fact['initiatorNodeId'], fact['initiatorBoardId']):
+            with self.bridges.pin(bridge_id):
+                return self._claim_invite(fact, bridge_id=bridge_id)
+
+    def _claim_invite(self, fact, *, bridge_id):
         self._ready()
         self._rate("claim_invite")
         if (fact["initiatorNodeId"] == self.node_id or fact["initiatorBoardId"] == self.board_id
@@ -225,6 +247,9 @@ class MeshPairing:
                 raise BoardError("PAIRING_INVITE_EXPIRED", "Invitation has expired")
             if not secrets.compare_digest(record["secretHash"], _hash(fact["inviteSecret"])):
                 raise BoardError("PAIRING_INVITE_INVALID", "Invitation secret did not match")
+            if record['bridgeId'] != bridge_id:
+                raise BoardError('PAIRING_CONFLICT', 'Invitation belongs to another bridge')
+            self.conflict(fact['initiatorNodeId'], fact['initiatorBoardId'], bridge_id)
             claimant = {key: fact[key] for key in ("initiatorNodeId", "initiatorBoardId", "initiatorNodeName",
                                                   "initiatorPlatform", "initiatorArch", "bidirectional",
                                                   "contractVersion")}
@@ -243,29 +268,33 @@ class MeshPairing:
                 raise BoardError("PAIRING_INVITE_EXPIRED", "Invitation replay has expired")
             if record["status"] == "complete":
                 return self._credential_response(record)
+            if record['status'] == 'rejected':
+                raise BoardError('PAIRING_CONFLICT', 'The invitation claim was rejected')
             response = self._credential_response(record)
             inbound = {"boardId": fact["initiatorBoardId"], "token": record["nodeToken"],
                        "peerNodeId": fact["initiatorNodeId"], "peerNodeName": fact["initiatorNodeName"],
-                       "pairedAt": _paired_at(record["claimAt"]), "state": "active"}
+                       "pairedAt": _paired_at(record["claimAt"]), "state": "active", "bridgeId": bridge_id}
             peer = {"nodeId": fact["initiatorNodeId"], "boardId": fact["initiatorBoardId"]}
         self.grant_inbound(inbound)
         if fact["bidirectional"]:
-            self._commit(peer, fact["reverseToken"])
+            try:
+                self._commit(peer, fact["reverseToken"], bridge_id)
+            except BoardError as error:
+                if (error.code in ('PAIRING_CONFLICT', 'NODE_IDENTITY_MISMATCH', 'NODE_AUTH_FAILED', 'FORBIDDEN')
+                        and self.revoke_inbound is not None):
+                    self.revoke_inbound(peer['boardId'])
+                    with self._lock:
+                        record['status'] = 'rejected'
+                        self._save()
+                raise
         with self._lock:
             record["status"] = "complete"
             record.setdefault("completedAt", int(time.time()))
             self._save()
         return response
 
-    def configure(self, network):
-        self._ready()
-        return self.configure_network(network)
-
-    def _mesh_config(self):
-        try:
-            config = read_private_json(network_config_path(self.directory))
-        except FileNotFoundError:
-            return None
+    def _mesh_config(self, bridge_id):
+        config = self.bridges.config(bridge_id)
         if not all(config.get(key) for key in ("bridge", "bridgeToken", "clusterSecret")):
             return None
         return config
@@ -283,16 +312,17 @@ class MeshPairing:
                 break
         return seeds
 
-    def invite(self):
+    def invite(self, bridge_id=None):
         self._ready()
-        status = self.network_status()
-        if not status["running"] or not status["seedUrl"]:
+        bridge_id = self.bridges.select(bridge_id)
+        status = next(item for item in self.bridges.status() if item['bridgeId'] == bridge_id)
+        if status['state'] != 'online' or not status["seedUrl"]:
             raise BoardError("C4_UNAVAILABLE", "A running mesh with a seed is required")
         invite_id, secret = str(uuid.uuid4()), secrets.token_hex(32)
-        fact = {"v": 1, "nodeId": self.node_id, "nodeName": self.node_name(),
+        fact = {"v": 1, "nodeId": self.node_id, "boardId": self.board_id, "nodeName": self.node_name(),
                 "pairRoute": f"hmb-pair-{self.node_id}", "seedUrl": status["seedUrl"],
                 "inviteId": invite_id, "inviteSecret": secret}
-        config = self._mesh_config()
+        config = self._mesh_config(bridge_id)
         if config is not None:
             fact["mesh"] = {"v": 1, "bridge": config["bridge"], "bridgeToken": config["bridgeToken"],
                             "clusterSecret": config["clusterSecret"], "seeds": self._mesh_seeds(status)}
@@ -301,31 +331,42 @@ class MeshPairing:
             if len(self._state["invites"]) >= 32:
                 raise BoardError("PAIRING_BUSY", "Too many outstanding invitations")
             self._state["invites"][invite_id] = {"secretHash": _hash(secret),
-                                                  "expiresAt": int(time.time()) + _INVITE_TTL}
+                                                  "expiresAt": int(time.time()) + _INVITE_TTL, 'bridgeId': bridge_id}
             self._save()
         return {"link": encode_link("hmb-pair", fact), "inviteId": invite_id,
                 "expiresAt": self._state["invites"][invite_id]["expiresAt"]}
 
-    def _join_mesh(self, mesh):
-        network = {key: mesh[key] for key in ("bridge", "bridgeToken", "clusterSecret", "seeds")}
-        status = self.network_status()
-        try:
-            local = read_private_json(network_config_path(self.directory))
-        except FileNotFoundError:
-            local = None
-        if local is None:
-            self.configure_network(network)
-            return
-        identity = (mesh["bridge"], mesh["bridgeToken"], mesh["clusterSecret"])
-        if (local.get("bridge"), local.get("bridgeToken"), local.get("clusterSecret")) != identity:
-            raise BoardError("MESH_CONFLICT", "Local networking is configured for a different mesh")
-        if not status.get("running"):
-            self.configure_network(network)
-            return
-        existing = [seed for seed in local.get("seeds", []) if isinstance(seed, str)]
-        merged = list(dict.fromkeys([*existing, *mesh["seeds"]]))
-        if merged != existing:
-            write_private_json(network_config_path(self.directory), {**local, "seeds": merged})
+    def _join_mesh(self, invitation, *, expected_bridge_id=None):
+        mesh = invitation.get('mesh')
+        configs = self.bridges.configs()
+        if mesh is not None:
+            network = {key: mesh[key] for key in ("bridge", "bridgeToken", "clusterSecret", "seeds")}
+            matches = [entry for entry in configs if entry.get('bridge') == mesh['bridge']
+                       and entry.get('clusterSecret') == mesh['clusterSecret']]
+        else:
+            network = {'seeds': [invitation['seedUrl']]}
+            matches = [entry for entry in configs if not entry.get('bridge')
+                       and invitation['seedUrl'] in entry.get('seeds', [])]
+        bridge_id = matches[0]['bridgeId'] if matches else None
+        if expected_bridge_id is not None and bridge_id != expected_bridge_id:
+            raise BoardError('PAIRING_CONFLICT', 'Pending invitation belongs to a different bridge')
+        self.conflict(invitation['nodeId'], invitation['boardId'], bridge_id)
+        if mesh is not None and matches and matches[0].get('bridgeToken') != mesh['bridgeToken']:
+            raise BoardError('BRIDGE_TOKEN_MISMATCH', 'The matching bridge has a different token')
+        if bridge_id is None:
+            try:
+                return self.bridges.add(network), True
+            except BoardError as error:
+                if error.code != 'BRIDGE_ALREADY_EXISTS' or mesh is None:
+                    raise
+                matching = [entry for entry in self.bridges.configs() if entry.get('bridge') == mesh['bridge']
+                            and entry.get('clusterSecret') == mesh['clusterSecret']]
+                if not matching:
+                    raise BoardError('C4_UNAVAILABLE', 'The matching bridge was removed during pairing') from error
+                bridge_id = matching[0]['bridgeId']
+                self.conflict(invitation['nodeId'], invitation['boardId'], bridge_id)
+        self.bridges.merge_seeds(bridge_id, network['seeds'])
+        return bridge_id, False
 
     def pair(self, target, *, direction="one-way"):
         self._ready()
@@ -337,51 +378,99 @@ class MeshPairing:
             invitation = decode_link(target, "hmb-pair")
         except ValueError as error:
             raise BoardError("INVALID_ARGUMENT", "Target must be an hmb-pair:// invitation") from error
-        if "mesh" in invitation:
-            self._join_mesh(invitation["mesh"])
+        with self._peer_guard(invitation['nodeId'], invitation['boardId']):
+            return self._pair_invitation(invitation, direction)
+
+    def _pair_invitation(self, invitation, direction):
+        with self._lock:
+            self._prune()
+            existing = self._state['claims'].get(invitation['inviteId'])
+            if existing is not None:
+                if (existing['peer']['nodeId'] != invitation['nodeId']
+                        or existing['peer']['boardId'] != invitation['boardId'] or existing['direction'] != direction):
+                    raise BoardError('PAIRING_CONFLICT', 'Invitation claim conflicts with another attempt')
+                if existing['status'] == 'complete':
+                    return {'requestId': existing['requestId'], 'status': 'complete', 'peer': existing['peer']}
+                if existing['status'] in ('expired', 'rejected'):
+                    raise BoardError('PAIRING_INVITE_EXPIRED', 'Invitation claim is no longer active')
+            elif node_credential_path(self.directory, invitation['nodeId']).exists():
+                raise BoardError('PAIRING_CONFLICT', 'Node is already paired')
+        bridge_id, created_bridge = self._join_mesh(
+            invitation, expected_bridge_id=existing['bridgeId'] if existing is not None else None)
+        try:
+            with self.bridges.pin(bridge_id):
+                return self._pair_on_bridge(invitation, direction, bridge_id, created_bridge)
+        except BoardError:
+            with self._lock:
+                record = self._state['claims'].get(invitation['inviteId'])
+                discard = record is not None and record.get('createdBridge') and record['status'] in ('rejected', 'expired')
+            if discard:
+                self._discard_created_bridge(bridge_id)
+            raise
+
+    def _pair_on_bridge(self, invitation, direction, bridge_id, created_bridge):
+        mesh = invitation.get('mesh')
+        if mesh is not None:
+            current = self.bridges.config(bridge_id)
+            if current.get('bridgeToken') != mesh['bridgeToken']:
+                raise BoardError('BRIDGE_TOKEN_MISMATCH', 'The matching bridge has a different token')
+        with self._lock:
+            self._prune()
+            record = self._state['claims'].get(invitation['inviteId'])
+            if record is not None:
+                if (record['peer']['nodeId'] != invitation['nodeId'] or record['peer']['boardId'] != invitation['boardId']
+                        or record['direction'] != direction or record['bridgeId'] != bridge_id):
+                    raise BoardError('PAIRING_CONFLICT', 'Invitation claim conflicts with another attempt')
+                if record['status'] == 'complete':
+                    return {'requestId': record['requestId'], 'status': 'complete', 'peer': record['peer']}
+                if record['status'] in ('expired', 'rejected'):
+                    raise BoardError('PAIRING_INVITE_EXPIRED', 'Invitation claim is no longer active')
+                created_bridge = record.get('createdBridge', False)
+            else:
+                now = int(time.time())
+                own = self._identity()
+                record = {'requestId': str(uuid.uuid4()), 'direction': direction,
+                          'peer': {key: invitation[key] for key in ('nodeId', 'nodeName', 'boardId')},
+                          'initiatorToken': secrets.token_hex(32) if direction == 'bidirectional' else None,
+                          'initiatorNodeName': own['nodeName'], 'initiatorPlatform': own['platform'],
+                          'initiatorArch': own['arch'], 'createdAt': now, 'expiresAt': now + _INVITE_TTL,
+                          'status': 'completing', 'bridgeId': bridge_id, 'createdBridge': created_bridge}
+                self._state['claims'][invitation['inviteId']] = record
+                self._save()
         route = invitation["pairRoute"]
         deadline = time.monotonic() + 8
         while True:
             try:
-                preview = self._check_preview(route, self._rpc(route, "preview", {}))
+                preview = self._check_preview(route, self._rpc(bridge_id, route, "preview", {}))
                 break
             except BoardError as error:
-                if error.code != "C4_UNAVAILABLE" or time.monotonic() >= deadline:
+                if error.code != "C4_UNAVAILABLE":
+                    with self._lock:
+                        record['status'] = 'rejected'
+                        self._save()
+                    raise
+                if time.monotonic() >= deadline:
                     raise
             except (OSError, rpc_error.CCBaseError):
                 if time.monotonic() >= deadline:
                     raise
             time.sleep(0.2)
-        if preview["nodeId"] != invitation["nodeId"] or preview["nodeName"] != invitation["nodeName"]:
+        if (preview["nodeId"] != invitation["nodeId"] or preview["nodeName"] != invitation["nodeName"]
+                or preview['boardId'] != invitation['boardId']):
+            with self._lock:
+                record['status'] = 'rejected'
+                self._save()
             raise BoardError("NODE_IDENTITY_MISMATCH", "Invitation differs from its live node")
         bidirectional = direction == "bidirectional"
         with self._lock:
-            self._prune()
-            record = self._state["claims"].get(invitation["inviteId"])
-            if record is not None:
-                if (record["peer"]["nodeId"] != preview["nodeId"]
-                        or record["direction"] != direction):
-                    raise BoardError("PAIRING_CONFLICT", "Invitation claim conflicts with another attempt")
-                if record["status"] == "complete":
-                    return {"requestId": record["requestId"], "status": "complete", "peer": record["peer"]}
-            elif node_credential_path(self.directory, preview["nodeId"]).exists():
-                raise BoardError("PAIRING_CONFLICT", "Node is already paired")
-            if record is None:
-                now = int(time.time())
-                own = self._identity()
-                record = {"requestId": str(uuid.uuid4()), "direction": direction, "peer": preview,
-                          "initiatorToken": secrets.token_hex(32) if bidirectional else None,
-                          "initiatorNodeName": own["nodeName"], "initiatorPlatform": own["platform"],
-                          "initiatorArch": own["arch"], "createdAt": now,
-                          "expiresAt": now + _INVITE_TTL, "status": "completing"}
-                self._state["claims"][invitation["inviteId"]] = record
-                self._save()
+            record['peer'] = preview
+            self._save()
         token = record["initiatorToken"]
         if token is not None:
             self.grant_inbound({"boardId": record["peer"]["boardId"], "token": token,
                                 "peerNodeId": record["peer"]["nodeId"],
                                 "peerNodeName": record["peer"]["nodeName"],
-                                "pairedAt": _paired_at(record["createdAt"]), "state": "active"})
+                                "pairedAt": _paired_at(record["createdAt"]), "state": "active", 'bridgeId': bridge_id})
         request = {"inviteId": invitation["inviteId"], "inviteSecret": invitation["inviteSecret"],
                    "initiatorNodeId": self.node_id, "initiatorBoardId": self.board_id,
                    "initiatorNodeName": record["initiatorNodeName"],
@@ -391,17 +480,13 @@ class MeshPairing:
         if token is not None:
             request.update({"reverseToken": token, "reverseRelayRoute": f"hmb-node-{self.node_id}",
                             "reverseInputRoute": f"hmb-board-input-{self.board_id}"})
-        definite_refusal = {
-            "PAIRING_INVITE_EXPIRED", "PAIRING_INVITE_INVALID", "PAIRING_INVITE_CLAIMED",
-            "NODE_IDENTITY_MISMATCH", "INVALID_ARGUMENT",
-        }
         try:
-            response = self._rpc(route, "claim_invite", request)
+            response = self._rpc(bridge_id, route, "claim_invite", request)
             if (response["nodeBoardId"] != record["peer"]["boardId"]
                     or response["relayRoute"] != f"hmb-node-{record['peer']['nodeId']}"):
                 raise BoardError("NODE_IDENTITY_MISMATCH", "Pairing completion differs from the preview")
         except BoardError as error:
-            if error.code in definite_refusal:
+            if error.code not in ('C4_UNAVAILABLE', 'NODE_CONTROL_UNAVAILABLE'):
                 if token is not None and self.revoke_inbound is not None:
                     self.revoke_inbound(record["peer"]["boardId"])
                 with self._lock:
@@ -410,9 +495,25 @@ class MeshPairing:
                             "expired" if "EXPIRED" in error.code else "rejected")
                         self._save()
             raise
-        self._commit(record["peer"], response["token"])
+        try:
+            self._commit(record["peer"], response["token"], bridge_id)
+        except BoardError as error:
+            if error.code in ('PAIRING_CONFLICT', 'NODE_IDENTITY_MISMATCH', 'NODE_AUTH_FAILED', 'FORBIDDEN'):
+                if token is not None and self.revoke_inbound is not None:
+                    self.revoke_inbound(record['peer']['boardId'])
+                with self._lock:
+                    record['status'] = 'rejected'
+                    self._save()
+            raise
         with self._lock:
             self._state["claims"][invitation["inviteId"]]["status"] = "complete"
             self._state["claims"][invitation["inviteId"]].setdefault("completedAt", int(time.time()))
             self._save()
         return {"requestId": record["requestId"], "status": "complete", "peer": record["peer"]}
+
+    def _discard_created_bridge(self, bridge_id):
+        try:
+            self.bridges.remove(bridge_id)
+        except BoardError as error:
+            if error.code != 'BRIDGE_IN_USE':
+                raise

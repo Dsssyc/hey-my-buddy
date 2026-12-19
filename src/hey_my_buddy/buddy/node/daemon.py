@@ -111,7 +111,7 @@ class _BoardControl:
         if self.node.is_local_board(fact["boardId"]):
             return
         entry = self.node._configuration()["boards"].get(fact["boardId"])
-        if entry is None or (isinstance(entry, dict) and entry.get("state") != "active"):
+        if not isinstance(entry, dict) or entry.get("state") != "active":
             raise BoardError("NODE_INBOUND_REVOKED", "Inbound authorization is not active")
 
     def _snapshot_chunks(self, snapshot):
@@ -128,7 +128,7 @@ class _BoardControl:
                 raise BoardError("UPGRADE_IN_PROGRESS", "Installation verification or recovery is in progress")
             if not self.node.is_local_board(fact["boardId"]):
                 entry = self.node._configuration()["boards"].get(fact["boardId"])
-                if entry is None or (isinstance(entry, dict) and entry.get("state") != "active"):
+                if not isinstance(entry, dict) or entry.get("state") != "active":
                     raise BoardError("NODE_INBOUND_REVOKED", "Inbound authorization is not active")
             result = self.node.ledger.dispatch(Attempt.from_fact(fact), fact, draining=self.node.draining,
                                                workspace_cleanup=fact["boardId"] in self.node.cleaning_workspaces)
@@ -395,7 +395,7 @@ class _ExecutionSink:
 
 class NodeRuntime:
     def __init__(self, root: Path, *, local_board_id=None, board_state=None, node_identity=None,
-                 local_input=None, execution_operations=None, input_endpoints=None, relay_endpoint=None,
+                 local_input=None, execution_operations=None, relay_endpoint=None,
                  upgrading=lambda: False, catalog_snapshot=None, catalog_refresh=None, buddy_enable=None,
                  catalog_digest=None):
         self.root = root.absolute()
@@ -408,7 +408,6 @@ class NodeRuntime:
             from ...install.runtime import runtime_identity
             self.runtime = runtime_identity()
         self.execution_operations = execution_operations or {}
-        self.input_endpoints = input_endpoints or {}
         self.relay_endpoint = relay_endpoint
         self.upgrading = upgrading
         self.runtime_id = str(uuid.uuid4())
@@ -421,7 +420,8 @@ class NodeRuntime:
         self._harness_locks = {name: threading.Lock() for name in registry.adapters()}
         self.cleaning_workspaces = set()
         self._resources = ExitStack()
-        self._publisher = None
+        self._publishers = {}
+        self._publisher_lock = threading.Lock()
         self._catalog_snapshot_callback = catalog_snapshot
         self._catalog_refresh_callback = catalog_refresh
         self._buddy_enable_callback = buddy_enable
@@ -481,6 +481,7 @@ class NodeRuntime:
         board_id = record["boardId"]
         validate_node_identity(board_id, self.node_id)
         validate_node_identity(record["peerNodeId"], self.node_id)
+        validate_node_identity(record["bridgeId"], self.node_id)
         token = record["token"]
         if (self.is_local_board(board_id) or not isinstance(token, str) or len(token) != 64
                 or any(char not in "0123456789abcdef" for char in token)
@@ -488,23 +489,18 @@ class NodeRuntime:
                 or not isinstance(record["pairedAt"], str) or not 0 < len(record["pairedAt"]) <= 64
                 or record["state"] != "active"):
             raise BoardError("INVALID_ARGUMENT", "Invalid inbound authorization")
-        entry = {field: record[field] for field in ("token", "peerNodeId", "peerNodeName", "pairedAt", "state")}
-        input_route = {"route": f"hmb-board-input-{board_id}"}
+        entry = {field: record[field] for field in ("token", "peerNodeId", "peerNodeName", "pairedAt", "state", "bridgeId")}
         with self._admission_lock:
             config = self._configuration()
             previous = config["boards"].get(board_id)
-            previous_route = (config.get("boardInputs") or {}).get(board_id)
             previous_token = previous if isinstance(previous, str) else previous["token"] if previous else None
             if previous_token is not None and previous_token != token:
                 raise BoardError("NODE_INBOUND_CONFLICT", "Inbound authorization cannot rotate during retry")
             if isinstance(previous, dict) and previous != entry:
                 raise BoardError("NODE_INBOUND_CONFLICT", "Inbound authorization changed during retry")
-            if previous_route not in (None, input_route):
-                raise BoardError("NODE_INBOUND_CONFLICT", "Inbound input route changed during retry")
-            if previous != entry or previous_route != input_route:
+            if previous != entry:
                 updated = dict(config)
                 updated["boards"] = config["boards"] | {board_id: entry}
-                updated["boardInputs"] = (config.get("boardInputs") or {}) | {board_id: input_route}
                 write_private_json(self.root / "node-config.json", updated)
         return {"boardId": board_id, **entry}
 
@@ -523,13 +519,10 @@ class NodeRuntime:
             updated["boards"] = dict(config["boards"])
             if pending:
                 entry = updated["boards"][board_id]
-                updated["boards"][board_id] = ({"token": entry} if isinstance(entry, str) else entry) | {
-                    "state": "draining-revoked"}
+                updated["boards"][board_id] = entry if isinstance(entry, str) else entry | {"state": "draining-revoked"}
                 state = "draining-revoked"
             else:
                 del updated["boards"][board_id]
-                updated["boardInputs"] = dict(config.get("boardInputs") or {})
-                updated["boardInputs"].pop(board_id, None)
                 state = "revoked"
             write_private_json(self.root / "node-config.json", updated)
         return {"boardId": board_id, "state": state, "peerNodeId": peer_node_id}
@@ -540,15 +533,13 @@ class NodeRuntime:
         with self._admission_lock:
             config = self._configuration()
             entry = config["boards"].get(board_id)
-            if not isinstance(entry, dict) or entry.get("state") != "draining-revoked":
+            if not isinstance(entry, str) and (not isinstance(entry, dict) or entry.get("state") != "draining-revoked"):
                 return
             if self.ledger.inbound_pending(board_id):
                 return
             updated = dict(config)
             updated["boards"] = dict(config["boards"])
             updated["boards"].pop(board_id, None)
-            updated["boardInputs"] = dict(config.get("boardInputs") or {})
-            updated["boardInputs"].pop(board_id, None)
             write_private_json(self.root / "node-config.json", updated)
 
     def list_inbound_peers(self) -> list[dict]:
@@ -560,10 +551,11 @@ class NodeRuntime:
             metadata = entry if isinstance(entry, dict) else {}
             peers.append({
                 "boardId": board_id,
+                "bridgeId": metadata.get("bridgeId"),
                 "peerNodeId": metadata.get("peerNodeId"),
                 "peerNodeName": metadata.get("peerNodeName"),
                 "pairedAt": metadata.get("pairedAt"),
-                "state": metadata.get("state", "active"),
+                "state": metadata.get("state", "draining-revoked"),
                 "activeCount": self.ledger.active_count(board_id),
             })
         return peers
@@ -646,7 +638,10 @@ class NodeRuntime:
                     raise ValueError("inbound authorization has an invalid state")
                 if set(entry) == {"token", "state"} and entry["state"] == "draining-revoked":
                     pass  # A legacy string grant can drain without inventing peer identity.
-                elif set(entry) == {"token", "peerNodeId", "peerNodeName", "pairedAt", "state"}:
+                elif set(entry) == {"token", "state", "bridgeId"} and entry["state"] == "draining-revoked":
+                    validate_node_identity(entry["bridgeId"], self.node_id)
+                elif set(entry) == {"token", "peerNodeId", "peerNodeName", "pairedAt", "state", "bridgeId"}:
+                    validate_node_identity(entry["bridgeId"], self.node_id)
                     validate_node_identity(entry["peerNodeId"], self.node_id)
                     if (not isinstance(entry["peerNodeName"], str) or not 0 < len(entry["peerNodeName"]) <= 128
                             or not isinstance(entry["pairedAt"], str) or not 0 < len(entry["pairedAt"]) <= 64):
@@ -668,7 +663,7 @@ class NodeRuntime:
                 self.ledger.close()
                 raise
         for board_id, entry in boards.items():
-            if isinstance(entry, dict) and entry.get("state") == "draining-revoked":
+            if isinstance(entry, str) or (isinstance(entry, dict) and entry.get("state") == "draining-revoked"):
                 self._finish_inbound_revocation(board_id)
 
     def _supervisor(self):
@@ -681,17 +676,15 @@ class NodeRuntime:
         if self.is_local_board(key.board_id):
             return self.local_input(key.fact() | reference, destination)
         config = self._configuration()
-        if key.board_id not in self.input_endpoints:
-            route = (config.get("boardInputs") or {}).get(key.board_id, {}).get("route")
-            if route != f"hmb-board-input-{key.board_id}":
-                raise BoardError("NODE_INPUT_UNAVAILABLE", "Execution node has no valid input route for this board")
-            if self.relay_endpoint is None:
-                raise BoardError("NODE_INPUT_UNAVAILABLE", "Execution node is offline")
-            relay = self.relay_endpoint()
-            endpoint = {"address": relay["url"], "ipcRoot": relay["ipcRoot"], "name": route}
-        else:
-            endpoint = self.input_endpoints[key.board_id]()
         entry = config["boards"].get(key.board_id)
+        bridge_id = entry.get("bridgeId") if isinstance(entry, dict) else None
+        if bridge_id is None:
+            raise BoardError("NODE_INPUT_UNAVAILABLE", "Execution node has no bridge for this board")
+        if self.relay_endpoint is None:
+            raise BoardError("NODE_INPUT_UNAVAILABLE", "Execution node is offline")
+        relay = self.relay_endpoint(bridge_id)
+        endpoint = {"address": relay["url"], "ipcRoot": relay["ipcRoot"],
+                    "name": f"hmb-board-input-{key.board_id}"}
         token = entry if isinstance(entry, str) else entry.get("token") if isinstance(entry, dict) else None
         if token is None:
             raise BoardError("NODE_INPUT_UNAVAILABLE", "Execution node has no credential for this board")
@@ -751,7 +744,7 @@ class NodeRuntime:
             raise BoardError("NODE_IDENTITY_MISMATCH", "Running execution node identity is immutable")
         return config
 
-    def _board_admission(self, context):
+    def _board_admission(self, context, *, bridge_id):
         board = context.metadata.get(BOARD_ID_METADATA)
         if self.is_local_board(board):
             return cc.AdmissionDecision.deny("remote callers cannot use the local board identity")
@@ -765,7 +758,9 @@ class NodeRuntime:
         if not isinstance(expected, str) or supplied is None or not secrets.compare_digest(
                 supplied.encode(), expected.encode()):
             return cc.AdmissionDecision.deny("node board credential refused")
-        if (isinstance(entry, dict) and entry.get("state") == "draining-revoked"
+        if isinstance(entry, dict) and entry.get("bridgeId") != bridge_id:
+            return cc.AdmissionDecision.deny("node board bridge refused")
+        if ((isinstance(entry, str) or entry.get("state") == "draining-revoked")
                 and context.target not in {"query_attempt", "cancel_attempt", "pull_archive", "cleanup_archive"}):
             return cc.AdmissionDecision.deny("inbound authorization is draining")
         if context.target == "dispatch_attempt" and context.call_id is None:
@@ -804,11 +799,18 @@ class NodeRuntime:
         if not receipt["completed"]:
             raise RuntimeError(f"Node IPC shutdown did not complete: {receipt}")
 
-    def register_relay(self, runtime):
+    def register_relay(self, runtime, *, bridge_id):
         registration = runtime.register(NodeControl, self.control, name=self.relay_route,
                                         concurrency=cc.ConcurrencyConfig(mode="parallel"))
-        self._publisher = registration.publisher("node_changed")
+        generation = uuid.uuid4().hex
+        with self._publisher_lock:
+            self._publishers[(bridge_id, generation)] = registration.publisher("node_changed")
         self.wake.set()
+        return generation
+
+    def unregister_relay(self, bridge_id, generation):
+        with self._publisher_lock:
+            self._publishers.pop((bridge_id, generation), None)
 
     def start(self):
         self.root = check_state_root(self.root, create=True)
@@ -841,14 +843,14 @@ class NodeRuntime:
         self._resources.close()
 
     def _monitor(self):
-        last = None
+        last = {}
         while not self._closing.is_set():
             self.wake.clear()
             self.supervisor.tick()
             seq = self.ledger.sequence()
             if self._sequence != seq:
                 for board_id, entry in self._configuration()["boards"].items():
-                    if isinstance(entry, dict) and entry["state"] == "draining-revoked":
+                    if isinstance(entry, str) or (isinstance(entry, dict) and entry["state"] == "draining-revoked"):
                         self._finish_inbound_revocation(board_id)
             with self._change:
                 if self._sequence != seq:
@@ -865,15 +867,20 @@ class NodeRuntime:
                     self._last_catalog_digest = catalog_digest
                     self._catalog_dirty = False
                     self._catalog_check_at = moment + 0.5
-            publisher = self._publisher
-            if publisher is not None and (publisher, seq, catalog_digest) != last:
+            with self._publisher_lock:
+                publishers = tuple(self._publishers.items())
+            active = {key for key, _ in publishers}
+            last = {key: value for key, value in last.items() if key in active}
+            for key, publisher in publishers:
+                if last.get(key) == (seq, catalog_digest):
+                    continue
                 try:
                     with encode_hint(seq) as hint:
                         publisher.publish(hint)
                 except rpc_error.CCBaseError:
                     pass  # The relay supervisor may be replacing this registration.
                 else:
-                    last = (publisher, seq, catalog_digest)
+                    last[key] = (seq, catalog_digest)
             self.wake.wait(0.05 if self.ledger.active_count() else 0.5)
 
     def next_change(self, previous):

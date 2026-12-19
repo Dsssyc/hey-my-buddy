@@ -123,23 +123,35 @@ class LocalNode:
     def unresolved(self):
         return self.runtime.unresolved()
 
-    def admit_remote(self, context):
-        return self.runtime._board_admission(context)
+    def admit_remote(self, context, *, bridge_id):
+        return self.runtime._board_admission(context, bridge_id=bridge_id)
 
-    def register_relay(self, url, ipc_root):
+    def register_relay(self, url, ipc_root, *, bridge_id):
         runtime = cc.Runtime(inherit_env=False)
         try:
             if ipc_root is not None:
                 runtime.set_local_endpoint(root=ipc_root)
             runtime.set_relay_anchor(url)
-            runtime.set_server(admission_hook=self.runtime._board_admission,
+            runtime.set_server(admission_hook=lambda context: self.runtime._board_admission(context, bridge_id=bridge_id),
                                max_payload_size=2 * MAX_CHUNK_BYTES,
                                outcome_max_retained_bytes=4 * MAX_CHUNK_BYTES)
-            self.runtime.register_relay(runtime)
+            generation = self.runtime.register_relay(runtime, bridge_id=bridge_id)
         except BaseException:
             runtime.shutdown(timeout=5)
             raise
-        return runtime
+        node = self.runtime
+
+        class Registration:
+            def connection_events(self):
+                return runtime.connection_events()
+
+            def shutdown(self, **options):
+                try:
+                    return runtime.shutdown(**options)
+                finally:
+                    node.unregister_relay(bridge_id, generation)
+
+        return Registration()
 
     def grant_inbound(self, record):
         return self.runtime.grant_inbound(record)
@@ -168,10 +180,10 @@ def read_local_input(store, fact, destination):
 def start_node(daemon, board_id, local):
     state = daemon.directory
 
-    def relay_endpoint():
-        if daemon.relay is None:
+    def relay_endpoint(bridge_id):
+        if daemon.bridges is None:
             raise BoardError("C4_UNAVAILABLE", "Board networking is disabled")
-        return daemon.relay.endpoint()
+        return daemon.bridges.endpoint(bridge_id)
 
     node = NodeRuntime(state / "local-node", local_board_id=board_id, board_state=state,
                        node_identity={"nodeId": local["node_id"], "nodeName": local["node_name"],

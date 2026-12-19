@@ -132,6 +132,14 @@ def main(argv: list[str] | None = None, *, credential_document=_NO_CREDENTIAL_DO
             if args.method == "install":
                 from ..install.skill_install import install
                 result = install(wire)
+            elif args.method == "c4-install":
+                from ..install.c4_install import install
+                result = install(wire)
+            elif args.method == "bridge":
+                from ..protocol.bridge_supervisor import run
+                result = run(wire, state_dir=state_dir, on_ready=lambda ready: print(_dumps(ready), flush=True))
+                if wire.get("foreground", False):
+                    return 0
             elif args.method == "paths":
                 from ..install.skill_install import paths
                 result = paths(wire)

@@ -28,7 +28,7 @@ class SurfaceTests(unittest.TestCase):
             "accept", "interrupt", "cancel", "console",
         })
         self.assertEqual(set(cli.METHODS), set(HOST_REQUESTS) | set(OPERATIONS_REQUESTS) | set(ROLE_REQUESTS))
-        self.assertEqual(set(transport.METHOD_MAP), set(cli.METHODS) - {"await", "install", "paths"})
+        self.assertEqual(set(transport.METHOD_MAP), set(cli.METHODS) - {"await", "install", "paths", "c4-install", "bridge"})
         for retired in ("conclude", "decide", "takeover", "reclaim", "goal-amend", "scope-amend",
                         "workspace-resolve", "status", "result", "events", "wait", "watch",
                         "execution-retry", "execution-acknowledge", "wait-capacity"):
@@ -39,6 +39,23 @@ class SurfaceTests(unittest.TestCase):
     def test_independent_node_commands_are_absent(self):
         for command in ("node-init", "node-run", "node-rotate-key", "node-stop"):
             self.assertNotIn(command, cli.METHODS)
+
+    def test_c4_status_is_local_and_does_not_contact_the_service(self):
+        with mock.patch("hey_my_buddy.install.c4_install.status", return_value={"available": False}) as status, \
+                mock.patch.object(cli, "_call_service", side_effect=AssertionError("must not call")):
+            code, result = invoke("c4-install", {"action": "status"})
+        self.assertEqual(code, 0)
+        self.assertFalse(result["available"])
+        status.assert_called_once_with()
+
+    def test_bridge_status_is_local_and_never_creates_a_board(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(cli, 'get_state_dir', return_value=Path(directory)), \
+                mock.patch.object(cli, '_call_service', side_effect=AssertionError('must not call')):
+            code, result = invoke('bridge', {'action': 'status'})
+            self.assertEqual(code, 0)
+            self.assertEqual(result['state'], 'stopped')
+            self.assertFalse((Path(directory) / 'board.sqlite3').exists())
 
     def test_mesh_operations_are_owner_commands(self):
         operations = {"mesh-configure", "mesh-invite", "mesh-pair",

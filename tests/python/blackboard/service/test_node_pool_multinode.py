@@ -18,7 +18,7 @@ class NodePoolTests(BoardTestCase):
         super().setUp()
         self.store = self.board().store
         self.token = "first"
-        self.params = {"nodeId": REMOTE, "nodeName": "remote", "relayRoute": f"hmb-node-{REMOTE}"}
+        self.params = {"nodeId": REMOTE, "nodeName": "remote", "relayRoute": f"hmb-node-{REMOTE}", "bridgeId": "00000000-0000-4000-8000-0000000000bb"}
         self.info = {"nodeName": "remote", "ledgerId": REMOTE, "platform": "win32", "arch": "AMD64"}
         self.store.pair_node(self.params | {"token": self.token}, self.info)
 
@@ -34,7 +34,7 @@ class NodePoolTests(BoardTestCase):
             old, new = Mock(), Mock()
             old.close.return_value = new.close.return_value = True
             client.side_effect = [old, new]
-            pool = NodePool(self.store, local, relay=lambda: supervisor[0])
+            pool = NodePool(self.store, local, bridges=SimpleNamespace(config=lambda _: {}, endpoint=lambda _: supervisor[0].endpoint()))
             self.addCleanup(pool.close)
             original = pool.get(REMOTE)
             self.store.rename_node(REMOTE, "renamed")
@@ -44,7 +44,8 @@ class NodePoolTests(BoardTestCase):
             old.close.assert_called_once()
             self.assertIs(pool.get(REMOTE).client, new)
             self.assertEqual(client.call_args.args[1][REMOTE].token, "rotated")
-            supervisor[0] = None
+            supervisor[0] = Mock()
+            supervisor[0].endpoint.side_effect = BoardError("C4_UNAVAILABLE", "offline")
             pool.reset_network()
             new.close.assert_called_once()
             self.assertIs(pool.get(FIXTURE_NODE_ID), pool.local)

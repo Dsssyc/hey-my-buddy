@@ -52,8 +52,12 @@ class LocalNodeTests(unittest.TestCase):
 
     def start_node(self, capacity=None, *, fixture=False, remote=False):
         if capacity is not None:
+            fixture_bridge = "30000000-0000-4000-8000-000000000001"
+            boards = {board: {"token": token, "peerNodeId": board, "peerNodeName": "fixture",
+                              "pairedAt": "now", "state": "active", "bridgeId": fixture_bridge}
+                      for board, token in TOKENS.items()}
             fsync_json(self.root / "node-config.json", {"nodeId": NODE_ID, "nodeName": "local test node",
-                       "capacity": capacity, "boards": TOKENS})
+                       "capacity": capacity, "boards": boards})
         module = "buddy.node.fixture_daemon"
         args = [str(self.root), "--remote" if remote else str(self.root)]
         with (self.root / "daemon.log").open("ab") as log:
@@ -631,20 +635,21 @@ class InboundOwnershipTests(unittest.TestCase):
         fsync_json(root / "node-config.json", {"nodeId": NODE_ID, "nodeName": "node", "capacity": 2,
                                                "boards": boards})
         node = NodeRuntime(root)
+        node.local_board_id = BOARD_A
         node._load()
         self.addCleanup(node.ledger.close)
-        node.local_board_id = BOARD_A
         return node
 
     def test_draining_revocation_blocks_new_dispatch_but_preserves_settlement(self):
         node = self.node({BOARD_A: TOKENS[BOARD_A]})
         peer_node_id = str(uuid.uuid4())
+        bridge_id = str(uuid.uuid4())
         record = {"boardId": BOARD_B, "token": TOKENS[BOARD_B], "peerNodeId": peer_node_id,
-                  "peerNodeName": "borrowed source", "pairedAt": "2026-12-18T12:00:00Z", "state": "active"}
+                  "peerNodeName": "borrowed source", "pairedAt": "2026-12-18T12:00:00Z", "state": "active",
+                  "bridgeId": bridge_id}
         self.assertEqual(node.grant_inbound(record), record)
         self.assertEqual(node.grant_inbound(record), record)
-        self.assertEqual(node._configuration()["boardInputs"][BOARD_B],
-                         {"route": f"hmb-board-input-{BOARD_B}"})
+        self.assertNotIn("boardInputs", node._configuration())
         key = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
         node.ledger.dispatch(key, key.fact() | {"requestSha256": "a" * 64}, draining=node.draining)
         listed, = node.list_inbound_attempts()
@@ -665,11 +670,11 @@ class InboundOwnershipTests(unittest.TestCase):
                           "state": "draining-revoked", "peerNodeId": peer_node_id})
         metadata = {BOARD_ID_METADATA: BOARD_B, "token": TOKENS[BOARD_B]}
         for target in ("dispatch_attempt", "refresh_harnesses", "set_local_buddy_enabled"):
-            denied = node._board_admission(SimpleNamespace(metadata=metadata, target=target, call_id=None))
+            denied = node._board_admission(SimpleNamespace(metadata=metadata, target=target, call_id=None), bridge_id=bridge_id)
             self.assertFalse(denied._allowed)
             self.assertIn("draining", denied._message)
         for target in ("query_attempt", "cancel_attempt", "pull_archive", "cleanup_archive"):
-            allowed = node._board_admission(SimpleNamespace(metadata=metadata, target=target, call_id=None))
+            allowed = node._board_admission(SimpleNamespace(metadata=metadata, target=target, call_id=None), bridge_id=bridge_id)
             self.assertTrue(allowed._allowed)
         unknown = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
         with self.assertRaises(BoardError) as denied:
@@ -677,7 +682,7 @@ class InboundOwnershipTests(unittest.TestCase):
         self.assertEqual(denied.exception.code, "NODE_INBOUND_REVOKED")
         self.assertIsNone(node.ledger.get(unknown))
         impersonation = node._board_admission(SimpleNamespace(
-            metadata={BOARD_ID_METADATA: BOARD_A, "token": TOKENS[BOARD_A]}, target="query_attempt", call_id=None))
+            metadata={BOARD_ID_METADATA: BOARD_A, "token": TOKENS[BOARD_A]}, target="query_attempt", call_id=None), bridge_id=bridge_id)
         self.assertFalse(impersonation._allowed)
         self.assertTrue(node.ledger.inbound_pending(BOARD_B))
         node.ledger.record_stop(key, "spawn-not-started", None)
@@ -689,7 +694,7 @@ class InboundOwnershipTests(unittest.TestCase):
         node._finish_inbound_revocation(BOARD_B)
         final = decode_strict_json(read_bytes(node.root / "node-config.json"))
         self.assertNotIn(BOARD_B, final["boards"])
-        self.assertNotIn(BOARD_B, final["boardInputs"])
+        self.assertNotIn("boardInputs", final)
         # A call admitted before final revocation must not recreate a tombstone
         # after the credential has been removed.
         with self.assertRaises(BoardError) as revoked:
@@ -698,7 +703,10 @@ class InboundOwnershipTests(unittest.TestCase):
         self.assertIsNone(node.ledger.get(unknown))
 
     def test_legacy_string_grant_can_drain_across_restart(self):
-        node = self.node(TOKENS)
+        node = self.node({BOARD_A: TOKENS[BOARD_A]})
+        config = node._configuration()
+        config['boards'][BOARD_B] = TOKENS[BOARD_B]
+        fsync_json(node.root / 'node-config.json', config)
         key = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
         node.ledger.dispatch(key, key.fact() | {"requestSha256": "b" * 64}, draining=node.draining)
         self.assertEqual(node.revoke_inbound(BOARD_B), {"boardId": BOARD_B,
@@ -709,8 +717,7 @@ class InboundOwnershipTests(unittest.TestCase):
         reopened._load()
         self.addCleanup(reopened.ledger.close)
         self.assertTrue(reopened.ledger.inbound_pending(BOARD_B))
-        self.assertEqual(reopened._configuration()["boards"][BOARD_B],
-                         {"token": TOKENS[BOARD_B], "state": "draining-revoked"})
+        self.assertEqual(reopened._configuration()["boards"][BOARD_B], TOKENS[BOARD_B])
 
     def test_old_active_attempt_remains_visible_after_many_newer_results(self):
         node = self.node(TOKENS)

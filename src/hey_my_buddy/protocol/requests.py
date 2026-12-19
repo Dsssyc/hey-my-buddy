@@ -127,6 +127,44 @@ class EmptyRequest(Request):
     """No parameters."""
 
 
+class C4InstallRequest(Request):
+    """Inspect or install the compatible c4 binary on this machine."""
+    action: Literal["status", "install"] = "install"
+    baseUrl: str | None = None
+    fromFile: str | None = None
+    force: bool = False
+
+    @model_validator(mode="after")
+    def _options(self):
+        if self.action == "status" and self.model_fields_set - {"action"}:
+            raise ValueError("status takes no install options")
+        if self.baseUrl is not None and self.fromFile is not None:
+            raise ValueError("baseUrl and fromFile cannot be combined")
+        for value in (self.baseUrl, self.fromFile):
+            if value is not None:
+                _nonempty(value)
+        return self
+
+
+class BridgeRequest(Request):
+    """Manage the local c4 bridge without a running board."""
+    action: Literal["start", "status", "stop", "rotate-token"] = "status"
+    publicHost: str | None = None
+    bind: str = "0.0.0.0:9443"
+    quicBind: str = "0.0.0.0:9444"
+    label: str | None = None
+    c4Path: str | None = None
+    foreground: bool = False
+
+    @model_validator(mode="after")
+    def _options(self):
+        if self.action == "start" and self.publicHost is None:
+            raise ValueError("publicHost is required for start")
+        if self.action != "start" and self.model_fields_set - {"action"}:
+            raise ValueError("bridge options apply only to start")
+        return self
+
+
 class OutputRequest(Request):
     """CLI-only output projection."""
     output: Literal["brief", "full"] = "brief"
@@ -589,13 +627,13 @@ NetworkText = Annotated[str, AfterValidator(lambda value: _bounded(value, 4096))
 class RelayNetwork(Request):
     """Configuration for the private local c4 relay."""
     nullable_fields = frozenset({"clusterSecret"})
+    label: Annotated[str, AfterValidator(lambda value: _bounded(value, 128))] | None = None
     c4Path: NetworkText | None = None
     bindPort: Annotated[int, Field(ge=1, le=65535)] | None = None
     bridge: NetworkText | None = None
     bridgeToken: NetworkText | None = None
     clusterSecret: NetworkText | None = None
     seeds: Annotated[list[NetworkText], Field(max_length=64)] = Field(default_factory=list)
-    relayId: RelayId | None = None
     advertiseUrl: NetworkText | None = None
     edgeBind: NetworkText | None = None
     memoryBudgetBytes: Annotated[int, Field(ge=0)] | None = None
@@ -605,21 +643,15 @@ class RelayNetwork(Request):
     def _mesh(self):
         if self.bridge is None and self.bridgeToken is not None:
             raise ValueError("bridgeToken requires bridge")
-        return self
-
-
-class NodeNetworkRequest(Request):
-    """Configure, inspect or disable networking, or retire a peer relay."""
-    action: Literal["configure", "status", "disable", "force-leave"] = "status"
-    network: RelayNetwork | None = None
-    relayId: RelayId | None = None
-
-    @model_validator(mode="after")
-    def _action(self):
-        if (self.network is not None) != (self.action == "configure"):
-            raise ValueError("network is required for configure and only applies to configure")
-        if (self.relayId is not None) != (self.action == "force-leave"):
-            raise ValueError("relayId is required for force-leave and only applies to force-leave")
+        if self.bridge is not None or self.label is not None:
+            from .mesh_link import validate_bridge
+            validate_bridge({'v': 1, 'bridge': self.bridge or 'https://example.invalid',
+                             'bridgeToken': self.bridgeToken or 'unconfigured',
+                             **({'label': self.label} if self.label is not None else {})})
+        if self.clusterSecret is not None and re.fullmatch(r'[0-9a-f]{64}', self.clusterSecret) is None:
+            raise ValueError('clusterSecret must be 32 bytes encoded as lowercase hex')
+        if any(re.fullmatch(r'iroh://[0-9a-f]{32,128}', seed) is None for seed in self.seeds):
+            raise ValueError('seeds must be iroh endpoint URLs')
         return self
 
 
@@ -638,6 +670,7 @@ class NodePairRequest(NodeSelectionRequest):
     ledgerId: NodeId | None = None
     boardId: NodeId | None = None
     peerBoardId: NodeId | None = None
+    bridgeId: NodeId | None = None
     accountScope: Literal["shared", "separate"] = "shared"
 
     @model_validator(mode="after")
@@ -668,12 +701,32 @@ MeshLink = Annotated[str, AfterValidator(lambda value: _bounded(value, 32768))]
 
 
 class MeshConfigureRequest(Request):
-    """Configure a personal mesh using the local relay."""
-    network: RelayNetwork
+    """Configure one of the local personal-mesh bridges."""
+    action: Literal['add', 'update', 'remove', 'status', 'force-leave'] = 'status'
+    bridgeId: NodeId | None = None
+    network: RelayNetwork | None = None
+    bridgeLink: MeshLink | None = None
+    relayId: RelayId | None = None
+
+    @model_validator(mode='after')
+    def _action(self):
+        if self.action in ('add', 'update'):
+            if (self.network is None) == (self.bridgeLink is None):
+                raise ValueError('add and update require either network or bridgeLink')
+        elif self.network is not None or self.bridgeLink is not None:
+            raise ValueError('network and bridgeLink apply only to add or update')
+        if self.action in ('update', 'remove') and self.bridgeId is None:
+            raise ValueError('bridgeId is required for update and remove')
+        if self.action == 'add' and self.bridgeId is not None:
+            raise ValueError('add creates its own bridgeId')
+        if (self.relayId is not None) != (self.action == 'force-leave'):
+            raise ValueError('relayId is required only for force-leave')
+        return self
 
 
-class MeshInviteRequest(EmptyRequest):
+class MeshInviteRequest(Request):
     """Create a single-use pairing invitation."""
+    bridgeId: NodeId | None = None
 
 
 class MeshPairRequest(Request):
@@ -706,12 +759,13 @@ HOST_REQUESTS: dict[str, type[Request]] = {
 OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "health": EmptyRequest, "harnesses": HarnessesRequest,
     "harness-set": HarnessSetRequest, "cooling-clear": CoolingClearRequest,
-    "runtime": RuntimeRequest, "install": EmptyRequest, "paths": EmptyRequest,
+    "runtime": RuntimeRequest, "install": EmptyRequest, "paths": EmptyRequest, "c4-install": C4InstallRequest,
+    "bridge": BridgeRequest,
     "storage-plan": EmptyRequest, "storage-apply": StorageApplyRequest,
     "worker-sessions": EmptyRequest,
     "restart": ServiceControlRequest, "stop": ServiceControlRequest,
     "relocate": RelocateRequest,
-    "node-network": NodeNetworkRequest, "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
+    "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
     "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
     "node-account-scope": NodeAccountScopeRequest,
     "mesh-configure": MeshConfigureRequest, "mesh-invite": MeshInviteRequest, "mesh-pair": MeshPairRequest,

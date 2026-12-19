@@ -18,11 +18,10 @@ from hey_my_buddy.cli.daemon import start_node
 from hey_my_buddy.buddy.node.daemon import _BoardControl
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.c4_relay import (
-    C4RelaySupervisor, free_loopback_port, network_config_path, read_private_json, resolve_c4_binary, write_private_json,
+    C4RelaySupervisor, free_loopback_port, read_private_json, resolve_c4_binary, write_private_json,
 )
 from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, _Target
 from hey_my_buddy.protocol.node_control import BOARD_ID_METADATA, NodeControl
-from hey_my_buddy.protocol.requests import NodeNetworkRequest, dump_request
 from support import BoardTestCase
 
 
@@ -110,57 +109,6 @@ class RelayTests(BoardTestCase):
                         self.assertEqual(failure.exception.code, "C4_VERSION_UNSUPPORTED")
                         self.assertIn(version, failure.exception.message)
 
-    def test_bridge_configuration_generates_and_reuses_one_secret(self):
-        daemon = Daemon(self.directory, start_node=start_node)
-        self.addCleanup(daemon.store.db.close)
-        daemon.node = SimpleNamespace(board_id="board", node_id="node")
-        params = dump_request(NodeNetworkRequest(action="configure", network={
-            "bridge": "https://example.test", "clusterSecret": None,
-        }))
-        config_path = network_config_path(self.directory)
-        with patch("hey_my_buddy.blackboard.service.daemon.C4RelaySupervisor") as relay:
-            daemon.configure_network(params)
-            first = read_private_json(config_path)
-            self.assertEqual(first["relayId"], "hmb-node-node")
-            self.assertRegex(first["clusterSecret"], r"^[0-9a-f]{64}$")
-            daemon.configure_network(params)
-            self.assertEqual(read_private_json(config_path), first)
-            relay.assert_called_once()
-            daemon.configure_network({"action": "configure", "network": {"bridge": "https://other.test"}})
-            switched = read_private_json(config_path)
-            self.assertRegex(switched["clusterSecret"], r"^[0-9a-f]{64}$")
-            self.assertNotEqual(switched["clusterSecret"], first["clusterSecret"])
-        with self.assertRaisesRegex(ValueError, "bridgeToken requires bridge"):
-            NodeNetworkRequest(action="configure", network={"bridgeToken": "token"})
-        with self.assertRaises(BoardError) as error:
-            daemon.configure_network({"action": "configure", "network": {"relayId": "hmb-node-other"}})
-        self.assertEqual(error.exception.code, "INVALID_ARGUMENT")
-        self.assertEqual(read_private_json(config_path), switched)
-
-    def test_legacy_relay_is_retired_before_reconfiguration(self):
-        daemon = Daemon(self.directory, start_node=start_node)
-        self.addCleanup(daemon.store.db.close)
-        daemon.node = SimpleNamespace(board_id="board", node_id="node")
-        config_path = network_config_path(self.directory)
-        legacy = {"bridge": "https://example.test", "clusterSecret": "old-secret", "relayId": "hmb-board-board"}
-        write_private_json(config_path, legacy)
-        lifecycle = Mock()
-        lifecycle.old.force_leave.side_effect = BoardError("C4_FORCE_LEAVE_FAILED", "Unavailable")
-        lifecycle.supervisor.return_value.status.return_value = {"running": True}
-        lifecycle.supervisor.return_value.config = legacy
-        daemon.relay = lifecycle.old
-        with patch("hey_my_buddy.blackboard.service.daemon.C4RelaySupervisor", lifecycle.supervisor), \
-                self.assertLogs(level="WARNING"):
-            daemon.configure_network({"action": "configure", "network": {"bridge": legacy["bridge"]}})
-        self.assertEqual(lifecycle.mock_calls[:4], [
-            call.old.force_leave("hmb-board-board"), call.old.stop(),
-            call.supervisor(self.directory / "network", legacy | {"relayId": "hmb-node-node"},
-                            daemon._register_relay_runtimes,
-                            routes=("hmb-pair-node", "hmb-node-node", "hmb-board-input-board")),
-            call.supervisor().start(),
-        ])
-        self.assertEqual(read_private_json(config_path), legacy | {"relayId": "hmb-node-node"})
-
     def test_platform_specific_directory_ownership(self):
         module = "hey_my_buddy.protocol.c4_relay"
         with patch(f"{module}.resolve_c4_binary", return_value="c4"):
@@ -209,6 +157,28 @@ class RelayTests(BoardTestCase):
         child._buddy_job.close.assert_called_once_with()
         child.wait.assert_called_once_with()
         child.terminate.assert_not_called()
+
+    def test_seed_only_relay_publishes_its_seed_from_its_own_log(self):
+        module = "hey_my_buddy.protocol.c4_relay"
+        runtime = Mock()
+        child = Mock(pid=4321)
+        child.poll.return_value = None
+        runtime.shutdown.return_value = {"completed": True}
+        with patch(f"{module}.resolve_c4_binary", return_value="c4"):
+            relay = C4RelaySupervisor(self.directory, {"seeds": ["iroh://" + "a" * 64], "bindPort": 12345},
+                                      lambda *_: runtime)
+        own_seed = "iroh://" + "b" * 64
+
+        def spawn(*_args, **_kwargs):
+            relay.log_path.write_bytes(f"C-Two relay mesh seed {own_seed}\n".encode())
+            return child
+
+        with patch.object(relay, "_command", return_value=["c4"]), \
+                patch(f"{module}._json_request", return_value={"status": "ok"}), \
+                patch(f"{module}.subprocess.Popen", side_effect=spawn):
+            relay._spawn()
+            self.assertEqual(relay.endpoint()["seedUrl"], own_seed)
+            relay._retire()
 
     def test_shutdown_withdraws_routes_before_stopping_a_live_child(self):
         with patch("hey_my_buddy.protocol.c4_relay.resolve_c4_binary", return_value="c4"):
@@ -273,7 +243,7 @@ class RelayTests(BoardTestCase):
                     daemon.node.register_relay.side_effect = RuntimeError("node registration failed")
                 with patch.object(daemon, "_register_relay_input", side_effect=RuntimeError("input registration failed")):
                     with self.assertRaises(RuntimeError):
-                        daemon._register_relay_runtimes("http://127.0.0.1:1", None)
+                        daemon._register_relay_runtimes(str(uuid.uuid4()), "http://127.0.0.1:1", None)
                 pairing.shutdown.assert_called_once_with(timeout=5)
                 if failed_stage == "input":
                     node.shutdown.assert_called_once_with(timeout=5)

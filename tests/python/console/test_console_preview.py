@@ -87,7 +87,7 @@ class LeadStopPreviewTests(unittest.TestCase):
         shared = next(group for group in snapshot['concurrencyGroups'] if group['name'] == 'Codex subscription')
         self.assertEqual(shared['active'], 2)
         self.assertEqual({row['nodeId'] for row in shared['members']}, {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID})
-        self.assertEqual(snapshot['nodeNetwork']['state'], 'online')
+        self.assertEqual(snapshot['bridges'][0]['state'], 'online')
 
     def test_preview_policy_publishes_node_scoped_changes_and_replays_receipts(self):
         state = preview.PreviewState()

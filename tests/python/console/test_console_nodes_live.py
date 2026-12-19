@@ -24,7 +24,7 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
         remote = str(uuid.uuid4())
         board.store.pair_node({
             "nodeId": remote, "nodeName": "Laptop", "relayRoute": f"hmb-node-{remote}",
-            "token": "c" * 64,
+            "token": "c" * 64, "bridgeId": "00000000-0000-4000-8000-0000000000bb",
         }, {"nodeName": "Laptop", "platform": "darwin", "arch": "arm64", "ledgerId": str(uuid.uuid4())})
         run = board.submit_execution(requestId="live-active", task="live", adapter="command",
                                      argv=["true"], cwd=str(self.workdir("live")), expectedSeconds=30)
@@ -38,7 +38,8 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
         local = board.store.list_nodes()[0]["nodeId"]
         token_secret = "d" * 64
         status = {
-            "configured": True, "running": True, "boardId": "board-fixture",
+            "bridgeId": "00000000-0000-4000-8000-0000000000bb", "label": "work",
+            "configured": True, "state": "online", "lastError": None,
             "relayId": f"hmb-node-{local}", "seedUrl": "iroh://seed-fixture",
             "bridgeUrl": "https://user:bridge-secret@bridge.example:443/path?token=bridge-token",
             "peers": [{
@@ -56,11 +57,14 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
             "routes": [{"name": "hmb-node-route", "locality": "local"}],
         }
         board.service.network = SimpleNamespace()
-        board.service.network_status = lambda: status
+        board.service.network_status = lambda: {"boardId": "board-fixture", "bridges": [status]}
+        node_list = board.call('node_list', {})
+        for secret in ('bridge-secret', 'bridge-token', 'peer-route-secret', 'peer-seed-secret'):
+            self.assertNotIn(secret, json.dumps(node_list))
         inbound_peers = [{
             "boardId": str(uuid.uuid4()), "peerNodeId": str(uuid.uuid4()),
             "peerNodeName": "Owner", "pairedAt": "2026-12-18T12:00:00Z",
-            "state": "active", "activeCount": 1,
+            "state": "active", "activeCount": 1, "bridgeId": status['bridgeId'],
         }]
         inbound_executions = [{
             "boardId": str(uuid.uuid4()), "nodeId": local, "taskId": str(uuid.uuid4()),
@@ -82,13 +86,14 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
             self.assertNotIn(secret.encode(), body)
         view = json.loads(body)
         self.assertEqual(set(view), {
-            "network", "inboundPeers", "inboundExecutions", "activeExecutionsByNode",
+            "boardId", "bridges", "c4", "inboundPeers", "inboundExecutions", "activeExecutionsByNode",
         })
-        self.assertEqual(view["network"]["state"], "online")
-        self.assertTrue(view["network"]["configured"])
-        self.assertEqual(view["network"]["seedUrl"], "iroh://seed-fixture")
-        self.assertEqual(view["network"]["bridgeUrl"], "https://bridge.example:443")
-        self.assertEqual(view["network"]["peers"], [{
+        bridge = view['bridges'][0]
+        self.assertEqual(bridge["state"], "online")
+        self.assertTrue(bridge["configured"])
+        self.assertEqual(bridge["seedUrl"], "iroh://seed-fixture")
+        self.assertEqual(bridge["bridgeUrl"], "https://bridge.example:443")
+        self.assertEqual(bridge["peers"], [{
             "relayId": f"hmb-node-{remote}", "nodeId": remote, "status": "Alive",
             "routeCount": 2,
             "selectedPath": {"kind": "direct_ipv4", "rttMs": 12.5,
@@ -102,10 +107,8 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
         response = self.browser.get("/api/nodes/live")
         self.assertEqual(response[0], 200, response[2][:400])
         view = json.loads(response[2])
-        self.assertFalse(view["network"]["configured"])
-        self.assertEqual(view["network"]["state"], "offline")
-        self.assertIsNone(view["network"]["seedUrl"])
-        self.assertEqual(view["network"]["peers"], [])
+        self.assertEqual(view["bridges"], [])
+        self.assertEqual(set(view['c4']), {'available', 'version', 'pinnedVersion', 'minimumVersion', 'source'})
         self.assertEqual(view["inboundPeers"], [])
         self.assertEqual(view["inboundExecutions"], [])
 

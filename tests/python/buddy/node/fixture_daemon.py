@@ -80,10 +80,18 @@ def configure_peer(params):
     except FileNotFoundError:
         node_id = str(uuid.uuid4())
         config = {"nodeId": node_id, "nodeName": params["nodeName"], "capacity": 4,
-                  "relayRoute": f"hmb-node-{node_id}", "boards": {}, "boardInputs": {}}
+                  "relayRoute": f"hmb-node-{node_id}", "boards": {}}
     board = params["boardId"]
-    config["boards"][board] = token = secrets.token_hex(32)
-    config["boardInputs"][board] = {"route": f"hmb-board-input-{board}"}
+    token = secrets.token_hex(32)
+    existing = config["boards"].get(board)
+    bridge_id = params.get("bridgeId")
+    if bridge_id is None and isinstance(existing, dict):
+        bridge_id = existing.get("bridgeId")
+    if bridge_id is None:
+        bridge_id = str(uuid.uuid4())
+    config["boards"][board] = {"token": token, "peerNodeId": params.get("peerNodeId", board),
+                               "peerNodeName": "fixture", "pairedAt": "fixture", "state": "active",
+                               "bridgeId": bridge_id}
     if "network" in params:
         config["network"] = params["network"]
     write_private_json(path, config)
@@ -146,20 +154,32 @@ def run_node(root, *, board_state=None, strict=False):
                 "catalog_digest": lambda: local_sync.local_catalog_digest(store),
             }
         node = CutpointNode(root, board_state=board_state, local_board_id=local_board,
-                            local_input=local_input, relay_endpoint=lambda: relay.endpoint(),
+                            local_input=local_input, relay_endpoint=lambda _bridge_id: relay.endpoint(),
                             **catalog_callbacks)
         node.start()
         resources.callback(node.close)
         node.control = CutpointControl(node)
         if config.get("network"):
+            bridge_id = next(entry["bridgeId"] for entry in config["boards"].values() if isinstance(entry, dict))
             def register(url, ipc_root):
                 runtime = cc.Runtime(inherit_env=False)
                 runtime.set_local_endpoint(root=ipc_root)
                 runtime.set_relay_anchor(url)
-                runtime.set_server(admission_hook=node._board_admission, max_payload_size=2 * MAX_CHUNK_BYTES,
+                runtime.set_server(admission_hook=lambda context: node._board_admission(context, bridge_id=bridge_id),
+                                   max_payload_size=2 * MAX_CHUNK_BYTES,
                                    outcome_max_retained_bytes=4 * MAX_CHUNK_BYTES)
-                node.register_relay(runtime)
-                return runtime
+                generation = node.register_relay(runtime, bridge_id=bridge_id)
+
+                class Registration:
+                    def connection_events(self):
+                        return runtime.connection_events()
+
+                    def shutdown(self, **options):
+                        try:
+                            return runtime.shutdown(**options)
+                        finally:
+                            node.unregister_relay(bridge_id, generation)
+                return Registration()
 
             relay = C4RelaySupervisor(root / "network", config["network"], register)
             relay.start()
@@ -167,12 +187,16 @@ def run_node(root, *, board_state=None, strict=False):
         else:
             def admit(context):
                 if fixture_local_board is None or strict:
-                    return node._board_admission(context)
+                    bridge_id = next((entry.get("bridgeId") for entry in config["boards"].values()
+                                      if isinstance(entry, dict)), None)
+                    return node._board_admission(context, bridge_id=bridge_id)
                 # The fixture also drives command executions for a second board
                 # over private IPC. Production only registers the remote hook.
                 from hey_my_buddy.protocol.node_control import BOARD_ID_METADATA
                 board = context.metadata.get(BOARD_ID_METADATA)
-                if config["boards"].get(board) != context.metadata.get("token") or board is None:
+                entry = config["boards"].get(board)
+                expected = entry.get("token") if isinstance(entry, dict) else entry
+                if expected != context.metadata.get("token") or board is None:
                     return cc.AdmissionDecision.deny("test credential refused")
                 if context.target == "dispatch_attempt" and context.call_id is None:
                     return cc.AdmissionDecision.deny("dispatch requires a board-owned call_id")
@@ -190,7 +214,7 @@ def run_node(root, *, board_state=None, strict=False):
                     return node.control._check_ledger(daemon._request(method, request, board, node.node_id))
                 node.control._decode = decode
             registration, endpoint = node._register(resources, NodeControl, node.control, "test-ipc", admit)
-            node._publisher = registration.publisher("node_changed")
+            node._publishers[("fixture", "fixture")] = registration.publisher("node_changed")
             publication = root / "node.json"
             write_private_json(publication, endpoint | {"nodeId": node.node_id, "pid": os.getpid()})
             resources.callback(publication.unlink, missing_ok=True)

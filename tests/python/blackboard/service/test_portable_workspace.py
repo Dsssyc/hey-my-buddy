@@ -99,10 +99,10 @@ class PortableWorkspaceTests(BoardTestCase):
         options = {"HMB_CODEX_CLI": executable}
         with bridge(self.directory, binary) as mesh, self.daemon(env=options):
             node = None
-            network = self.call("node-network", action="configure", network=mesh)
+            network = self.call("mesh-configure", action="add", network=mesh)
             remote = self.directory / "portable-node"
             init = configure_peer({"stateDir": str(remote), "nodeName": "portable", "boardId": network["boardId"],
-                              "network": mesh | {"relayId": "portable", "seeds": [network["seedUrl"]]}})
+                              "network": mesh | {"relayId": "portable", "seeds": [network["bridges"][0]["seedUrl"]]}})
             with (self.directory / "portable-node.log").open("wb") as log:
                 child = subprocess.Popen([sys.executable, "-m", "buddy.node.fixture_daemon",
                                           str(remote), "--remote"], stdin=subprocess.DEVNULL,
@@ -230,7 +230,9 @@ class PortableWorkspaceTests(BoardTestCase):
                                      observedFingerprint=conflict["workspaceConflicts"][0]["observedFingerprint"])
                 self.assertEqual(resolved["resolutionState"], "restored")
                 self.call("continue", runId=interrupted, artifactId=partial, input="Resume when the node returns")
-                self.call("cancel", runId=interrupted, note="End without a second execution")
+                self.call("interrupt", runId=interrupted, note="End without a second execution")
+                until(lambda: self.row(interrupted).get("shutdown_confirmed")
+                      and self.view(interrupted)["state"] == "interrupted", timeout=70)
                 closed = self.call("cancel", runId=interrupted, note="Reviewed partial output offline")
                 self.assertEqual(closed["state"], "cancelled")
                 # Create an independent Host edit and integrate both Git histories

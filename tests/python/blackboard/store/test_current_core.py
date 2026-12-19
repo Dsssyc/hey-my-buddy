@@ -192,7 +192,7 @@ class CurrentCoreTests(BoardTestCase):
 
         def pairing(node_id, **fields):
             request = {"nodeId": node_id, "nodeName": name.upper(), "relayRoute": f"hmb-node-{node_id}",
-                       "token": "a" * 64, **fields}
+                       "token": "a" * 64, "bridgeId": "00000000-0000-4000-8000-0000000000bb", **fields}
             return dump_request(parse_request("node-pair", request, audience="operations"))
 
         with self.assertRaises(BoardError) as failure:

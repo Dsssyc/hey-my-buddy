@@ -2014,6 +2014,9 @@ class BoardStore:
             if node_id == local_node_id(connection):
                 raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be paired")
             existing = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+            bridge_id = params['bridgeId']
+            if existing is not None and existing['trust_state'] == 'active' and existing['bridge_id'] != bridge_id:
+                raise BoardError('PAIRING_CONFLICT', 'The peer node is already bound to another bridge', nodeId=node_id)
             if existing is not None and existing["ledger_id"] not in (None, info["ledgerId"]):
                 raise BoardError("NODE_LEDGER_MISMATCH", "Execution node has a different dispatch ledger", nodeId=node_id)
             explicit_alias = "nodeAlias" in params
@@ -2036,13 +2039,13 @@ class BoardStore:
             peer_board_id = params.get("peerBoardId", existing["peer_board_id"] if existing is not None else None)
             connection.execute(
                 "INSERT INTO execution_nodes (node_id,node_name,alias,platform,arch,relay_route,ledger_id,"
-                " created_at,updated_at,account_scope,peer_board_id)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET trust_state='active',"
+                " created_at,updated_at,account_scope,peer_board_id,bridge_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET trust_state='active',"
                 " node_name=excluded.node_name,alias=excluded.alias,platform=excluded.platform,arch=excluded.arch,"
                 " relay_route=excluded.relay_route,ledger_id=excluded.ledger_id,updated_at=excluded.updated_at,"
-                " account_scope=excluded.account_scope,peer_board_id=excluded.peer_board_id",
+                " account_scope=excluded.account_scope,peer_board_id=excluded.peer_board_id,bridge_id=excluded.bridge_id",
                 (node_id, name, alias, info["platform"], info["arch"], params["relayRoute"], info["ledgerId"],
-                 now, now, account_scope, peer_board_id),
+                 now, now, account_scope, peer_board_id, bridge_id),
             )
             try:
                 previous = read_private_json(path)
@@ -2067,7 +2070,7 @@ class BoardStore:
             now = self.now()
             _purge_revoked_node_state(connection, node_id, now)
             revoked = dict(row) | {"trust_state": "revoked", "alias": None, "relay_route": None,
-                                   "peer_board_id": None, "updated_at": now}
+                                   "peer_board_id": None, "bridge_id": None, "updated_at": now}
             node = self._node_view(revoked)
             head = self._append_event(connection, "node.revoked", payload={
                 "nodeId": node_id, "nodeAlias": node["alias"], "trustState": node["trustState"],
@@ -2125,12 +2128,16 @@ class BoardStore:
                 connection.execute("UPDATE execution_nodes SET ledger_id=?,updated_at=? WHERE node_id=?",
                                    (ledger_id, self.now(), node_id))
 
-    def authorize_node_input(self, fact):
+    def authorize_node_input(self, fact, *, bridge_id=None):
         from ...protocol.node_client import dispatch_input_path
 
         with self.db.read() as connection:
-            if not self.node_is_active(fact["nodeId"], connection=connection):
+            node = connection.execute('SELECT trust_state,bridge_id FROM execution_nodes WHERE node_id=?',
+                                      (fact['nodeId'],)).fetchone()
+            if node is None or node['trust_state'] != 'active':
                 raise BoardError("NODE_REVOKED", "Execution node is not trusted")
+            if bridge_id is not None and node['bridge_id'] != bridge_id:
+                raise BoardError('NODE_INPUT_REFUSED', 'Execution node belongs to another bridge')
             attempt = self._attempt_row(connection, fact["attemptId"])
             self._require_effective_attempt(connection, attempt)
             dispatch = self.attempt_dispatch(connection, fact["attemptId"])

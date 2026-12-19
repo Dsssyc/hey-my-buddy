@@ -329,8 +329,11 @@ class UnifiedNodeIsolationTests(unittest.TestCase):
         state = ensure_private_dir(root / "private-local-board")
         other_state = ensure_private_dir(root / "boards" / BOARD_B)
         tokens = {BOARD_A: "a" * 64, BOARD_B: "b" * 64}
+        bridge_id = str(uuid.uuid4())
+        boards = {BOARD_A: tokens[BOARD_A], BOARD_B: {"token": tokens[BOARD_B], "bridgeId": bridge_id,
+                  "peerNodeId": str(uuid.uuid4()), "peerNodeName": "fixture", "pairedAt": "now", "state": "active"}}
         fsync_json(root / "node-config.json", {"nodeId": NODE, "nodeName": "fixture",
-                                             "capacity": 2, "boards": tokens})
+                                             "capacity": 2, "boards": boards})
         task_id, attempt_id = str(uuid.uuid4()), str(uuid.uuid4())
         local_key = Attempt(BOARD_A, NODE, task_id, attempt_id, 1)
         remote_key = Attempt(BOARD_B, NODE, task_id, attempt_id, 1)
@@ -345,7 +348,8 @@ class UnifiedNodeIsolationTests(unittest.TestCase):
                                   upgrading=lambda: updating)
             runtime.start()
             stack.callback(runtime.close)
-            _, endpoint = runtime._register(stack, NodeControl, runtime.control, "test-ipc", runtime._board_admission)
+            _, endpoint = runtime._register(stack, NodeControl, runtime.control, "test-ipc",
+                                             lambda context: runtime._board_admission(context, bridge_id=bridge_id))
             def client(board):
                 endpoint_factory = lambda: NodeEndpoint(NODE, endpoint["address"], endpoint["ipcRoot"], endpoint["name"])
                 proxy = NodeClient(board, {NODE: NodeTarget(tokens[board], endpoint_factory)})

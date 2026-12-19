@@ -1,5 +1,6 @@
 """Board and standalone execution node management through a private c4 bridge."""
 from hashlib import sha256
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,7 @@ from buddy.node.fixture_daemon import configure_peer
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.private_files import publish_bytes
-from hey_my_buddy.protocol.c4_relay import (C4RelaySupervisor, network_config_path, node_credential_path,
+from hey_my_buddy.protocol.c4_relay import (C4RelaySupervisor, node_credential_path,
                                             read_private_json, write_private_json)
 from hey_my_buddy.protocol.mesh_link import decode_link
 from hey_my_buddy.protocol.node_client import (
@@ -51,13 +52,13 @@ class NodeNetworkPairingTests(BoardTestCase):
             result = self.call("node-list")
             self.assertEqual(len(result["nodes"]), 1)
             self.assertTrue(result["nodes"][0]["isLocal"])
-            self.assertFalse(result["network"]["configured"])
-            self.assertFalse((self.directory / "network").exists())
+            self.assertEqual(result["bridges"], [])
+            self.assertFalse((self.directory / "network/bridges.json").exists())
 
     def test_unified_stop_preserves_an_inbound_dispatch_until_its_board_cancels(self):
         binary = test_binary(self)
         with bridge(self.directory, binary) as mesh, self.daemon() as process:
-            network = self.call("node-network", action="configure", network=mesh)
+            network = self.call("mesh-configure", action="add", network=mesh)
             health = self.call("health")
             info = health["localNode"]
             self.assertEqual(health["pid"], info["pid"])
@@ -68,13 +69,15 @@ class NodeNetworkPairingTests(BoardTestCase):
             config_path = root / "node-config.json"
             config = read_private_json(config_path)
             token = "b" * 64
-            config["boards"].update({inbound_board: token, network["boardId"]: "a" * 64})
+            config["boards"].update({inbound_board: {"token": token, "peerNodeId": str(uuid.uuid4()),
+                "peerNodeName": "fixture", "pairedAt": "now", "state": "active", "bridgeId": network["bridgeId"]},
+                network["boardId"]: "a" * 64})
             from hey_my_buddy.protocol.c4_relay import write_private_json
             write_private_json(config_path, config)
 
             def client(board, auth):
                 def endpoint():
-                    relay = read_private_json(self.directory / "network" / "relay.json")
+                    relay = read_private_json(self.directory / "network" / "bridges" / network["bridgeId"] / "relay.json")
                     return NodeEndpoint(info["nodeId"], relay["url"], relay["ipcRoot"],
                                         f"hmb-node-{info['nodeId']}")
                 result = NodeClient(board, {info["nodeId"]: NodeTarget(auth, endpoint)})
@@ -115,14 +118,12 @@ class NodeNetworkPairingTests(BoardTestCase):
 
     def test_node_operations_without_a_daemon_report_offline_status(self):
         board = self.board()
-        status = board.call("node_list", {})["network"]
-        self.assertFalse(status["configured"])
-        self.assertFalse(status["running"])
-        self.assertIsNone(status["url"])
+        status = board.call("node_list", {})
+        self.assertEqual(status["bridges"], [])
         node_id = str(uuid.uuid4())
         pairing = {"nodeId": node_id, "nodeName": "Remote", "relayRoute": f"hmb-node-{node_id}",
                    "nodeToken": "a" * 64, "boardId": status["boardId"]}
-        for operation, request in (("node_network", {}), ("node_pair", pairing)):
+        for operation, request in (("mesh_configure", {}), ("node_pair", pairing)):
             with self.subTest(operation=operation), self.assertRaises(BoardError) as failure:
                 board.call(operation, request)
             self.assertEqual(failure.exception.code, "C4_UNAVAILABLE")
@@ -131,7 +132,7 @@ class NodeNetworkPairingTests(BoardTestCase):
         store = self.board().store
         node_id = str(uuid.uuid4())
         route = f"hmb-node-{node_id}"
-        pairing = {"nodeId": node_id, "nodeName": "Remote", "relayRoute": route, "token": "a" * 64}
+        pairing = {"nodeId": node_id, "nodeName": "Remote", "relayRoute": route, "token": "a" * 64, "bridgeId": str(uuid.uuid4())}
         info = {"nodeName": "Remote", "platform": "test", "arch": "test", "ledgerId": str(uuid.uuid4())}
         seen = []
         cursor = store.events_read({})["head"]
@@ -158,49 +159,6 @@ class NodeNetworkPairingTests(BoardTestCase):
             self.assertIsNone(db.execute(
                 "SELECT 1 FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone())
 
-    def test_deferred_legacy_relay_migration_waits_for_upgrade_verification(self):
-        from hey_my_buddy.blackboard.service.daemon import Daemon
-
-        board = self.board()
-        daemon = Daemon(self.directory, start_node=lambda *_: None)
-        self.addCleanup(daemon.store.db.close)
-        node_id = board.store.list_nodes()[0]["nodeId"]
-        daemon.node = SimpleNamespace(node_id=node_id)
-        legacy_id = f"hmb-board-{uuid.uuid4()}"
-        config = {"relayId": legacy_id, "bridge": "https://synthetic.invalid", "bridgeToken": "tok"}
-        write_private_json(network_config_path(self.directory), config)
-
-        started = []
-        left = []
-        stopped = []
-
-        class StubRelay:
-            def __init__(self, relay_id):
-                self.relay_id = relay_id
-
-            def force_leave(self, target):
-                left.append(target)
-
-            def stop(self):
-                stopped.append(self.relay_id)
-
-        daemon.relay = StubRelay(legacy_id)
-        daemon._start_relay = lambda network: (started.append(network), setattr(daemon, "relay", StubRelay(network["relayId"])))
-
-        upgrading = True
-        daemon.store.upgrading = lambda: upgrading
-        self.assertFalse(daemon._migrate_legacy_relay())
-        self.assertEqual(read_private_json(network_config_path(self.directory))["relayId"], legacy_id)
-        self.assertEqual(left, [])
-
-        upgrading = False
-        self.assertTrue(daemon._migrate_legacy_relay())
-        expected = f"hmb-node-{node_id}"
-        self.assertEqual(left, [legacy_id])
-        self.assertEqual(stopped, [legacy_id])
-        self.assertEqual(started[-1]["relayId"], expected)
-        self.assertEqual(read_private_json(network_config_path(self.directory))["relayId"], expected)
-
     def test_pair_rotate_revoke_and_stop_over_c4(self):
         binary = test_binary(self)
         native = Path(__file__).parent / "fixtures" / "node_catalog_codex.py"
@@ -208,14 +166,14 @@ class NodeNetworkPairingTests(BoardTestCase):
         with bridge(self.directory, binary) as mesh, self.daemon(
                 env={"HMB_CODEX_CLI": executable},
                 fixture="blackboard/service/fixtures/daemon_for_network_pairing.py"):
-            network = self.call("node-network", action="configure", network=mesh)
+            network = self.call("mesh-configure", action="add", network=mesh)
             board_id = network["boardId"]
             remote_state = self.directory / "remote"
             init = configure_peer({"stateDir": str(remote_state), "nodeName": "remote", "boardId": board_id,
-                              "network": mesh | {"relayId": "remote", "seeds": [network["seedUrl"]]}})
+                              "network": mesh | {"relayId": "remote", "seeds": [network["bridges"][0]["seedUrl"]]}})
             node_id = init["nodeId"]
             node_publication = remote_state / "network" / "relay.json"
-            board_publication = self.directory / "network" / "relay.json"
+            board_publication = self.directory / "network" / "bridges" / network["bridgeId"] / "relay.json"
             def start_remote():
                 fixture = Path(__file__).parent / "fixtures" / "node_with_live_boundary.py"
                 with (self.directory / "remote.log").open("ab") as log:
@@ -270,13 +228,13 @@ class NodeNetworkPairingTests(BoardTestCase):
 
                 def discovered_peer():
                     reply = self.call("node-list")
-                    return reply if reply["network"]["peers"] else None
+                    return reply if reply["bridges"][0]["peers"] else None
 
                 listing = until(discovered_peer)
                 self.assertIn(renamed, listing["nodes"])
-                self.assertTrue(listing["network"]["running"])
+                self.assertEqual(listing["bridges"][0]["state"], "online")
                 credential = node_credential_path(self.directory, node_id)
-                private = [credential, network_config_path(self.directory), remote_state / "node-config.json",
+                private = [credential, self.directory / "network/bridges.json", remote_state / "node-config.json",
                            board_publication, node_publication]
                 if os.name != "nt":
                     for path in private:
@@ -330,8 +288,8 @@ class NodeNetworkPairingTests(BoardTestCase):
                     store.release_execution(fact["attemptId"], reason="fixture-input-cannot-launch")
                 target = self.settled_macro_with_session(store, node_id)
                 store.local_node = SimpleNamespace(board_id=board_id, node_id=local["nodeId"])
-                store.node_pool = NodePool(store, store.local_node, relay=lambda: SimpleNamespace(
-                    endpoint=lambda: read_private_json(board_publication)))
+                store.node_pool = NodePool(store, store.local_node, bridges=SimpleNamespace(
+                    config=lambda _: {}, endpoint=lambda _: read_private_json(board_publication)))
                 (remote_state / "close-fixture").touch()
                 self.assertEqual(child.wait(timeout=15), 0)
                 self.assertFalse(node_publication.exists())
@@ -369,9 +327,9 @@ class NodeNetworkPairingTests(BoardTestCase):
                 self.assertEqual(done["deletionId"], pending["deletionId"])
                 (remote_state / "close-fixture").touch()
                 self.assertEqual(child.wait(timeout=15), 0)
-                disabled = self.call("node-network", action="disable")
-                self.assertFalse(disabled["configured"])
-                self.assertFalse(network_config_path(self.directory).exists())
+                self.call("node-revoke", nodeId=node_id)
+                disabled = self.call("mesh-configure", action="remove", bridgeId=network["bridgeId"])
+                self.assertEqual(disabled["bridges"], [])
                 self.assertFalse(board_publication.exists())
             finally:
                 if store.node_pool is not None:
@@ -570,6 +528,8 @@ class ThreeNodeMeshPairingTests(BoardTestCase):
         grants = [{} for _ in range(3)]
         commits = [{} for _ in range(3)]
         relays = []
+        bridge_ids = [str(uuid.uuid4()) for _ in range(3)]
+        configs = [None, None, None]
         infos = [{"nodeId": ids[i], "nodeBoardId": boards[i], "nodeName": f"node-{i}",
                   "ledgerId": ledgers[i], "platform": sys.platform, "arch": "test"} for i in range(3)]
         index_by_id = {node_id: index for index, node_id in enumerate(ids)}
@@ -582,7 +542,8 @@ class ThreeNodeMeshPairingTests(BoardTestCase):
                 grants[index][record["boardId"]] = record.copy()
                 return record
 
-            def verify(node_id, token, expected_board_id):
+            def verify(node_id, token, expected_board_id, bridge_id):
+                self.assertEqual(bridge_id, bridge_ids[index])
                 peer = index_by_id[node_id]
                 if (boards[peer] != expected_board_id or
                         grants[peer].get(boards[index], {}).get("token") != token):
@@ -596,82 +557,109 @@ class ThreeNodeMeshPairingTests(BoardTestCase):
                 commits[index][params["nodeId"]] = params.copy()
                 return params
 
-            def configure(_network):
-                raise AssertionError("A same-mesh ticket must not reconfigure the running relay")
+            class Bridges:
+                def pin(self, _bridge_id):
+                    return nullcontext()
+
+                def select(self, bridge_id=None):
+                    return bridge_id or bridge_ids[index]
+
+                def config(self, _bridge_id):
+                    return configs[index]
+
+                def configs(self):
+                    return [configs[index]]
+
+                def endpoint(self, _bridge_id):
+                    return relays[index].endpoint()
+
+                def status(self):
+                    status = relays[index].status()
+                    return [status | {'bridgeId': bridge_ids[index],
+                                      'state': 'online' if status['running'] else 'offline'}]
+
+                def merge_seeds(self, _bridge_id, seeds):
+                    configs[index]['seeds'] = list(dict.fromkeys([*configs[index].get('seeds', []), *seeds]))
+
+                def add(self, _network):
+                    raise AssertionError('A same-mesh ticket must reuse the running relay')
 
             return MeshPairing(roots[index], node_id=ids[index], board_id=boards[index],
                                node_name=lambda: infos[index]["nodeName"],
-                               network_status=lambda: relays[index].status(),
-                               configure_network=configure,
+                               bridges=Bridges(), conflict=lambda *_: None,
                                grant_inbound=grant, verify_node=verify, commit_outbound=commit,
                                upgrading=lambda: False, local_info=lambda: infos[index].copy())
 
         meshes = [make_pairing(index) for index in range(3)]
         with bridge(self.directory, binary) as network:
-            seed = None
-            for index in range(3):
-                config = network | {"relayId": f"hmb-node-{ids[index]}"}
-                if seed is not None:
-                    config["seeds"] = [seed]
-                write_private_json(network_config_path(roots[index]), config)
-                relay = C4RelaySupervisor(roots[index] / "network", config, meshes[index].register_relay,
-                                          routes=(f"hmb-pair-{ids[index]}",))
-                relay.start()
-                relays.append(relay)
-                if seed is None:
-                    seed = relay.endpoint()["seedUrl"]
-
-            def reachable():
-                try:
-                    return meshes[0]._rpc(f"hmb-pair-{ids[1]}", "preview", {})
-                except Exception:
-                    return None
-
-            until(reachable, timeout=30)
-            relay_pid = read_private_json(roots[0] / "network" / "relay.json")["pid"]
-            ticket = meshes[1].invite()["link"]
-            ticket_fact = decode_link(ticket, "hmb-pair")
-            self.assertEqual(ticket_fact["mesh"]["bridge"], network["bridge"])
-            self.assertEqual(ticket_fact["mesh"]["clusterSecret"], network["clusterSecret"])
-            joined = meshes[0].pair(ticket)
-            self.assertEqual(joined["status"], "complete")
-            self.assertEqual(commits[0][ids[1]]["token"], grants[1][boards[0]]["token"])
-            self.assertEqual(read_private_json(roots[0] / "network" / "relay.json")["pid"], relay_pid)
-
-            sent = meshes[0]._state["claims"][ticket_fact["inviteId"]]
-            replay = {"inviteId": ticket_fact["inviteId"], "inviteSecret": ticket_fact["inviteSecret"],
-                      "initiatorNodeId": ids[0], "initiatorBoardId": boards[0],
-                      "initiatorNodeName": sent["initiatorNodeName"],
-                      "initiatorPlatform": sent["initiatorPlatform"], "initiatorArch": sent["initiatorArch"],
-                      "bidirectional": False, "contractVersion": sent["peer"]["contractVersion"]}
-            original = grants[1][boards[0]]["token"]
-            self.assertEqual(meshes[0]._rpc(ticket_fact["pairRoute"], "claim_invite", replay)["token"], original)
-            with meshes[1]._lock:
-                meshes[1]._state["invites"][ticket_fact["inviteId"]]["expiresAt"] = int(time.time()) - 1
-                meshes[1]._save()
-            self.assertEqual(meshes[0]._rpc(ticket_fact["pairRoute"], "claim_invite", replay)["token"], original)
-            with self.assertRaises(BoardError) as rival:
-                meshes[2]._rpc(ticket_fact["pairRoute"], "claim_invite", replay | {
-                    "initiatorNodeId": ids[2], "initiatorBoardId": boards[2],
-                    "initiatorNodeName": infos[2]["nodeName"]})
-            self.assertEqual(rival.exception.code, "PAIRING_INVITE_CLAIMED")
-            with meshes[1]._lock:
-                meshes[1]._state["invites"][ticket_fact["inviteId"]]["claimAt"] -= 61
-                meshes[1]._save()
-            with self.assertRaises(BoardError) as too_late:
-                meshes[0]._rpc(ticket_fact["pairRoute"], "claim_invite", replay)
-            self.assertEqual(too_late.exception.code, "PAIRING_INVITE_EXPIRED")
-
-            reciprocal_ticket = meshes[1].invite()["link"]
-            reciprocal = meshes[2].pair(reciprocal_ticket, direction="bidirectional")
-            self.assertEqual(reciprocal["status"], "complete")
-            self.assertEqual(commits[2][ids[1]]["token"],
-                             grants[1][boards[2]]["token"])
-            self.assertEqual(commits[1][ids[2]]["token"],
-                             grants[2][boards[1]]["token"])
             try:
-                meshes[2]._rpc(f"hmb-pair-{ids[0]}", "preview", {})
-            except BoardError as error:
-                self.fail(f"Pairing route became unreachable: {error}")
-        for relay in reversed(relays):
-            relay.stop()
+                seed = None
+                for index in range(3):
+                    config = network | {"relayId": f"hmb-node-{ids[index]}", 'bridgeId': bridge_ids[index]}
+                    if seed is not None:
+                        config["seeds"] = [seed]
+                    configs[index] = config
+                    relay = C4RelaySupervisor(roots[index] / "network", config,
+                                              lambda url, root, i=index: meshes[i].register_relay(bridge_ids[i], url, root),
+                                              routes=(f"hmb-pair-{ids[index]}",))
+                    relay.start()
+                    relays.append(relay)
+                    if seed is None:
+                        seed = relay.endpoint()["seedUrl"]
+
+                def reachable(index):
+                    try:
+                        return meshes[index]._rpc(bridge_ids[index], f"hmb-pair-{ids[1]}", "preview", {})
+                    except Exception:
+                        return None
+
+                for index in (0, 2):
+                    until(lambda: reachable(index), timeout=30)
+                relay_pid = read_private_json(roots[0] / "network" / "relay.json")["pid"]
+                ticket = meshes[1].invite()["link"]
+                ticket_fact = decode_link(ticket, "hmb-pair")
+                self.assertEqual(ticket_fact["mesh"]["bridge"], network["bridge"])
+                self.assertEqual(ticket_fact["mesh"]["clusterSecret"], network["clusterSecret"])
+                joined = meshes[0].pair(ticket)
+                self.assertEqual(joined["status"], "complete")
+                self.assertEqual(commits[0][ids[1]]["token"], grants[1][boards[0]]["token"])
+                self.assertEqual(read_private_json(roots[0] / "network" / "relay.json")["pid"], relay_pid)
+
+                sent = meshes[0]._state["claims"][ticket_fact["inviteId"]]
+                replay = {"inviteId": ticket_fact["inviteId"], "inviteSecret": ticket_fact["inviteSecret"],
+                          "initiatorNodeId": ids[0], "initiatorBoardId": boards[0],
+                          "initiatorNodeName": sent["initiatorNodeName"],
+                          "initiatorPlatform": sent["initiatorPlatform"], "initiatorArch": sent["initiatorArch"],
+                          "bidirectional": False, "contractVersion": sent["peer"]["contractVersion"]}
+                original = grants[1][boards[0]]["token"]
+                self.assertEqual(meshes[0]._rpc(bridge_ids[0], ticket_fact["pairRoute"], "claim_invite", replay)["token"], original)
+                with meshes[1]._lock:
+                    meshes[1]._state["invites"][ticket_fact["inviteId"]]["expiresAt"] = int(time.time()) - 1
+                    meshes[1]._save()
+                self.assertEqual(meshes[0]._rpc(bridge_ids[0], ticket_fact["pairRoute"], "claim_invite", replay)["token"], original)
+                with self.assertRaises(BoardError) as rival:
+                    meshes[2]._rpc(bridge_ids[2], ticket_fact["pairRoute"], "claim_invite", replay | {
+                        "initiatorNodeId": ids[2], "initiatorBoardId": boards[2],
+                        "initiatorNodeName": infos[2]["nodeName"]})
+                self.assertEqual(rival.exception.code, "PAIRING_INVITE_CLAIMED")
+                with meshes[1]._lock:
+                    meshes[1]._state["invites"][ticket_fact["inviteId"]]["claimAt"] -= 61
+                    meshes[1]._save()
+                with self.assertRaises(BoardError) as too_late:
+                    meshes[0]._rpc(bridge_ids[0], ticket_fact["pairRoute"], "claim_invite", replay)
+                self.assertEqual(too_late.exception.code, "PAIRING_INVITE_EXPIRED")
+
+                reciprocal_ticket = meshes[1].invite()["link"]
+                reciprocal = meshes[2].pair(reciprocal_ticket, direction="bidirectional")
+                self.assertEqual(reciprocal["status"], "complete")
+                self.assertEqual(commits[2][ids[1]]["token"],
+                                 grants[1][boards[2]]["token"])
+                self.assertEqual(commits[1][ids[2]]["token"],
+                                 grants[2][boards[1]]["token"])
+                try:
+                    meshes[2]._rpc(bridge_ids[2], f"hmb-pair-{ids[0]}", "preview", {})
+                except BoardError as error:
+                    self.fail(f"Pairing route became unreachable: {error}")
+            finally:
+                for relay in reversed(relays):
+                    relay.stop()

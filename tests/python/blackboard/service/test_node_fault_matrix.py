@@ -157,7 +157,7 @@ class NodeFaultMatrixTests(BoardTestCase):
                                       expectedSeconds=60)["task"]
         run = task["runId"]
         self.assertIsNotNone(store.admit_execution(task_id=run)["claim"])
-        nodes = NodePool(store, local, relay=lambda: None)
+        nodes = NodePool(store, local, bridges=None)
         scheduler = ExecutionScheduler(board.service, nodes.local, live_registry=board.live_registry)
         binding = self.binding(node, run)
         attempt = node.attempt(binding)
@@ -291,19 +291,20 @@ class NodeFaultMatrixTests(BoardTestCase):
         local_fixture, local_codex = self.harness("local-codex")
         options = {"HMB_CODEX_CLI": local_codex, "HMB_MAX_CONCURRENT": "4"}
         with bridge(self.directory, test_binary(self)) as mesh, self.daemon(env=options):
-            board = self.call("node-network", action="configure", network=mesh)
+            board = self.call("mesh-configure", action="add", network=mesh)
             root = self.directory / "remote"
             init = configure_peer({"stateDir": str(root), "nodeName": "matrix", "boardId": board["boardId"],
-                              "network": mesh | {"relayId": "matrix", "seeds": [board["seedUrl"]]}})
+                              "network": mesh | {"relayId": "matrix", "seeds": [board["bridges"][0]["seedUrl"]]}})
             second = None
             if other_board:
                 other = self.board(directory=ensure_private_dir(self.directory / "other-board"))
                 with other.store.db.read() as db:
-                    second = configure_peer({"stateDir": str(root), "nodeName": "matrix", "boardId": board_id(db)})
+                    second = configure_peer({"stateDir": str(root), "nodeName": "matrix", "boardId": board_id(db),
+                                             "bridgeId": read_private_json(root / "node-config.json")["boards"][board["boardId"]]["bridgeId"]})
             node_id = init["nodeId"]
 
             def endpoint():
-                relay = read_private_json(self.directory / "network" / "relay.json")
+                relay = read_private_json(self.directory / "network" / "bridges" / board["bridgeId"] / "relay.json")
                 return NodeEndpoint(node_id, relay["url"], relay["ipcRoot"], init["relayRoute"])
 
             client = NodeClient(board["boardId"], {node_id: NodeTarget(init["token"], endpoint)}, timeout=5)

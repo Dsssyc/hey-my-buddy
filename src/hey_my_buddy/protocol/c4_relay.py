@@ -27,16 +27,21 @@ _VERSION = re.compile(r"c4 (\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?")
 _MINIMUM = (0, 9, 0, 0, 7)
 _SEED = re.compile(rb"C-Two relay mesh seed (iroh://[0-9a-f]+)\b")
 _LOOPBACK = build_opener(ProxyHandler({}))
+_MANIFEST = decode_strict_json(Path(__file__).with_name("c4-manifest.json").read_bytes())
+_c4_status_lock = threading.Lock()
+_c4_status_cache = {}
 
 
-def resolve_c4_binary(c4_path=None):
+def _find_c4_binary(c4_path=None):
     if c4_path is None:
         private_binary = data_root() / "bin" / ("c4.exe" if os.name == "nt" else "c4")
         binary = shutil.which(str(private_binary)) or shutil.which("c4")
     else:
         binary = shutil.which(os.path.abspath(c4_path))
-    if binary is None:
-        raise BoardError("C4_UNAVAILABLE", f"Could not find {c4_path or 'c4'}")
+    return binary
+
+
+def _probe_c4_binary(binary):
     try:
         result = subprocess.run([binary, "--version"], capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=5, check=False)
@@ -48,8 +53,52 @@ def resolve_c4_binary(c4_path=None):
         major, minor, patch, release = match.groups()
         version = (int(major), int(minor), int(patch), int(release is None), int(release or 0))
         if version >= _MINIMUM:
-            return str(Path(binary).absolute())
-    raise BoardError("C4_VERSION_UNSUPPORTED", f"{binary} reported {observed[:200]!r}; require c4 >= 0.9.0-rc.7")
+            return observed.removeprefix("c4 ")
+    raise BoardError("C4_VERSION_UNSUPPORTED", f"{binary} reported {observed[:200]!r}; require c4 >= 0.9.0-rc.7",
+                     observedVersion=observed.removeprefix("c4 ") if match else None)
+
+
+def resolve_c4_binary(c4_path=None):
+    binary = _find_c4_binary(c4_path)
+    if binary is None:
+        raise BoardError("C4_UNAVAILABLE", f"Could not find {c4_path or 'c4'}")
+    _probe_c4_binary(binary)
+    return str(Path(binary).absolute())
+
+
+def cached_c4_status(c4_path=None, *, refresh=False):
+    """Probe each file identity once; briefly cache missing or failing binaries."""
+    binary = _find_c4_binary(c4_path)
+    path = str(Path(binary).absolute()) if binary else None
+    source = ("configured" if c4_path is not None else
+              "private" if path == str((data_root() / "bin" / ("c4.exe" if os.name == "nt" else "c4")).absolute())
+              else "path" if path else None)
+    try:
+        stat = os.stat(path) if path else None
+    except OSError:
+        stat = None
+    key = (path, stat.st_mtime_ns, stat.st_size) if stat else ("missing", c4_path, str(data_root()), os.environ.get("PATH"))
+    with _c4_status_lock:
+        now = time.monotonic()
+        cached = _c4_status_cache.get(key)
+        if not refresh and cached is not None and (cached[1] is None or now < cached[1]):
+            return cached[0] | {'source': source}
+        status = {"available": False, "version": None, "pinnedVersion": _MANIFEST["version"],
+                  "minimumVersion": _MANIFEST["minimumVersion"], "source": source, "path": path}
+        if path and stat:
+            try:
+                status["version"] = _probe_c4_binary(path)
+                status["available"] = True
+            except BoardError as error:
+                status["error"] = error.code
+                status["version"] = error.details.get("observedVersion")
+        else:
+            status["error"] = "C4_UNAVAILABLE"
+        # Keep the cache bounded while preserving distinct configured binaries.
+        if len(_c4_status_cache) >= 64:
+            _c4_status_cache.clear()
+        _c4_status_cache[key] = (status, None if status["available"] else now + 10)
+        return status.copy()
 
 
 def read_private_json(path):
@@ -59,10 +108,6 @@ def read_private_json(path):
 def write_private_json(path, value):
     ensure_private_dir(path.parent)
     publish_bytes(path, canonical_json(value).encode("utf-8"))
-
-
-def network_config_path(state):
-    return state / "network" / "config.json"
 
 
 def node_credential_path(state, node_id):
@@ -180,10 +225,9 @@ class C4RelaySupervisor:
             except (OSError, ValueError):
                 healthy = False
             if healthy:
-                if self.config.get("bridge"):
-                    match = _SEED.search(read_bytes(self.log_path))
-                    seed = match[1].decode() if match else None
-                if seed is not None or not self.config.get("bridge"):
+                match = _SEED.search(read_bytes(self.log_path))
+                seed = match[1].decode() if match else None
+                if seed is not None or not (self.config.get("bridge") or self.config.get("seeds")):
                     break
             self._stop.wait(0.05)
         else:

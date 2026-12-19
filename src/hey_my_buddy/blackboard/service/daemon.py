@@ -18,10 +18,7 @@ from ...protocol import rpc_config
 from ...install import launcher, runtime
 from ..tasks import scheduling
 from ...console.server import Console
-from ...protocol.c4_relay import (
-    C4RelaySupervisor, network_config_path, node_credential_path, offline_relay_status, read_private_json,
-    write_private_json,
-)
+from ...protocol.c4_relay import node_credential_path, read_private_json
 from ...protocol.contracts import CONTROL_NAME, CONTRACT_VERSION, BuddyControl
 from ...protocol.node_control import (
     BOARD_ID_METADATA, INPUT_BINDING_METADATA, MAX_CHUNK_BYTES, NODE_ID_METADATA, BoardInput,
@@ -35,6 +32,7 @@ from .service import BoardService
 from .execution_scheduler import NodeScheduler
 from .live_registry import LiveRegistry
 from .node_pool import NodePool
+from .bridge_manager import BridgeManager
 from ..store.store import BoardStore
 from ...protocol.transport import LIFETIME_LOCKS, ServiceError, owner_held_message
 from ...state_root import check_state_root, get_state_dir
@@ -47,9 +45,10 @@ def atomic_json(path: Path, value: dict) -> None:
 
 
 class _BoardInput:
-    def __init__(self, store, board_id):
+    def __init__(self, store, board_id, *, bridge_id):
         self.store = store
         self.board_id = board_id
+        self.bridge_id = bridge_id
 
     def admit(self, context):
         metadata = context.metadata
@@ -67,7 +66,7 @@ class _BoardInput:
                 raise ValueError("input binding exceeds its bound")
             fact = decode_strict_json(raw)
             validate_input_binding(fact, board_id=self.board_id, node_id=node_id)
-            path = self.store.authorize_node_input(fact)
+            path = self.store.authorize_node_input(fact, bridge_id=self.bridge_id)
         except (KeyError, ValueError, OSError, BoardError):
             return cc.AdmissionDecision.deny("board input binding refused")
         return cc.AdmissionDecision.allow(extension=(fact, path))
@@ -123,9 +122,8 @@ class Daemon:
         self.nodes = None
         self.start_node = start_node
         self.register_pairing_relay = register_pairing_relay
-        self.relay = None
+        self.bridges = None
         self.mesh = None
-        self._pending_relay_migration = False
         self._network_lock = threading.RLock()
 
     def acquire_exclusive(self) -> None:
@@ -173,7 +171,11 @@ class Daemon:
                 identity = board_id(connection)
                 local = local_node(connection)
             self.node = self.start_node(self, identity, local)
-            self.nodes = NodePool(self.store, self.node, relay=lambda: self.relay)
+            self.bridges = BridgeManager(self.directory, node_id=self.node.node_id, board_id=self.node.board_id,
+                                         register_routes=self._register_relay_runtimes,
+                                         retire_clients=lambda bridge_id: self.nodes.retire_bridge(bridge_id),
+                                         references=self._bridge_references)
+            self.nodes = NodePool(self.store, self.node, bridges=self.bridges)
             self.store.node_pool = self.nodes
             self.store.local_node = self.node
             from .mesh_pairing import MeshPairing
@@ -181,26 +183,19 @@ class Daemon:
                 self.directory, node_id=self.node.node_id, board_id=self.node.board_id,
                 node_name=lambda: self.node.runtime.name,
                 local_info=lambda: self.node.call("node_info"),
-                network_status=self.network_status,
-                configure_network=lambda network: self.configure_network({"action": "configure", "network": network}),
+                bridges=self.bridges,
                 grant_inbound=self._grant_pairing_inbound,
                 revoke_inbound=self.node.revoke_inbound,
                 verify_node=self._verify_pairing_node,
                 commit_outbound=self._commit_pairing_node,
+                conflict=self._pairing_conflict,
                 upgrading=self.store.upgrading,
             )
             self.register_pairing_relay = self.mesh.register_relay
             service = self.service()
             self.node.bind_service(service)
             self.harnesses = service.harnesses
-            try:
-                network = read_private_json(network_config_path(self.directory))
-            except FileNotFoundError:
-                pass
-            else:
-                self._start_relay(network)
-                if network.get("relayId") != f"hmb-node-{self.node.node_id}":
-                    self._pending_relay_migration = not self._migrate_legacy_relay()
+            self.bridges.start_all()
             self.scheduler = NodeScheduler(service, self.nodes, live_registry=self.live_registry)
             self.store.on_change = self._board_changed
             self.console = Console(self.store, service, runtime_identity=self.control["runtime"])
@@ -234,13 +229,13 @@ class Daemon:
         finally:
             self.cleanup()
 
-    def _register_relay_input(self, url, ipc_root):
+    def _register_relay_input(self, url, ipc_root, *, bridge_id):
         relay_runtime = cc.Runtime(inherit_env=False)
         try:
             if ipc_root is not None:
                 relay_runtime.set_local_endpoint(root=ipc_root)
             relay_runtime.set_relay_anchor(url)
-            resource = _BoardInput(self.store, self.node.board_id)
+            resource = _BoardInput(self.store, self.node.board_id, bridge_id=bridge_id)
             input_route = f"hmb-board-input-{self.node.board_id}"
 
             relay_runtime.set_server(admission_hook=resource.admit, max_payload_size=2 * MAX_CHUNK_BYTES,
@@ -252,8 +247,8 @@ class Daemon:
             raise
         return relay_runtime
 
-    def _verify_pairing_node(self, node_id, token, expected_board_id):
-        candidate = self.nodes.candidate(node_id, f"hmb-node-{node_id}", token)
+    def _verify_pairing_node(self, node_id, token, expected_board_id, bridge_id):
+        candidate = self.nodes.candidate(node_id, f"hmb-node-{node_id}", token, bridge_id=bridge_id)
         try:
             info = candidate.call("node_info")
         finally:
@@ -266,9 +261,8 @@ class Daemon:
         with self._network_lock:
             result = self.store.pair_node(params, info)
             if self.nodes is not None:
-                self.nodes.forget(params["nodeId"], current=(params["relayRoute"], params["token"]))
-            if self.relay is not None:
-                self.relay.allow_peer(params["relayRoute"])
+                self.nodes.forget(params["nodeId"])
+            self.bridges.relay_action(params['bridgeId'], 'allow_peer', params["relayRoute"])
         if self.scheduler is not None:
             self.scheduler.request_catalog_sync(params["nodeId"])
             self.scheduler.wake()
@@ -277,137 +271,79 @@ class Daemon:
     def _grant_pairing_inbound(self, record):
         with self._network_lock:
             result = self.node.grant_inbound(record)
-            if self.relay is not None:
-                self.relay.allow_peer(f"hmb-node-{record['peerNodeId']}")
+            self.bridges.relay_action(record['bridgeId'], 'allow_peer', f"hmb-node-{record['peerNodeId']}")
             return result
 
-    def _register_relay_runtimes(self, url, ipc_root):
+    def _register_relay_runtimes(self, bridge_id, url, ipc_root):
         runtimes = []
         try:
             if self.register_pairing_relay is None:
                 raise RuntimeError("Pairing registration is unavailable")
-            runtimes.append(self.register_pairing_relay(url, ipc_root))
-            runtimes.append(self.node.register_relay(url, ipc_root))
-            runtimes.append(self._register_relay_input(url, ipc_root))
+            runtimes.append(self.register_pairing_relay(bridge_id, url, ipc_root))
+            runtimes.append(self.node.register_relay(url, ipc_root, bridge_id=bridge_id))
+            runtimes.append(self._register_relay_input(url, ipc_root, bridge_id=bridge_id))
         except BaseException:
             for runtime in reversed(runtimes):
                 runtime.shutdown(timeout=5)
             raise
         return runtimes
 
-    def _start_relay(self, network):
-        routes = (f"hmb-pair-{self.node.node_id}", f"hmb-node-{self.node.node_id}",
-                  f"hmb-board-input-{self.node.board_id}")
-        relay = C4RelaySupervisor(self.directory / "network", network, self._register_relay_runtimes,
-                                  routes=routes)
-        relay.start()
-        self.relay = relay
+    def _bridge_references(self, bridge_id):
+        with self.store.db.read() as connection:
+            outbound = [dict(row) for row in connection.execute(
+                "SELECT node_id AS nodeId,node_name AS nodeName FROM execution_nodes"
+                " WHERE is_local=0 AND trust_state='active' AND bridge_id=?", (bridge_id,))]
+        inbound = [peer for peer in self.node.list_inbound_peers() if peer.get("bridgeId") == bridge_id
+                   and peer.get("state") in ("active", "draining-revoked")]
+        return {"outbound": outbound, "inbound": inbound} if outbound or inbound else {}
 
-    def _stop_relay(self):
-        if self.relay is not None:
-            relay, self.relay = self.relay, None
-            if self.nodes is not None:
-                self.nodes.reset_network()
-            relay.stop()
+    def _pairing_conflict(self, node_id, peer_board_id, bridge_id):
+        with self.store.db.read() as connection:
+            row = connection.execute(
+                "SELECT bridge_id FROM execution_nodes WHERE node_id=? AND trust_state='active'", (node_id,),
+            ).fetchone()
+        if row is not None and row["bridge_id"] != bridge_id:
+            raise BoardError("PAIRING_CONFLICT", "The peer node is already bound to another bridge")
+        for peer in self.node.list_inbound_peers():
+            if (peer.get("peerNodeId") == node_id or peer.get("boardId") == peer_board_id) and (
+                    peer.get("state") in ("active", "draining-revoked") and peer.get("bridgeId") != bridge_id):
+                raise BoardError("PAIRING_CONFLICT", "The peer board is already bound to another bridge")
 
     def network_status(self):
-        relay = self.relay
-        status = relay.status() if relay is not None else offline_relay_status()
-        return status | {"configured": relay is not None, "boardId": self.node.board_id,
-                         "bridgeUrl": relay.config.get("bridge") if relay is not None else None}
+        return {"boardId": self.node.board_id, "bridges": self.bridges.status() if self.bridges else []}
 
     def configure_network(self, params):
-        path = network_config_path(self.directory)
-        action = params.get("action", "status")
-        with self._network_lock:
-            if self.stopping.is_set():
-                raise BoardError("SERVICE_STOPPING", "The Board is stopping")
-            if action == "disable":
-                path.unlink(missing_ok=True)
-                self._stop_relay()
-                self._pending_relay_migration = False
-            elif action == "configure":
-                network = {key: value for key, value in params["network"].items() if value is not None}
-                try:
-                    previous = read_private_json(path)
-                except FileNotFoundError:
-                    previous = None
-                relay_id = f"hmb-node-{self.node.node_id}"
-                if network.get("relayId", relay_id) != relay_id:
-                    raise BoardError("INVALID_ARGUMENT", "relayId must be the local node identity")
-                network["relayId"] = relay_id
-                if network.get("bridge") and "clusterSecret" not in network:
-                    previous_secret = (previous.get("clusterSecret")
-                                       if previous is not None and previous.get("bridge") == network["bridge"]
-                                       else None)
-                    network["clusterSecret"] = previous_secret or secrets.token_hex(32)
-                restart = previous != network
-                if not restart and self.relay is not None:
-                    restart = not bool(self.relay.status().get("running"))
-                if restart:
-                    if previous is not None and previous["relayId"] != network["relayId"] and self.relay is not None:
-                        try:
-                            self.relay.force_leave(previous["relayId"])
-                        except BoardError as error:
-                            logging.warning("Could not retire the previous c4 relay identity: %s", error.code)
-                    self._stop_relay()
-                    try:
-                        self._start_relay(network)
-                        write_private_json(path, network)
-                    except BaseException:
-                        self._stop_relay()
-                        if previous is not None:
-                            self._start_relay(previous)
-                        raise
-                self._pending_relay_migration = False
-            elif action == "force-leave":
-                if self.relay is None:
-                    raise BoardError("C4_UNAVAILABLE", "Board networking is disabled")
-                self.relay.force_leave(params["relayId"])
-            return self.network_status()
+        from ...protocol.mesh_link import decode_link
 
-    def _migrate_legacy_relay(self) -> bool:
-        """Retire a pre-0.84.0 relayId once upgrade verification is complete."""
-        if self.store.upgrading() or self.stopping.is_set():
-            return False
-        path = network_config_path(self.directory)
-        expected = f"hmb-node-{self.node.node_id}"
-        with self._network_lock:
-            if self.store.upgrading() or self.stopping.is_set() or self.relay is None:
-                return False
-            if self.relay.relay_id == expected:
-                return True
-            try:
-                previous = read_private_json(path)
-            except FileNotFoundError:
-                return True
-            updated = dict(previous)
-            updated["relayId"] = expected
-            old_id = previous.get("relayId")
-            if old_id and old_id != expected:
+        if self.stopping.is_set():
+            raise BoardError("SERVICE_STOPPING", "The Board is stopping")
+        action = params.get("action", "status")
+        bridge_id = params.get("bridgeId")
+        if action in ("add", "update"):
+            network = dict(params.get("network") or {})
+            if "bridgeLink" in params:
                 try:
-                    self.relay.force_leave(old_id)
-                except BoardError as error:
-                    logging.warning("Could not retire legacy c4 relay identity %s: %s", old_id, error.code)
-            self._stop_relay()
-            try:
-                self._start_relay(updated)
-                write_private_json(path, updated)
-            except BaseException:
-                self._stop_relay()
-                self._start_relay(previous)
-                raise
-            return True
+                    fact = decode_link(params["bridgeLink"], "hmb-bridge")
+                except ValueError as error:
+                    raise BoardError("INVALID_ARGUMENT", "Invalid bridge link") from error
+                network.update({key: value for key, value in fact.items() if key != "v"})
+            if action == "add":
+                bridge_id = self.bridges.add(network)
+            else:
+                bridge_id = self.bridges.update(self.bridges.select(bridge_id), network)
+        elif action == "remove":
+            bridge_id = self.bridges.select(bridge_id)
+            self.bridges.remove(bridge_id)
+        elif action == "force-leave":
+            bridge_id = self.bridges.select(bridge_id)
+            self.bridges.relay_action(bridge_id, "force_leave", params["relayId"])
+        elif action != "status":
+            raise BoardError("INVALID_ARGUMENT", "Unknown mesh configuration action")
+        return self.network_status() | ({"bridgeId": bridge_id} if bridge_id else {})
 
     def _maintain(self) -> None:
         next_reclaim = 0
         while not self.stopping.is_set():
-            if self._pending_relay_migration and not self.store.upgrading():
-                try:
-                    if self._migrate_legacy_relay():
-                        self._pending_relay_migration = False
-                except Exception as error:
-                    logging.warning("Deferred legacy relay migration failed: %s", error)
             if time.monotonic() >= next_reclaim:
                 try:
                     try:
@@ -534,8 +470,8 @@ class Daemon:
     def cleanup(self) -> None:
         self.stopping.set()
         self.store.stop_waiters()
-        with self._network_lock:
-            self._stop_relay()
+        if self.bridges is not None:
+            self.bridges.close()
         if self.scheduler is not None:
             self.scheduler.stop()
         if self.nodes is not None:

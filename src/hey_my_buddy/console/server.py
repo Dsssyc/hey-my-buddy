@@ -46,7 +46,8 @@ ACCESS_OPERATIONS = frozenset({"console_access_set", "console_logout", "console_
 #: Commands whose service handler may perform remote node RPCs; the console
 #: lock is released after authentication and before the call.
 CONSOLE_NETWORK_OPERATIONS = frozenset({
-    "node_network", "node_pair", "node_account_scope", "user_policy_publish", "model_catalog_refresh", "capabilities",
+    "node_pair", "node_account_scope", "mesh_configure", "mesh_invite", "mesh_pair",
+    "user_policy_publish", "model_catalog_refresh", "capabilities",
 })
 
 #: Conditional read responses are private to this browser and always revalidate:
@@ -107,7 +108,6 @@ CONSOLE_OPERATIONS = (
     "cooling_group_update",
     "cooling_group_assign",
     "cooling_group_delete",
-    "node_network",
     "node_pair",
     "node_revoke",
     "node_list",
@@ -176,7 +176,10 @@ STATUS_BY_CODE = {
     "TURN_INPUT_MISMATCH": 409,
     "WORKSPACE_INVALID": 409,
     "WORKSPACE_CONFLICT": 409,
-    "MESH_CONFLICT": 409,
+    "BRIDGE_ALREADY_EXISTS": 409,
+    "BRIDGE_IN_USE": 409,
+    "BRIDGE_TOKEN_MISMATCH": 409,
+    "PAIRING_CONFLICT": 409,
     "MESSAGE_TOO_LARGE": 413,
     "UNSUPPORTED": 501,
     "UNSUPPORTED_ADAPTER": 501,
@@ -468,11 +471,6 @@ class Console:
             # The service's own private auth uses the wire field "token".
             params["nodeToken"] = params.pop("token")
         result = call_operation(self.service, operation, params)
-        if operation in ("node_network", "node_list"):
-            from .reads import node_network_view
-            if operation == "node_network":
-                return node_network_view(result)
-            result["network"] = node_network_view(result["network"])
         return result
 
     def _compose_snapshot(self, session: BrowserSession, projection: dict) -> dict:

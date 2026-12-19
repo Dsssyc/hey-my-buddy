@@ -20,7 +20,7 @@ class NodeRevokePurgeTests(WorkflowTestCase):
     def pair(self, name, alias=None, *, scope="shared"):
         node_id = str(uuid.uuid4())
         params = {"nodeId": node_id, "nodeName": name, "relayRoute": f"hmb-node-{node_id}",
-                  "token": uuid.uuid4().hex + uuid.uuid4().hex, "accountScope": scope}
+                  "bridgeId": "00000000-0000-4000-8000-0000000000bb", "token": uuid.uuid4().hex + uuid.uuid4().hex, "accountScope": scope}
         if alias is not None:
             params["nodeAlias"] = alias
         info = {"nodeName": name, "platform": "linux", "arch": "x86_64",
@@ -108,7 +108,7 @@ class NodeRevokePurgeTests(WorkflowTestCase):
         self.assertIn(keep_buddy, {buddy["buddyId"] for buddy in before_revoke["buddies"]})
         self.assertIn(remote, {member["nodeId"] for group in before_revoke["concurrencyGroups"]
                                for member in group["members"]})
-        self.assertEqual(self.b.call("node_list", {})["network"]["configured"], False)
+        self.assertEqual(self.b.call("node_list", {})["bridges"], [])
 
         revoked_drop = self.store.revoke_node(drop)
         self.assertEqual(revoked_drop["trustState"], "revoked")

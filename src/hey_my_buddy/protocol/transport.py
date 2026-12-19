@@ -55,7 +55,7 @@ METHOD_MAP: dict[str, str] = {
     "storage-apply": "storage_apply",
     "relocate": "project_relocate",
     "worker-sessions": "worker_sessions",
-    "node-network": "node_network", "node-pair": "node_pair", "node-revoke": "node_revoke",
+    "node-pair": "node_pair", "node-revoke": "node_revoke",
     "node-list": "node_list", "node-rename": "node_rename", "node-account-scope": "node_account_scope",
     **{name: name.replace("-", "_") for name in (
         "mesh-configure", "mesh-invite", "mesh-pair",

@@ -115,7 +115,7 @@ class ContractVersionTests(unittest.TestCase):
 
         names = set(vars(BuddyControl))
         self.assertEqual({name for name in names if name.startswith("node_")}, {
-            "node_network", "node_pair", "node_revoke", "node_list", "node_rename", "node_account_scope",
+            "node_pair", "node_revoke", "node_list", "node_rename", "node_account_scope",
         })
         self.assertEqual({name for name in names if name.startswith("mesh_")}, {
             "mesh_configure", "mesh_invite", "mesh_pair",

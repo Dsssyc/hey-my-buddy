@@ -22,7 +22,7 @@ from c_two import error as rpc_error
 
 from ...install import runtime
 from ...protocol import schemas
-from ...protocol.c4_relay import offline_relay_status
+from ...protocol.c4_relay import cached_c4_status
 from ...protocol.harness_names import HARNESS_NAMES
 from ..tasks import macro_tasks, micro_task, workflow as workflow_module
 from ...buddy.harnesses.registry import capability_report
@@ -34,7 +34,7 @@ from .live_registry import LiveRegistry
 PROTOCOL_VERSION = 2
 
 CONSOLE_NODE_OPERATIONS = frozenset({
-    "node.network", "node.pair", "node.revoke", "node.list", "node.rename", "node.account_scope",
+    "node.pair", "node.revoke", "node.list", "node.rename", "node.account_scope",
     "mesh.configure", "mesh.invite", "mesh.pair",
     "inbound.list", "inbound.stop", "inbound.revoke",
 })
@@ -57,7 +57,6 @@ CONTROL_OPERATIONS = (
     "cooling_group_update",
     "cooling_group_assign",
     "cooling_group_delete",
-    "node_network",
     "node_pair",
     "node_revoke",
     "node_list",
@@ -309,6 +308,7 @@ class BoardService(_BaseResource):
             identity = runtime.resolve_runtime()
             return {
                 "status": "ok",
+                "c4": cached_c4_status(),
                 "protocol": PROTOCOL_VERSION,
                 "contractVersion": self.control.get("contract_version"),
                 "schemaVersion": SCHEMA_VERSION,
@@ -843,24 +843,13 @@ class BoardService(_BaseResource):
         return self._group_operation('cooling.group.delete', request_json,
                                      cooling_group_delete)
 
-    def node_network(self, request_json: str) -> str:
-        def handler(params):
-            action = params.get("action", "status")
-            if workflow_module.console_authority_from_scope():
-                if action not in ("status", "disable"):
-                    raise BoardError("FORBIDDEN", "Use mesh_configure to change networking from the console")
-                if action == "status":
-                    return self.network_status()
-            return self._require_node_network().configure_network(params)
-        return self._guard("node.network", request_json, handler)
-
     def network_status(self):
         if self.network is not None:
             return self.network.network_status()
         with self.store.db.read() as db:
-            return offline_relay_status() | {"configured": False, "boardId": board_id(db)}
+            return {"boardId": board_id(db), "bridges": []}
 
-    def _require_node_network(self):
+    def _require_network(self):
         if self.network is None:
             raise BoardError("C4_UNAVAILABLE", "Board networking requires the Board daemon")
         return self.network
@@ -875,68 +864,79 @@ class BoardService(_BaseResource):
                 raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be paired")
             if params.get("boardId", identity) != identity:
                 raise BoardError("INVALID_ARGUMENT", "Pairing credentials belong to another Board")
-            self._require_node_network()
-            try:
-                candidate = self.nodes.candidate(node_id, params["relayRoute"], params["token"])
+            self._require_network()
+            bridge_id = self.network.bridges.select(params.get('bridgeId'))
+            params['bridgeId'] = bridge_id
+            with self.network.bridges.pin(bridge_id):
+                self.network._pairing_conflict(node_id, params.get('peerBoardId'), bridge_id)
                 try:
-                    info = candidate.call("node_info")
-                finally:
-                    candidate.client.close()
-            except BoardError as error:
-                raise BoardError(error.code, "Could not verify the execution node for pairing", nodeId=node_id) from None
-            if params.get("ledgerId") not in (None, info["ledgerId"]):
-                raise BoardError("NODE_LEDGER_MISMATCH", "Pairing credentials name a different dispatch ledger")
-            peer_board_id = info["nodeBoardId"]
-            if peer_board_id == identity or params.get("peerBoardId", peer_board_id) != peer_board_id:
-                raise BoardError("INVALID_ARGUMENT", "Pairing credentials name a different peer Board")
-            params["peerBoardId"] = peer_board_id
-            with self._node_settings_lock:
-                result = self.store.pair_node(params, info)
-                self.nodes.forget(node_id, current=(params["relayRoute"], params["token"]))
-            relay = getattr(self.network, "relay", None)
-            if relay is not None:
-                relay.allow_peer(params["relayRoute"])
-            scheduler = getattr(self.network, "scheduler", None)
-            if scheduler is not None:
-                scheduler.request_catalog_sync(node_id)
-                scheduler.wake()
-            return result
+                    candidate = self.nodes.candidate(node_id, params["relayRoute"], params["token"], bridge_id=bridge_id)
+                    try:
+                        info = candidate.call("node_info")
+                    finally:
+                        candidate.client.close()
+                except BoardError as error:
+                    raise BoardError(error.code, "Could not verify the execution node for pairing", nodeId=node_id) from None
+                if params.get("ledgerId") not in (None, info["ledgerId"]):
+                    raise BoardError("NODE_LEDGER_MISMATCH", "Pairing credentials name a different dispatch ledger")
+                peer_board_id = info["nodeBoardId"]
+                if peer_board_id == identity or params.get("peerBoardId", peer_board_id) != peer_board_id:
+                    raise BoardError("INVALID_ARGUMENT", "Pairing credentials name a different peer Board")
+                params["peerBoardId"] = peer_board_id
+                self.network._pairing_conflict(node_id, peer_board_id, bridge_id)
+                with self._node_settings_lock:
+                    result = self.store.pair_node(params, info)
+                    self.nodes.forget(node_id)
+                self.network.bridges.relay_action(bridge_id, 'allow_peer', params["relayRoute"])
+                scheduler = getattr(self.network, "scheduler", None)
+                if scheduler is not None:
+                    scheduler.request_catalog_sync(node_id)
+                    scheduler.wake()
+                return result
         return self._guard("node.pair", request_json, handler)
 
     def node_revoke(self, request_json: str) -> str:
         def handler(params):
             with self._node_settings_lock:
+                original = self.store.node_record(params['nodeId'])
                 try:
                     result = self.store.revoke_node(params["nodeId"])
                 finally:
                     if self.nodes is not None:
                         self.nodes.forget(params["nodeId"])
-            relay = getattr(self.network, "relay", None)
-            if relay is not None:
-                relay.forget_peer(f"hmb-node-{params['nodeId']}")
+            if self.network is not None and original['bridge_id'] is not None:
+                self.network.bridges.relay_action(original['bridge_id'], 'forget_peer', f"hmb-node-{params['nodeId']}")
             return result
         return self._guard("node.revoke", request_json, handler)
 
     def node_list(self, request_json: str) -> str:
-        return self._guard("node.list", request_json,
-                           lambda _: {"nodes": self.store.list_nodes(), "network": self.network_status()})
+        def handler(_params):
+            from ...console.reads import bridge_views
+            status = self.network_status()
+            return {"nodes": self.store.list_nodes(), "boardId": status['boardId'],
+                    "bridges": bridge_views(status['bridges'])}
+        return self._guard("node.list", request_json, handler)
 
     def node_rename(self, request_json: str) -> str:
         return self._guard("node.rename", request_json,
                            lambda params: self.store.rename_node(params["nodeId"], params["nodeAlias"]))
 
     def _require_mesh(self):
-        mesh = getattr(self._require_node_network(), "mesh", None)
+        mesh = getattr(self._require_network(), "mesh", None)
         if mesh is None:
             raise BoardError("C4_UNAVAILABLE", "Personal mesh is unavailable")
         return mesh
 
     def mesh_configure(self, request_json: str) -> str:
-        return self._guard("mesh.configure", request_json,
-                           lambda params: self._require_mesh().configure(params["network"]))
+        def handler(params):
+            from ...console.reads import bridge_views
+            result = self._require_network().configure_network(params)
+            return {**result, 'bridges': bridge_views(result['bridges'])}
+        return self._guard("mesh.configure", request_json, handler)
 
     def mesh_invite(self, request_json: str) -> str:
-        return self._guard("mesh.invite", request_json, lambda _: self._require_mesh().invite())
+        return self._guard("mesh.invite", request_json,
+                           lambda params: self._require_mesh().invite(params.get('bridgeId')))
 
     def mesh_pair(self, request_json: str) -> str:
         return self._guard("mesh.pair", request_json,
@@ -960,10 +960,11 @@ class BoardService(_BaseResource):
 
     def inbound_revoke(self, request_json: str) -> str:
         def handler(params):
+            peers = self._require_local_node().list_inbound_peers()
+            bridge_id = next((peer.get('bridgeId') for peer in peers if peer['boardId'] == params['boardId']), None)
             result = self._require_local_node().revoke_inbound(params["boardId"])
-            relay = getattr(self.network, "relay", None)
-            if relay is not None and result.get("peerNodeId"):
-                relay.forget_peer(f"hmb-node-{result['peerNodeId']}")
+            if self.network is not None and bridge_id is not None and result.get("peerNodeId"):
+                self.network.bridges.relay_action(bridge_id, 'forget_peer', f"hmb-node-{result['peerNodeId']}")
             return result
         return self._guard("inbound.revoke", request_json, handler)
 

@@ -364,16 +364,17 @@ class ConsoleReadCacheTests(ConsoleTestCase, WorkflowTestCase):
         now = [time.time()]
         board.console._clock = lambda: now[0]
         board.console.read_cache._clock = lambda: now[0]
-        network = {"configured": True, "running": True, "boardId": "network-board", "relayId": "network-relay"}
-        board.service.network = mock.Mock(network_status=lambda: network)
+        bridge = {"bridgeId": "00000000-0000-4000-8000-0000000000bb", "configured": True,
+                  "state": "online", "relayId": "network-relay", "peers": []}
+        board.service.network = mock.Mock(network_status=lambda: {"boardId": "network-board", "bridges": [bridge]})
         status, headers, body = browser.get("/api/console")
         self.assertEqual(status, 200, body)
-        self.assertEqual(json.loads(body)["nodeNetwork"]["state"], "online")
-        network["running"] = False
+        self.assertEqual(json.loads(body)["bridges"][0]["state"], "online")
+        bridge["state"] = "offline"
         now[0] += 11
         status, _, body = browser.get("/api/console", headers={"If-None-Match": headers["etag"]})
         self.assertEqual(status, 200, body)
-        self.assertEqual(json.loads(body)["nodeNetwork"]["state"], "offline")
+        self.assertEqual(json.loads(body)["bridges"][0]["state"], "offline")
 
     def test_idle_polling_keeps_borrowing_the_health_scan(self):
         """A cache hit must not starve the 180-second harness scan (R01).

@@ -55,7 +55,7 @@ class CatalogSnapshotTests(BoardTestCase):
     def pair_remote(self, *, account_scope="shared"):
         node_id = REMOTE
         params = {"nodeId": node_id, "nodeName": "remote", "relayRoute": f"hmb-node-{node_id}",
-                  "token": "a" * 64, "accountScope": account_scope}
+                  "token": "a" * 64, "accountScope": account_scope, "bridgeId": "00000000-0000-4000-8000-0000000000bb"}
         info = {"nodeName": "remote", "platform": "linux", "arch": "x86_64",
                 "ledgerId": str(uuid.uuid4())}
         self.store.pair_node(params, info)
@@ -213,7 +213,7 @@ class CatalogSnapshotTests(BoardTestCase):
                 del hint
                 published.append(1)
 
-        node._publisher = Publisher()
+        node._publishers[('fixture', 'generation')] = Publisher()
         thread = threading.Thread(target=node._monitor, name="test-node-monitor", daemon=True)
         thread.start()
         try:

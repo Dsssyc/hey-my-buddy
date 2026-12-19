@@ -69,9 +69,6 @@ class BuddyControl:
     def cooling_group_delete(self, request_json: str) -> str:
         ...
 
-    def node_network(self, request_json: str) -> str:
-        ...
-
     def node_pair(self, request_json: str) -> str:
         ...
 

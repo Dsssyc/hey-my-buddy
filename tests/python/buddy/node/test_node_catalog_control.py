@@ -30,6 +30,7 @@ BOARD_A = "10000000-0000-4000-8000-000000000001"
 BOARD_B = "10000000-0000-4000-8000-000000000002"
 TOKEN_A = "a" * 64
 TOKEN_B = "b" * 64
+BRIDGE = "30000000-0000-4000-8000-000000000001"
 
 
 class NodeCatalogControlTests(unittest.TestCase):
@@ -55,11 +56,11 @@ class NodeCatalogControlTests(unittest.TestCase):
         self.node.local_board_id = board_id_from_store(self.store)
         self.node.grant_inbound({
             "boardId": BOARD_A, "token": TOKEN_A, "peerNodeId": str(uuid.uuid4()),
-            "peerNodeName": "Active peer", "pairedAt": "2026-12-18T11:00:00Z", "state": "active",
+            "peerNodeName": "Active peer", "pairedAt": "2026-12-18T11:00:00Z", "state": "active", "bridgeId": BRIDGE,
         })
         self.node.grant_inbound({
             "boardId": BOARD_B, "token": TOKEN_B, "peerNodeId": self.peer_node_id,
-            "peerNodeName": "Peer source", "pairedAt": "2026-12-18T12:00:00Z", "state": "active",
+            "peerNodeName": "Peer source", "pairedAt": "2026-12-18T12:00:00Z", "state": "active", "bridgeId": BRIDGE,
         })
         self.inbound_attempt = Attempt(BOARD_B, NODE, str(uuid.uuid4()), str(uuid.uuid4()), 1)
         self.node.ledger.dispatch(self.inbound_attempt,
@@ -147,12 +148,12 @@ class NodeCatalogControlTests(unittest.TestCase):
         for target in ("get_catalog_snapshot", "refresh_harnesses", "set_local_buddy_enabled",
                        "dispatch_attempt"):
             decision = self.node._board_admission(type("Ctx", (), {
-                "metadata": metadata, "target": target, "call_id": None, "transport": "ipc"})())
+                "metadata": metadata, "target": target, "call_id": None, "transport": "ipc"})(), bridge_id=BRIDGE)
             self.assertFalse(decision._allowed)
             self.assertIn("draining", decision._message)
         for target in ("query_attempt", "cancel_attempt", "pull_archive", "cleanup_archive"):
             decision = self.node._board_admission(type("Ctx", (), {
-                "metadata": metadata, "target": target, "call_id": None, "transport": "ipc"})())
+                "metadata": metadata, "target": target, "call_id": None, "transport": "ipc"})(), bridge_id=BRIDGE)
             self.assertTrue(decision._allowed)
 
     def test_list_inbound_peers_is_sanitized_and_reports_active_counts(self):
@@ -161,7 +162,7 @@ class NodeCatalogControlTests(unittest.TestCase):
         by_board = {peer["boardId"]: peer for peer in peers}
         self.assertEqual(by_board[BOARD_B], {
             "boardId": BOARD_B, "peerNodeId": self.peer_node_id, "peerNodeName": "Peer source",
-            "pairedAt": "2026-12-18T12:00:00Z", "state": "draining-revoked", "activeCount": 1,
+            "pairedAt": "2026-12-18T12:00:00Z", "state": "draining-revoked", "activeCount": 1, "bridgeId": BRIDGE,
         })
         self.assertNotIn(TOKEN_B, json.dumps(peers))
         self.assertNotIn(TOKEN_A, json.dumps(peers))

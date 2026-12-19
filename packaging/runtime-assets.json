@@ -31,6 +31,7 @@
     }
   ],
   "resources": {
+    "c4.manifest": "src/hey_my_buddy/protocol/c4-manifest.json",
     "console.assets": "src/hey_my_buddy/console/assets",
     "reasons.codes": "src/hey_my_buddy/protocol/reason-codes.json",
     "roles.worker": "src/hey_my_buddy/buddy/roles/texts/worker.txt",
