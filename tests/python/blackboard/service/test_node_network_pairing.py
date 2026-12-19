@@ -344,7 +344,6 @@ class NodeNetworkPairingTests(BoardTestCase):
         target = self.call("create", cwd=cwd, title="Remote session", goal="Delete the session")["macroTaskId"]
         run = self.call("submit", cwd=cwd, title="Remote session", task="fixture", macroTaskId=target,
                         checkout="none", access="read", buddy="route", expectedSeconds=30)["runId"]
-        self.call("cancel", runId=run)
         self.call("cancel", runId=run, note="Synthetic closed workflow with a remote session")
         attempt_id = "remote-session-fixture"
         session_id = "owned-session"
