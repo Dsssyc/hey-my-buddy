@@ -1112,8 +1112,9 @@ class ConsoleDecisionBrowseTests(ConsoleTestCase):
         self.assertEqual(preview.validate_fixtures(), [])
         nodes = preview.console_snapshot("nodes", True)["executionNodes"]
         self.assertEqual({node["nodeId"] for node in nodes},
-                         {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID})
-        local, remote = nodes
+                         {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID, preview.BRIDGE_NODE_ID})
+        by_id = {node["nodeId"]: node for node in nodes}
+        local, remote = by_id[preview.EXECUTION_NODE_ID], by_id[preview.REMOTE_NODE_ID]
         self.assertEqual((local["nodeName"], local["userAlias"], local["accountScope"], local["peerBoardId"]),
                          (f"node-{preview.EXECUTION_NODE_ID[:4]}", "local", "shared", None))
         self.assertEqual((remote["userAlias"], remote["accountScope"], remote["peerBoardId"]),

@@ -329,7 +329,7 @@ class NodeReconciliationTests(BoardTestCase):
         reference = json.loads(self.row()['input_ref_json'])['executionInput']
         input_fact = self.binding | reference
         auth = 'a' * 64
-        resource = _BoardInput(self.store, self.binding['boardId'])
+        resource = _BoardInput(self.store, self.binding['boardId'], bridge_id=None)
         from hey_my_buddy.protocol.c4_relay import node_credential_path, write_private_json
         write_private_json(node_credential_path(self.store.directory, self.node_id), {"token": auth})
         root = self.directory / 'input-test-ipc'

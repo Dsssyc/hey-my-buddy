@@ -179,7 +179,7 @@ class ExistingConclusionTests(LifecycleTestCase):
         attempt = claim["attempt"]
         board.call("execution_result", {
             "attemptId": attempt["attemptId"], "generation": attempt["generation"], "nonce": "n" * 16,
-            "status": "cancelled", "terminationReason": "wrap-up", "shutdownConfirmed": True,
+            "status": "cancelled", "terminationReason": "forced-stop", "shutdownConfirmed": True,
             "exitCode": 0, "result": {"status": "cancelled", "processState": {"shutdownConfirmed": True}},
         })
         # Reproduce the dead-end cancelled state where turn 1's response_kind is already consumed.
@@ -243,7 +243,7 @@ class ExistingConclusionTests(LifecycleTestCase):
         attempt = claim["attempt"]
         board.call("execution_result", {
             "attemptId": attempt["attemptId"], "generation": attempt["generation"], "nonce": "n" * 16,
-            "status": "cancelled", "terminationReason": "wrap-up", "shutdownConfirmed": True,
+            "status": "cancelled", "terminationReason": "forced-stop", "shutdownConfirmed": True,
             "exitCode": 0, "result": {"status": "cancelled", "processState": {"shutdownConfirmed": True}},
         })
         ended = board.store.workflow.end_macro_task(
