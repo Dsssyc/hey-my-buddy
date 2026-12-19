@@ -1,6 +1,6 @@
 """Three unified private Boards join and pair through one real c4 bridge."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
@@ -92,7 +92,7 @@ class RealC4MeshTests(BoardTestCase):
     @staticmethod
     def peer_client(source: Path, source_board: str, target_node: str) -> NodeClient:
         credential = read_private_json(node_credential_path(source, target_node))
-        with sqlite3.connect(source / 'board.sqlite3') as db:
+        with closing(sqlite3.connect(source / 'board.sqlite3')) as db:
             bridge_id = db.execute('SELECT bridge_id FROM execution_nodes WHERE node_id=?', (target_node,)).fetchone()[0]
 
         def endpoint():

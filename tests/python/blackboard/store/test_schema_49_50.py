@@ -72,10 +72,9 @@ class Schema50Tests(unittest.TestCase):
                 with self.assertRaises(sqlite3.IntegrityError):
                     db.execute("UPDATE execution_nodes SET bridge_id='bridge-fixture' WHERE is_local=1")
 
-                fresh = Database(root / 'fresh')
-                self.addCleanup(fresh.close)
-                fresh.initialize()
-                with fresh.read() as current:
-                    query = 'SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name'
-                    self.assertEqual([tuple(row) for row in db.execute(query)],
-                                     [tuple(row) for row in current.execute(query)])
+                with closing(Database(root / 'fresh')) as fresh:
+                    fresh.initialize()
+                    with fresh.read() as current:
+                        query = 'SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name'
+                        self.assertEqual([tuple(row) for row in db.execute(query)],
+                                         [tuple(row) for row in current.execute(query)])

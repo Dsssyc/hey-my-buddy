@@ -27,16 +27,22 @@ from support import BoardTestCase
 
 def until(action, *, timeout=25):
     deadline = time.monotonic() + timeout
+    last = None
+    last_detail = None
     while time.monotonic() < deadline:
         try:
             result = action()
         except (BoardError, rpc_error.CCBaseError, FileNotFoundError) as error:
             last = error
+            if not (isinstance(error, BoardError) and error.code == "NODE_RECONNECT_BACKOFF"):
+                last_detail = error
         else:
             if result:
                 return result
             last = result
         time.sleep(0.1)
+    if last_detail is not None and last_detail is not last:
+        raise AssertionError(f"Condition did not become true: {last} (last non-backoff error: {last_detail!r})")
     raise AssertionError(f"Condition did not become true: {last}")
 
 
@@ -175,7 +181,7 @@ class RelayTests(BoardTestCase):
 
         with patch.object(relay, "_command", return_value=["c4"]), \
                 patch(f"{module}._json_request", return_value={"status": "ok"}), \
-                patch(f"{module}.subprocess.Popen", side_effect=spawn):
+                patch(f"{module}.owned_popen" if os.name == "nt" else f"{module}.subprocess.Popen", side_effect=spawn):
             relay._spawn()
             self.assertEqual(relay.endpoint()["seedUrl"], own_seed)
             relay._retire()

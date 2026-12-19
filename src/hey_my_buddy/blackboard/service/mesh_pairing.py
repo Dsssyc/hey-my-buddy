@@ -438,7 +438,7 @@ class MeshPairing:
                 self._state['claims'][invitation['inviteId']] = record
                 self._save()
         route = invitation["pairRoute"]
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 20
         while True:
             try:
                 preview = self._check_preview(route, self._rpc(bridge_id, route, "preview", {}))
@@ -451,9 +451,9 @@ class MeshPairing:
                     raise
                 if time.monotonic() >= deadline:
                     raise
-            except (OSError, rpc_error.CCBaseError):
+            except (OSError, rpc_error.CCBaseError) as error:
                 if time.monotonic() >= deadline:
-                    raise
+                    raise BoardError("C4_UNAVAILABLE", "Peer pairing route did not become reachable") from error
             time.sleep(0.2)
         if (preview["nodeId"] != invitation["nodeId"] or preview["nodeName"] != invitation["nodeName"]
                 or preview['boardId'] != invitation['boardId']):
@@ -481,7 +481,10 @@ class MeshPairing:
             request.update({"reverseToken": token, "reverseRelayRoute": f"hmb-node-{self.node_id}",
                             "reverseInputRoute": f"hmb-board-input-{self.board_id}"})
         try:
-            response = self._rpc(bridge_id, route, "claim_invite", request)
+            try:
+                response = self._rpc(bridge_id, route, "claim_invite", request)
+            except (OSError, rpc_error.CCBaseError) as error:
+                raise BoardError("C4_UNAVAILABLE", "Peer pairing route became unavailable") from error
             if (response["nodeBoardId"] != record["peer"]["boardId"]
                     or response["relayRoute"] != f"hmb-node-{record['peer']['nodeId']}"):
                 raise BoardError("NODE_IDENTITY_MISMATCH", "Pairing completion differs from the preview")

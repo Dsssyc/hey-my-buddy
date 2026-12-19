@@ -62,7 +62,7 @@ class MultiBridgeUpgradeTests(unittest.TestCase):
                          {'format': 1, 'bridges': [self.network | {'bridgeId': bridge_id}]})
         self.assertEqual((self.state / 'network/bridges' / bridge_id / 'relay-state/identity').read_text(), 'old identity')
         self.assertEqual(read_private_json(self.state / 'local-node/node-config.json')['boards'][self.peer_board]['bridgeId'], bridge_id)
-        with sqlite3.connect(self.state / 'board.sqlite3') as db:
+        with closing(sqlite3.connect(self.state / 'board.sqlite3')) as db:
             self.assertEqual(db.execute('SELECT bridge_id FROM execution_nodes WHERE node_id=?', (self.remote_id,)).fetchone()[0], bridge_id)
         upgrade.restore(self.state, Path(saved['path']))
         upgrade._restore_node_state(self.state, 49)
@@ -70,7 +70,7 @@ class MultiBridgeUpgradeTests(unittest.TestCase):
         self.assertFalse((self.state / 'network/bridges').exists())
         self.assertEqual(read_private_json(self.state / 'local-node/node-config.json'), self.node)
         self.assertEqual(read_private_json(self.state / 'network/config.json'), self.network)
-        with sqlite3.connect(self.state / 'board.sqlite3') as db:
+        with closing(sqlite3.connect(self.state / 'board.sqlite3')) as db:
             self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '49')
 
     def _cutover(self, mode):
@@ -151,7 +151,7 @@ class MultiBridgeUpgradeTests(unittest.TestCase):
         self.assertEqual(read_private_json(self.state / 'network/pairing.json'), {'invites': {}, 'claims': {}})
         self.assertFalse((self.state / 'network/bridges.json').exists())
         self.assertFalse((self.state / 'network/bridges').exists())
-        with sqlite3.connect(self.state / 'board.sqlite3') as db:
+        with closing(sqlite3.connect(self.state / 'board.sqlite3')) as db:
             self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '49')
 
     def test_failed_verification_restores_old_stock(self):
@@ -190,7 +190,7 @@ class MultiBridgeUpgradeTests(unittest.TestCase):
         runtime = NodeRuntime(self.state / 'local-node')
         runtime._load()
         runtime.ledger.close()
-        with sqlite3.connect(self.state / 'board.sqlite3') as db:
+        with closing(sqlite3.connect(self.state / 'board.sqlite3')) as db:
             self.assertIsNone(db.execute('SELECT bridge_id FROM execution_nodes WHERE node_id=?', (self.remote_id,)).fetchone()[0])
         upgrade.restore(self.state, Path(saved['path']))
         upgrade._restore_node_state(self.state, 49)
