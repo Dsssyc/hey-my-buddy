@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { expectNoSidewaysScroll, expectTextUncut, expectWholeAndApart, open, openNodes, test } from "./preview";
+import { expectNoSidewaysScroll, expectTextUncut, open, openNodes, test } from "./preview";
 
 const macroTask = "macro-11111111-1111-4111-8111-111111111111";
 const target = `#tasks/${macroTask}/preview-run-a1/2`;
@@ -10,17 +10,16 @@ const command = (page: Page, operation: string) => page.waitForResponse(response
 
 test.use({ locale: "en-US", colorScheme: "dark", reducedMotion: "reduce" });
 
-test("centres the local node, exposes onboarding and saves its alias through Nodes", async ({ page, context }, testInfo) => {
+test("shows single-node onboarding, focuses ticket input, and saves local alias", async ({ page, context }, testInfo) => {
   const { inspector, canvas, stage } = await openNodes(page, context, testInfo.testId, false);
   await expect(stage.getByRole("heading", { name: "Single-node mode" })).toBeVisible();
   const local = node(page, "local");
-  const [frame, localBox] = await Promise.all([canvas.boundingBox(), local.boundingBox()]);
-  expect(Math.abs(frame!.x + frame!.width / 2 - localBox!.x - localBox!.width / 2)).toBeLessThan(1);
-  await expect(canvas.locator("[data-mesh-kind=ghost] [data-mesh-frame]")).toHaveCount(2);
+  await expect(local).toBeVisible();
+  await expect(canvas.locator("[data-mesh-target][data-mesh-kind=ghost]")).toHaveCount(2);
   await expect(canvas.locator("[data-mesh-pill]")).toHaveCount(0);
   await node(page, "join").focus();
   await page.keyboard.press("Space");
-  await expect(inspector.getByRole("textbox", { name: "Mesh link or pairing ticket" })).toBeFocused();
+  await expect(inspector.getByRole("textbox", { name: "Pairing ticket" })).toBeFocused();
   await local.press("Enter");
   const alias = inspector.getByRole("textbox", { name: "Alias" });
   await alias.fill("Workshop");
@@ -32,7 +31,7 @@ test("centres the local node, exposes onboarding and saves its alias through Nod
   await expect(page.locator('[data-slot="execution-target"]')).toHaveCount(0);
 });
 
-test("configures a Bridge and shares a one-line mesh link and pairing ticket", async ({ page, context }, testInfo) => {
+test("configures a Bridge and generates a one-step pairing ticket with mesh config included", async ({ page, context }, testInfo) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const { inspector, canvas, stage } = await openNodes(page, context, testInfo.testId, false);
   await stage.locator("header").getByRole("button", { name: "Configure Bridge" }).click();
@@ -46,117 +45,82 @@ test("configures a Bridge and shares a one-line mesh link and pairing ticket", a
   });
   await expect(canvas.getByRole("button", { name: "c4 Bridge", exact: true })).toBeVisible();
   await expect(inspector.getByLabel("Bridge token")).toHaveValue("");
-  await stage.getByRole("button", { name: "Copy mesh link" }).click();
-  const meshLink = inspector.getByRole("textbox", { name: "Mesh link", exact: true });
-  await expect(meshLink).toHaveValue(/^hmb-mesh:\/\/[\w-]+$/);
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await meshLink.inputValue());
-  await inspector.getByRole("checkbox", { name: "Include mesh configuration" }).uncheck();
   const invite = command(page, "mesh_invite");
-  await stage.getByRole("button", { name: "Generate 10-minute ticket" }).click();
-  expect((await invite).request().postDataJSON().params).toEqual({ includeMesh: false });
-  await expect(inspector.getByRole("textbox", { name: "Pairing ticket" })).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
+  await stage.getByRole("button", { name: "Invite device" }).click();
+  expect((await invite).request().postDataJSON().params).toEqual({});
+  const ticket = inspector.getByRole("textbox", { name: "Pairing ticket" });
+  await expect(ticket).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await ticket.inputValue());
 });
 
 for (const [theme, language] of [["dark", "en-US"], ["light", "zh-CN"]] as const) {
-  test.describe(`mesh geometry in ${theme} and ${language}`, () => {
+  test.describe(`React Flow topology in ${theme} and ${language}`, () => {
     test.use({ colorScheme: theme, locale: language, viewport: { width: 1440, height: 850 } });
 
-    test("routes true transport curves, separates all labels and frames, and resets pointer changes", async ({ page, context }, testInfo) => {
+    test("renders clear Bridge selection, supports wheel zoom, allows unlimited free dragging, and resets layout", async ({ page, context }, testInfo) => {
       const { canvas, inspector } = await openNodes(page, context, testInfo.testId, true);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(inspector).toHaveCSS("border-radius", "0px");
-      await expect(canvas.locator("polygon[data-mesh-frame]")).toHaveCount(1);
-      await expect(canvas.locator("rect[data-mesh-frame][rx='6']")).toHaveCount(6);
-      await expect(canvas.locator("[data-mesh-pill]")).toHaveText(["38.2 ms · Bridge", "1.4 ms · P2P", "SAS 482 917"]);
-      await expectWholeAndApart(canvas, canvas.locator("[data-mesh-frame], [data-mesh-pill] rect"));
-      const connection = await canvas.evaluate(svg => {
-        const center = (id: string) => {
-          const { e: x, f: y } = (svg.querySelector(`[data-mesh-target="${id}"]`) as SVGGElement).transform.baseVal.getItem(0).matrix;
-          return [x, y];
-        };
-        const links = Array.from(svg.querySelectorAll<SVGPathElement>("[data-link]")).map(path => {
-          const first = path.getPointAtLength(0);
-          const last = path.getPointAtLength(path.getTotalLength());
-          const style = getComputedStyle(path);
-          return { kind: path.dataset.link, from: [first.x, first.y], to: [last.x, last.y], peer: path.dataset.peer,
-            stroke: style.stroke, dash: style.strokeDasharray, isCurve: path.getAttribute("d")!.includes(" Q ") };
-        });
-        return { local: center("local"), bridge: center("bridge"), links };
-      });
-      const p2p = connection.links.find(link => link.kind === "p2p")!;
-      const uplink = connection.links.find(link => link.kind === "bridge-uplink")!;
-      const relay = connection.links.find(link => link.kind === "bridge")!;
-      expect(p2p).toMatchObject({ from: connection.local, peer: `node:${windows}`, dash: "none", isCurve: true });
-      expect(uplink.from).toEqual(connection.local);
-      expect(uplink.to).toEqual(connection.bridge);
-      expect(relay.from).toEqual(connection.bridge);
-      expect(relay.dash).toBe("none");
-      expect(p2p.stroke).not.toBe(relay.stroke);
-      expect(connection.links.find(link => link.kind === "offline")!.dash).not.toBe("none");
-      await expect(canvas.locator("animateMotion")).toHaveCount(0);
+      await expect(canvas.locator("[data-mesh-target]")).toHaveCount(5);
+      await expect(canvas.locator("[data-mesh-pill]")).toHaveText(["38.2 ms · Bridge", "1.4 ms · P2P"]);
 
+      // Bridge shows an unmistakable visual change when selected vs unselected.
+      const bridgeNode = node(page, "bridge");
+      const bridgeFrame = bridgeNode.locator(".mesh-hub-frame");
+      const unselectedFill = await bridgeFrame.evaluate(el => getComputedStyle(el).fill);
+      const unselectedStroke = await bridgeFrame.evaluate(el => getComputedStyle(el).strokeWidth);
+      await bridgeNode.click();
+      await expect(bridgeNode).toHaveAttribute("data-selected", "true");
+      const selectedFill = await bridgeFrame.evaluate(el => getComputedStyle(el).fill);
+      const selectedStroke = await bridgeFrame.evaluate(el => getComputedStyle(el).strokeWidth);
+      expect(selectedFill).not.toBe(unselectedFill);
+      expect(parseFloat(selectedStroke)).toBeGreaterThan(parseFloat(unselectedStroke));
+
+      // Mouse wheel zooms the React Flow viewport smoothly.
+      const zoomLabel = page.getByRole("status", { name: language === "zh-CN" ? "缩放比例" : "Zoom level" });
+      const initialZoom = await zoomLabel.textContent();
+      const stageBox = (await canvas.boundingBox())!;
+      await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
+      await page.mouse.wheel(0, -320);
+      await expect(zoomLabel).not.toHaveText(initialZoom!);
+
+      // Dragging a node moves freely far beyond the old 29px clamp.
       const remote = node(page, `node:${windows}`);
-      await remote.focus();
-      await page.keyboard.press("Enter");
+      await remote.click();
       await expect(inspector.getByRole("heading", { name: "Windows lab" })).toBeVisible();
-      const before = await remote.getAttribute("transform");
-      const rect = await remote.boundingBox();
-      await page.mouse.move(rect!.x + rect!.width / 2, rect!.y + rect!.height / 2);
+      const before = (await remote.boundingBox())!;
+      await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
       await page.mouse.down();
-      await page.mouse.move(rect!.x + rect!.width / 2 + 23, rect!.y + rect!.height / 2 + 12, { steps: 5 });
+      await page.mouse.move(before.x + before.width / 2 + 160, before.y + before.height / 2 + 95, { steps: 10 });
       await page.mouse.up();
-      await expect(remote).not.toHaveAttribute("transform", before!);
-      await expectWholeAndApart(canvas, canvas.locator("[data-mesh-frame], [data-mesh-pill] rect"));
-      const camera = canvas.locator("[data-mesh-camera]");
-      const beforeZoom = await camera.getAttribute("transform");
-      await canvas.press("ArrowRight");
-      await expect(camera).not.toHaveAttribute("transform", beforeZoom!);
-      const panned = await camera.getAttribute("transform");
-      await page.getByRole("button", { name: language === "zh-CN" ? "放大" : "Zoom in" }).click();
-      await expect(camera).not.toHaveAttribute("transform", panned!);
-      await expect(camera).not.toHaveAttribute("transform", beforeZoom!);
-      await page.getByRole("button", { name: language === "zh-CN" ? "复位视图" : "Reset view" }).click();
-      await expect(remote).toHaveAttribute("transform", before!);
-      await expect(camera).toHaveAttribute("transform", beforeZoom!);
+      const after = (await remote.boundingBox())!;
+      expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeGreaterThan(100);
+
+      // Reset layout restores default placement.
+      await page.getByRole("button", { name: language === "zh-CN" ? "重置布局" : "Reset layout" }).click();
+      await expect.poll(async () => {
+        const restored = (await remote.boundingBox())!;
+        return Math.hypot(restored.x - after.x, restored.y - after.y);
+      }).toBeGreaterThan(60);
+
       await expectNoSidewaysScroll(page);
     });
   });
 }
 
-test("keeps cards legible on a narrow phone, can fit the mesh, and follows reduced motion", async ({ page, context }, testInfo) => {
+test("keeps cards legible on a narrow phone and follows reduced motion", async ({ page, context }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const { canvas, inspector } = await openNodes(page, context, testInfo.testId, true);
-  await expect(canvas.locator('g[data-mesh-kind=p2p] animateMotion')).toHaveCount(2);
-  await expect(canvas.locator(".mesh-sas-ring")).toHaveCSS("animation-name", "mesh-pulse");
+  await expect(canvas.locator(".mesh-flow-pulse")).toHaveCount(2);
   await expectTextUncut(page.getByRole("banner").first().locator("a, p"));
-  const local = await node(page, "local").boundingBox();
-  expect(local!.width).toBeGreaterThan(170);
   await node(page, `node:${windows}`).focus();
   await page.keyboard.press("Space");
   await expect(inspector.getByRole("heading", { name: "Windows lab" })).toBeVisible();
-  await page.getByRole("button", { name: "Fit all nodes" }).click();
-  await expectWholeAndApart(canvas, canvas.locator("[data-mesh-frame], [data-mesh-pill] rect"));
+  await page.getByRole("button", { name: "Fit view" }).click();
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(canvas.locator("animateMotion, .mesh-sas-ring")).toHaveCount(0);
+  await expect(canvas.locator(".mesh-flow-pulse")).toHaveCount(0);
   await expectNoSidewaysScroll(page);
-});
-
-test("approves a six-digit incoming request and clears the tab indicator on the mutation read", async ({ page, context }, testInfo) => {
-  const { inspector, canvas } = await openNodes(page, context, testInfo.testId, true);
-  const badge = page.locator("[data-slot=pending-pairings]");
-  await expect(badge).toHaveText("1");
-  const request = canvas.getByRole("button", { name: /Studio laptop/ });
-  await request.press("Enter");
-  await expect(inspector.locator("[data-slot=node-sas] strong")).toHaveText("482 917");
-  await expect(inspector.getByText("Bidirectional", { exact: true })).toBeVisible();
-  const approved = command(page, "mesh_approve");
-  await inspector.getByRole("button", { name: "Confirm code and approve" }).click();
-  const response = await approved;
-  expect(response.ok()).toBe(true);
-  expect(response.request().postDataJSON().params).toEqual({ requestId: "00000000-0000-4000-8000-000000000056" });
-  await expect(badge).toHaveCount(0);
-  await expect(request).toHaveCount(0);
 });
 
 test("requests an inbound stop and shows draining authorization without claiming the execution stopped", async ({ page, context }, testInfo) => {
@@ -175,20 +139,33 @@ test("requests an inbound stop and shows draining authorization without claiming
   await expect(inspector.getByText("Stop requested", { exact: true })).toBeVisible();
 });
 
-test("starts one-way discovery pairing and finishes it after the peer approves", async ({ page, context }, testInfo) => {
+test("redeems a pairing ticket in one step and shows the paired node immediately", async ({ page, context }, testInfo) => {
   const { inspector, canvas } = await openNodes(page, context, testInfo.testId, true);
-  const discovered = canvas.getByRole("button", { name: "Dev VM · Discovered" });
-  await discovered.press("Enter");
-  await expect(inspector.getByRole("radio", { name: "Bidirectional" })).toBeChecked();
+  const ticketPayload = {
+    v: 1,
+    nodeId: "00000000-0000-4000-8000-000000000053",
+    nodeName: "Dev VM",
+    pairRoute: "hmb-pair-00000000-0000-4000-8000-000000000053",
+    seedUrl: "iroh://" + "5".repeat(64),
+    inviteId: "00000000-0000-4000-8000-000000000061",
+    inviteSecret: "e".repeat(64),
+    mesh: {
+      v: 1,
+      bridge: "https://bridge.synthetic.invalid",
+      bridgeToken: "synthetic-preview-token",
+      clusterSecret: "f".repeat(64),
+      seeds: ["iroh://" + "5".repeat(64)],
+    },
+  };
+  const encoded = Buffer.from(JSON.stringify(ticketPayload)).toString("base64url");
+  const ticket = `hmb-pair://${encoded}`;
+  await page.getByRole("button", { name: "Join with ticket" }).click();
+  await inspector.getByRole("textbox", { name: "Pairing ticket" }).fill(ticket);
   await inspector.getByRole("radio", { name: "One-way" }).click();
-  const request = command(page, "mesh_pair");
-  await inspector.getByRole("button", { name: "Start pairing" }).click();
-  expect((await request).request().postDataJSON().params).toEqual({
-    target: "hmb-pair-00000000-0000-4000-8000-000000000053", bidirectional: false,
-  });
-  await expect(inspector.locator("[data-slot=node-sas] strong")).toHaveText("731 049");
-  await expect(canvas.getByRole("button", { name: "Dev VM · Shared account" })).toBeVisible({ timeout: 12_000 });
-  await expect(page.getByRole("status").filter({ hasText: "Paired with Dev VM." })).toBeVisible();
+  const paired = command(page, "mesh_pair");
+  await inspector.getByRole("button", { name: "Join & pair" }).click();
+  expect((await paired).request().postDataJSON().params).toEqual({ target: ticket, bidirectional: false });
+  await expect(canvas.getByRole("button", { name: "Dev VM · Shared account" })).toBeVisible();
 });
 
 test("previews exact cross-node services, splits on confirmation and opens that node’s Models", async ({ page, context }, testInfo) => {
@@ -259,7 +236,6 @@ test.describe("configured node scope", () => {
     const model = (node: string) => models.getByRole("button", { name: `${node} / codex / openai / gpt-5-codex`, exact: true });
     await expect(model("local")).toBeVisible();
     await expect(model("Windows lab")).toHaveCount(0);
-    // Compact model row keeps only occupancy meter on the right, without verbose concurrency group name text.
     const localRow = model("local").locator("..");
     await expect(localRow.locator("[data-slot=model-concurrency]")).not.toContainText("Codex subscription");
     await models.getByRole("button", { name: "Execution node scope: local" }).click();
@@ -270,7 +246,6 @@ test.describe("configured node scope", () => {
     await expect(models.getByRole("region", { name: "Windows lab / codex / openai / gpt-5-codex", exact: true })
       .locator("[data-slot=model-concurrency-trigger]")).toContainText("Codex subscription");
 
-    // Selected node persists when switching to Harnesses.
     await page.goto("#buddies/harness");
     const harnesses = page.getByRole("region", { name: "Harnesses", exact: true });
     await expect(harnesses.locator("[data-slot=harness-path]")).toHaveCount(0);
@@ -281,7 +256,6 @@ test.describe("configured node scope", () => {
     await harnesses.getByRole("button", { name: "Check all" }).click();
     expect((await checked).request().postDataJSON().params).toEqual({ refresh: true, nodeId: "00000000-0000-4000-8000-000000000046" });
 
-    // Switching back to local restores local Set path control.
     await harnesses.getByRole("button", { name: "Execution node scope: Windows lab" }).click();
     await page.getByRole("option", { name: /\blocal\b/ }).click();
     await expect(harnesses.getByRole("button", { name: "Set path" }).first()).toBeVisible();

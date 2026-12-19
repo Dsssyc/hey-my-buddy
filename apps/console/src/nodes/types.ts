@@ -6,7 +6,6 @@ const identity = z.strictObject({
   platform: nonblankString, arch: nonblankString, contractVersion: nonblankString, relayRoute: nonblankString,
 });
 
-const discoveredPeer = identity.extend({ pairRoute: nonblankString });
 const selectedPath = z.strictObject({
   kind: nonblankString.nullable(), rttMs: z.number().nonnegative().nullable(),
   sentBytes: z.number().nonnegative().nullable(), receivedBytes: z.number().nonnegative().nullable(),
@@ -17,15 +16,7 @@ const livePeer = z.strictObject({
 });
 
 export const pairingDirection = z.enum(["bidirectional", "one-way"]);
-const sas = z.string().regex(/^\d{6}$/);
 const expiry = z.int().positive().max(8_640_000_000_000);
-const waitingStatus = z.enum(["starting", "pending", "approved", "completing", "rejected", "expired"]);
-const requestFields = { requestId: nonblankString, nodeId: nonblankString, nodeName: nonblankString, sas, expiresAt: expiry };
-const pairingRequest = z.discriminatedUnion("side", [
-  z.strictObject({ ...requestFields, side: z.literal("incoming"), boardId: nonblankString,
-    direction: pairingDirection, status: z.literal("pending") }),
-  z.strictObject({ ...requestFields, side: z.literal("outgoing"), status: waitingStatus }),
-]);
 
 const inboundPeer = z.strictObject({
   boardId: nonblankString, peerNodeId: nonblankString.nullable(), peerNodeName: nonblankString.nullable(),
@@ -46,15 +37,12 @@ const inboundExecution = inboundBinding.extend({
 
 export const nodesLiveSchema = z.strictObject({
   network: nodeNetworkSchema.extend({ seedUrl: nonblankString.nullable(), peers: z.array(livePeer) }),
-  discoveredPeers: z.array(discoveredPeer), pairingRequests: z.array(pairingRequest),
   inboundPeers: z.array(inboundPeer), inboundExecutions: z.array(inboundExecution),
   activeExecutionsByNode: z.record(nonblankString, safeCount),
 });
 
 export type NodesLive = z.infer<typeof nodesLiveSchema>;
 export type LivePeer = z.infer<typeof livePeer>;
-export type DiscoveredPeer = z.infer<typeof discoveredPeer>;
-export type PairingRequest = z.infer<typeof pairingRequest>;
 export type PairingDirection = z.infer<typeof pairingDirection>;
 export type InboundExecution = z.infer<typeof inboundExecution>;
 
@@ -62,13 +50,11 @@ export function stopBinding({ boardId, nodeId, taskId, attemptId, generation, le
   return { boardId, nodeId, taskId, attemptId, generation, ledgerId };
 }
 
-export const meshLinkReply = z.strictObject({ link: z.string().regex(/^hmb-mesh:\/\/[\w-]+$/) });
 export const meshInviteReply = z.strictObject({
   link: z.string().regex(/^hmb-pair:\/\/[\w-]+$/), inviteId: nonblankString, expiresAt: expiry,
 });
 export const pairReply = z.strictObject({
-  requestId: nonblankString, status: z.enum([...waitingStatus.options, "complete"]), peer: identity,
-  sas: sas.optional(), expiresAt: expiry.optional(),
+  requestId: nonblankString, status: z.literal("complete"), peer: identity,
 });
 export const accountScopePreview = z.strictObject({
   nodeId: nonblankString, accountScope: z.literal("separate"), currentAccountScope: z.enum(["shared", "separate"]),

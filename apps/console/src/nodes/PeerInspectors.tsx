@@ -9,14 +9,13 @@ import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Segmented, SegmentedItem } from "../components/ui/segmented";
 import { locale } from "../i18n";
-import { formatDateTime, formatNumber } from "../i18n/format";
+import { formatNumber } from "../i18n/format";
 import type { ExecutionNode } from "../types";
-import { OutgoingPairing } from "./BridgeInspector";
-import { ConfirmNodeAction, DirectionSelect, Facts, InspectorSection, SasCode } from "./InspectorParts";
+import { ConfirmNodeAction, Facts, InspectorSection } from "./InspectorParts";
 import { NodeAlias } from "./LocalInspector";
-import { accountScopePreview, pairReply, type DiscoveredPeer, type NodesLive, type PairingDirection, type PairingRequest } from "./types";
+import { accountScopePreview, type NodesLive } from "./types";
 import { linkKind, peerFor } from "./topology";
-import { waitingForPairing, type NodeActions } from "./use-node-actions";
+import type { NodeActions } from "./use-node-actions";
 
 export function formatRtt(ms: number) {
   return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(ms)} ms`;
@@ -110,50 +109,4 @@ export function PairedInspector({ node, live, actions, active }: {
       busy={actions.busy} canWrite={actions.canWrite} error={actions.error} trigger={revoke} onCancel={() => setRevoke(null)}
       onConfirm={async () => { if (await actions.run("node_revoke", { nodeId: node.nodeId }, { snapshot: true })) setRevoke(null); }} />}
   </>;
-}
-
-export function DiscoveredInspector({ peer, requests, actions }: {
-  peer: DiscoveredPeer; requests: PairingRequest[]; actions: NodeActions;
-}) {
-  const { t } = useTranslation("nodes");
-  const [direction, setDirection] = useState<PairingDirection>("bidirectional");
-  const request = requests.filter(item => item.side === "outgoing" && item.nodeId === peer.nodeId)
-    .sort((left, right) => right.expiresAt - left.expiresAt)[0];
-  return <>
-    <InspectorSection title={t("previewIdentity")}>
-      <Facts rows={[
-        [t("nodeId"), <CopyableIdentifier value={peer.nodeId} />],
-        [t("platform"), <code>{peer.platform} / {peer.arch}</code>],
-        [t("contract"), <code>{peer.contractVersion}</code>],
-        [t("relayId"), <code>{peer.relayRoute}</code>],
-      ]} />
-    </InspectorSection>
-    <InspectorSection title={t("pairing")}>
-      {request && <OutgoingPairing request={request} />}
-      {(!request || !waitingForPairing(request)) && <>
-        <DirectionSelect value={direction} onChange={setDirection} disabled={!actions.canWrite} />
-        <Button size="sm" className="self-start" disabled={!actions.canWrite} onClick={() => void actions.run("mesh_pair",
-          { target: peer.pairRoute, bidirectional: direction === "bidirectional" }, { schema: pairReply })}>{t("startPairing")}</Button>
-      </>}
-    </InspectorSection>
-  </>;
-}
-
-export function IncomingInspector({ request, actions }: {
-  request: Extract<PairingRequest, { side: "incoming" }>; actions: NodeActions;
-}) {
-  const { t } = useTranslation("nodes");
-  return <InspectorSection title={t("pairing")}>
-    <SasCode code={request.sas} />
-    <Facts rows={[
-      [t("requester"), request.nodeName], [t("nodeId"), <CopyableIdentifier value={request.nodeId} />],
-      [t("direction"), t(request.direction)], [t("expiry"), formatDateTime(request.expiresAt * 1000)],
-    ]} />
-    <div className="node-actions">
-      <Button size="sm" disabled={!actions.canWrite}
-        onClick={() => void actions.run("mesh_approve", { requestId: request.requestId })}>{t("approve")}</Button>
-      <Button size="sm" variant="outline" className="node-danger" disabled={!actions.canWrite}
-        onClick={() => void actions.run("mesh_reject", { requestId: request.requestId })}>{t("reject")}</Button>
-    </div>
-  </InspectorSection>;
 }

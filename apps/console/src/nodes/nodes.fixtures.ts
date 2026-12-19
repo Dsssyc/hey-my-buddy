@@ -3,13 +3,8 @@ import type { NodesLive } from "./types";
 
 export const emptyLive: NodesLive = {
   network: { ...offlineNetwork, seedUrl: null, peers: [] },
-  discoveredPeers: [], pairingRequests: [], inboundPeers: [], inboundExecutions: [], activeExecutionsByNode: {},
+  inboundPeers: [], inboundExecutions: [], activeExecutionsByNode: {},
 };
-
-export const incoming = {
-  side: "incoming", requestId: "incoming-request", nodeId: "new-peer", nodeName: "Studio laptop", boardId: "incoming-board",
-  status: "pending", direction: "bidirectional", sas: "042917", expiresAt: 1_900_000_000,
-} as const;
 
 export const liveMesh: NodesLive = {
   ...emptyLive,
@@ -18,7 +13,6 @@ export const liveMesh: NodesLive = {
       nodeId: remoteNode.nodeId, relayId: remoteNode.relayRoute, status: "Alive", routeCount: 3,
       selectedPath: { kind: "direct_ipv6", rttMs: 12.5, sentBytes: 120, receivedBytes: 300 },
     }] },
-  pairingRequests: [incoming],
   inboundPeers: [{ boardId: remoteNode.peerBoardId!, peerNodeId: remoteNode.nodeId, peerNodeName: remoteNode.nodeName,
     pairedAt: "2026-12-19T00:00:00Z", activeCount: 1, state: "active" }],
   inboundExecutions: [{

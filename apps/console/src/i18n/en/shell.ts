@@ -246,7 +246,7 @@ export default {
     fixedBy: "Fixes: {{count}}",
     target: "Micro task being fixed",
   },
-  nav: { nodes: "Nodes", pendingPairing: "Incoming pairing requests",
+  nav: { nodes: "Nodes",
     label: "Main navigation",
     tasks: "Tasks",
     buddies: "Buddies",

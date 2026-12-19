@@ -1,7 +1,7 @@
 import { BuddyNamesProvider } from "./components/AliasTag";
 import i18n from "i18next";
 import { cn } from "cn";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -26,10 +26,11 @@ import { formatClock, formatDateTime } from "./i18n/format";
 import { MacroTasks } from "./MacroTasks";
 import { BuddyConfig } from "./BuddyConfig";
 import { Settings } from "./Settings";
-import { NodesView } from "./nodes/NodesView";
 import { useNodesLive } from "./nodes/use-nodes-live";
 import { offlineNodeIds } from "./nodes/topology";
 import buddyIcon from "../../../docs/assets/icon.svg?no-inline";
+
+const NodesView = lazy(() => import("./nodes/NodesView").then(module => ({ default: module.NodesView })));
 
 /** The pages. Each is addressed by its own name as the URL hash and named by `nav.<page>` in the text. */
 const tabs = ["tasks", "nodes", "buddies", "settings"] as const;
@@ -146,7 +147,6 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
   // computed over every run, never inferred from a page of recent rows.
   const pending = snapshot.tasks.pendingCount;
   const { live, error: topologyError, refresh: refreshNodes } = useNodesLive(api, tab === "nodes", snapshot.nodeNetwork.configured);
-  const pendingPairings = live?.pairingRequests.filter(request => request.side === "incoming").length ?? 0;
   const offlineNodes = useMemo(() => offlineNodeIds(snapshot.executionNodes, live, snapshot.nodeNetwork.state === "offline"),
     [snapshot.executionNodes, snapshot.nodeNetwork.state, live]);
   const saveRefusal = editor.saveBlockedReason;
@@ -154,10 +154,10 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
   const draftTab = tab === "buddies";
   // What a mark on a tab means; the tab shows it on hover and on focus.
   const buddies = useTranslation("buddies");
+  const nodesText = useTranslation("nodes");
   const waiting = attentionHints(buddyAttention(editor.view, snapshot), buddies.t);
   const tabHints: Partial<Record<Tab, string>> = {
     tasks: pending > 0 ? t("nav.pendingHost") : undefined,
-    nodes: pendingPairings > 0 ? t("nav.pendingPairing") : undefined,
     buddies: editor.dirty ? t("nav.unsaved") : waiting.roles,
   };
   return <BuddyNamesProvider buddies={snapshot.buddies}><TooltipProvider><div className="flex h-dvh min-h-0 flex-col overflow-hidden">
@@ -172,11 +172,11 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
       <UnderlineNav className="flex h-full" aria-label={t("nav.label")}>
         {tabs.map(key => {
           const hint = tabHints[key];
-          const count = key === "tasks" ? pending : key === "nodes" ? pendingPairings : 0;
+          const count = key === "tasks" ? pending : 0;
           const link = <a key={key} href={key === "tasks" ? tasksAddress : "#" + key} onClick={() => select(key)} aria-current={tab === key ? "page" : undefined}
             className="relative flex items-center gap-1 px-2 whitespace-nowrap sm:gap-[7px] sm:px-3.5 text-bar-ink2 outline-none transition-colors duration-150 hover:text-bar-ink focus-visible:bg-bar-ink/10 motion-reduce:transition-none aria-[current=page]:font-medium aria-[current=page]:text-bar-ink aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-2 sm:aria-[current=page]:after:inset-x-3.5 aria-[current=page]:after:bottom-0 aria-[current=page]:after:h-0.5 aria-[current=page]:after:bg-bar-ink">
             {t(`nav.${key}`)}
-            {count > 0 && <span data-slot={key === "nodes" ? "pending-pairings" : undefined} className="min-w-[18px] rounded-sm border border-bar-hand/60 px-[5px] text-center text-xs leading-4 font-medium text-bar-hand tabular-nums">{count}</span>}
+            {count > 0 && <span className="min-w-[18px] rounded-sm border border-bar-hand/60 px-[5px] text-center text-xs leading-4 font-medium text-bar-hand tabular-nums">{count}</span>}
             {key === "buddies" && hint && <span className="size-1.5 rounded-full bg-bar-hand" aria-hidden="true" />}
             {hint && <span className="sr-only">{hint}</span>}
           </a>;
@@ -226,9 +226,11 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
         className="view-presence min-h-0 min-w-0 flex-1 overflow-hidden" aria-label={t(`nav.${key}`)}>
         {key === "tasks" ? <MacroTasks snapshot={snapshot} api={api} refresh={refresh} active={tab === key}
           authority={authority} writesAvailable={writesAvailable} onAddress={setTasksAddress} connectionError={connectionError} verifiedAtMs={verifiedAt} /> :
-          key === "nodes" ? <NodesView api={api} snapshot={snapshot} active={tab === key} writable={writesAvailable}
-            live={live} readError={topologyError} refreshLive={refreshNodes} refreshSnapshot={refresh}
-            onExpired={() => { authority.lose(snapshot.consoleSession?.id); void refresh(); }} /> :
+          key === "nodes" ? <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-ink3" role="status">{nodesText.t("loading")}</div>}>
+            <NodesView api={api} snapshot={snapshot} active={tab === key} writable={writesAvailable}
+              live={live} readError={topologyError} refreshLive={refreshNodes} refreshSnapshot={refresh}
+              onExpired={() => { authority.lose(snapshot.consoleSession?.id); void refresh(); }} />
+          </Suspense> :
           key === "buddies" ? <BuddyConfig snapshot={snapshot} editor={editor} api={api} refresh={refresh}
             active={tab === key} offlineNodes={offlineNodes} mutationsAvailable={mutationsAvailable} /> :
             <Settings api={api} csrfToken={snapshot.csrfToken} connectionError={connectionError}

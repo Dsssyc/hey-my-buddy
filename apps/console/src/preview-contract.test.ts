@@ -138,7 +138,7 @@ async function parseEntry(entry: ManifestEntry): Promise<Outcome> {
     } else if (entry.kind === "nodes-live") {
       const live = await api.nodesLive();
       outcome.facts = { configured: live.network.configured, peers: live.network.peers.map(peer => peer.selectedPath?.kind ?? null),
-        incoming: live.pairingRequests.filter(request => request.side === "incoming").length };
+        inboundPeers: live.inboundPeers.length };
     } else if (entry.kind === "lineage-records") {
       // Internal task views support the probe's lineage checks; this is no HTTP read.
       const records = bodyFor(entry) as { runs: import("./types").Task[]; total: number; nextCursor: string | null };

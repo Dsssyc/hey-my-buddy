@@ -4,7 +4,6 @@ import { errorText } from "../api";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Segmented, SegmentedItem } from "../components/ui/segmented";
-import { sasDigits } from "./topology";
 import type { PairingDirection } from "./types";
 
 export function InspectorSection({ title, children }: { title: string; children: ReactNode }) {
@@ -17,14 +16,6 @@ export function InspectorSection({ title, children }: { title: string; children:
 export function Facts({ rows }: { rows: [string, ReactNode][] }) {
   return <dl className="node-facts">{rows.map(([label, value]) =>
     <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
-}
-
-export function SasCode({ code }: { code: string }) {
-  const { t } = useTranslation("nodes");
-  return <div className="node-sas" data-slot="node-sas">
-    <p>{t("checkCode")}</p>
-    <strong>{sasDigits(code)}</strong>
-  </div>;
 }
 
 export function DirectionSelect({ value, onChange, disabled }: {

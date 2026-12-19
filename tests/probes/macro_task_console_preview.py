@@ -261,8 +261,7 @@ ALLOWED_OPERATIONS = (
     "concurrency_group_create", "concurrency_group_update", "concurrency_group_assign", "concurrency_group_delete",
     "cooling_group_create", "cooling_group_update", "cooling_group_assign", "cooling_group_delete",
     "node_network", "node_list", "node_rename", "node_pair", "node_revoke", "node_account_scope", "harness_set",
-    "mesh_configure", "mesh_join", "mesh_link", "mesh_invite", "mesh_discover", "mesh_requests",
-    "mesh_pair", "mesh_complete", "mesh_approve", "mesh_reject", "inbound_list", "inbound_stop", "inbound_revoke",
+    "mesh_configure", "mesh_invite", "mesh_pair", "inbound_list", "inbound_stop", "inbound_revoke",
 )
 #: Operations the 0.15.1 read-only repair removed from the browser surface.
 REMOVED_OPERATIONS = (
@@ -277,7 +276,7 @@ PREVIEW_READ_OPERATIONS = ("workflow_get", "message_list", "selection_get", "sel
 STATUS_BY_CODE = {"INVALID_ARGUMENT": 400, "PAIRING_NOT_FOUND": 404, "C4_UNAVAILABLE": 503, "METHOD_NOT_FOUND": 404, "NOT_FOUND": 404, "FORBIDDEN": 403,
                   "UNSUPPORTED": 501, "SERVICE_UNAVAILABLE": 503,
                   "INTERNAL_ERROR": 500, "MESSAGE_TOO_LARGE": 413,
-                  "REVISION_CONFLICT": 409, "CONFLICT": 409, "ALIAS_CONFLICT": 409, "MACRO_TASK_NOT_SETTLED": 409,
+                  "REVISION_CONFLICT": 409, "CONFLICT": 409, "ALIAS_CONFLICT": 409, "MESH_CONFLICT": 409, "MACRO_TASK_NOT_SETTLED": 409,
                   "SESSION_NOT_INTEGRATED": 501, "SESSION_NOT_RECORDED": 404,
                   "SESSION_DELETED": 410, "SESSION_INVALID_RECORD": 422, "SESSION_UNREADABLE": 500}
 
@@ -363,10 +362,7 @@ REVOKED_NODE = {**REMOTE_NODE, "nodeId": REVOKED_NODE_ID, "nodeName": "Retired r
 
 BRIDGE_NODE_ID = "00000000-0000-4000-8000-000000000051"
 OFFLINE_NODE_ID = "00000000-0000-4000-8000-000000000052"
-DISCOVERED_NODE_ID = "00000000-0000-4000-8000-000000000053"
-INCOMING_NODE_ID = "00000000-0000-4000-8000-000000000054"
-INCOMING_BOARD_ID = "00000000-0000-4000-8000-000000000055"
-INCOMING_PAIR_ID = "00000000-0000-4000-8000-000000000056"
+TICKET_NODE_ID = "00000000-0000-4000-8000-000000000053"
 PREVIEW_BRIDGE = "https://bridge.synthetic.invalid"
 PREVIEW_SEED = "iroh://" + "5" * 64
 
@@ -376,12 +372,9 @@ def extra_mesh_node(node_id: str, name: str) -> dict:
 
 
 MESH_NODES = (extra_mesh_node(BRIDGE_NODE_ID, "Singapore GPU"), extra_mesh_node(OFFLINE_NODE_ID, "Lab ARM box"))
-DISCOVERED_PEER = {"nodeId": DISCOVERED_NODE_ID, "nodeName": "Dev VM", "platform": "linux", "arch": "x86_64",
-                   "boardId": "00000000-0000-4000-8000-000000000057", "contractVersion": "0.84.0",
-                   "relayRoute": f"hmb-node-{DISCOVERED_NODE_ID}", "pairRoute": f"hmb-pair-{DISCOVERED_NODE_ID}"}
-INCOMING_REQUEST = {"requestId": INCOMING_PAIR_ID, "nodeId": INCOMING_NODE_ID, "nodeName": "Studio laptop",
-                    "boardId": INCOMING_BOARD_ID, "direction": "bidirectional", "status": "pending",
-                    "side": "incoming", "sas": "482917", "expiresAt": 1_900_000_000}
+TICKET_PEER = {"nodeId": TICKET_NODE_ID, "nodeName": "Dev VM", "platform": "linux", "arch": "x86_64",
+               "boardId": "00000000-0000-4000-8000-000000000057", "contractVersion": "0.85.0",
+               "relayRoute": f"hmb-node-{TICKET_NODE_ID}"}
 INBOUND_PEER = {"boardId": REMOTE_BOARD_ID, "peerNodeId": REMOTE_NODE_ID, "peerNodeName": REMOTE_NODE["nodeName"],
                 "pairedAt": instant(8, 12), "state": "active", "activeCount": 1}
 INBOUND_EXECUTION = {
@@ -430,7 +423,7 @@ def node_network(state: PreviewState | None = None) -> dict:
 def nodes_live(state: PreviewState | None = None) -> dict:
     network = node_network(state)
     network.update(seedUrl=PREVIEW_SEED if network["configured"] else None, peers=[])
-    result = {"network": network, "discoveredPeers": [], "pairingRequests": [], "inboundPeers": [],
+    result = {"network": network, "inboundPeers": [],
               "inboundExecutions": [], "activeExecutionsByNode": {}}
     if state is None or not network["configured"]:
         return result
@@ -446,12 +439,9 @@ def nodes_live(state: PreviewState | None = None) -> dict:
     if state.mesh_topology:
         network["peers"].extend([peer(BRIDGE_NODE_ID, "bridge", 38.2), peer(OFFLINE_NODE_ID, None)])
         result["activeExecutionsByNode"] = {EXECUTION_NODE_ID: 1, REMOTE_NODE_ID: 1}
-        if not state.discovery_paired:
-            result["discoveredPeers"] = [DISCOVERED_PEER.copy()]
     if state.discovery_paired:
-        network["peers"].append(peer(DISCOVERED_NODE_ID, "direct_ipv6", 2.8))
-    result.update(pairingRequests=list(state.pairing_requests.values()),
-                  inboundPeers=list(state.inbound_peers.values()), inboundExecutions=list(state.inbound_executions.values()))
+        network["peers"].append(peer(TICKET_NODE_ID, "direct_ipv6", 2.8))
+    result.update(inboundPeers=list(state.inbound_peers.values()), inboundExecutions=list(state.inbound_executions.values()))
     return result
 
 
@@ -1691,8 +1681,6 @@ class PreviewState:
         self.mesh_topology = mesh_topology
         self.mesh_bridge = PREVIEW_BRIDGE if multinode else None
         self.discovery_paired = False
-        self.pairing_requests = {INCOMING_PAIR_ID: INCOMING_REQUEST.copy()} if mesh_topology else {}
-        self.pair_polls: dict[str, int] = {}
         self.inbound_peers = {REMOTE_BOARD_ID: INBOUND_PEER.copy()} if mesh_topology else {}
         self.inbound_executions = {INBOUND_EXECUTION["attemptId"]: INBOUND_EXECUTION.copy()} if mesh_topology else {}
         self.deleted: dict[str, dict] = {}
@@ -3569,7 +3557,11 @@ def preview_node_command(operation, params, state):
         if operation in ("node_pair", "node_rename") and "nodeAlias" in params:
             _rename_nodes(connection, [{"nodeId": node_id, "alias": params["nodeAlias"]}], now)
         elif operation == "node_revoke":
-            connection.execute("UPDATE execution_nodes SET trust_state='revoked',updated_at=? WHERE node_id=?", (now, node_id))
+            from hey_my_buddy.blackboard.store.store import _purge_revoked_node_state
+            _purge_revoked_node_state(connection, node_id, now)
+            state.node_changes += 1
+            return {**previous, "trustState": "revoked", "userAlias": None, "alias": previous["nodeName"],
+                    "relayRoute": None, "peerBoardId": None, "updatedAt": now}
     state.node_changes += 1
     return next(node for node in execution_nodes(state) if node["nodeId"] == node_id)
 
@@ -3596,72 +3588,40 @@ def preview_mesh_command(operation: str, params: dict, state: PreviewState) -> d
                 " VALUES(:nodeId,:nodeName,:platform,:arch,:relayRoute,:now,:now,:boardId)"
                 " ON CONFLICT(node_id) DO UPDATE SET trust_state='active',updated_at=excluded.updated_at",
                 {**peer, "now": instant(9, 13)})
-        state.discovery_paired |= peer["nodeId"] == DISCOVERED_NODE_ID
+        state.discovery_paired |= peer["nodeId"] == TICKET_NODE_ID
         state.node_changes += 1
 
-    def decode(value, scheme):
+    def decode(value):
         try:
-            return decode_link(value, scheme)
+            return decode_link(value, "hmb-pair")
         except ValueError as error:
             raise BoardError("INVALID_ARGUMENT", str(error)) from error
 
     if operation == "mesh_configure":
         return configure(fields["network"].get("bridge", ""))
-    if operation == "mesh_join":
-        return configure(decode(fields["link"], "hmb-mesh")["bridge"])
-    if operation in ("mesh_link", "mesh_invite"):
+    if operation == "mesh_invite":
         if not state.mesh_bridge:
             raise BoardError("C4_UNAVAILABLE", "A running mesh with a seed is required")
         mesh = {"v": 1, "bridge": state.mesh_bridge, "bridgeToken": "synthetic-preview-token",
                 "clusterSecret": "f" * 64, "seeds": [PREVIEW_SEED]}
-        if operation == "mesh_link":
-            return {"link": encode_link("hmb-mesh", mesh)}
         invite_id = str(uuid.uuid4())
         fact = {"v": 1, "nodeId": EXECUTION_NODE_ID, "nodeName": LOCAL_NODE["nodeName"],
                 "pairRoute": f"hmb-pair-{EXECUTION_NODE_ID}", "seedUrl": PREVIEW_SEED,
-                "inviteId": invite_id, "inviteSecret": "e" * 64}
-        if fields.get("includeMesh"):
-            fact["mesh"] = mesh
+                "inviteId": invite_id, "inviteSecret": "e" * 64, "mesh": mesh}
         return {"link": encode_link("hmb-pair", fact), "inviteId": invite_id, "expiresAt": int(time.time()) + 600}
-    if operation == "mesh_discover":
-        return {"discoveredPeers": nodes_live(state)["discoveredPeers"]}
-    if operation == "mesh_requests":
-        return {"pairingRequests": nodes_live(state)["pairingRequests"]}
     if operation == "mesh_pair":
-        peer = {key: value for key, value in DISCOVERED_PEER.items() if key != "pairRoute"}
-        target = fields["target"]
-        request_id = str(uuid.uuid4())
-        if target.startswith("hmb-pair://"):
-            ticket = decode(target, "hmb-pair")
-            if ticket["nodeId"] != DISCOVERED_NODE_ID:
-                raise BoardError("PAIRING_NOT_FOUND", "Unknown synthetic peer")
-            if "mesh" in ticket:
+        ticket = decode(fields["target"])
+        if ticket["nodeId"] != TICKET_NODE_ID:
+            raise BoardError("PAIRING_NOT_FOUND", "Unknown synthetic peer")
+        if "mesh" in ticket:
+            origin = urllib.parse.urlsplit(ticket["mesh"]["bridge"])
+            target_bridge = f"{origin.scheme}://{origin.netloc.rsplit('@', 1)[-1]}"
+            if state.mesh_bridge and state.mesh_bridge != target_bridge:
+                raise BoardError("MESH_CONFLICT", "Local networking is configured for a different mesh")
+            if not state.mesh_bridge:
                 configure(ticket["mesh"]["bridge"])
-            paired(peer)
-            return {"requestId": request_id, "status": "complete", "peer": peer}
-        if target != DISCOVERED_PEER["pairRoute"] or state.discovery_paired:
-            raise BoardError("PAIRING_NOT_FOUND", "Unknown synthetic pairing route")
-        state.pairing_requests[request_id] = {
-            "requestId": request_id, "nodeId": DISCOVERED_NODE_ID, "nodeName": peer["nodeName"],
-            "status": "pending", "side": "outgoing", "expiresAt": int(time.time()) + 180, "sas": "731049",
-        }
-        return {"peer": peer, **{key: state.pairing_requests[request_id][key] for key in ("requestId", "status", "expiresAt", "sas")}}
-    if operation in ("mesh_approve", "mesh_reject", "mesh_complete"):
-        request_id = fields["requestId"]
-        request = state.pairing_requests.get(request_id)
-        side = "outgoing" if operation == "mesh_complete" else "incoming"
-        if request is None or request["side"] != side:
-            raise BoardError("PAIRING_NOT_FOUND", "Unknown synthetic pairing request")
-        if side == "incoming":
-            del state.pairing_requests[request_id]
-            return {"requestId": request_id, "status": "approved" if operation == "mesh_approve" else "rejected"}
-        state.pair_polls[request_id] = state.pair_polls.get(request_id, 0) + 1
-        peer = {key: value for key, value in DISCOVERED_PEER.items() if key != "pairRoute"}
-        complete = state.pair_polls[request_id] >= 2
-        if complete:
-            paired(peer)
-            del state.pairing_requests[request_id]
-        return {"requestId": request_id, "status": "complete" if complete else "pending", "peer": peer}
+        paired(TICKET_PEER)
+        return {"requestId": str(uuid.uuid4()), "status": "complete", "peer": TICKET_PEER}
     if operation == "inbound_list":
         return {"attempts": list(state.inbound_executions.values())}
     if operation == "inbound_stop":

@@ -106,7 +106,7 @@ describe("console interactions", () => {
     expect(api.command).not.toHaveBeenCalled();
   });
 
-  it("marks incoming requests on the Nodes tab and opens Models scoped to the selected node", async () => {
+  it("opens the Nodes tab and navigates to Models scoped to the selected node", async () => {
     const state = initial();
     state.executionNodes = [localNode, remoteNode];
     state.nodeNetwork = { ...state.nodeNetwork, configured: true, state: "online" };
@@ -119,8 +119,7 @@ describe("console interactions", () => {
     render(<App suppliedApi={api} />);
     const nav = await screen.findByRole("navigation", { name: "主要导航" });
     expect(within(nav).getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(["#tasks", "#nodes", "#buddies", "#settings"]);
-    const nodes = await within(nav).findByRole("link", { name: /节点.*配对请求/ });
-    expect(nodes.querySelector("[data-slot=pending-pairings]")?.textContent).toBe("1");
+    const nodes = within(nav).getByRole("link", { name: "节点" });
     await user.click(nodes);
     expect(nodes.getAttribute("aria-current")).toBe("page");
     await user.click(await screen.findByRole("button", { name: /Windows lab/ }));

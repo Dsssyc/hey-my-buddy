@@ -99,14 +99,9 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
     <InspectorSection title={t("share")}>
       {shareable ? <>
         <div className="node-actions">
-          {bridged && <Button size="sm" variant="outline" disabled={!actions.canWrite} onClick={() => void sharing.copyLink()}>{t("copyMesh")}</Button>}
-          <Button size="sm" disabled={!actions.canWrite} onClick={() => void sharing.makeTicket(bridged)}>{t("generateTicket")}</Button>
+          <Button size="sm" disabled={!actions.canWrite} onClick={() => void sharing.makeTicket()}>{t("generateTicket")}</Button>
         </div>
-        {bridged && <label className="node-checkbox">
-          <Checkbox checked={sharing.includeMesh} onCheckedChange={value => sharing.setIncludeMesh(value === true)} disabled={!actions.canWrite} />
-          {t("includeMesh")}
-        </label>}
-        {sharing.link && copyField(t("meshLink"), sharing.link)}
+        {bridged && <p className="node-note">{t("ticketAutoMesh")}</p>}
         {sharing.ticket && <>
           {copyField(t("pairTicket"), sharing.ticket.link)}
           <p className="node-note">{t("singleUse")} · {t("expires", { date: formatDateTime(sharing.ticket.expiresAt * 1000) })}</p>

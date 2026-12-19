@@ -43,7 +43,7 @@ export async function openNodes(page: Page, context: BrowserContext, caseId: str
   expect((await response.json()).network.configured).toBe(configured);
   const inspector = page.locator('[data-slot="node-inspector"]');
   await expect(inspector).toBeVisible();
-  return { inspector, canvas: page.locator(".mesh-canvas"), stage: page.locator('[data-slot="mesh-stage"]') };
+  return { inspector, canvas: page.locator('[data-slot="mesh-canvas"]'), stage: page.locator('[data-slot="mesh-stage"]') };
 }
 
 /** Expand the detail's full timeline before interacting with its slices or ruler. */

@@ -21,7 +21,3 @@ export function offlineNodeIds(nodes: ExecutionNode[], live: NodesLive | null, n
   return new Set(nodes.filter(node => !node.isLocal && (node.trustState === "revoked"
     || (live ? linkKind(node, live) === "offline" : networkOffline))).map(node => node.nodeId));
 }
-
-export function sasDigits(code: string) {
-  return `${code.slice(0, 3)} ${code.slice(3)}`;
-}

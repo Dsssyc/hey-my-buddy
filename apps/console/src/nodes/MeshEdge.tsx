@@ -1,0 +1,78 @@
+import { BaseEdge, EdgeLabelRenderer, useInternalNode, type Edge, type EdgeProps, type InternalNode } from "@xyflow/react";
+import { memo } from "react";
+import { BRIDGE, JOIN, LOCAL, NODE_SIZES } from "./layout";
+import type { LinkKind } from "./topology";
+
+export type MeshEdgeKind = LinkKind | "bridge-uplink" | "ghost";
+
+export type MeshEdgeData = {
+  kind: MeshEdgeKind;
+  peerId?: string;
+  label?: string;
+  outbound?: boolean;
+  inbound?: boolean;
+  motion: boolean;
+  bend?: number;
+};
+
+export type MeshFlowEdge = Edge<MeshEdgeData, "meshEdge">;
+
+function fallbackSize(id: string) {
+  if (id === LOCAL) return NODE_SIZES.local;
+  if (id === BRIDGE) return NODE_SIZES.bridge;
+  if (id === JOIN) return NODE_SIZES.join;
+  return NODE_SIZES.remote;
+}
+
+function centerOf(node: InternalNode | undefined, id: string, fallbackX: number, fallbackY: number) {
+  if (!node) return { x: fallbackX, y: fallbackY };
+  const size = fallbackSize(id);
+  const width = node.measured.width || size.width;
+  const height = node.measured.height || size.height;
+  return {
+    x: node.internals.positionAbsolute.x + width / 2,
+    y: node.internals.positionAbsolute.y + height / 2,
+  };
+}
+
+export const MeshEdge = memo(function MeshEdge({
+  id, source, target, sourceX, sourceY, targetX, targetY, data,
+}: EdgeProps<MeshFlowEdge>) {
+  const sourceNode = useInternalNode(source);
+  const targetNode = useInternalNode(target);
+  const start = centerOf(sourceNode, source, sourceX, sourceY);
+  const end = centerOf(targetNode, target, targetX, targetY);
+  const kind = data?.kind ?? "online";
+  const bend = data?.bend ?? (kind === "p2p" ? 0.08 : kind === "bridge" ? -0.08 : kind === "bridge-uplink" ? -0.05 : 0);
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const cx = (start.x + end.x) / 2 - dy * bend;
+  const cy = (start.y + end.y) / 2 + dx * bend;
+  const path = `M ${start.x} ${start.y} Q ${cx} ${cy} ${end.x} ${end.y}`;
+  const labelX = 0.25 * start.x + 0.5 * cx + 0.25 * end.x;
+  const labelY = 0.25 * start.y + 0.5 * cy + 0.25 * end.y;
+  const activeFlow = Boolean(data?.motion && (kind === "p2p" || kind === "bridge") && (data?.outbound || data?.inbound));
+  const toneKind = kind === "bridge-uplink" ? "bridge" : kind;
+
+  return <>
+    <g data-mesh-kind={toneKind} className="mesh-edge-group">
+      {kind === "p2p" && <path className="mesh-link-glow" d={path} />}
+      <BaseEdge id={id} path={path} className="mesh-link" data-link={kind} data-peer={data?.peerId} />
+      {activeFlow && data?.outbound && <path className="mesh-flow-pulse mesh-flow-outbound" d={path} />}
+      {activeFlow && data?.inbound && <path className="mesh-flow-pulse mesh-flow-inbound" d={path} />}
+    </g>
+    {data?.label && <EdgeLabelRenderer>
+      <div
+        data-mesh-pill
+        data-mesh-kind={toneKind}
+        className="mesh-edge-pill nodrag nopan"
+        style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+      >
+        <i aria-hidden="true" />
+        <span>{data.label}</span>
+      </div>
+    </EdgeLabelRenderer>}
+  </>;
+});
+
+export const edgeTypes = { meshEdge: MeshEdge };
