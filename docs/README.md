@@ -100,6 +100,7 @@ Each ADR records the decision at its own point in time, with its dated amendment
 | [037](decisions/037-antigravity-cli-harness-integration.md) | Integrate Google Antigravity CLI (`antigravity`) over `agy acp`, schema 44, shared ACP transport and multi-harness user-store sessions |
 | [038](decisions/038-execution-nodes-and-cross-machine-delegation.md) | Execution nodes, five-tuple buddy identity, `executionTarget` routing bounds, portable Git seals and `c-two[fastdb]` / `c4` cross-machine delegation |
 | [039](decisions/039-personal-mesh-and-unified-service.md) | Personal optimistic-trust mesh, single-process unified daemon, zero-copy decentralized pairing, single-source catalog/enablement sync, `accountScope` and dynamic mesh topology console |
+| [040](decisions/040-self-contained-bridge-and-multi-bridge-mesh.md) | Self-contained `c4` acquisition (`c4-install`), first-class `hey-my-buddy bridge` supervision (`hmb-bridge://`), multi-bridge mesh with per-bridge CRM isolation, and symmetric `0.86.0` upgrade rollback |
 
 ## Acceptance records
 

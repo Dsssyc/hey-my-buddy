@@ -2,7 +2,7 @@
 
 ## 状态
 
-已接受：开发者于 2026-11-05 确认第三版。整合 Host 依据开发者 2026-11-04 至 11-05 逐条做的决定起草；中途请 Codex GPT-6 Astra 独立审查了一次，发现由 Host 逐条核对后采用。实现随契约与存储批次 0.61.0，与删除 `hostId`、封存另造快照提交的修正同批，2026-11-05 装上（[验收记录](../acceptance/adr032/adr032.md)、[安装记录](../acceptance/installs/0.61.0.md)）；第 1 条的 `get` 读 buddy 随 0.62.0 装上。第 8 条里“新出现的执行问题让 `await` 返回一次”随 0.63.0 于 2026-11-06 装上（[安装记录](../acceptance/installs/0.63.0.md)）。这份 ADR 修改 ADR-004 的接管政策与 ADR-022 的默认预期时长，并改写 AGENTS.md 里的 owner fencing 一条。
+已接受：开发者于 2026-11-05 确认第三版。整合 Host 依据开发者 2026-11-04 至 11-05 逐条做的决定起草；中途请 Codex GPT-6 Astra 独立审查了一次，发现由 Host 逐条核对后采用。实现随契约与存储批次 0.61.0，与删除 `hostId`、封存另造快照提交的修正同批，2026-11-05 装上（[验收记录](../acceptance/adr032/adr032.md)、[安装记录](../acceptance/installs/0.61.0.md)）；第 1 条的 `get` 读 buddy 随 0.62.0 装上；第 8 条里“新出现的执行问题让 `await` 返回一次”随 0.63.0 于 2026-11-06 装上（[安装记录](../acceptance/installs/0.63.0.md)）。2026-12-19（`0.86.0`，`CONTRACT_VERSION = "0.86.0"`、`SCHEMA_VERSION = 50`）经开发者定案并经只读架构审查修订第 1、4、5 条：将运行态与停稳态拆为严格互斥的 `interrupt` 与终态 `cancel`、彻底退役 `conclude` 并增加同宏任务待处置提醒（`0.85.x` 之前的旧 `conclude` 口径可查阅提交 `4347fbace`）。这份 ADR 修改 ADR-004 的接管政策与 ADR-022 的默认预期时长，并改写 AGENTS.md 里的 owner fencing 一条。
 
 ## 背景
 
@@ -25,12 +25,11 @@
    - `await`、`get` 等待与查看；
    - `inquire` 问询；
    - `continue` 续接；
-   - `accept`、`conclude`、`cancel` 验收、结束、取消。
+   - `accept`、`cancel`、`interrupt` 验收、终态取消、打断运行中工作。
 
    宏任务不再随第一个微任务一起建，可以先空着；控制台显示空的宏任务，删除也覆盖它们。`get` 给出宏任务或项目时，列出其中的微任务与状态，Host 据此找回没处理完的工作。
-   - 2026-11-06（0.62.0）：`get` 也读已启用的 buddy（`{"buddies":true}`），给出每个的四元组、此刻能否接活，不能接时给出记下的原因（服务商冷却到何时、目录里的不可用原因），分页与别的集合相同。起因：开发者发现 Host 只能从控制台的 Buddy 页读到名字，写错名字时只得到一句拒绝。写错名字的拒绝改为指向这一读法。这改了 Host 面的契约，契约版本随之到 0.62.0。
-   - 2026-11-07（开发者定）：`conclude` 结束不再续做的工作。还在运行的先停下，等停止确认之后，在同一次调用里记下结论；停止一直确认不了时照“不知道就当未知”返回，不记结论。`cancel` 只用于停下之后交给别的 buddy 接手。起因：一个 Host 取消了不再需要的微任务就离开了（看来是 Codex 的后台记忆整理），失败或取消而没有结论的根微任务按设计等 Host 续接或结束，而 `cancel` 不表达之后是交接还是结束，这个微任务就一直停在“等 Host”。同日考虑过让用户在控制台替 Host 结束这样的微任务：它能兜住 Host 在任何状态下离开的情形，与 [ADR-028](028-macro-task-deletion.md) 第 4 条“用户确认删除就是结论”同理。开发者没有采纳：微任务的去向只由 Host 决定，用户多一种控制，Worker 与 Lead 只面向 Host 的约定就破了一处，Host 读到的历史也会与黑板分叉；剩下的情形（失败之后或停在边界时 Host 离开）不多，任何一个 Host 会话都能替它下结论，或者删除整个宏任务。代价：`conclude` 的一次调用可能要等到停止确认，Worker 有序收尾的宽限期也算在里面。随 0.66.0 于 2026-11-08 装上（[安装记录](../acceptance/installs/0.66.0.md)）。
-   - 2026-11-07（开发者确认）：微任务的去向（续做、验收、结束）只由 Host 决定。用户在控制台只能停止，或删除整个宏任务，两者都记成事实，Host 从黑板读到：控制台停止之后，Host 先向用户汇报、问清，不重新提交，控制台的停止只作急停（[ADR-021](021-router-buddy-planes-and-routing-evidence.md) 第 21 条）；删除只在宏任务名下没有未了结的工作时可以做（[ADR-028](028-macro-task-deletion.md) 第 3、4 条），它管的是数据，不替 Host 决定去向。（2026-11-11 修改：控制台的停止换成暂停、继续与结束；用户在控制台结束一个宏任务时，给其中没了结的微任务写上用户的结论，见 [ADR-033](033-macro-task-pause-resume-end.md) 第 4 条。续做与验收仍只由 Host 决定。）
+   - 2026-11-06（0.62.0）：`get` 也读已启用的 buddy（`{"buddies":true}`），给出每个的五元组、此刻能否接活，不能接时给出记下的原因（冷却到何时、目录里的不可用原因），分页与别的集合相同。起因：开发者发现 Host 只能从控制台的 Buddy 页读到名字，写错名字时只得到一句拒绝。写错名字的拒绝改为指向这一读法。
+   - 2026-12-19（`0.86.0`，`schema 49 → 50`，取代 2026-11-07 运行中 `conclude` 口径）：运行态与停稳态动词严格互斥，彻底退役 `conclude`（无 CLI/RPC 别名，删除 `cli/blocking.py` 中 `conclude_run` 阻塞等停循环）。统一以“树上仍有自主待执行工作或停止未证实”（排除 `awaiting-host` 等纯 Host 等待队列）划分两个阶段：(1) **活跃或停止未证实阶段**仅允许 `await`、`inquire`、`interrupt`、`get`（禁止 `cancel`）；`interrupt` 非阻塞地打断正在运行或排队中的微任务树（排队态当场停稳进入 `interrupted`），使控制权回到 Host，随后由 Host 决定 `continue` 或 `cancel`；若被打断的是尚未启动回合的排队任务或排队 `continue`，绝不清空旧 `response_kind` / `response_id` 破坏重放身份，而是在取消排队续接的同一事务中创建一条新的单次有效系统请求（`workflow.interrupted-before-turn`）供新续接回答，并退役 `_continue_replay` 的自动复活分支；(2) **已停稳阶段**（`interrupted`、`awaiting-host`、`failed`、`delivered`，且整树无活跃或未证实停止工作）禁用 `interrupt`，由 Host 从 `continue`、`cancel`（以及 `delivered` 或符合现有 Git `host_completion` 条件的 `awaiting-host` 时的 `accept`）做决策；`cancel` 作为与 `accept` 对等的不可续接终态，在封存前与最终写事务两次复核整树停稳与零越界冲突，原子关闭非冲突开放请求、封存写范围内半成品并回收受管检出（封存撞越界则打开可解冲突边界）、将 `workflow_runs.state` 与 `tasks.state` 统一转入终态 `cancelled`，并在 `workflow_cancellations`（由 `workflow_host_conclusions` 更名）保留 `failed` / `interrupted` / `awaiting-host` / `delivered` 等真实执行事实。历史事件绝不改写，新写 `workflow.interrupted` 与 `workflow.host_cancelled` 保持跨版本无歧义；仅 `accepted` / `cancelled` 为终态祖先，允许从 `interrupted` 重开已完成回合的 Lead。微任务的续做与验收只由 Host 决定，用户可在控制台暂停、继续或结束整个宏任务（见 [ADR-033](033-macro-task-pause-resume-end.md) 第 4 条）。
 2. **只是变体的动作并进 `continue`。** 以下都是对同一个微任务的续接：
    - 回答边界（原来的 `decide`），包括批准或拒绝 helper，以及有活着的 helper 时选择保留或取消；
    - 改派与换手：一律用同一种写法 `buddy: route` 或一个完整的 buddy 名，不再有 `reroute: true`；
@@ -53,9 +52,10 @@
      - 同一个动作原样重发，服务认得出是同一次；
      - 对已经回应过的 id 再做另一个动作，拒绝。
    - **不再需要的：** revision 这种计数器，以及 Host 编的命令 id。
-5. **回复带上行动要用的 id 与此刻合法的动词名。** 例如 `submit` 之后是 `await | inquire | cancel`；交付之后带 `artifactId`，是 `accept | continue | conclude`；停在边界时带 `requestId` 与边界的种类。
+5. **回复带上行动要用的 id、此刻合法的动词名，以及同作用域待处置提醒。** 例如 `submit` 之后是 `await | inquire | interrupt | get`；交付之后带 `artifactId`，是 `accept | continue | cancel | get`；停在边界时带 `requestId` 与边界的种类。
    - 回复不预判 Host 会做什么，只说此刻什么合法。Host 什么时候做都行，状态变了动作就会被拒绝，再 `get` 一次。
    - 回复不列完整的命令，免得耗 Host 的上下文；字段怎样填由 skill 与 `help` 给出。
+   - **2026-12-19（`0.86.0`）同作用域待处置提醒（`unsettledRuns`）**：在动作调用（`submit`、`continue`、`accept`、`cancel`、`interrupt`、`amend`）返回时与 `await` 正常退出返回前执行一次有界查询（绝不进入 `compact()` 或 `task_observe` 轮询热路径，服务错误时不伪造），若同一 `macroTaskId`（独立微任务为同一 `standalone_project_id`；Host 仅看可直接处置的根微任务，Lead 仅看名下微任务）下存在其他已停稳待处置的微任务（`state IN ('interrupted','awaiting-host','failed','delivered')` 且无活跃/未证实停止工作），附带 `unsettledRuns: {scope, totalCount, items}`（按最早更新时间排序，最多 5 条含 `runId`、`title`、`state`、`actions`）；为空时完全省略该字段，避免跨项目刷屏。
 6. **不设默认值，可选范围收窄。** 要显式填写的只有授权、归属与执行方式；不适用的字段不出现；合法的组合由请求的模型定义，`help` 与拒绝都从它推出。`submit` 收这些：
    - `cwd`：决定微任务属于哪个项目、在哪里工作，选错的代价大；
    - `macroTaskId`：`create` 给出的 id，或者明写的 `standalone`；
