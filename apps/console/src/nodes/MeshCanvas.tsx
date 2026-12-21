@@ -371,7 +371,6 @@ function MeshFlowCanvas({ cards, bridges, selected, onSelect, active, signalingB
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
         onNodeClick={(_event, node) => onSelect(node.id)}
-        onPaneClick={() => onSelect(LOCAL)}
         onNodeMouseEnter={(_event, node) => setHovered(node.id)}
         onNodeMouseLeave={() => setHovered(null)}
         fitView
