@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { errorText } from "../api";
 import { Button } from "../components/ui/button";
@@ -16,6 +16,52 @@ export function InspectorSection({ title, children }: { title: string; children:
 export function Facts({ rows }: { rows: [string, ReactNode][] }) {
   return <dl className="node-facts">{rows.map(([label, value]) =>
     <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
+}
+
+export function InlineAlias({
+  value: saved,
+  placeholder,
+  disabled,
+  onSave,
+}: {
+  value: string | null;
+  placeholder: string;
+  disabled: boolean;
+  onSave: (next: string | null) => Promise<boolean>;
+}) {
+  const { t } = useTranslation("nodes");
+  const [draft, setDraft] = useState<string | null>(null);
+  const current = saved?.trim() || null;
+  const text = draft ?? saved ?? "";
+  const next = text.trim() || null;
+  const dirty = next !== current;
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!dirty || disabled) return;
+    if (await onSave(next)) setDraft(null);
+  }
+
+  return <form className="node-fact-alias" onSubmit={event => void submit(event)}>
+    <input
+      type="text"
+      className="node-fact-input"
+      aria-label={t("alias")}
+      value={text}
+      maxLength={64}
+      placeholder={placeholder}
+      disabled={disabled}
+      onChange={event => setDraft(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === "Escape" && draft !== null) {
+          event.preventDefault();
+          setDraft(null);
+        }
+      }}
+    />
+    {dirty && <Button size="sm" variant="outline" type="submit" aria-label={t("saveAlias")} disabled={disabled}
+      className="h-6 shrink-0 px-2 text-xs">{t("save")}</Button>}
+  </form>;
 }
 
 export function DirectionSelect({ value, onChange, disabled }: {

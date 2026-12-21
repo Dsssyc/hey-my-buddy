@@ -318,17 +318,23 @@ test("redeems a pairing ticket in one step and shows the paired node immediately
   const paired = command(page, "mesh_pair");
   await inspector.getByRole("button", { name: "Join & connect" }).click();
   expect((await paired).request().postDataJSON().params).toEqual({ target: ticket, bidirectional: false });
-  await expect(canvas.getByRole("button", { name: "Dev VM · Shared account" })).toBeVisible();
+  await expect(canvas.getByRole("button", { name: "Dev VM · Remote" })).toBeVisible();
 });
 
-test("previews exact cross-node services, splits on confirmation and opens that node’s Models", async ({ page, context }, testInfo) => {
+test("previews exact cross-node services, splits on confirmation, places alias and revoke cleanly, and opens that node’s Models", async ({ page, context }, testInfo) => {
   const { inspector } = await openNodes(page, context, testInfo.testId, true);
   await node(page, `node:${windows}`).press("Enter");
+  await expect(inspector.locator("h3")).toHaveText(["Node and link", "Default concurrency"]);
+  await expect(inspector.locator("dt").nth(0)).toHaveText("Original name");
+  await expect(inspector.locator("dt").nth(1)).toHaveText("Alias");
+  await expect(inspector.locator("header").getByRole("button", { name: "Revoke trust" })).toBeVisible();
   await expect(inspector.getByText("1.4 ms", { exact: true })).toBeVisible();
+  const shareBox = inspector.getByRole("checkbox", { name: "Join shared concurrency groups by default" });
+  await expect(shareBox).toBeChecked();
   const preview = command(page, "node_account_scope");
-  await inspector.getByRole("radio", { name: "Separate account" }).click();
+  await shareBox.click();
   expect((await preview).request().postDataJSON().params).toEqual({ nodeId: windows, accountScope: "separate", preview: true });
-  const dialog = page.getByRole("dialog", { name: "Switch to a separate account" });
+  const dialog = page.getByRole("dialog", { name: "Stop joining shared concurrency groups" });
   const services = dialog.getByRole("list", { name: "Affected model services" });
   await expect(services.getByRole("listitem")).toHaveCount(1);
   await expect(services).toContainText("gpt-5-codex");
@@ -338,7 +344,7 @@ test("previews exact cross-node services, splits on confirmation and opens that 
   const applied = command(page, "node_account_scope");
   await dialog.getByRole("button", { name: "Split listed services" }).click();
   expect((await applied).request().postDataJSON().params).toEqual({ nodeId: windows, accountScope: "separate", splitExisting: true });
-  await expect(inspector.getByRole("radio", { name: "Separate account" })).toBeChecked();
+  await expect(shareBox).not.toBeChecked();
   await inspector.getByRole("link", { name: "Manage this node’s buddies" }).click();
   await expect(page).toHaveURL(new RegExp(`#buddies/models/node/${windows}$`));
   await expect(page.getByRole("button", { name: "Execution node scope: Windows lab" })).toBeVisible();

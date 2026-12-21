@@ -1,5 +1,5 @@
 import { ArrowUpRight, Copy } from "lucide-react";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { buddyHash } from "../buddies/navigation";
 import { Button } from "../components/ui/button";
@@ -7,30 +7,10 @@ import { Input } from "../components/ui/input";
 import { CopyableIdentifier } from "../components/CopyableIdentifier";
 import { formatDateTime, formatNumber } from "../i18n/format";
 import type { ExecutionNode } from "../types";
-import { ConfirmNodeAction, Facts, InspectorSection } from "./InspectorParts";
+import { ConfirmNodeAction, Facts, InlineAlias, InspectorSection } from "./InspectorParts";
 import type { MeshSharing } from "./use-mesh-sharing";
 import type { NodeActions } from "./use-node-actions";
 import { stopBinding, type InboundExecution, type NodesLive } from "./types";
-
-export function NodeAlias({ node, actions, quietLabel = false }: { node: ExecutionNode; actions: NodeActions; quietLabel?: boolean }) {
-  const { t } = useTranslation("nodes");
-  const id = useId();
-  const [draft, setDraft] = useState<string | null>(null);
-  const value = draft ?? node.userAlias ?? "";
-  const alias = value.trim() || null;
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (await actions.run("node_rename", { nodeId: node.nodeId, nodeAlias: alias }, { snapshot: true })) setDraft(null);
-  }
-  return <form className="node-inline-form" onSubmit={event => void save(event)}>
-    <div>
-      <label htmlFor={id} className={quietLabel ? "sr-only" : undefined}>{t("alias")}</label>
-      <Input id={id} value={value} maxLength={64} placeholder={node.nodeName} disabled={!actions.canWrite}
-        onChange={event => setDraft(event.target.value)} />
-    </div>
-    <Button size="sm" variant="outline" type="submit" disabled={!actions.canWrite || alias === node.userAlias}>{t("saveAlias")}</Button>
-  </form>;
-}
 
 export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, active, inviteFocus }: {
   node: ExecutionNode; live: NodesLive; nodes: ExecutionNode[]; actions: NodeActions; sharing: MeshSharing;
@@ -68,10 +48,13 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
   return <>
     <InspectorSection title={t("identity")}>
       <Facts rows={[
-        [t("nodeName"), node.nodeName], [t("nodeId"), <CopyableIdentifier value={node.nodeId} />],
+        [t("nodeName"), node.nodeName],
+        [t("alias"), <InlineAlias key={node.nodeId} value={node.userAlias} placeholder={node.nodeName}
+          disabled={!actions.canWrite}
+          onSave={async nodeAlias => Boolean(await actions.run("node_rename", { nodeId: node.nodeId, nodeAlias }, { snapshot: true }))} />],
+        [t("nodeId"), <CopyableIdentifier value={node.nodeId} />],
         [t("platform"), <code>{node.platform} / {node.arch}</code>],
       ]} />
-      <NodeAlias node={node} actions={actions} />
       <Button asChild size="sm" variant="outline" className="self-start">
         <a href={buddyHash({ view: "models", nodeId: node.nodeId })}>{t("manageBuddies")}<ArrowUpRight aria-hidden="true" /></a>
       </Button>

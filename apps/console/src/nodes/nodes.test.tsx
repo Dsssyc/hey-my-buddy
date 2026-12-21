@@ -162,7 +162,7 @@ it("focuses the invite section without side effects, orders local sections clean
     taskId: "task", attemptId: "attempt", generation: 3, ledgerId: "ledger" }, "csrf");
 });
 
-it.each([true, false])("previews affected model services before applying separate scope (split=%s)", async splitExisting => {
+it.each([true, false])("previews affected model services before leaving shared concurrency (split=%s) and places revoke in header", async splitExisting => {
   const command = vi.fn(async () => ({ nodeId: remote.nodeId, accountScope: "separate", currentAccountScope: "shared",
     preview: true, splitExisting: false, affectedMembers: [{ harness: "codex", provider: "openai", model: "gpt-5-codex",
       currentGroupId: "codex", currentGroupName: "Subscription", currentLimit: 3, enabledEffortCount: 1 }],
@@ -170,8 +170,15 @@ it.each([true, false])("previews affected model services before applying separat
   const { inspector, refreshLive, refreshSnapshot } = open(liveMesh, command);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: /Windows lab/ }));
-  await user.click(within(inspector).getByRole("radio", { name: "独立账号" }));
-  const dialog = await screen.findByRole("dialog", { name: "切换到独立账号" });
+  expect([...inspector.querySelectorAll("h3")].map(el => el.textContent)).toEqual(["节点与链路", "默认并发"]);
+  expect([...inspector.querySelectorAll("dt")].slice(0, 2).map(el => el.textContent)).toEqual(["节点原名", "别名"]);
+  const header = inspector.querySelector("header") as HTMLElement;
+  expect(within(header).getByRole("button", { name: "撤销信任" })).toBeTruthy();
+
+  const shareBox = within(inspector).getByRole("checkbox", { name: "默认并入共享并发组" });
+  expect(shareBox.getAttribute("aria-checked")).toBe("true");
+  await user.click(shareBox);
+  const dialog = await screen.findByRole("dialog", { name: "停用默认共享并发组" });
   expect(within(dialog).getByRole("list", { name: "受影响的模型服务" }).textContent)
     .toMatch(/gpt-5-codex.*codex \/ openai.*Subscription.*3/);
   expect(command).toHaveBeenCalledExactlyOnceWith("node_account_scope", { nodeId: remote.nodeId, accountScope: "separate", preview: true }, "csrf");
@@ -180,6 +187,11 @@ it.each([true, false])("previews affected model services before applying separat
   expect(command).toHaveBeenLastCalledWith("node_account_scope", { nodeId: remote.nodeId, accountScope: "separate", splitExisting }, "csrf");
   expect(refreshLive).toHaveBeenCalledOnce();
   expect(refreshSnapshot).toHaveBeenCalledOnce();
+
+  await user.click(within(header).getByRole("button", { name: "撤销信任" }));
+  const revokeDialog = screen.getByRole("dialog", { name: "撤销此节点的信任？" });
+  await user.click(within(revokeDialog).getByRole("button", { name: "撤销信任" }));
+  expect(command).toHaveBeenLastCalledWith("node_revoke", { nodeId: remote.nodeId }, "csrf");
 });
 
 it("adds, renames, and updates a Bridge, folds technical details, and maps multi-bridge refusals", async () => {
@@ -192,18 +204,23 @@ it("adds, renames, and updates a Bridge, folds technical details, and maps multi
   expect(within(inspector).getByText("Relay ID")).toBeTruthy();
 
   const aliasInput = within(inspector).getByRole("textbox", { name: "别名" });
-  const saveAlias = within(inspector).getByRole("button", { name: "保存别名" });
   expect(aliasInput).toHaveProperty("value", "Home Bridge");
-  expect(saveAlias).toHaveProperty("disabled", true);
+  expect(within(inspector).queryByRole("button", { name: "保存别名" })).toBeNull();
+  await user.clear(aliasInput);
+  await user.type(aliasInput, "Temp Draft");
+  expect(within(inspector).getByRole("button", { name: "保存别名" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(aliasInput).toHaveProperty("value", "Home Bridge");
+  expect(within(inspector).queryByRole("button", { name: "保存别名" })).toBeNull();
+
   await user.clear(aliasInput);
   await user.type(aliasInput, "Singapore VPS");
-  expect(saveAlias).toHaveProperty("disabled", false);
-  await user.click(saveAlias);
+  await user.click(within(inspector).getByRole("button", { name: "保存别名" }));
   expect(command).toHaveBeenLastCalledWith("mesh_configure", {
     action: "rename", bridgeId: liveMesh.bridges[0]!.bridgeId, label: "Singapore VPS",
   }, "csrf");
   await user.clear(aliasInput);
-  await user.click(saveAlias);
+  await user.click(within(inspector).getByRole("button", { name: "保存别名" }));
   expect(command).toHaveBeenLastCalledWith("mesh_configure", {
     action: "rename", bridgeId: liveMesh.bridges[0]!.bridgeId, label: null,
   }, "csrf");

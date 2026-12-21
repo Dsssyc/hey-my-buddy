@@ -53,7 +53,7 @@ function meshTiles(snapshot: Snapshot, live: NodesLive, t: Translate): Tile[] {
       subject: { kind: "paired", node },
       card: {
         id: `node:${node.nodeId}`, kind, title: node.alias, platform: node.platform, subtitle: platform(node),
-        tag: kind === "offline" ? t("offline") : t(node.accountScope),
+        tag: kind === "offline" ? t("offline") : t("remote"),
         detail: outbound + fromPeer > 0 ? t("activeExecutions", { n: formatNumber(outbound + fromPeer) })
           : t(kind === "offline" ? "offline" : "idle"),
         enabled: enabledTag(node.nodeId), outbound: outbound > 0, inbound: fromPeer > 0,

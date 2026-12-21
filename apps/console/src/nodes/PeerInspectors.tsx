@@ -6,13 +6,12 @@ import { errorText } from "../api";
 import { buddyHash } from "../buddies/navigation";
 import { CopyableIdentifier } from "../components/CopyableIdentifier";
 import { Button } from "../components/ui/button";
+import { Checkbox } from "../components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
-import { Segmented, SegmentedItem } from "../components/ui/segmented";
 import { locale } from "../i18n";
 import { formatNumber } from "../i18n/format";
 import type { ExecutionNode } from "../types";
-import { ConfirmNodeAction, Facts, InspectorSection } from "./InspectorParts";
-import { NodeAlias } from "./LocalInspector";
+import { Facts, InlineAlias, InspectorSection } from "./InspectorParts";
 import { accountScopePreview, type NodesLive } from "./types";
 import { bridgeFor, linkKind, peerFor } from "./topology";
 import type { NodeActions } from "./use-node-actions";
@@ -29,16 +28,15 @@ export function PairedInspector({ node, live, actions, active }: {
   node: ExecutionNode; live: NodesLive; actions: NodeActions; active: boolean;
 }) {
   const { t } = useTranslation("nodes");
-  const scopeControl = useRef<HTMLDivElement>(null);
+  const scopeControl = useRef<HTMLButtonElement>(null);
   const [scopePreview, setScopePreview] = useState<z.infer<typeof accountScopePreview> | null>(null);
-  const [revoke, setRevoke] = useState<HTMLButtonElement | null>(null);
   const kind = linkKind(node, live);
   const path = peerFor(node, live.bridges)?.selectedPath;
   const telemetry = kind !== "offline" ? path : null;
   const owner = bridgeFor(node, live.bridges);
   const bridgeName = owner ? owner.label || owner.bridgeUrl?.replace(/^https?:\/\//, "") || t("bridge") : null;
 
-  async function scope(next: string) {
+  async function scope(next: "shared" | "separate") {
     if (next === node.accountScope) return;
     if (next === "separate") {
       const result = await actions.run("node_account_scope", { nodeId: node.nodeId, accountScope: "separate", preview: true },
@@ -58,7 +56,11 @@ export function PairedInspector({ node, live, actions, active }: {
   return <>
     <InspectorSection title={t("telemetry")}>
       <Facts rows={[
-        [t("nodeName"), node.nodeName], [t("nodeId"), <CopyableIdentifier value={node.nodeId} />],
+        [t("nodeName"), node.nodeName],
+        [t("alias"), <InlineAlias key={node.nodeId} value={node.userAlias} placeholder={node.nodeName}
+          disabled={!actions.canWrite}
+          onSave={async nodeAlias => Boolean(await actions.run("node_rename", { nodeId: node.nodeId, nodeAlias }, { snapshot: true }))} />],
+        [t("nodeId"), <CopyableIdentifier value={node.nodeId} />],
         [t("platform"), <code>{node.platform} / {node.arch}</code>],
         [t("bridge"), <code>{bridgeName ?? "—"}</code>],
         [t("transportPath"), <span data-mesh-kind={kind}>{t(`link.${kind}`)}{telemetry?.kind ? ` · ${telemetry.kind}` : ""}</span>],
@@ -69,25 +71,22 @@ export function PairedInspector({ node, live, actions, active }: {
         <a href={buddyHash({ view: "models", nodeId: node.nodeId })}>{t("manageBuddies")}<ArrowUpRight aria-hidden="true" /></a>
       </Button>
     </InspectorSection>
-    <InspectorSection title={t("accountScope")}>
-      <Segmented ref={scopeControl} value={node.accountScope} onValueChange={next => void scope(next)}
-        disabled={!actions.canWrite} className="node-segments" aria-label={t("accountScope")}>
-        <SegmentedItem value="shared">{t("shared")}</SegmentedItem>
-        <SegmentedItem value="separate">{t("separate")}</SegmentedItem>
-      </Segmented>
-      <p className="node-note">{t(node.accountScope === "shared" ? "sharedDescription" : "separateDescription")}</p>
-    </InspectorSection>
-    <InspectorSection title={t("alias")}>
-      <NodeAlias node={node} actions={actions} quietLabel />
-    </InspectorSection>
-    <InspectorSection title={t("trust")}>
-      <Button size="sm" variant="outline" className="node-danger self-start" disabled={!actions.canWrite}
-        onClick={event => setRevoke(event.currentTarget)}>{t("revokeTrust")}</Button>
+    <InspectorSection title={t("concurrencyScope")}>
+      <label className="node-checkbox">
+        <Checkbox
+          ref={scopeControl}
+          checked={node.accountScope === "shared"}
+          disabled={!actions.canWrite}
+          onCheckedChange={checked => void scope(checked === true ? "shared" : "separate")}
+        />
+        <span>{t("joinSharedConcurrency")}</span>
+      </label>
+      <p className="node-note">{t(node.accountScope === "shared" ? "sharedConcurrencyNote" : "separateConcurrencyNote")}</p>
     </InspectorSection>
     {scopePreview && <Dialog open={active} onOpenChange={open => { if (!open && !actions.busy) setScopePreview(null); }}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" onCloseAutoFocus={event => {
         event.preventDefault();
-        scopeControl.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+        scopeControl.current?.focus();
       }}>
         <DialogHeader><DialogTitle>{t("splitTitle")}</DialogTitle>
           <DialogDescription>{t("splitDescription")}</DialogDescription></DialogHeader>
@@ -108,8 +107,5 @@ export function PairedInspector({ node, live, actions, active }: {
         </DialogFooter>
       </DialogContent>
     </Dialog>}
-    {revoke && <ConfirmNodeAction active={active} title={t("revokeTitle")} description={t("revokeDescription")} label={t("revokeTrust")}
-      busy={actions.busy} canWrite={actions.canWrite} error={actions.error} trigger={revoke} onCancel={() => setRevoke(null)}
-      onConfirm={async () => { if (await actions.run("node_revoke", { nodeId: node.nodeId }, { snapshot: true })) setRevoke(null); }} />}
   </>;
 }
