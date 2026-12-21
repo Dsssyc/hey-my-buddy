@@ -113,7 +113,7 @@ it("accepts only hmb-pair invite links, rejects retired hmb-mesh links, and expl
   expect(within(inspector).getByRole("alert").textContent).toBe("此连接与现有节点或桥接器绑定冲突。");
 });
 
-it("invites devices with mesh_invite, activates Bridge signaling state, and confirms inbound stop", async () => {
+it("focuses the invite section without side effects, generates and dismisses invite links calmly, and confirms inbound stop", async () => {
   const user = userEvent.setup();
   const command = vi.fn(async (operation: string) => operation === "mesh_invite"
     ? { link: "hmb-pair://synthetic", inviteId: "inv-1", expiresAt: Math.floor(Date.now() / 1000) + 600 }
@@ -123,9 +123,17 @@ it("invites devices with mesh_invite, activates Bridge signaling state, and conf
   expect(bridge.getAttribute("data-bridge-activity")).toBe("standby");
 
   await user.click(screen.getByRole("button", { name: "邀请设备加入" }));
+  expect(command).not.toHaveBeenCalled();
+  const generate = within(inspector).getByRole("button", { name: "生成邀请链接（10 分钟有效）" });
+  expect(generate).toBe(document.activeElement);
+
+  await user.click(generate);
   expect(command).toHaveBeenCalledWith("mesh_invite", {}, "csrf");
   expect(within(inspector).getByRole("textbox", { name: "邀请链接" })).toHaveProperty("value", "hmb-pair://synthetic");
-  expect(bridge.getAttribute("data-bridge-activity")).toBe("signaling");
+  expect(bridge.getAttribute("data-bridge-activity")).toBe("standby");
+
+  await user.click(within(inspector).getByRole("button", { name: "收起" }));
+  expect(within(inspector).queryByRole("textbox", { name: "邀请链接" })).toBeNull();
 
   await user.click(within(inspector).getByRole("button", { name: "停止执行" }));
   const dialog = screen.getByRole("dialog", { name: "停止本次入站执行？" });

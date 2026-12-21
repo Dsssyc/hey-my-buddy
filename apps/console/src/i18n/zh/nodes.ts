@@ -73,6 +73,7 @@ export default {
   copyFailed: "请在上方选择并复制邀请链接。",
   singleUse: "一次性",
   expires: "{{date}} 到期",
+  dismissInvite: "收起",
   connection: "连接状态",
   configure: "配置桥接器",
   addByLink: "添加桥接器",

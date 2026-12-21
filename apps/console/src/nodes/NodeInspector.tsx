@@ -14,9 +14,9 @@ export type Inspection =
   | { kind: "bridge"; bridgeId: string | null; join: boolean }
   | { kind: "paired"; node: ExecutionNode };
 
-export function NodeInspector({ subject, live, nodes, actions, sharing, active, onSetup }: {
+export function NodeInspector({ subject, live, nodes, actions, sharing, active, onSetup, inviteFocus }: {
   subject: Inspection; live: NodesLive; nodes: ExecutionNode[]; actions: NodeActions; sharing: MeshSharing;
-  active: boolean; onSetup: () => void;
+  active: boolean; onSetup: () => void; inviteFocus?: { seq: number; bridgeId: string | null };
 }) {
   const { t } = useTranslation("nodes");
   const { kind } = subject;
@@ -39,7 +39,7 @@ export function NodeInspector({ subject, live, nodes, actions, sharing, active, 
     </header>
     {actions.error != null && <p className="node-command-error" role="alert">{errorText(actions.error)}</p>}
     <div className="node-inspector-body" tabIndex={0}>
-      {kind === "local" && <LocalInspector node={subject.node} live={live} nodes={nodes} actions={actions} sharing={sharing} onSetup={onSetup} active={active} />}
+      {kind === "local" && <LocalInspector node={subject.node} live={live} nodes={nodes} actions={actions} sharing={sharing} onSetup={onSetup} active={active} inviteFocus={inviteFocus} />}
       {kind === "bridge" && <BridgeInspector key={bridgeKey} bridge={bridge} join={subject.join} live={live} actions={actions} onMeshChange={sharing.clear} active={active} />}
       {kind === "paired" && <PairedInspector key={subject.node.nodeId} node={subject.node} live={live} actions={actions} active={active} />}
     </div>

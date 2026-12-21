@@ -55,12 +55,17 @@ test("adds a Bridge strictly via bridge link and generates a one-step invite lin
   });
   await expect(canvas.getByRole("button", { name: "Bridge", exact: true })).toBeVisible();
   await expect(inspector.getByRole("textbox", { name: "Bridge link" })).toHaveValue("");
-  const invite = command(page, "mesh_invite");
   await stage.getByRole("button", { name: "Invite device" }).click();
+  const generate = inspector.getByRole("button", { name: "Generate invite link (10 min)" });
+  await expect(generate).toBeFocused();
+  const invite = command(page, "mesh_invite");
+  await generate.click();
   expect((await invite).request().postDataJSON().params).toEqual({});
   const inviteInput = inspector.getByRole("textbox", { name: "Invite link" });
   await expect(inviteInput).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await inviteInput.inputValue());
+  await inspector.getByRole("button", { name: "Dismiss" }).click();
+  await expect(inviteInput).toHaveCount(0);
 });
 
 for (const [theme, language] of [["dark", "en-US"], ["light", "zh-CN"]] as const) {
@@ -178,18 +183,26 @@ test.describe("multi-bridge topology", () => {
     await bridgeHub(page, labBridge).click();
     await expect(inspector.getByRole("heading", { name: "Lab Bridge" })).toBeVisible();
     await expect(inspector).toContainText("https://bridge-two.synthetic.invalid");
-    const invite = command(page, "mesh_invite");
     await stage.getByRole("button", { name: "Invite device" }).click();
+    const generate = inspector.getByRole("button", { name: "Generate invite link (10 min)" });
+    await expect(generate).toBeFocused();
+    await expect(inspector.getByRole("button", { name: "Lab Bridge" })).toHaveAttribute("aria-pressed", "true");
+    const invite = command(page, "mesh_invite");
+    await generate.click();
     expect((await invite).request().postDataJSON().params).toEqual({ bridgeId: labBridge });
     await expect(inspector.getByRole("textbox", { name: "Invite link" })).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
 
-    // Inviting on the standby Home Bridge promotes it to signaling until paired or cleared.
+    // Minting an invite link on standby Home Bridge leaves its canvas state calm (no fake signaling marquee) and can be dismissed.
     await bridgeHub(page, homeBridge).click();
-    const homeInvite = command(page, "mesh_invite");
     await stage.getByRole("button", { name: "Invite device" }).click();
+    await expect(inspector.getByRole("button", { name: "Home Bridge" })).toHaveAttribute("aria-pressed", "true");
+    const homeInvite = command(page, "mesh_invite");
+    await generate.click();
     expect((await homeInvite).request().postDataJSON().params).toEqual({ bridgeId: homeBridge });
-    await expect(bridgeHub(page, homeBridge)).toHaveAttribute("data-bridge-activity", "signaling");
-    await expect(canvas.locator('[data-link="bridge-signaling"]')).toHaveCount(1);
+    await expect(bridgeHub(page, homeBridge)).toHaveAttribute("data-bridge-activity", "standby");
+    await expect(canvas.locator('[data-link="bridge-signaling"]')).toHaveCount(0);
+    await inspector.getByRole("button", { name: "Dismiss" }).click();
+    await expect(inspector.getByRole("textbox", { name: "Invite link" })).toHaveCount(0);
 
     // Updating through a Bridge link reaches the selected Bridge.
     await bridgeHub(page, labBridge).click();

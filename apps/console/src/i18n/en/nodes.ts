@@ -75,6 +75,7 @@ export default {
   copyFailed: "Select and copy the invite link above.",
   singleUse: "Single-use",
   expires: "Expires {{date}}",
+  dismissInvite: "Dismiss",
   connection: "Connection",
   configure: "Configure Bridge",
   addByLink: "Add Bridge",

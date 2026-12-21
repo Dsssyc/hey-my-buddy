@@ -74,6 +74,7 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
   const { t } = useTranslation("nodes");
   const visible = useDocumentVisible();
   const [selection, select] = useState(LOCAL);
+  const [inviteFocus, setInviteFocus] = useState<{ seq: number; bridgeId: string | null }>({ seq: 0, bridgeId: null });
   const commands = { api, csrf: snapshot.csrfToken, writable, refreshLive, refreshSnapshot, onExpired };
   const actions = useNodeActions(commands);
   const sharing = useMeshSharing(actions);
@@ -82,14 +83,13 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
   const signalingBridgeIds = useMemo(() => {
     const ids = new Set<string>();
     if (!live) return ids;
-    if (sharing.signalingBridgeId) ids.add(sharing.signalingBridgeId);
     if (actions.busyOperation === "mesh_pair" || actions.busyOperation === "mesh_configure") {
       for (const bridge of live.bridges) {
         if (bridge.state === "online") ids.add(bridge.bridgeId);
       }
     }
     return ids;
-  }, [live, sharing.signalingBridgeId, actions.busyOperation]);
+  }, [live, actions.busyOperation]);
 
   if (!live) return <div className="nodes-loading">
     {readError != null ? <><p role="alert">{errorText(readError)}</p><Button variant="outline" size="sm" onClick={() => void refreshLive()}>{t("retry")}</Button></>
@@ -113,7 +113,7 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
   const invite = () => {
     if (!inviteBridge) return;
     select(LOCAL);
-    void sharing.makeTicket(live.bridges.length > 1 ? inviteBridge.bridgeId : undefined, inviteBridge.bridgeId);
+    setInviteFocus(prev => ({ seq: prev.seq + 1, bridgeId: inviteBridge.bridgeId }));
   };
 
   return <div className="nodes-workspace" data-slot="nodes-workspace">
@@ -160,6 +160,6 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
       />
     </div>
     <NodeInspector subject={subject} live={live} nodes={snapshot.executionNodes} actions={actions} sharing={sharing} active={active}
-      onSetup={() => select(BRIDGE)} />
+      onSetup={() => select(BRIDGE)} inviteFocus={inviteFocus} />
   </div>;
 }

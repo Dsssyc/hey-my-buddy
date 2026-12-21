@@ -1,5 +1,5 @@
 import { Copy } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
@@ -32,14 +32,23 @@ export function NodeAlias({ node, actions, quietLabel = false }: { node: Executi
   </form>;
 }
 
-export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, active }: {
+export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, active, inviteFocus }: {
   node: ExecutionNode; live: NodesLive; nodes: ExecutionNode[]; actions: NodeActions; sharing: MeshSharing;
-  onSetup: () => void; active: boolean;
+  onSetup: () => void; active: boolean; inviteFocus?: { seq: number; bridgeId: string | null };
 }) {
   const { t } = useTranslation("nodes");
   const [stop, setStop] = useState<{ execution: InboundExecution; trigger: HTMLButtonElement } | null>(null);
   const [showRecent, setShowRecent] = useState(false);
-  const [inviteBridgeId, setInviteBridgeId] = useState<string | null>(null);
+  const [inviteBridgeId, setInviteBridgeId] = useState<string | null>(inviteFocus?.bridgeId ?? null);
+  const inviteButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!inviteFocus?.seq) return;
+    if (inviteFocus.bridgeId) setInviteBridgeId(inviteFocus.bridgeId);
+    const target = inviteButton.current;
+    if (!target) return;
+    target.scrollIntoView?.({ block: "nearest" });
+    target.focus();
+  }, [inviteFocus]);
   const shareableBridges = live.bridges.filter(bridge => bridge.state === "online" && bridge.seedUrl !== null);
   const inviteBridge = shareableBridges.find(bridge => bridge.bridgeId === inviteBridgeId) ?? shareableBridges[0] ?? null;
   const bridged = Boolean(inviteBridge?.bridgeUrl);
@@ -110,13 +119,16 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
           })}
         </div>}
         <div className="node-actions">
-          <Button size="sm" disabled={!actions.canWrite}
-            onClick={() => void sharing.makeTicket(live.bridges.length > 1 ? inviteBridge!.bridgeId : undefined, inviteBridge?.bridgeId)}>{t("generateTicket")}</Button>
+          <Button ref={inviteButton} size="sm" disabled={!actions.canWrite}
+            onClick={() => void sharing.makeTicket(live.bridges.length > 1 ? inviteBridge!.bridgeId : undefined)}>{t("generateTicket")}</Button>
         </div>
         {bridged && <p className="node-note">{t("ticketAutoMesh")}</p>}
         {sharing.ticket && <>
           {copyField(t("pairTicket"), sharing.ticket.link)}
-          <p className="node-note">{t("singleUse")} · {t("expires", { date: formatDateTime(sharing.ticket.expiresAt * 1000) })}</p>
+          <div className="node-invite-meta">
+            <p className="node-note">{t("singleUse")} · {t("expires", { date: formatDateTime(sharing.ticket.expiresAt * 1000) })}</p>
+            <Button type="button" variant="ghost" size="sm" onClick={sharing.clear}>{t("dismissInvite")}</Button>
+          </div>
         </>}
         {sharing.feedback && <p className="node-note" role="status">{t(sharing.feedback === "copied" ? "copied" : "copyFailed")}</p>}
       </> : <Button size="sm" variant="outline" className="self-start" onClick={onSetup}>{t("configure")}</Button>}
