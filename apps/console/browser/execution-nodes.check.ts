@@ -94,15 +94,20 @@ for (const [theme, language] of [["dark", "en-US"], ["light", "zh-CN"]] as const
       await page.mouse.wheel(0, -320);
       await expect(zoomLabel).not.toHaveText(initialZoom!);
 
-      // Dragging a node moves freely far beyond the old 29px clamp.
+      // Dragging an unselected node selects it immediately, moves freely past the old clamp, and preserves selection after release.
       const remote = node(page, `node:${windows}`);
-      await remote.click();
-      await expect(inspector.getByRole("heading", { name: "Windows lab" })).toBeVisible();
+      await expect(remote).toHaveAttribute("data-selected", "false");
       const before = (await remote.boundingBox())!;
       await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
       await page.mouse.down();
       await page.mouse.move(before.x + before.width / 2 + 160, before.y + before.height / 2 + 95, { steps: 10 });
+      await expect(remote).toHaveAttribute("data-selected", "true");
+      await expect(inspector.getByRole("heading", { name: "Windows lab" })).toBeVisible();
+      await expect(canvas.locator('[data-link="bridge-standby"][data-highlighted="true"]')).toHaveCount(1);
+      await expect(canvas.locator('[data-link="p2p"][data-highlighted="true"]')).toHaveCount(1);
       await page.mouse.up();
+      await page.mouse.move(10, 10);
+      await expect(canvas.locator('[data-highlighted="true"]')).toHaveCount(0);
       const after = (await remote.boundingBox())!;
       expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeGreaterThan(100);
 
@@ -136,22 +141,39 @@ test.describe("multi-bridge topology", () => {
     await expect(canvas.locator('[data-link="bridge"]')).toHaveCount(1);
     await expect(canvas.locator('[data-link="p2p"]')).toHaveCount(1);
 
-    await bridgeHub(page, homeBridge).click();
+    // Resting state has zero highlighted edges regardless of selection; hovering any node uniformly emphasizes only its incident edges.
+    await expect(canvas.locator('[data-highlighted="true"]')).toHaveCount(0);
+    await bridgeHub(page, homeBridge).hover();
     await expect(canvas.locator('[data-link="bridge-standby"][data-highlighted="true"]')).toHaveCount(2);
-    // Standby emphasis stays neutral (never forwarding amber), clears when selecting another node, and pane click keeps current selection.
     const standbyStroke = await canvas.locator('[data-link="bridge-standby"]').first().evaluate(el => getComputedStyle(el).stroke);
     const activeBridgeStroke = await canvas.locator('[data-link="bridge"]').first().evaluate(el => getComputedStyle(el).stroke);
     expect(standbyStroke).not.toBe(activeBridgeStroke);
+
+    await node(page, `node:${windows}`).hover();
+    await expect(canvas.locator('[data-link="bridge-standby"][data-highlighted="true"]')).toHaveCount(1);
+    await expect(canvas.locator('[data-link="p2p"][data-highlighted="true"]')).toHaveCount(1);
+
+    await node(page, "local").hover();
+    await expect(canvas.locator('[data-link="bridge-standby"][data-highlighted="true"]')).toHaveCount(1);
+    await expect(canvas.locator('[data-link="p2p"][data-highlighted="true"]')).toHaveCount(1);
+    await expect(canvas.locator('[data-link="bridge-active"][data-highlighted="true"]')).toHaveCount(1);
+
+    await page.mouse.move(10, 10);
+    await expect(canvas.locator('[data-highlighted="true"]')).toHaveCount(0);
+
+    await bridgeHub(page, homeBridge).click();
+    await page.mouse.move(10, 10);
+    await expect(canvas.locator('[data-highlighted="true"]')).toHaveCount(0);
     await expect(inspector.getByText("Relay ID")).toHaveCount(0);
     await inspector.getByRole("button", { name: "Technical details" }).click();
     await expect(inspector.getByText("Relay ID")).toBeVisible();
 
     await node(page, `node:${windows}`).click();
-    await expect(canvas.locator('[data-link="bridge-standby"][data-highlighted="true"]')).toHaveCount(0);
+    await page.mouse.move(10, 10);
     await expect(node(page, `node:${windows}`)).toHaveAttribute("data-selected", "true");
     await canvas.locator(".react-flow__pane").click({ position: { x: 24, y: 24 } });
     await expect(node(page, `node:${windows}`)).toHaveAttribute("data-selected", "true");
-    await expect(canvas.locator('[data-link="bridge-standby"][data-highlighted="true"]')).toHaveCount(0);
+    await expect(canvas.locator('[data-highlighted="true"]')).toHaveCount(0);
 
     await bridgeHub(page, labBridge).click();
     await expect(inspector.getByRole("heading", { name: "Lab Bridge" })).toBeVisible();

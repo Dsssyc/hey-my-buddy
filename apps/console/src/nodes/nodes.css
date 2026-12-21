@@ -403,8 +403,22 @@
 }
 .mesh-edge-group[data-highlighted="true"] .mesh-link[data-link="bridge-standby"] {
   stroke: var(--ink2);
-  stroke-width: 1.35;
-  opacity: .62;
+  stroke-width: 1.4;
+  opacity: .66;
+}
+.mesh-edge-group[data-highlighted="true"] .mesh-link[data-link="offline"],
+.mesh-edge-group[data-highlighted="true"] .mesh-link[data-link="online"] {
+  opacity: .8;
+}
+.mesh-edge-group[data-highlighted="true"] .mesh-link[data-link="p2p"] {
+  stroke-width: 2.6;
+}
+.mesh-edge-group[data-highlighted="true"] .mesh-link-glow {
+  opacity: .26;
+}
+.mesh-edge-group[data-highlighted="true"] .mesh-link[data-link="bridge"],
+.mesh-edge-group[data-highlighted="true"] .mesh-link[data-link="bridge-active"] {
+  stroke-width: 2.3;
 }
 .mesh-link[data-link="bridge-error"] {
   stroke-width: 1.5;

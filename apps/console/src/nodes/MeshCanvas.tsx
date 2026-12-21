@@ -157,7 +157,7 @@ function buildEdges(
   cards: Card[],
   bridges: readonly BridgeView[],
   motion: boolean,
-  focusId: string | null,
+  activeNodeId: string | null,
   positions: Record<string, Point>,
   signalingBridgeIds?: ReadonlySet<string>,
 ): MeshFlowEdge[] {
@@ -173,8 +173,9 @@ function buildEdges(
     const hubY = (positions[hubId]?.y ?? 0) + NODE_SIZES.bridge.height / 2;
     return hubY > localY ? 0.06 : -0.06;
   };
+  const incident = (source: string, target: string) =>
+    activeNodeId !== null && (source === activeNodeId || target === activeNodeId);
   const remotes = cards.slice(1);
-  const focusHubId = focusId && isBridgeNodeId(focusId) ? focusId : null;
   const standbyEdges: MeshFlowEdge[] = [];
   const mutedEdges: MeshFlowEdge[] = [];
   const activeEdges: MeshFlowEdge[] = [];
@@ -199,7 +200,7 @@ function buildEdges(
         bridgeId: bridge.bridgeId,
         outbound: forwardingPeers.some(card => card.outbound),
         inbound: forwardingPeers.some(card => card.inbound),
-        highlighted: focusHubId === hubId,
+        highlighted: incident(LOCAL, hubId),
         motion: motion && bridge.state === "online",
         bend: hubBend(hubId),
       },
@@ -225,7 +226,7 @@ function buildEdges(
             kind: "bridge-standby",
             peerId: card.id,
             bridgeId: hubBridgeId,
-            highlighted: focusHubId === hubId,
+            highlighted: incident(hubId, card.id),
             motion: false,
             bend: outerBend,
           },
@@ -242,14 +243,16 @@ function buildEdges(
           label: card.edgeLabel,
           outbound: card.outbound,
           inbound: card.inbound,
+          highlighted: incident(LOCAL, card.id),
           motion,
           bend: outerBend < 0 ? 0.05 : -0.05,
         },
       });
     } else if (kind === "bridge") {
+      const source = hubId ?? LOCAL;
       activeEdges.push({
         id: `edge:${card.id}`,
-        source: hubId ?? LOCAL,
+        source,
         target: card.id,
         type: "meshEdge",
         data: {
@@ -259,14 +262,16 @@ function buildEdges(
           label: card.edgeLabel,
           outbound: card.outbound,
           inbound: card.inbound,
+          highlighted: incident(source, card.id),
           motion,
           bend: outerBend,
         },
       });
     } else {
+      const source = hubId ?? LOCAL;
       mutedEdges.push({
         id: `edge:${card.id}`,
-        source: hubId ?? LOCAL,
+        source,
         target: card.id,
         type: "meshEdge",
         data: {
@@ -274,7 +279,7 @@ function buildEdges(
           peerId: card.id,
           bridgeId: hubBridgeId,
           label: card.edgeLabel,
-          highlighted: hubId != null && focusHubId === hubId,
+          highlighted: incident(source, card.id),
           motion,
           bend: outerBend,
         },
@@ -318,6 +323,7 @@ function MeshFlowCanvas({ cards, bridges, selected, onSelect, active, signalingB
   const { t } = useTranslation("nodes");
   const { fitView } = useReactFlow();
   const [hovered, setHovered] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
   const [reduced, setReduced] = useState(() => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
   useEffect(() => {
     const query = window.matchMedia?.("(prefers-reduced-motion: reduce)");
@@ -341,20 +347,27 @@ function MeshFlowCanvas({ cards, bridges, selected, onSelect, active, signalingB
     const modeChanged = previousMode.current !== modeKey;
     previousMode.current = modeKey;
     setNodes(current => {
+      const existingById = new Map(current.map(node => [node.id, node]));
       const preserved: Record<string, Point> = modeChanged ? defaults : { ...defaults };
       if (!modeChanged) {
         for (const node of current) preserved[node.id] = node.position;
       }
-      return buildNodes(cards, bridges, selected, motion, onSelect, preserved, t, signalingBridgeIds);
+      const nextNodes = buildNodes(cards, bridges, selected, motion, onSelect, preserved, t, signalingBridgeIds);
+      if (modeChanged) return nextNodes;
+      // Preserve live React Flow runtime fields (dragging, measured) so selecting on drag start or polling never disturbs an active drag.
+      return nextNodes.map(next => {
+        const prev = existingById.get(next.id);
+        return prev ? ({ ...prev, data: next.data, draggable: next.draggable } as MeshFlowNode) : next;
+      });
     });
     if (modeChanged) {
       requestAnimationFrame(() => void fitView({ padding: 0.22, maxZoom: 1, duration: 220 }));
     }
   }, [cards, bridges, selected, motion, onSelect, defaults, t, setNodes, fitView, modeKey, signalingBridgeIds]);
 
-  const focusId = hovered ?? (isBridgeNodeId(selected) ? selected : null);
-  const edges = useMemo(() => buildEdges(cards, bridges, motion, focusId, defaults, signalingBridgeIds),
-    [cards, bridges, motion, focusId, defaults, signalingBridgeIds]);
+  const activeNodeId = draggingId ?? hovered;
+  const edges = useMemo(() => buildEdges(cards, bridges, motion, activeNodeId, defaults, signalingBridgeIds),
+    [cards, bridges, motion, activeNodeId, defaults, signalingBridgeIds]);
 
   const reset = useCallback(() => {
     const fresh = initialPositions(cards, hubs);
@@ -371,6 +384,11 @@ function MeshFlowCanvas({ cards, bridges, selected, onSelect, active, signalingB
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
         onNodeClick={(_event, node) => onSelect(node.id)}
+        onNodeDragStart={(_event, node) => {
+          setDraggingId(node.id);
+          onSelect(node.id);
+        }}
+        onNodeDragStop={() => setDraggingId(null)}
         onNodeMouseEnter={(_event, node) => setHovered(node.id)}
         onNodeMouseLeave={() => setHovered(null)}
         fitView

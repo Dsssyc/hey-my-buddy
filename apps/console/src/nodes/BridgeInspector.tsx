@@ -100,10 +100,9 @@ export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChan
     {join ? <>{joinSection}{addSection}</> : <>{addSection}{joinSection}</>}
   </>;
 
-  const host = bridge.bridgeUrl?.replace(/^https?:\/\//, "") ?? null;
   const connectionSection = <InspectorSection title={t("connection")}>
     <Facts rows={[
-      [t("bridgeLabel"), bridge.label || host || t("bridge")],
+      ...(bridge.label ? [[t("bridgeLabel"), bridge.label] as [string, ReactNode]] : []),
       [t("bridgeUrl"), <code>{bridge.bridgeUrl ?? "—"}</code>],
       ...(bridge.lastError ? [[t("error"), <code key="lastError">{bridge.lastError}</code>] as [string, ReactNode]] : []),
     ]} />
