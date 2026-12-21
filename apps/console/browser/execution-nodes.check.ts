@@ -138,9 +138,22 @@ test.describe("multi-bridge topology", () => {
 
     await bridgeHub(page, homeBridge).click();
     await expect(canvas.locator('[data-link="bridge-standby"][data-highlighted="true"]')).toHaveCount(2);
+    // Standby emphasis stays neutral (never forwarding amber) and clears on peer click or pane click.
+    const standbyStroke = await canvas.locator('[data-link="bridge-standby"]').first().evaluate(el => getComputedStyle(el).stroke);
+    const activeBridgeStroke = await canvas.locator('[data-link="bridge"]').first().evaluate(el => getComputedStyle(el).stroke);
+    expect(standbyStroke).not.toBe(activeBridgeStroke);
     await expect(inspector.getByText("Relay ID")).toHaveCount(0);
     await inspector.getByRole("button", { name: "Technical details" }).click();
     await expect(inspector.getByText("Relay ID")).toBeVisible();
+
+    await node(page, `node:${windows}`).click();
+    await expect(canvas.locator('[data-link="bridge-standby"][data-highlighted="true"]')).toHaveCount(0);
+
+    await bridgeHub(page, homeBridge).click();
+    await expect(canvas.locator('[data-link="bridge-standby"][data-highlighted="true"]')).toHaveCount(2);
+    await canvas.locator(".react-flow__pane").click({ position: { x: 24, y: 24 } });
+    await expect(canvas.locator('[data-link="bridge-standby"][data-highlighted="true"]')).toHaveCount(0);
+    await expect(node(page, "local")).toHaveAttribute("data-selected", "true");
 
     await bridgeHub(page, labBridge).click();
     await expect(inspector.getByRole("heading", { name: "Lab Bridge" })).toBeVisible();

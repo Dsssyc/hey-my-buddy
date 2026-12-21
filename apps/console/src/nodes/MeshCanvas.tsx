@@ -174,8 +174,7 @@ function buildEdges(
     return hubY > localY ? 0.06 : -0.06;
   };
   const remotes = cards.slice(1);
-  const focusCard = focusId ? remotes.find(card => card.id === focusId) : undefined;
-  const focusHubId = focusId && isBridgeNodeId(focusId) ? focusId : focusCard?.hubId ?? null;
+  const focusHubId = focusId && isBridgeNodeId(focusId) ? focusId : null;
   const standbyEdges: MeshFlowEdge[] = [];
   const mutedEdges: MeshFlowEdge[] = [];
   const activeEdges: MeshFlowEdge[] = [];
@@ -226,7 +225,7 @@ function buildEdges(
             kind: "bridge-standby",
             peerId: card.id,
             bridgeId: hubBridgeId,
-            highlighted: focusId === card.id || focusId === hubId,
+            highlighted: focusHubId === hubId,
             motion: false,
             bend: outerBend,
           },
@@ -275,7 +274,7 @@ function buildEdges(
           peerId: card.id,
           bridgeId: hubBridgeId,
           label: card.edgeLabel,
-          highlighted: focusId === card.id || (hubId != null && focusId === hubId),
+          highlighted: hubId != null && focusHubId === hubId,
           motion,
           bend: outerBend,
         },
@@ -353,7 +352,7 @@ function MeshFlowCanvas({ cards, bridges, selected, onSelect, active, signalingB
     }
   }, [cards, bridges, selected, motion, onSelect, defaults, t, setNodes, fitView, modeKey, signalingBridgeIds]);
 
-  const focusId = hovered ?? (selected === LOCAL || selected === BRIDGE || selected === JOIN ? null : selected);
+  const focusId = hovered ?? (isBridgeNodeId(selected) ? selected : null);
   const edges = useMemo(() => buildEdges(cards, bridges, motion, focusId, defaults, signalingBridgeIds),
     [cards, bridges, motion, focusId, defaults, signalingBridgeIds]);
 
@@ -372,6 +371,7 @@ function MeshFlowCanvas({ cards, bridges, selected, onSelect, active, signalingB
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
         onNodeClick={(_event, node) => onSelect(node.id)}
+        onPaneClick={() => onSelect(LOCAL)}
         onNodeMouseEnter={(_event, node) => setHovered(node.id)}
         onNodeMouseLeave={() => setHovered(null)}
         fitView

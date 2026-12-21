@@ -402,9 +402,9 @@
   opacity: .34;
 }
 .mesh-edge-group[data-highlighted="true"] .mesh-link[data-link="bridge-standby"] {
-  stroke: var(--mesh-bridge);
-  stroke-width: 1.45;
-  opacity: .8;
+  stroke: var(--ink2);
+  stroke-width: 1.35;
+  opacity: .62;
 }
 .mesh-link[data-link="bridge-error"] {
   stroke-width: 1.5;
