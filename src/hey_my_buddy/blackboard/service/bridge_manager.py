@@ -302,6 +302,28 @@ class BridgeManager:
                     self._retiring.discard(bridge_id)
             return bridge_id
 
+    def rename(self, bridge_id, label):
+        with self._operation():
+            previous = self.config(bridge_id)
+            config = dict(previous)
+            if label is None:
+                config.pop('label', None)
+            else:
+                config['label'] = label
+            if config == previous:
+                return bridge_id
+            with self._lock:
+                if bridge_id not in self._configs or bridge_id in self._retiring:
+                    raise BoardError('BRIDGE_IN_USE', 'Bridge is being modified', bridgeId=bridge_id)
+                self._configs[bridge_id] = config
+            try:
+                self._save()
+            except BaseException:
+                with self._lock:
+                    self._configs[bridge_id] = previous
+                raise
+            return bridge_id
+
     def merge_seeds(self, bridge_id, seeds):
         with self._operation():
             config = self.config(bridge_id)

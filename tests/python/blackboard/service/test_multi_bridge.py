@@ -104,6 +104,62 @@ class MultiBridgeTests(unittest.TestCase):
             self.assertEqual(manager.config(bridge_id), original)
             manager.close()
 
+    def test_rename_persists_or_clears_label_without_restarting_relay_and_validates_request(self):
+        from hey_my_buddy.protocol.c4_relay import read_private_json
+        from hey_my_buddy.protocol.requests import dump_request, parse_request
+
+        retired = []
+        with patch('hey_my_buddy.blackboard.service.bridge_manager.C4RelaySupervisor', FakeRelay):
+            manager = BridgeManager(self.root, node_id=self.node, board_id=self.board,
+                                    register_routes=Mock(), retire_clients=retired.append,
+                                    references=lambda _: {}, startup_timeout=.2)
+            self.addCleanup(manager.close)
+            bridge_id = manager.add({'bridge': 'https://one.test', 'bridgeToken': 'tok'})
+            relay_before = manager._workers[bridge_id]['relay']
+
+            parsed = parse_request('mesh-configure', {'action': 'rename', 'bridgeId': bridge_id, 'label': '  Singapore VPS  '},
+                                   audience='operations')
+            self.assertEqual(dump_request(parsed), {'action': 'rename', 'bridgeId': bridge_id, 'label': 'Singapore VPS'})
+            manager.rename(bridge_id, parsed.label)
+            self.assertIs(manager._workers[bridge_id]['relay'], relay_before)
+            self.assertEqual(retired, [])
+            self.assertEqual(manager.status()[0]['label'], 'Singapore VPS')
+            saved = read_private_json(self.root / 'network/bridges.json')
+            self.assertEqual(saved['bridges'][0]['label'], 'Singapore VPS')
+
+            cleared = parse_request('mesh-configure', {'action': 'rename', 'bridgeId': bridge_id, 'label': '   '},
+                                    audience='operations')
+            self.assertEqual(dump_request(cleared), {'action': 'rename', 'bridgeId': bridge_id, 'label': None})
+            manager.rename(bridge_id, cleared.label)
+            self.assertIsNone(manager.status()[0]['label'])
+            self.assertNotIn('label', read_private_json(self.root / 'network/bridges.json')['bridges'][0])
+
+            null_clear = parse_request('mesh-configure', {'action': 'rename', 'bridgeId': bridge_id, 'label': None},
+                                       audience='operations')
+            self.assertEqual(dump_request(null_clear), {'action': 'rename', 'bridgeId': bridge_id, 'label': None})
+
+            with patch.object(manager, '_save', side_effect=OSError('disk full')):
+                with self.assertRaises(OSError):
+                    manager.rename(bridge_id, 'Rollback Me')
+            self.assertIsNone(manager.status()[0]['label'])
+
+            with self.assertRaises(BoardError) as unknown:
+                manager.rename(uid(), 'Ghost')
+            self.assertEqual(unknown.exception.code, 'NOT_FOUND')
+
+            for bad in (
+                {'action': 'rename', 'label': 'No ID'},
+                {'action': 'rename', 'bridgeId': bridge_id},
+                {'action': 'rename', 'bridgeId': bridge_id, 'label': 'bad\nline'},
+                {'action': 'rename', 'bridgeId': bridge_id, 'label': 'x' * 129},
+                {'action': 'rename', 'bridgeId': bridge_id, 'label': 'ok', 'bridgeLink': 'hmb-bridge://abc'},
+                {'action': 'status', 'label': 'nope'},
+            ):
+                with self.subTest(bad=bad), self.assertRaises(BoardError) as invalid:
+                    parse_request('mesh-configure', bad, audience='operations')
+                self.assertEqual(invalid.exception.code, 'INVALID_ARGUMENT')
+            manager.close()
+
     def test_relay_start_never_holds_the_snapshot_lock(self):
         entered, release = threading.Event(), threading.Event()
 

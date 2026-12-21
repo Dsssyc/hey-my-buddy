@@ -204,8 +204,23 @@ test.describe("multi-bridge topology", () => {
     await inspector.getByRole("button", { name: "Dismiss" }).click();
     await expect(inspector.getByRole("textbox", { name: "Invite link" })).toHaveCount(0);
 
-    // Updating through a Bridge link reaches the selected Bridge.
+    // Renaming a Bridge updates its canvas hub, inspector heading, and invite picker without restarting or signaling.
     await bridgeHub(page, labBridge).click();
+    const aliasInput = inspector.getByRole("textbox", { name: "Alias" });
+    await expect(aliasInput).toHaveValue("Lab Bridge");
+    await aliasInput.fill("Singapore Bridge");
+    const rename = command(page, "mesh_configure");
+    await inspector.getByRole("button", { name: "Save alias" }).click();
+    expect((await rename).request().postDataJSON().params).toEqual({ action: "rename", bridgeId: labBridge, label: "Singapore Bridge" });
+    await expect(bridgeHub(page, labBridge)).toHaveAccessibleName("Singapore Bridge · Bridge");
+    await expect(inspector.getByRole("heading", { name: "Singapore Bridge" })).toBeVisible();
+    await aliasInput.fill("");
+    const clearAlias = command(page, "mesh_configure");
+    await inspector.getByRole("button", { name: "Save alias" }).click();
+    expect((await clearAlias).request().postDataJSON().params).toEqual({ action: "rename", bridgeId: labBridge, label: null });
+    await expect(bridgeHub(page, labBridge)).toHaveAccessibleName("Bridge");
+
+    // Updating through a Bridge link reaches the selected Bridge.
     const link = meshLink("hmb-bridge", { v: 1, bridge: "https://bridge-two.synthetic.invalid", bridgeToken: "rotated-token", label: "Renamed Lab" });
     const updateForm = inspector.getByRole("textbox", { name: "Bridge link" });
     await updateForm.fill(link);
@@ -248,8 +263,15 @@ test("keeps cards legible on a narrow phone and follows reduced motion", async (
   await expectNoSidewaysScroll(page);
 });
 
-test("requests an inbound stop and shows draining authorization without claiming the execution stopped", async ({ page, context }, testInfo) => {
+test("requests an inbound stop, keeps active inbound live-only, and opens the local node’s Models", async ({ page, context }, testInfo) => {
   const { inspector } = await openNodes(page, context, testInfo.testId, true);
+  await expect(inspector.locator("h3")).toHaveText([
+    "Node identity",
+    "Invite another device",
+    "Active inbound",
+    "Authorized inbound peers",
+  ]);
+  await expect(inspector.getByRole("checkbox")).toHaveCount(0);
   const running = inspector.getByRole("listitem").filter({ hasText: "Running" });
   await running.getByRole("button", { name: "Stop execution", exact: true }).click();
   const confirm = page.getByRole("dialog", { name: "Stop this inbound execution?" });
@@ -262,6 +284,12 @@ test("requests an inbound stop and shows draining authorization without claiming
   expect((await revoked).ok()).toBe(true);
   await expect(inspector.getByText("Revoked · Draining · 1 active")).toBeVisible();
   await expect(inspector.getByText("Stop requested", { exact: true })).toBeVisible();
+
+  await inspector.getByRole("link", { name: "Manage this node’s buddies" }).click();
+  await expect(page).toHaveURL(/#buddies\/models\/node\/[0-9a-f-]+$/);
+  await expect(page.getByRole("button", { name: "Execution node scope: local" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "local / codex / openai / gpt-5-codex", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Windows lab / codex / openai / gpt-5-codex", exact: true })).toHaveCount(0);
 });
 
 test("redeems a pairing ticket in one step and shows the paired node immediately", async ({ page, context }, testInfo) => {

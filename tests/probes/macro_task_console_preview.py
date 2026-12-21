@@ -3706,6 +3706,14 @@ def preview_mesh_command(operation: str, params: dict, state: PreviewState) -> d
                 item.update(network)
             state.node_changes += 1
             return status(item['bridgeId'])
+        if action == 'rename':
+            item = select(fields['bridgeId'])
+            if fields.get('label') is None:
+                item.pop('label', None)
+            else:
+                item['label'] = fields['label']
+            state.node_changes += 1
+            return status(item['bridgeId'])
         if action == 'remove':
             item = select(fields['bridgeId'])
             if any(node.get('bridgeId') == item['bridgeId'] and node['trustState'] == 'active'

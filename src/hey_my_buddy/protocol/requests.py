@@ -9,6 +9,7 @@ import os
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 from typing import Annotated, ClassVar, Literal
+import unicodedata
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -702,11 +703,13 @@ MeshLink = Annotated[str, AfterValidator(lambda value: _bounded(value, 32768))]
 
 class MeshConfigureRequest(Request):
     """Configure one of the local personal-mesh bridges."""
-    action: Literal['add', 'update', 'remove', 'status', 'force-leave'] = 'status'
+    nullable_fields = frozenset({"label"})
+    action: Literal['add', 'update', 'rename', 'remove', 'status', 'force-leave'] = 'status'
     bridgeId: NodeId | None = None
     network: RelayNetwork | None = None
     bridgeLink: MeshLink | None = None
     relayId: RelayId | None = None
+    label: str | None = None
 
     @model_validator(mode='after')
     def _action(self):
@@ -715,12 +718,28 @@ class MeshConfigureRequest(Request):
                 raise ValueError('add and update require either network or bridgeLink')
         elif self.network is not None or self.bridgeLink is not None:
             raise ValueError('network and bridgeLink apply only to add or update')
-        if self.action in ('update', 'remove') and self.bridgeId is None:
-            raise ValueError('bridgeId is required for update and remove')
+        if self.action in ('update', 'rename', 'remove') and self.bridgeId is None:
+            raise ValueError('bridgeId is required for update, rename and remove')
         if self.action == 'add' and self.bridgeId is not None:
             raise ValueError('add creates its own bridgeId')
         if (self.relayId is not None) != (self.action == 'force-leave'):
             raise ValueError('relayId is required only for force-leave')
+        if self.action == 'rename':
+            if 'label' not in self.model_fields_set:
+                raise ValueError('label is required for rename')
+            if self.label is not None:
+                if any(unicodedata.category(char) == 'Cc' for char in self.label):
+                    raise ValueError('invalid bridge label')
+                trimmed = self.label.strip()
+                if not trimmed:
+                    self.label = None
+                else:
+                    from .mesh_link import validate_bridge
+                    validate_bridge({'v': 1, 'bridge': 'https://example.invalid',
+                                     'bridgeToken': 'unconfigured', 'label': trimmed})
+                    self.label = trimmed
+        elif 'label' in self.model_fields_set:
+            raise ValueError('label applies only to rename')
         return self
 
 

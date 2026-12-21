@@ -504,6 +504,11 @@ class ConsoleSecurityTests(ConsoleTestCase):
                 self.assertNotIn(token.encode(), body)
                 reply = json.loads(body)["result"]
                 self.assertEqual(reply["bridges"], [public])
+        accepted, _, body = browser.command("mesh_configure", {"action": "rename", "bridgeId": bridge_id, "label": "Singapore"}, csrf=csrf)
+        self.assertEqual(accepted, 200, body)
+        board.service.network.configure_network.assert_called_once_with(
+            {"action": "rename", "bridgeId": bridge_id, "label": "Singapore"})
+        board.service.network.configure_network.reset_mock()
         accepted, _, body = browser.command("mesh_configure", {"action": "remove", "bridgeId": bridge_id}, csrf=csrf)
         self.assertEqual(accepted, 200, body)
         self.assertNotIn(token.encode(), body)

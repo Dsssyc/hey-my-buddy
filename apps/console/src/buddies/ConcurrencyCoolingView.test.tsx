@@ -102,7 +102,7 @@ it("strips redundant default prefixes, highlights cross-harness pools and collap
   expect(within(nav).getByRole("button", { name: /BYOK Shared Pool.*跨 Harness · 2/ })).toBeTruthy();
   const defaultBtn = within(nav).getByRole("button", { name: /gpt-5-codex.*2 节点/ });
   expect(defaultBtn.textContent).not.toContain("codex / openai /");
-  expect(within(nav).getByRole("button", { name: /unused-model/ })).toBeTruthy();
+  expect(within(nav).queryByRole("button", { name: /unused-model/ })).toBeNull();
 
   await user.click(defaultBtn);
   const detail = screen.getByRole("region", { name: "gpt-5-codex" });
@@ -113,9 +113,11 @@ it("strips redundant default prefixes, highlights cross-harness pools and collap
   await user.type(search, "unused");
   expect(within(nav).getByRole("button", { name: /unused-model/ })).toBeTruthy();
   await user.clear(search);
+  expect(within(nav).queryByRole("button", { name: /unused-model/ })).toBeNull();
 
   await user.click(within(nav).getByRole("button", { name: /gpt-5-codex/ }));
   await user.click(screen.getByRole("checkbox", { name: "显示未启用" }));
+  expect(within(nav).getByRole("button", { name: /unused-model/ })).toBeTruthy();
   expect(within(screen.getByRole("region", { name: "gpt-5-codex" })).getAllByRole("listitem")).toHaveLength(2);
 });
 
@@ -282,7 +284,9 @@ it("shows a provider subtitle in concurrency sidebar only when two visible defau
   const nav = screen.getByRole("navigation", { name: "并发组列表" });
   const activeBtn = within(nav).getByRole("button", { name: /GLM-5\.4/ });
   expect(activeBtn.textContent).not.toContain("bigmodel-api-2");
+  expect(screen.queryByRole("checkbox", { name: /显示单模型默认组/ })).toBeNull();
 
+  await user.click(screen.getByRole("checkbox", { name: "显示未启用" }));
   await user.click(screen.getByRole("checkbox", { name: "显示单模型默认组（1）" }));
   const both = within(nav).getAllByRole("button", { name: /GLM-5\.4/ });
   expect(both).toHaveLength(2);

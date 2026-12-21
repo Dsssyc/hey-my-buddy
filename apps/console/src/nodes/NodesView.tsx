@@ -83,13 +83,13 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
   const signalingBridgeIds = useMemo(() => {
     const ids = new Set<string>();
     if (!live) return ids;
-    if (actions.busyOperation === "mesh_pair" || actions.busyOperation === "mesh_configure") {
+    if (actions.signaling) {
       for (const bridge of live.bridges) {
         if (bridge.state === "online") ids.add(bridge.bridgeId);
       }
     }
     return ids;
-  }, [live, actions.busyOperation]);
+  }, [live, actions.signaling]);
 
   if (!live) return <div className="nodes-loading">
     {readError != null ? <><p role="alert">{errorText(readError)}</p><Button variant="outline" size="sm" onClick={() => void refreshLive()}>{t("retry")}</Button></>

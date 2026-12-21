@@ -12,6 +12,28 @@ import type { NodeActions } from "./use-node-actions";
 const PAIR_LINK = /^hmb-pair:\/\/[\w-]+$/;
 const BRIDGE_LINK = /^hmb-bridge:\/\/[\w-]+$/;
 
+function BridgeAlias({ bridge, actions }: { bridge: BridgeView; actions: NodeActions }) {
+  const { t } = useTranslation("nodes");
+  const id = useId();
+  const [draft, setDraft] = useState<string | null>(null);
+  const value = draft ?? bridge.label ?? "";
+  const label = value.trim() || null;
+  const current = bridge.label?.trim() || null;
+  const placeholder = bridge.bridgeUrl?.replace(/^https?:\/\//, "") || t("bridge");
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (await actions.run("mesh_configure", { action: "rename", bridgeId: bridge.bridgeId, label })) setDraft(null);
+  }
+  return <form className="node-inline-form" onSubmit={event => void save(event)}>
+    <div>
+      <label htmlFor={id}>{t("alias")}</label>
+      <Input id={id} value={value} maxLength={64} placeholder={placeholder} disabled={!actions.canWrite}
+        onChange={event => setDraft(event.target.value)} />
+    </div>
+    <Button size="sm" variant="outline" type="submit" disabled={!actions.canWrite || label === current}>{t("saveAlias")}</Button>
+  </form>;
+}
+
 export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChange, active }: {
   live: NodesLive; bridge: BridgeView | null; join: boolean; actions: NodeActions; onMeshChange: () => void; active: boolean;
 }) {
@@ -34,7 +56,7 @@ export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChan
     const result = await actions.run(
       "mesh_pair",
       { target, bidirectional: direction === "bidirectional" },
-      { schema: pairReply, snapshot: true },
+      { schema: pairReply, snapshot: true, signaling: true },
     );
     if (result) {
       onMeshChange();
@@ -47,7 +69,7 @@ export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChan
     event.preventDefault();
     const target = addLink.trim();
     if (!BRIDGE_LINK.test(target)) { setInvalidAddLink(true); return; }
-    if (await actions.run("mesh_configure", { action: "add", bridgeLink: target }, { snapshot: true })) {
+    if (await actions.run("mesh_configure", { action: "add", bridgeLink: target }, { snapshot: true, signaling: true })) {
       onMeshChange();
       setAddLink("");
       setNotice("configured");
@@ -59,7 +81,7 @@ export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChan
     const target = link.trim();
     if (!BRIDGE_LINK.test(target)) { setInvalidBridgeLink(true); return; }
     if (!bridge) return;
-    if (await actions.run("mesh_configure", { action: "update", bridgeId: bridge.bridgeId, bridgeLink: target }, { snapshot: true })) {
+    if (await actions.run("mesh_configure", { action: "update", bridgeId: bridge.bridgeId, bridgeLink: target }, { snapshot: true, signaling: true })) {
       onMeshChange();
       setLink("");
       setNotice("updated");
@@ -102,10 +124,10 @@ export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChan
 
   const connectionSection = <InspectorSection title={t("connection")}>
     <Facts rows={[
-      ...(bridge.label ? [[t("bridgeLabel"), bridge.label] as [string, ReactNode]] : []),
       [t("bridgeUrl"), <code>{bridge.bridgeUrl ?? "—"}</code>],
       ...(bridge.lastError ? [[t("error"), <code key="lastError">{bridge.lastError}</code>] as [string, ReactNode]] : []),
     ]} />
+    <BridgeAlias bridge={bridge} actions={actions} />
     <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
       <CollapsibleTrigger className="group -ml-2.5 inline-flex h-7 items-center gap-2 rounded-md px-2.5 text-xs text-ink2">
         <Disclosure open={detailsOpen} />{t("technicalDetails")}

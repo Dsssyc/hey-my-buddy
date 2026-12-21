@@ -223,12 +223,24 @@ export function ConcurrencyCoolingView({
   const hasHiddenDisabled = concurrencySummaries.some(summary => !summary.isVisibleWhenEnabledOnly || summary.disabledMemberCount > 0);
   const effectiveShowDisabled = showDisabled || !hasEnabledOrActive;
 
-  const defaultGroupCount = concurrencyGroups.filter(group => group.members.length === 1 && group.limit === null && group.active === 0).length;
-  const filteredConcurrency = useMemo(() => concurrencySummaries.filter(({ group }) => {
-    if (concurrencyNeedle) return matchesGroup(group, concurrencyNeedle, nodesById);
-    return group.groupId === target || group.members.length > 1 || group.limit !== null || group.active > 0
-      || (showDefaults && group.members.length === 1);
-  }), [concurrencyNeedle, concurrencySummaries, nodesById, showDefaults, target]);
+  const enabledScopedConcurrency = useMemo(
+    () => effectiveShowDisabled
+      ? concurrencySummaries
+      : concurrencySummaries.filter(summary => summary.isVisibleWhenEnabledOnly || summary.group.groupId === target),
+    [concurrencySummaries, effectiveShowDisabled, target],
+  );
+  const defaultGroupCount = useMemo(
+    () => enabledScopedConcurrency.filter(({ group }) => group.members.length === 1 && group.limit === null && group.active === 0).length,
+    [enabledScopedConcurrency],
+  );
+  const filteredConcurrency = useMemo(() => {
+    if (concurrencyNeedle) return concurrencySummaries.filter(({ group }) => matchesGroup(group, concurrencyNeedle, nodesById));
+    return enabledScopedConcurrency.filter(summary => {
+      const { group } = summary;
+      return group.groupId === target || summary.isEmpty || group.members.length > 1 || group.limit !== null || group.active > 0
+        || (showDefaults && group.members.length === 1);
+    });
+  }, [concurrencyNeedle, concurrencySummaries, enabledScopedConcurrency, nodesById, showDefaults, target]);
 
   const visibleConcurrencyProviders = useMemo(() => visibleDefaultProviders(filteredConcurrency), [filteredConcurrency]);
   const featuredConcurrency = useMemo(() => filteredConcurrency.filter(summary => summary.isFeatured), [filteredConcurrency]);
@@ -325,7 +337,7 @@ export function ConcurrencyCoolingView({
       if (!reply.success) throw new ApiError("INVALID_RESPONSE", t("limits.createReply"));
       if (!activeRef.current) return;
       setConcurrencyQuery("");
-      if (fields.members?.every(member => member.enabledEffortCount === 0)) setShowDisabledForView(true);
+      if (fields.members?.length && fields.members.every(member => member.enabledEffortCount === 0)) setShowDisabledForView(true);
       setSelectedConcurrencyId(reply.data.groupId);
       if (targetRef.current) onNavigate({ view: "limits", limitSection: "concurrency" });
     };

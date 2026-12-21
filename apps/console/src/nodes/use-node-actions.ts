@@ -18,7 +18,7 @@ function readReply<T>(result: unknown, schema: z.ZodType<T>) {
   return parsed.data;
 }
 
-type Options<T> = { schema?: z.ZodType<T>; snapshot?: boolean; read?: boolean };
+type Options<T> = { schema?: z.ZodType<T>; snapshot?: boolean; read?: boolean; signaling?: boolean };
 
 /** Multi-bridge refusals whose meaning belongs beside the form that caused them. */
 const MeshErrorCopy: Record<string, string> = {
@@ -30,7 +30,7 @@ const MeshErrorCopy: Record<string, string> = {
 
 export function useNodeActions({ api, csrf, writable, refreshLive, refreshSnapshot, onExpired }: Commands) {
   const [busy, setBusy] = useState(false);
-  const [busyOperation, setBusyOperation] = useState<string | null>(null);
+  const [signaling, setSignaling] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const running = useRef(false);
 
@@ -38,7 +38,7 @@ export function useNodeActions({ api, csrf, writable, refreshLive, refreshSnapsh
     if (!writable || running.current) return null;
     running.current = true;
     setBusy(true);
-    setBusyOperation(operation);
+    setSignaling(Boolean(options.signaling));
     setError(null);
     try {
       const result = await api.command(operation, params, csrf);
@@ -58,12 +58,12 @@ export function useNodeActions({ api, csrf, writable, refreshLive, refreshSnapsh
       } finally {
         running.current = false;
         setBusy(false);
-        setBusyOperation(null);
+        setSignaling(false);
       }
     }
   }
 
-  return { run, busy, busyOperation, error, canWrite: writable && !busy };
+  return { run, busy, signaling, error, canWrite: writable && !busy };
 }
 
 export type NodeActions = ReturnType<typeof useNodeActions>;

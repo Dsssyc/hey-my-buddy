@@ -331,6 +331,8 @@ class Daemon:
                 bridge_id = self.bridges.add(network)
             else:
                 bridge_id = self.bridges.update(self.bridges.select(bridge_id), network)
+        elif action == "rename":
+            bridge_id = self.bridges.rename(self.bridges.select(bridge_id), params.get("label"))
         elif action == "remove":
             bridge_id = self.bridges.select(bridge_id)
             self.bridges.remove(bridge_id)

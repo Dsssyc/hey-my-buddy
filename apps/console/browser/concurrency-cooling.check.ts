@@ -100,12 +100,23 @@ test.describe("concurrency and cooling writes", () => {
     await expect(shared.locator(service)).toHaveCount(1);
   });
 
-  test("reveals untouched default groups via search, the checkbox, and a stable deep link", async ({ page }) => {
+  test("hides zero-enabled groups until Show disabled is checked and reveals untouched single defaults via search, toggle, and deep link", async ({ page }) => {
     await open(page, "#buddies/limits/concurrency");
     const sidebar = page.locator(cSidebar);
+    const showDisabled = sidebar.getByRole("checkbox", { name: "Show disabled" });
     const toggle = sidebar.getByRole("checkbox", { name: /Show single-model defaults/ });
     const search = sidebar.getByRole("searchbox");
     const flash = sidebar.getByRole("button", { name: /DeepSeek Flash/ });
+    const disabledPro = sidebar.getByRole("button", { name: /deepseek-v4-pro/ });
+
+    // Zero-enabled concurrency groups (even with a custom limit) stay hidden while Show disabled is unchecked.
+    await expect(showDisabled).not.toBeChecked();
+    await expect(disabledPro).toHaveCount(0);
+    await showDisabled.check();
+    await expect(disabledPro).toBeVisible();
+    await showDisabled.uncheck();
+    await expect(disabledPro).toHaveCount(0);
+
     await expect(toggle).not.toBeChecked();
     await expect(flash).toHaveCount(0);
     await search.fill("deepseek flash");

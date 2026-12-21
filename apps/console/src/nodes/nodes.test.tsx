@@ -113,12 +113,31 @@ it("accepts only hmb-pair invite links, rejects retired hmb-mesh links, and expl
   expect(within(inspector).getByRole("alert").textContent).toBe("此连接与现有节点或桥接器绑定冲突。");
 });
 
-it("focuses the invite section without side effects, generates and dismisses invite links calmly, and confirms inbound stop", async () => {
+it("focuses the invite section without side effects, orders local sections cleanly, links to local models, hides stopped history, and confirms inbound stop", async () => {
   const user = userEvent.setup();
   const command = vi.fn(async (operation: string) => operation === "mesh_invite"
     ? { link: "hmb-pair://synthetic", inviteId: "inv-1", expiresAt: Math.floor(Date.now() / 1000) + 600 }
     : { accepted: true }) as unknown as ReturnType<typeof vi.fn<ConsoleApi["command"]>>;
-  const { inspector } = open(liveMesh, command);
+  const withStopped: NodesLive = {
+    ...liveMesh,
+    inboundExecutions: [
+      ...liveMesh.inboundExecutions,
+      {
+        ...liveMesh.inboundExecutions[0]!,
+        attemptId: "finished-attempt",
+        status: "archived",
+        stopped: true,
+        displayModel: "finished-model",
+      },
+    ],
+  };
+  const { inspector } = open(withStopped, command);
+  const headings = [...inspector.querySelectorAll("h3")].map(el => el.textContent);
+  expect(headings).toEqual(["节点身份", "邀请其他设备", "当前入站", "入站授权"]);
+  const manageLink = within(inspector).getByRole("link", { name: "管理此节点的 Buddy" });
+  expect(manageLink.getAttribute("href")).toBe(`#buddies/models/node/${encodeURIComponent(localNode.nodeId)}`);
+  expect(inspector.textContent).not.toContain("finished-model");
+  expect(within(inspector).queryByRole("checkbox")).toBeNull();
   const bridge = document.querySelector<HTMLElement>(`[data-bridge-id="${liveMesh.bridges[0]!.bridgeId}"]`)!;
   expect(bridge.getAttribute("data-bridge-activity")).toBe("standby");
 
@@ -163,7 +182,7 @@ it.each([true, false])("previews affected model services before applying separat
   expect(refreshSnapshot).toHaveBeenCalledOnce();
 });
 
-it("adds and updates a Bridge from a bridge link, folds technical details, and maps multi-bridge refusals", async () => {
+it("adds, renames, and updates a Bridge, folds technical details, and maps multi-bridge refusals", async () => {
   const user = userEvent.setup();
   const command = vi.fn(async () => ({ bridges: liveMesh.bridges })) as unknown as ReturnType<typeof vi.fn<ConsoleApi["command"]>>;
   const { inspector, refreshLive, refreshSnapshot } = open(liveMesh, command);
@@ -172,10 +191,28 @@ it("adds and updates a Bridge from a bridge link, folds technical details, and m
   await user.click(within(inspector).getByRole("button", { name: "技术详情" }));
   expect(within(inspector).getByText("Relay ID")).toBeTruthy();
 
+  const aliasInput = within(inspector).getByRole("textbox", { name: "别名" });
+  const saveAlias = within(inspector).getByRole("button", { name: "保存别名" });
+  expect(aliasInput).toHaveProperty("value", "Home Bridge");
+  expect(saveAlias).toHaveProperty("disabled", true);
+  await user.clear(aliasInput);
+  await user.type(aliasInput, "Singapore VPS");
+  expect(saveAlias).toHaveProperty("disabled", false);
+  await user.click(saveAlias);
+  expect(command).toHaveBeenLastCalledWith("mesh_configure", {
+    action: "rename", bridgeId: liveMesh.bridges[0]!.bridgeId, label: "Singapore VPS",
+  }, "csrf");
+  await user.clear(aliasInput);
+  await user.click(saveAlias);
+  expect(command).toHaveBeenLastCalledWith("mesh_configure", {
+    action: "rename", bridgeId: liveMesh.bridges[0]!.bridgeId, label: null,
+  }, "csrf");
+  expect(refreshSnapshot).not.toHaveBeenCalled();
+
   await user.click(within(inspector).getByRole("button", { name: "移除桥接器" }));
   await user.click(within(screen.getByRole("dialog", { name: "移除此桥接器？" })).getByRole("button", { name: "移除桥接器" }));
-  expect(command).toHaveBeenCalledWith("mesh_configure", { action: "remove", bridgeId: liveMesh.bridges[0]!.bridgeId }, "csrf");
-  expect(refreshLive).toHaveBeenCalledOnce();
+  expect(command).toHaveBeenLastCalledWith("mesh_configure", { action: "remove", bridgeId: liveMesh.bridges[0]!.bridgeId }, "csrf");
+  expect(refreshLive).toHaveBeenCalledTimes(3);
   expect(refreshSnapshot).toHaveBeenCalledOnce();
 
   await user.click(screen.getByRole("button", { name: "配置桥接器" }));

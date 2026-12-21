@@ -1,8 +1,8 @@
-import { Copy } from "lucide-react";
+import { ArrowUpRight, Copy } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { buddyHash } from "../buddies/navigation";
 import { Button } from "../components/ui/button";
-import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
 import { CopyableIdentifier } from "../components/CopyableIdentifier";
 import { formatDateTime, formatNumber } from "../i18n/format";
@@ -38,7 +38,6 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
 }) {
   const { t } = useTranslation("nodes");
   const [stop, setStop] = useState<{ execution: InboundExecution; trigger: HTMLButtonElement } | null>(null);
-  const [showRecent, setShowRecent] = useState(false);
   const [inviteBridgeId, setInviteBridgeId] = useState<string | null>(inviteFocus?.bridgeId ?? null);
   const inviteButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -54,7 +53,6 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
   const bridged = Boolean(inviteBridge?.bridgeUrl);
   const shareable = inviteBridge !== null;
   const executions = live.inboundExecutions.filter(execution => !execution.stopped || execution.status === "sealing");
-  const recent = live.inboundExecutions.length - executions.length;
   const inbound = new Map(live.inboundPeers.map(peer => [peer.boardId, peer]));
   const nameFor = (boardId: string) => {
     const peer = inbound.get(boardId);
@@ -74,39 +72,9 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
         [t("platform"), <code>{node.platform} / {node.arch}</code>],
       ]} />
       <NodeAlias node={node} actions={actions} />
-    </InspectorSection>
-    <InspectorSection title={t("inboundExecutions")}>
-      {executions.length === 0 && !showRecent && <p className="node-note">{t("noInboundExecutions")}</p>}
-      {(showRecent ? live.inboundExecutions : executions).length > 0 && <ul className="node-records">
-        {(showRecent ? live.inboundExecutions : executions).map(execution => <li key={JSON.stringify(stopBinding(execution))}>
-          <div className="node-record">
-            <strong>{nameFor(execution.boardId) ?? execution.sourceNodeName ?? execution.boardId}</strong>
-            <span>{execution.displayHarness ?? t("unknown")} / {execution.displayModel ?? t("unknown")}</span>
-            <span>{execution.cancelRequested && !execution.stopped ? t("stopRequested")
-              : execution.stopped && execution.terminationReason ? t("ownerStopped") : t(`execution.${execution.status}`)}</span>
-          </div>
-          {!execution.stopped && !execution.cancelRequested &&
-            <Button variant="outline" size="sm" className="node-danger" disabled={!actions.canWrite}
-              onClick={event => setStop({ execution, trigger: event.currentTarget })}>{t("stopExecution")}</Button>}
-        </li>)}
-      </ul>}
-      {recent > 0 && <label className="node-checkbox">
-        <Checkbox checked={showRecent} onCheckedChange={value => setShowRecent(value === true)} />
-        {t("showRecent", { n: formatNumber(recent) })}
-      </label>}
-    </InspectorSection>
-    <InspectorSection title={t("inboundPeers")}>
-      {live.inboundPeers.length === 0 ? <p className="node-note">{t("noInboundPeers")}</p> : <ul className="node-records">
-        {live.inboundPeers.map(peer => <li key={peer.boardId}>
-          <div className="node-record">
-            <strong>{nameFor(peer.boardId) ?? peer.boardId}</strong>
-            {peer.pairedAt && <time dateTime={peer.pairedAt}>{formatDateTime(Date.parse(peer.pairedAt))}</time>}
-            <span>{t(peer.state === "active" ? "allowed" : "draining")} · {t("activeExecutions", { n: formatNumber(peer.activeCount) })}</span>
-          </div>
-          {peer.state === "active" && <Button size="sm" variant="outline" className="node-danger" disabled={!actions.canWrite}
-            onClick={() => void actions.run("inbound_revoke", { boardId: peer.boardId })}>{t("revokeInbound")}</Button>}
-        </li>)}
-      </ul>}
+      <Button asChild size="sm" variant="outline" className="self-start">
+        <a href={buddyHash({ view: "models", nodeId: node.nodeId })}>{t("manageBuddies")}<ArrowUpRight aria-hidden="true" /></a>
+      </Button>
     </InspectorSection>
     <InspectorSection title={t("share")}>
       {shareable ? <>
@@ -132,6 +100,34 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
         </>}
         {sharing.feedback && <p className="node-note" role="status">{t(sharing.feedback === "copied" ? "copied" : "copyFailed")}</p>}
       </> : <Button size="sm" variant="outline" className="self-start" onClick={onSetup}>{t("configure")}</Button>}
+    </InspectorSection>
+    <InspectorSection title={t("inboundExecutions")}>
+      {executions.length === 0 ? <p className="node-note">{t("noInboundExecutions")}</p> : <ul className="node-records">
+        {executions.map(execution => <li key={JSON.stringify(stopBinding(execution))}>
+          <div className="node-record">
+            <strong>{nameFor(execution.boardId) ?? execution.sourceNodeName ?? execution.boardId}</strong>
+            <span>{execution.displayHarness ?? t("unknown")} / {execution.displayModel ?? t("unknown")}</span>
+            <span>{execution.cancelRequested && !execution.stopped ? t("stopRequested")
+              : execution.stopped && execution.terminationReason ? t("ownerStopped") : t(`execution.${execution.status}`)}</span>
+          </div>
+          {!execution.stopped && !execution.cancelRequested &&
+            <Button variant="outline" size="sm" className="node-danger" disabled={!actions.canWrite}
+              onClick={event => setStop({ execution, trigger: event.currentTarget })}>{t("stopExecution")}</Button>}
+        </li>)}
+      </ul>}
+    </InspectorSection>
+    <InspectorSection title={t("inboundPeers")}>
+      {live.inboundPeers.length === 0 ? <p className="node-note">{t("noInboundPeers")}</p> : <ul className="node-records">
+        {live.inboundPeers.map(peer => <li key={peer.boardId}>
+          <div className="node-record">
+            <strong>{nameFor(peer.boardId) ?? peer.boardId}</strong>
+            {peer.pairedAt && <time dateTime={peer.pairedAt}>{formatDateTime(Date.parse(peer.pairedAt))}</time>}
+            <span>{t(peer.state === "active" ? "allowed" : "draining")} · {t("activeExecutions", { n: formatNumber(peer.activeCount) })}</span>
+          </div>
+          {peer.state === "active" && <Button size="sm" variant="outline" className="node-danger" disabled={!actions.canWrite}
+            onClick={() => void actions.run("inbound_revoke", { boardId: peer.boardId })}>{t("revokeInbound")}</Button>}
+        </li>)}
+      </ul>}
     </InspectorSection>
     {stop && <ConfirmNodeAction active={active} title={t("stopTitle")} description={t("stopDescription")} label={t("stopExecution")}
       busy={actions.busy} canWrite={actions.canWrite} error={actions.error} trigger={stop.trigger} onCancel={() => setStop(null)}
