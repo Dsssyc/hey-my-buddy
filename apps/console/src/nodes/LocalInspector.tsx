@@ -111,7 +111,7 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
         </div>}
         <div className="node-actions">
           <Button size="sm" disabled={!actions.canWrite}
-            onClick={() => void sharing.makeTicket(live.bridges.length > 1 ? inviteBridge!.bridgeId : undefined)}>{t("generateTicket")}</Button>
+            onClick={() => void sharing.makeTicket(live.bridges.length > 1 ? inviteBridge!.bridgeId : undefined, inviteBridge?.bridgeId)}>{t("generateTicket")}</Button>
         </div>
         {bridged && <p className="node-note">{t("ticketAutoMesh")}</p>}
         {sharing.ticket && <>

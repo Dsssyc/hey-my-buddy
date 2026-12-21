@@ -10,8 +10,8 @@ import { Hint } from "../components/hint";
 import { Button } from "../components/ui/button";
 import type { BridgeView } from "../types";
 import { BRIDGE, JOIN, LOCAL, NODE_SIZES, bridgeNodeId, cardSize, initialPositions, isBridgeNodeId, type Card, type Point } from "./layout";
-import { edgeTypes, type MeshFlowEdge } from "./MeshEdge";
-import { nodeTypes, type MeshFlowNode } from "./MeshNodes";
+import { edgeTypes, type MeshEdgeKind, type MeshFlowEdge } from "./MeshEdge";
+import { nodeTypes, type BridgeActivity, type MeshFlowNode } from "./MeshNodes";
 
 type CanvasProps = {
   cards: Card[];
@@ -19,7 +19,20 @@ type CanvasProps = {
   selected: string;
   onSelect: (id: string) => void;
   active: boolean;
+  signalingBridgeIds?: ReadonlySet<string>;
 };
+
+function activityFor(
+  bridge: BridgeView,
+  peers: readonly Card[],
+  signalingBridgeIds: ReadonlySet<string> | undefined,
+): BridgeActivity {
+  if (bridge.state === "error") return "error";
+  if (bridge.state !== "online") return "offline";
+  if (peers.some(card => card.kind === "bridge")) return "forwarding";
+  if (signalingBridgeIds?.has(bridge.bridgeId) || peers.some(card => card.kind === "online")) return "signaling";
+  return "standby";
+}
 
 function buildNodes(
   cards: Card[],
@@ -29,8 +42,10 @@ function buildNodes(
   onSelect: (id: string) => void,
   positions: Record<string, Point>,
   t: ReturnType<typeof useTranslation<"nodes">>["t"],
+  signalingBridgeIds?: ReadonlySet<string>,
 ): MeshFlowNode[] {
   const local = cards[0];
+  const remotes = cards.slice(1);
   const nodes: MeshFlowNode[] = [{
     id: LOCAL,
     type: "meshCard",
@@ -61,6 +76,8 @@ function buildNodes(
         subtitle: t("connectBridge"),
         configured: false,
         online: false,
+        activity: "offline",
+        motion: false,
         label: t("connectBridge"),
         bridgeId: null,
         selected: selected === BRIDGE,
@@ -89,10 +106,12 @@ function buildNodes(
     const id = bridgeNodeId(bridge.bridgeId);
     const host = bridge.bridgeUrl?.replace(/^https?:\/\//, "") ?? null;
     const title = bridge.label || t("bridge");
+    const peers = remotes.filter(card => card.hubId === id);
+    const activity = activityFor(bridge, peers, signalingBridgeIds);
     nodes.push({
       id,
       type: "meshBridge",
-      position: positions[id] ?? { x: 0, y: -158 },
+      position: positions[id] ?? { x: 0, y: -124 },
       initialWidth: NODE_SIZES.bridge.width,
       initialHeight: NODE_SIZES.bridge.height,
       draggable: true,
@@ -102,6 +121,8 @@ function buildNodes(
         subtitle: host ?? t(bridge.state),
         configured: true,
         online: bridge.state === "online",
+        activity,
+        motion,
         label: bridge.label ? `${bridge.label} · ${t("bridge")}` : t("bridge"),
         bridgeId: bridge.bridgeId,
         selected: selected === id,
@@ -110,12 +131,12 @@ function buildNodes(
     });
   }
 
-  for (const card of cards.slice(1)) {
+  for (const card of remotes) {
     const size = cardSize(card.kind);
     nodes.push({
       id: card.id,
       type: "meshCard",
-      position: positions[card.id] ?? { x: 240, y: 0 },
+      position: positions[card.id] ?? { x: 290, y: 46 },
       initialWidth: size.width,
       initialHeight: size.height,
       draggable: true,
@@ -132,43 +153,138 @@ function buildNodes(
   return nodes;
 }
 
-function buildEdges(cards: Card[], bridges: readonly BridgeView[], motion: boolean): MeshFlowEdge[] {
+function buildEdges(
+  cards: Card[],
+  bridges: readonly BridgeView[],
+  motion: boolean,
+  focusId: string | null,
+  positions: Record<string, Point>,
+  signalingBridgeIds?: ReadonlySet<string>,
+): MeshFlowEdge[] {
   if (!bridges.length) {
     return [
       { id: "ghost-bridge", source: LOCAL, target: BRIDGE, type: "meshEdge", data: { kind: "ghost", motion: false, bend: 0 } },
       { id: "ghost-join", source: LOCAL, target: JOIN, type: "meshEdge", data: { kind: "ghost", motion: false, bend: 0 } },
     ];
   }
-  const hubIds = bridges.map(bridge => bridgeNodeId(bridge.bridgeId));
+
+  const localY = (positions[LOCAL]?.y ?? 0) + NODE_SIZES.local.height / 2;
+  const hubBend = (hubId: string) => {
+    const hubY = (positions[hubId]?.y ?? 0) + NODE_SIZES.bridge.height / 2;
+    return hubY > localY ? 0.06 : -0.06;
+  };
   const remotes = cards.slice(1);
-  const edges: MeshFlowEdge[] = bridges.map(bridge => ({
-    id: `bridge-uplink:${bridge.bridgeId}`,
-    source: LOCAL,
-    target: bridgeNodeId(bridge.bridgeId),
-    type: "meshEdge",
-    data: { kind: "bridge-uplink", motion: motion && bridge.state === "online", bend: -0.05 },
-  }));
-  for (const card of remotes) {
-    const kind = card.kind === "local" ? "online" : card.kind;
-    const owner = card.owner ?? (kind === "bridge" ? hubIds[0]! : LOCAL);
-    const fromBridge = isBridgeNodeId(owner);
-    edges.push({
-      id: `edge:${card.id}`,
-      source: fromBridge ? owner : LOCAL,
-      target: card.id,
+  const focusCard = focusId ? remotes.find(card => card.id === focusId) : undefined;
+  const focusHubId = focusId && isBridgeNodeId(focusId) ? focusId : focusCard?.hubId ?? null;
+  const standbyEdges: MeshFlowEdge[] = [];
+  const mutedEdges: MeshFlowEdge[] = [];
+  const activeEdges: MeshFlowEdge[] = [];
+
+  for (const bridge of bridges) {
+    const hubId = bridgeNodeId(bridge.bridgeId);
+    const peers = remotes.filter(card => card.hubId === hubId);
+    const activity = activityFor(bridge, peers, signalingBridgeIds);
+    const forwardingPeers = peers.filter(card => card.kind === "bridge");
+    const kind: MeshEdgeKind = activity === "forwarding" ? "bridge-active"
+      : activity === "signaling" ? "bridge-signaling"
+        : activity === "error" ? "bridge-error"
+          : activity === "offline" ? "offline"
+            : "bridge-standby";
+    const edge: MeshFlowEdge = {
+      id: `bridge-uplink:${bridge.bridgeId}`,
+      source: LOCAL,
+      target: hubId,
       type: "meshEdge",
       data: {
         kind,
-        peerId: card.id,
-        label: card.edgeLabel,
-        outbound: card.outbound,
-        inbound: card.inbound,
-        motion,
-        bend: fromBridge ? -0.08 : 0.08,
+        bridgeId: bridge.bridgeId,
+        outbound: forwardingPeers.some(card => card.outbound),
+        inbound: forwardingPeers.some(card => card.inbound),
+        highlighted: focusHubId === hubId,
+        motion: motion && bridge.state === "online",
+        bend: hubBend(hubId),
       },
-    });
+    };
+    if (kind === "bridge-standby") standbyEdges.push(edge);
+    else if (kind === "offline" || kind === "bridge-error") mutedEdges.push(edge);
+    else activeEdges.push(edge);
   }
-  return edges;
+
+  for (const card of remotes) {
+    const kind = card.kind === "local" ? "online" : card.kind;
+    const hubId = card.hubId;
+    const hubBridgeId = hubId && isBridgeNodeId(hubId) ? hubId.slice("bridge:".length) : undefined;
+    const outerBend = hubId ? hubBend(hubId) : -0.06;
+    if (kind === "p2p") {
+      if (hubId) {
+        standbyEdges.push({
+          id: `bridge-peer:${hubId}:${card.id}`,
+          source: hubId,
+          target: card.id,
+          type: "meshEdge",
+          data: {
+            kind: "bridge-standby",
+            peerId: card.id,
+            bridgeId: hubBridgeId,
+            highlighted: focusId === card.id || focusId === hubId,
+            motion: false,
+            bend: outerBend,
+          },
+        });
+      }
+      activeEdges.push({
+        id: `edge:${card.id}`,
+        source: LOCAL,
+        target: card.id,
+        type: "meshEdge",
+        data: {
+          kind: "p2p",
+          peerId: card.id,
+          label: card.edgeLabel,
+          outbound: card.outbound,
+          inbound: card.inbound,
+          motion,
+          bend: outerBend < 0 ? 0.05 : -0.05,
+        },
+      });
+    } else if (kind === "bridge") {
+      activeEdges.push({
+        id: `edge:${card.id}`,
+        source: hubId ?? LOCAL,
+        target: card.id,
+        type: "meshEdge",
+        data: {
+          kind: "bridge",
+          peerId: card.id,
+          bridgeId: hubBridgeId,
+          label: card.edgeLabel,
+          outbound: card.outbound,
+          inbound: card.inbound,
+          motion,
+          bend: outerBend,
+        },
+      });
+    } else {
+      mutedEdges.push({
+        id: `edge:${card.id}`,
+        source: hubId ?? LOCAL,
+        target: card.id,
+        type: "meshEdge",
+        data: {
+          kind,
+          peerId: card.id,
+          bridgeId: hubBridgeId,
+          label: card.edgeLabel,
+          highlighted: focusId === card.id || (hubId != null && focusId === hubId),
+          motion,
+          bend: outerBend,
+        },
+      });
+    }
+  }
+
+  // Paint quiet standby affiliation lines beneath active data links.
+  return [...standbyEdges, ...mutedEdges, ...activeEdges];
 }
 
 function MeshFooter({ onReset }: { onReset: () => void }) {
@@ -199,9 +315,10 @@ function MeshFooter({ onReset }: { onReset: () => void }) {
   </div>;
 }
 
-function MeshFlowCanvas({ cards, bridges, selected, onSelect, active }: CanvasProps) {
+function MeshFlowCanvas({ cards, bridges, selected, onSelect, active, signalingBridgeIds }: CanvasProps) {
   const { t } = useTranslation("nodes");
   const { fitView } = useReactFlow();
+  const [hovered, setHovered] = useState<string | null>(null);
   const [reduced, setReduced] = useState(() => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
   useEffect(() => {
     const query = window.matchMedia?.("(prefers-reduced-motion: reduce)");
@@ -217,7 +334,7 @@ function MeshFlowCanvas({ cards, bridges, selected, onSelect, active }: CanvasPr
   // Deterministic initial placement is keyed by membership & mode; user drags are never overwritten on live telemetry ticks.
   const defaults = useMemo(() => initialPositions(cards, hubs), [cards, hubs]);
   const initialNodes = useMemo(() =>
-    buildNodes(cards, bridges, selected, motion, onSelect, defaults, t), []);
+    buildNodes(cards, bridges, selected, motion, onSelect, defaults, t, signalingBridgeIds), []);
   const [nodes, setNodes, onNodesChange] = useNodesState<MeshFlowNode>(initialNodes);
   const previousMode = useRef(modeKey);
 
@@ -229,20 +346,22 @@ function MeshFlowCanvas({ cards, bridges, selected, onSelect, active }: CanvasPr
       if (!modeChanged) {
         for (const node of current) preserved[node.id] = node.position;
       }
-      return buildNodes(cards, bridges, selected, motion, onSelect, preserved, t);
+      return buildNodes(cards, bridges, selected, motion, onSelect, preserved, t, signalingBridgeIds);
     });
     if (modeChanged) {
       requestAnimationFrame(() => void fitView({ padding: 0.22, maxZoom: 1, duration: 220 }));
     }
-  }, [cards, bridges, selected, motion, onSelect, defaults, t, setNodes, fitView, modeKey]);
+  }, [cards, bridges, selected, motion, onSelect, defaults, t, setNodes, fitView, modeKey, signalingBridgeIds]);
 
-  const edges = useMemo(() => buildEdges(cards, bridges, motion), [cards, bridges, motion]);
+  const focusId = hovered ?? (selected === LOCAL || selected === BRIDGE || selected === JOIN ? null : selected);
+  const edges = useMemo(() => buildEdges(cards, bridges, motion, focusId, defaults, signalingBridgeIds),
+    [cards, bridges, motion, focusId, defaults, signalingBridgeIds]);
 
   const reset = useCallback(() => {
     const fresh = initialPositions(cards, hubs);
-    setNodes(buildNodes(cards, bridges, selected, motion, onSelect, fresh, t));
+    setNodes(buildNodes(cards, bridges, selected, motion, onSelect, fresh, t, signalingBridgeIds));
     requestAnimationFrame(() => void fitView({ padding: 0.22, maxZoom: 1, duration: 220 }));
-  }, [cards, bridges, selected, motion, onSelect, t, setNodes, fitView, hubs]);
+  }, [cards, bridges, selected, motion, onSelect, t, setNodes, fitView, hubs, signalingBridgeIds]);
 
   return <>
     <div className="mesh-canvas mesh-canvas-shell" data-slot="mesh-canvas">
@@ -253,19 +372,20 @@ function MeshFlowCanvas({ cards, bridges, selected, onSelect, active }: CanvasPr
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
         onNodeClick={(_event, node) => onSelect(node.id)}
+        onNodeMouseEnter={(_event, node) => setHovered(node.id)}
+        onNodeMouseLeave={() => setHovered(null)}
         fitView
         fitViewOptions={{ padding: 0.22, maxZoom: 1 }}
         minZoom={0.35}
         maxZoom={2.5}
         zoomOnScroll
         panOnDrag
-        nodesDraggable
         nodesConnectable={false}
         elementsSelectable={false}
         proOptions={{ hideAttribution: true }}
         aria-label={t("canvas")}
       >
-        <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} color="color-mix(in srgb, var(--ink) 14%, transparent)" />
+        <Background variant={BackgroundVariant.Dots} gap={26} size={1.1} color="var(--line2)" />
       </ReactFlow>
     </div>
     <MeshFooter onReset={reset} />
@@ -273,5 +393,7 @@ function MeshFlowCanvas({ cards, bridges, selected, onSelect, active }: CanvasPr
 }
 
 export function MeshCanvas(props: CanvasProps) {
-  return <ReactFlowProvider><MeshFlowCanvas {...props} /></ReactFlowProvider>;
+  return <ReactFlowProvider>
+    <MeshFlowCanvas {...props} />
+  </ReactFlowProvider>;
 }

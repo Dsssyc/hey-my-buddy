@@ -72,9 +72,11 @@
 .mesh-legend { gap: 5px 16px; }
 .mesh-legend li { display: flex; align-items: center; gap: 6px; }
 .mesh-legend i { display: inline-block; width: 18px; height: 2px; background: var(--mesh-tone); }
-.mesh-legend [data-mesh-kind="offline"] i {
+.mesh-legend [data-mesh-kind="offline"] i,
+.mesh-legend [data-mesh-kind="standby"] i {
   background: repeating-linear-gradient(90deg, var(--mesh-tone) 0 4px, transparent 4px 7px);
 }
+.mesh-legend [data-mesh-kind="standby"] i { opacity: .65; }
 .node-actions {
   display: flex;
   flex-wrap: wrap;
@@ -156,6 +158,8 @@
 
 .mesh-stage [data-mesh-kind="p2p"], .node-inspector [data-mesh-kind="p2p"] { --mesh-tone: var(--mesh-p2p); }
 .mesh-stage [data-mesh-kind="bridge"], .node-inspector [data-mesh-kind="bridge"] { --mesh-tone: var(--mesh-bridge); }
+.mesh-stage [data-mesh-kind="standby"] { --mesh-tone: var(--ink3); }
+.mesh-stage [data-mesh-kind="error"], .node-inspector [data-mesh-kind="error"] { --mesh-tone: var(--fail); }
 .mesh-stage [data-mesh-kind="local"], .mesh-stage [data-mesh-kind="online"],
 .node-inspector [data-mesh-kind="local"], .node-inspector [data-mesh-kind="online"] { --mesh-tone: var(--live); }
 .mesh-stage [data-mesh-kind="offline"], .node-inspector [data-mesh-kind="offline"] { --mesh-tone: var(--past); }
@@ -284,6 +288,25 @@
   stroke-dasharray: 3 5;
   opacity: .34;
 }
+.mesh-bridge-node[data-bridge-activity="standby"] .mesh-hub-frame {
+  stroke: color-mix(in srgb, var(--mesh-tone) 32%, var(--line2));
+}
+.mesh-bridge-node[data-bridge-activity="standby"] .mesh-hub-halo {
+  opacity: .16;
+}
+.mesh-bridge-node[data-bridge-activity="standby"] .mesh-hub-icon {
+  color: color-mix(in srgb, var(--mesh-tone) 68%, var(--ink3));
+}
+.mesh-bridge-node[data-bridge-activity="forwarding"] .mesh-hub-frame,
+.mesh-bridge-node[data-bridge-activity="signaling"] .mesh-hub-frame {
+  stroke: var(--mesh-tone);
+  stroke-width: 1.5;
+}
+.mesh-bridge-node[data-bridge-activity="forwarding"] .mesh-hub-halo,
+.mesh-bridge-node[data-bridge-activity="signaling"] .mesh-hub-halo {
+  opacity: .64;
+  stroke-width: 1.25;
+}
 .mesh-bridge-node[data-mesh-kind="ghost"] .mesh-hub-frame {
   fill: var(--sunk);
   stroke: var(--line2);
@@ -291,6 +314,10 @@
 }
 .mesh-bridge-node:hover .mesh-hub-frame {
   stroke: var(--mesh-tone);
+}
+.mesh-bridge-node:hover .mesh-hub-icon,
+.mesh-bridge-node[data-selected="true"] .mesh-hub-icon {
+  color: var(--mesh-tone);
 }
 .mesh-bridge-node:hover .mesh-hub-halo {
   opacity: .6;
@@ -362,6 +389,28 @@
 }
 .mesh-link { stroke: currentColor; stroke-width: 1.8; }
 .mesh-link[data-link="p2p"] { stroke-width: 2.2; }
+.mesh-link[data-link="bridge"],
+.mesh-link[data-link="bridge-active"] { stroke-width: 1.9; }
+.mesh-link[data-link="bridge-signaling"] {
+  stroke-width: 1.75;
+  stroke-dasharray: 6 6;
+  opacity: .9;
+}
+.mesh-link[data-link="bridge-standby"] {
+  stroke-width: 1.2;
+  stroke-dasharray: 4 6;
+  opacity: .34;
+}
+.mesh-edge-group[data-highlighted="true"] .mesh-link[data-link="bridge-standby"] {
+  stroke: var(--mesh-bridge);
+  stroke-width: 1.45;
+  opacity: .8;
+}
+.mesh-link[data-link="bridge-error"] {
+  stroke-width: 1.5;
+  stroke-dasharray: 4 5;
+  opacity: .82;
+}
 .mesh-link-glow { stroke: var(--mesh-p2p); opacity: .15; stroke-width: 8; }
 .mesh-link[data-link="offline"], .mesh-link[data-link="online"] {
   opacity: .5;
@@ -408,12 +457,17 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .mesh-card-node, .mesh-ghost-node { transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease; }
-  .mesh-hub-frame, .mesh-hub-halo { transition: stroke 140ms ease, stroke-width 140ms ease, fill 140ms ease, opacity 140ms ease; }
+  .mesh-hub-frame, .mesh-hub-halo, .mesh-hub-icon { transition: stroke 140ms ease, stroke-width 140ms ease, fill 140ms ease, opacity 140ms ease, color 140ms ease; }
+  .mesh-link { transition: stroke 150ms ease, stroke-width 150ms ease, opacity 150ms ease; }
   .mesh-breathe { animation: mesh-breathe 2s ease-in-out infinite; }
+  .mesh-hub-halo-active { animation: mesh-hub-pulse 2.2s ease-in-out infinite; }
+  .mesh-link-signaling { animation: mesh-signal-march 1.4s linear infinite; }
   .mesh-flow-outbound { animation: mesh-flow-forward 1.6s linear infinite; }
   .mesh-flow-inbound { animation: mesh-flow-reverse 2.1s linear infinite; }
 }
 @keyframes mesh-breathe { 50% { opacity: .45; } }
+@keyframes mesh-hub-pulse { 0%, 100% { opacity: .38; } 50% { opacity: .92; } }
+@keyframes mesh-signal-march { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
 @keyframes mesh-flow-forward { from { stroke-dashoffset: 44; } to { stroke-dashoffset: 0; } }
 @keyframes mesh-flow-reverse { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 44; } }
 

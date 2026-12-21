@@ -23,7 +23,9 @@ export function NodeInspector({ subject, live, nodes, actions, sharing, active, 
   const bridge = kind === "bridge" && subject.bridgeId !== null
     ? live.bridges.find(item => item.bridgeId === subject.bridgeId) ?? null : null;
   const link = kind === "paired" ? linkKind(subject.node, live) : "offline";
-  const status = kind === "paired" ? link : kind === "bridge" ? (bridge ? (bridge.state === "online" ? "bridge" : "offline") : "ghost") : kind;
+  const status = kind === "paired" ? link
+    : kind === "bridge" ? (bridge ? (bridge.state === "error" ? "error" : bridge.state === "online" ? "bridge" : "offline") : "ghost")
+      : kind;
   const title = kind === "paired" ? subject.node.alias : kind === "local" ? subject.node.alias
     : bridge ? (bridge.label || bridge.bridgeUrl?.replace(/^https?:\/\//, "") || t("bridge"))
       : subject.join ? t("join") : live.bridges.length ? t("addBridge") : t("setup");

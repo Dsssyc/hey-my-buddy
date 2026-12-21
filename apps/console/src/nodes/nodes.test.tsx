@@ -7,7 +7,7 @@ import { TooltipProvider } from "../components/ui/tooltip";
 import { snapshot } from "../buddies/roles.testing";
 import { MeshCanvas } from "./MeshCanvas";
 import { NodesView } from "./NodesView";
-import { BRIDGE, LOCAL, NODE_SIZES, bridgeNodeId, cardSize, initialPositions, type Card } from "./layout";
+import { LOCAL, NODE_SIZES, bridgeNodeId, cardSize, initialPositions, type Card } from "./layout";
 import { emptyLive, liveMesh } from "./nodes.fixtures";
 import { useNodesLive } from "./use-nodes-live";
 import type { NodesLive } from "./types";
@@ -69,57 +69,63 @@ it("polls the active topology, pauses in a hidden document and immediately retri
   expect(api.nodesLive).toHaveBeenCalledTimes(4);
 });
 
-it("exposes single-node onboarding and keyboard selection for ghost targets", async () => {
+it("exposes link-only Bridge onboarding and keyboard selection for ghost targets without manual inputs", async () => {
   const { inspector, command, refreshLive } = open(emptyLive);
-  await userEvent.setup().click(within(inspector).getByRole("button", { name: "配置桥接器" }));
-  expect(within(inspector).getByRole("heading", { name: "连接个人网格" })).toBeTruthy();
   const user = userEvent.setup();
-  await user.type(within(inspector).getByRole("textbox", { name: "桥接器地址" }), "https://synthetic.invalid");
-  await user.type(within(inspector).getByLabelText("桥接器令牌"), "synthetic");
-  await user.click(within(inspector).getByRole("button", { name: "应用桥接器设置" }));
-  expect(command).toHaveBeenCalledWith("mesh_configure", { action: "add", network: { bridge: "https://synthetic.invalid", bridgeToken: "synthetic" } }, "csrf");
+  await user.click(within(inspector).getByRole("button", { name: "配置桥接器" }));
+  expect(within(inspector).getByRole("heading", { name: "连接桥接器" })).toBeTruthy();
+  expect(within(inspector).queryByLabelText("桥接器令牌")).toBeNull();
+  expect(within(inspector).queryByRole("textbox", { name: "桥接器地址" })).toBeNull();
+  const addLink = "hmb-bridge://c3ludGhldGlj";
+  await user.type(within(inspector).getByRole("textbox", { name: "桥接链接" }), addLink);
+  await user.click(within(inspector).getByRole("button", { name: "添加桥接器" }));
+  expect(command).toHaveBeenCalledWith("mesh_configure", { action: "add", bridgeLink: addLink }, "csrf");
   await waitFor(() => expect(refreshLive).toHaveBeenCalledOnce());
   const ghost = document.querySelector<HTMLElement>('[data-mesh-target="join"]')!;
   fireEvent.keyDown(ghost, { key: " " });
-  expect(within(inspector).getByRole("textbox", { name: "配对票据" })).toBe(document.activeElement);
+  expect(within(inspector).getByRole("textbox", { name: "邀请链接" })).toBe(document.activeElement);
 });
 
-it("accepts only hmb-pair tickets, rejects retired hmb-mesh links, and explains PAIRING_CONFLICT", async () => {
+it("accepts only hmb-pair invite links, rejects retired hmb-mesh links, and explains PAIRING_CONFLICT", async () => {
   const command = vi.fn(async () => ({ requestId: "ticket", status: "complete",
     peer: { nodeId: remote.nodeId, nodeName: remote.nodeName, boardId: remote.peerBoardId,
-      platform: remote.platform, arch: remote.arch, contractVersion: "0.85.0", relayRoute: remote.relayRoute } }));
+      platform: remote.platform, arch: remote.arch, contractVersion: "0.86.0", relayRoute: remote.relayRoute } }));
   const { inspector, refreshLive } = open(emptyLive, command as unknown as ReturnType<typeof vi.fn<ConsoleApi["command"]>>);
   const user = userEvent.setup();
   fireEvent.keyDown(document.querySelector('[data-mesh-target="join"]')!, { key: "Enter" });
-  const input = within(inspector).getByRole("textbox", { name: "配对票据" });
+  const input = within(inspector).getByRole("textbox", { name: "邀请链接" });
   await user.type(input, "hmb-mesh://c3ludGhldGlj");
-  await user.click(within(inspector).getByRole("button", { name: "加入并配对" }));
+  await user.click(within(inspector).getByRole("button", { name: "加入并连接" }));
   expect(command).not.toHaveBeenCalled();
   expect(within(inspector).getByRole("alert").textContent).toContain("hmb-pair://");
 
   await user.clear(input);
   const link = "hmb-pair://c3ludGhldGlj";
   await user.type(input, link);
-  await user.click(within(inspector).getByRole("radio", { name: "单向授权" }));
-  await user.click(within(inspector).getByRole("button", { name: "加入并配对" }));
+  await user.click(within(inspector).getByRole("radio", { name: "仅接受对方派发" }));
+  await user.click(within(inspector).getByRole("button", { name: "加入并连接" }));
   expect(command).toHaveBeenCalledExactlyOnceWith("mesh_pair", { target: link, bidirectional: false }, "csrf");
   expect(refreshLive).toHaveBeenCalledOnce();
 
   command.mockRejectedValueOnce(new ApiError("PAIRING_CONFLICT", "This pairing conflicts with an existing node or Bridge binding."));
   await user.type(input, link);
-  await user.click(within(inspector).getByRole("button", { name: "加入并配对" }));
-  expect(within(inspector).getByRole("alert").textContent).toBe("此配对与现有节点或桥接器绑定冲突。");
+  await user.click(within(inspector).getByRole("button", { name: "加入并连接" }));
+  expect(within(inspector).getByRole("alert").textContent).toBe("此连接与现有节点或桥接器绑定冲突。");
 });
 
-it("invites devices with one-step mesh_invite and requires confirmation before stopping inbound work", async () => {
+it("invites devices with mesh_invite, activates Bridge signaling state, and confirms inbound stop", async () => {
   const user = userEvent.setup();
   const command = vi.fn(async (operation: string) => operation === "mesh_invite"
-    ? { link: "hmb-pair://synthetic", inviteId: "inv-1", expiresAt: 1_900_000_000 }
+    ? { link: "hmb-pair://synthetic", inviteId: "inv-1", expiresAt: Math.floor(Date.now() / 1000) + 600 }
     : { accepted: true }) as unknown as ReturnType<typeof vi.fn<ConsoleApi["command"]>>;
   const { inspector } = open(liveMesh, command);
+  const bridge = document.querySelector<HTMLElement>(`[data-bridge-id="${liveMesh.bridges[0]!.bridgeId}"]`)!;
+  expect(bridge.getAttribute("data-bridge-activity")).toBe("standby");
+
   await user.click(screen.getByRole("button", { name: "邀请设备加入" }));
   expect(command).toHaveBeenCalledWith("mesh_invite", {}, "csrf");
-  expect(within(inspector).getByRole("textbox", { name: "配对票据" })).toHaveProperty("value", "hmb-pair://synthetic");
+  expect(within(inspector).getByRole("textbox", { name: "邀请链接" })).toHaveProperty("value", "hmb-pair://synthetic");
+  expect(bridge.getAttribute("data-bridge-activity")).toBe("signaling");
 
   await user.click(within(inspector).getByRole("button", { name: "停止执行" }));
   const dialog = screen.getByRole("dialog", { name: "停止本次入站执行？" });
@@ -149,11 +155,15 @@ it.each([true, false])("previews affected model services before applying separat
   expect(refreshSnapshot).toHaveBeenCalledOnce();
 });
 
-it("adds and updates a Bridge from a bridge link and maps the multi-bridge refusals", async () => {
+it("adds and updates a Bridge from a bridge link, folds technical details, and maps multi-bridge refusals", async () => {
   const user = userEvent.setup();
   const command = vi.fn(async () => ({ bridges: liveMesh.bridges })) as unknown as ReturnType<typeof vi.fn<ConsoleApi["command"]>>;
   const { inspector, refreshLive, refreshSnapshot } = open(liveMesh, command);
   await user.click(screen.getByRole("button", { name: /Home Bridge/ }));
+  expect(within(inspector).queryByText("Relay ID")).toBeNull();
+  await user.click(within(inspector).getByRole("button", { name: "技术详情" }));
+  expect(within(inspector).getByText("Relay ID")).toBeTruthy();
+
   await user.click(within(inspector).getByRole("button", { name: "移除桥接器" }));
   await user.click(within(screen.getByRole("dialog", { name: "移除此桥接器？" })).getByRole("button", { name: "移除桥接器" }));
   expect(command).toHaveBeenCalledWith("mesh_configure", { action: "remove", bridgeId: liveMesh.bridges[0]!.bridgeId }, "csrf");
@@ -162,13 +172,13 @@ it("adds and updates a Bridge from a bridge link and maps the multi-bridge refus
 
   await user.click(screen.getByRole("button", { name: "配置桥接器" }));
   const addLink = "hmb-bridge://c3ludGhldGlj";
-  await user.type(within(inspector).getByRole("textbox", { name: "桥接配置链接" }), addLink);
-  await user.click(within(inspector).getByRole("button", { name: "从链接添加" }));
+  await user.type(within(inspector).getByRole("textbox", { name: "桥接链接" }), addLink);
+  await user.click(within(inspector).getByRole("button", { name: "添加桥接器" }));
   expect(command).toHaveBeenLastCalledWith("mesh_configure", { action: "add", bridgeLink: addLink }, "csrf");
 
   await user.click(screen.getByRole("button", { name: /Home Bridge/ }));
-  await user.type(within(inspector).getByRole("textbox", { name: "桥接配置链接" }), addLink);
-  await user.click(within(inspector).getByRole("button", { name: "应用桥接配置链接" }));
+  await user.type(within(inspector).getByRole("textbox", { name: "桥接链接" }), addLink);
+  await user.click(within(inspector).getByRole("button", { name: "更新桥接器" }));
   expect(command).toHaveBeenLastCalledWith("mesh_configure", { action: "update", bridgeId: liveMesh.bridges[0]!.bridgeId, bridgeLink: addLink }, "csrf");
 
   command.mockRejectedValueOnce(new ApiError("BRIDGE_IN_USE", "Bridge has active peer bindings"));
@@ -176,29 +186,30 @@ it("adds and updates a Bridge from a bridge link and maps the multi-bridge refus
   const dialog = screen.getByRole("dialog", { name: "移除此桥接器？" });
   await user.click(within(dialog).getByRole("button", { name: "移除桥接器" }));
   await waitFor(() => expect(within(dialog).getByRole("alert").textContent)
-    .toBe("此桥接器仍在使用中。请先断开绑定的同伴或等待操作结束再移除。"));
+    .toBe("此桥接器仍在使用中。请先解除绑定的设备或等待操作结束再移除。"));
 });
 
-it("lays out many spokes and multiple Bridges deterministically without overlap and reflects Bridge selection", () => {
+it("lays out single-bridge triangle and many-spoke multi-bridge graphs deterministically without overlap", () => {
   const cards: Card[] = [localCard, ...Array.from({ length: 26 }, (_, index): Card => ({
     id: `peer-${index}`, kind: index % 2 ? "bridge" : "p2p", title: `Peer ${index}`, subtitle: "Linux", tag: "Peer",
     edgeLabel: index % 2 ? "38.2 ms · 桥接转发" : "12.5 ms · P2P", outbound: true,
-    owner: index % 2 ? "bridge:lab" : LOCAL,
+    hubId: index % 2 ? "bridge:lab" : "bridge:home",
   }))];
-  const hubs = [bridgeNodeId("home"), bridgeNodeId("lab")];
-  const positions = initialPositions(cards, hubs);
-  expect(initialPositions([localCard, ...cards.slice(1).reverse()], hubs)).toEqual(positions);
-  const boxes = [
-    { id: LOCAL, ...positions[LOCAL], ...NODE_SIZES.local },
-    ...hubs.map(id => ({ id, ...positions[id], ...NODE_SIZES.bridge })),
-    ...cards.slice(1).map(card => ({ id: card.id, ...positions[card.id], ...cardSize(card.kind) })),
-  ];
-  for (let i = 0; i < boxes.length; i++) for (const other of boxes.slice(i + 1)) {
-    const a = boxes[i]!;
-    const b = other!;
-    const separated = a.x + a.width <= b.x || b.x + b.width <= a.x
-      || a.y + a.height <= b.y || b.y + b.height <= a.y;
-    expect(separated, `${a.id} vs ${b.id}`).toBe(true);
+  for (const hubs of [[bridgeNodeId("home")], [bridgeNodeId("home"), bridgeNodeId("lab")]]) {
+    const positions = initialPositions(cards, hubs);
+    expect(initialPositions([localCard, ...cards.slice(1).reverse()], hubs)).toEqual(positions);
+    const boxes = [
+      { id: LOCAL, ...positions[LOCAL], ...NODE_SIZES.local },
+      ...hubs.map(id => ({ id, ...positions[id], ...NODE_SIZES.bridge })),
+      ...cards.slice(1).map(card => ({ id: card.id, ...positions[card.id], ...cardSize(card.kind) })),
+    ];
+    for (let i = 0; i < boxes.length; i++) for (const other of boxes.slice(i + 1)) {
+      const a = boxes[i]!;
+      const b = other!;
+      const separated = a.x + a.width <= b.x || b.x + b.width <= a.x
+        || a.y + a.height <= b.y || b.y + b.height <= a.y;
+      expect(separated, `${a.id} vs ${b.id}`).toBe(true);
+    }
   }
   const select = vi.fn();
   render(<TooltipProvider><MeshCanvas cards={[localCard, cards[1]!, cards[2]!]}
@@ -218,21 +229,25 @@ it("counts remote outbound work on the local card excluding local-node attempts"
   expect(document.querySelector('[data-mesh-target="local"]')?.textContent).toContain("入站 1 · 出站 2");
 });
 
-it("keeps Configure Bridge reachable when already networked, shows the c4 install hint and uses bridge terminology", async () => {
+it("keeps Configure Bridge reachable, shows the component install hint, and removes jargon from the UI", async () => {
   const user = userEvent.setup();
   const live: NodesLive = { ...liveMesh, c4: { ...liveMesh.c4, available: false, pinnedVersion: "0.9.0-rc.7" } };
   open(live);
   const stage = document.querySelector('[data-slot="mesh-stage"]') as HTMLElement;
   expect(stage.textContent).toContain("桥接转发");
+  expect(stage.textContent).toContain("桥接待命");
   expect(stage.textContent).toContain("桥接器");
+  expect(stage.textContent).not.toContain("c4 桥接器");
   expect(stage.textContent).not.toContain("中继");
+  expect(stage.textContent).not.toContain("票据");
+  expect(stage.textContent).not.toContain("个人信任网格");
   expect(stage.textContent).toContain("hey-my-buddy c4-install");
   expect(stage.textContent).toContain("0.9.0-rc.7");
   await user.click(within(stage).getByRole("button", { name: "配置桥接器" }));
   const inspector = screen.getByLabelText("节点检查器");
   const headings = [...inspector.querySelectorAll("h3")].map(el => el.textContent);
-  expect(headings).toEqual(["添加桥接器", "输入票据加入"]);
-  await user.click(within(stage).getByRole("button", { name: "输入票据加入" }));
+  expect(headings).toEqual(["添加桥接器", "通过邀请链接加入"]);
+  await user.click(within(stage).getByRole("button", { name: "通过邀请链接加入" }));
   const joinHeadings = [...inspector.querySelectorAll("h3")].map(el => el.textContent);
-  expect(joinHeadings).toEqual(["输入票据加入", "添加桥接器"]);
+  expect(joinHeadings).toEqual(["通过邀请链接加入", "添加桥接器"]);
 });

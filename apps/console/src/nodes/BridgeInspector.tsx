@@ -1,7 +1,9 @@
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { BridgeView } from "../types";
+import { CopyableIdentifier } from "../components/CopyableIdentifier";
 import { Button } from "../components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger, Disclosure } from "../components/ui/collapsible";
 import { Input } from "../components/ui/input";
 import { ConfirmNodeAction, DirectionSelect, Facts, InspectorSection } from "./InspectorParts";
 import { pairReply, type NodesLive, type PairingDirection } from "./types";
@@ -10,16 +12,12 @@ import type { NodeActions } from "./use-node-actions";
 const PAIR_LINK = /^hmb-pair:\/\/[\w-]+$/;
 const BRIDGE_LINK = /^hmb-bridge:\/\/[\w-]+$/;
 
-export function BridgeInspector({ live, bridge, join, actions, onMeshChange, active }: {
+export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChange, active }: {
   live: NodesLive; bridge: BridgeView | null; join: boolean; actions: NodeActions; onMeshChange: () => void; active: boolean;
 }) {
   const { t } = useTranslation("nodes");
   const id = useId();
   const [link, setLink] = useState("");
-  const [bridgeUrl, setBridgeUrl] = useState("");
-  const [token, setToken] = useState("");
-  const [secret, setSecret] = useState("");
-  const [label, setLabel] = useState("");
   const [direction, setDirection] = useState<PairingDirection>("bidirectional");
   const [remove, setRemove] = useState<HTMLButtonElement | null>(null);
   const [notice, setNotice] = useState<"ticketRedeemed" | "configured" | "updated" | null>(null);
@@ -27,6 +25,7 @@ export function BridgeInspector({ live, bridge, join, actions, onMeshChange, act
   const [addLink, setAddLink] = useState("");
   const [invalidAddLink, setInvalidAddLink] = useState(false);
   const [invalidBridgeLink, setInvalidBridgeLink] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   async function pair(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -51,20 +50,6 @@ export function BridgeInspector({ live, bridge, join, actions, onMeshChange, act
     if (await actions.run("mesh_configure", { action: "add", bridgeLink: target }, { snapshot: true })) {
       onMeshChange();
       setAddLink("");
-      setNotice("configured");
-    }
-  }
-
-  async function configure(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const network = {
-      bridge: bridgeUrl.trim(), bridgeToken: token.trim(),
-      ...(secret.trim() ? { clusterSecret: secret.trim() } : {}),
-      ...(label.trim() ? { label: label.trim() } : {}),
-    };
-    if (await actions.run("mesh_configure", { action: "add", network }, { snapshot: true })) {
-      onMeshChange();
-      setBridgeUrl(""); setToken(""); setSecret(""); setLabel("");
       setNotice("configured");
     }
   }
@@ -100,29 +85,14 @@ export function BridgeInspector({ live, bridge, join, actions, onMeshChange, act
     <form className="node-form" onSubmit={event => void addByLink(event)}>
       <label htmlFor={`${id}-add-link`}>{t("bridgeLink")}</label>
       <Input id={`${id}-add-link`} value={addLink} onChange={event => { setAddLink(event.target.value); setInvalidAddLink(false); setNotice(null); }}
-        className="font-mono" placeholder="hmb-bridge://…" autoComplete="off" spellCheck={false}
+        className="font-mono" placeholder="hmb-bridge://…" autoComplete="off" spellCheck={false} autoFocus={!join}
         aria-invalid={invalidAddLink || undefined} aria-describedby={invalidAddLink ? `${id}-add-error` : undefined} required disabled={!actions.canWrite} />
       {invalidAddLink && <p id={`${id}-add-error`} role="alert" className="node-note text-fail">{t("invalidBridgeLink")}</p>}
-      <Button type="submit" size="sm" variant="outline" className="self-start" disabled={!actions.canWrite || actions.busy || !addLink.trim()}>
+      <p className="node-note">{t("bridgeLinkNote")}</p>
+      <Button type="submit" size="sm" className="self-start" disabled={!actions.canWrite || actions.busy || !addLink.trim()}>
         {t("addByLink")}
       </Button>
       {notice === "configured" && <p role="status" className="node-note">{t("configured")}</p>}
-    </form>
-    <p className="node-note">{t("manualBridge")}</p>
-    <form className="node-form" onSubmit={event => void configure(event)}>
-      <label htmlFor={`${id}-url`}>{t("bridgeUrl")}</label>
-      <Input id={`${id}-url`} type="url" value={bridgeUrl} onChange={event => setBridgeUrl(event.target.value)}
-        required placeholder="https://bridge.example.net:8443" spellCheck={false} autoComplete="off" disabled={!actions.canWrite} />
-      <label htmlFor={`${id}-token`}>{t("token")}</label>
-      <Input id={`${id}-token`} type="password" value={token} onChange={event => setToken(event.target.value)}
-        required autoComplete="off" disabled={!actions.canWrite} />
-      <label htmlFor={`${id}-secret`}>{t("clusterSecret")}</label>
-      <Input id={`${id}-secret`} type="password" value={secret} onChange={event => setSecret(event.target.value)}
-        autoComplete="off" disabled={!actions.canWrite} />
-      <label htmlFor={`${id}-label`}>{t("bridgeLabel")}</label>
-      <Input id={`${id}-label`} value={label} onChange={event => setLabel(event.target.value)}
-        autoComplete="off" disabled={!actions.canWrite} />
-      <Button type="submit" size="sm" variant="outline" className="self-start" disabled={!actions.canWrite || actions.busy || !bridgeUrl.trim() || !token.trim()}>{t("applyBridge")}</Button>
     </form>
   </InspectorSection>;
 
@@ -133,12 +103,21 @@ export function BridgeInspector({ live, bridge, join, actions, onMeshChange, act
   const host = bridge.bridgeUrl?.replace(/^https?:\/\//, "") ?? null;
   const connectionSection = <InspectorSection title={t("connection")}>
     <Facts rows={[
-      [t("bridge"), bridge.label || host || t("bridge")],
+      [t("bridgeLabel"), bridge.label || host || t("bridge")],
       [t("bridgeUrl"), <code>{bridge.bridgeUrl ?? "—"}</code>],
-      [t("relayId"), <code>{bridge.relayId ?? "—"}</code>],
-      [t("bridgeLabel"), bridge.label ?? "—"],
       ...(bridge.lastError ? [[t("error"), <code key="lastError">{bridge.lastError}</code>] as [string, ReactNode]] : []),
     ]} />
+    <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
+      <CollapsibleTrigger className="group -ml-2.5 inline-flex h-7 items-center gap-2 rounded-md px-2.5 text-xs text-ink2">
+        <Disclosure open={detailsOpen} />{t("technicalDetails")}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-2">
+        <Facts rows={[
+          [t("bridgeId"), <CopyableIdentifier value={bridge.bridgeId} />],
+          [t("relayId"), <code>{bridge.relayId ?? "—"}</code>],
+        ]} />
+      </CollapsibleContent>
+    </Collapsible>
     <div className="node-actions">
       <Button variant="outline" size="sm" className="node-danger" disabled={!actions.canWrite}
         onClick={event => setRemove(event.currentTarget)}>{t("remove")}</Button>

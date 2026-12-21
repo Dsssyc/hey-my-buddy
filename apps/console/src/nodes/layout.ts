@@ -7,7 +7,6 @@ export const bridgeNodeId = (bridgeId: string) => `bridge:${bridgeId}`;
 export const isBridgeNodeId = (id: string) => id.startsWith("bridge:");
 export type Point = { x: number; y: number };
 export type Extent = { width: number; height: number };
-type Box = Point & Extent;
 
 export type CardKind = "local" | LinkKind;
 export type Card = {
@@ -22,8 +21,8 @@ export type Card = {
   edgeLabel?: string;
   outbound?: boolean;
   inbound?: boolean;
-  /** The node this card attaches to: Local for a direct path, or a Bridge hub. */
-  owner?: string;
+  /** The Bridge hub (`bridge:<id>`) this remote node belongs to, independent of active transport. */
+  hubId?: string;
 };
 
 export const NODE_SIZES = {
@@ -58,36 +57,71 @@ export function initialPositions(cards: Card[], hubs: readonly string[]): Record
       [JOIN]: topLeft({ x: 274, y: 0 }, NODE_SIZES.join),
     };
   }
-  const hubGap = 184;
-  const peerGap = 116;
-  const localCenter: Point = { x: -250, y: 0 };
-  const hubCenters = hubs.map((id, index) => ({
-    id,
-    center: { x: 56, y: (index - (hubs.length - 1) / 2) * hubGap },
-  }));
-  const ownerOf = (card: Card) => card.owner ?? (card.kind === "bridge" ? hubs[0]! : LOCAL);
-  const positions: Record<string, Point> = { [LOCAL]: topLeft(localCenter, NODE_SIZES.local) };
-  for (const { id, center } of hubCenters) positions[id] = topLeft(center, NODE_SIZES.bridge);
-  const groups = new Map<string, Card[]>();
+
+  const peerGap = 118;
+  const hubSet = new Set(hubs);
+  const byHub = new Map<string, Card[]>(hubs.map(id => [id, []]));
+  const unowned: Card[] = [];
   for (const card of [...cards].sort(compareId)) {
     if (card.kind === "local") continue;
-    const owner = ownerOf(card);
-    const list = groups.get(owner) ?? [];
-    list.push(card);
-    groups.set(owner, list);
+    if (card.hubId && hubSet.has(card.hubId)) byHub.get(card.hubId)!.push(card);
+    else unowned.push(card);
   }
-  for (const [owner, list] of groups) {
-    if (owner === LOCAL) {
-      list.forEach((card, index) => {
-        positions[card.id] = topLeft({ x: localCenter.x, y: localCenter.y + 132 + index * peerGap }, cardSize(card.kind));
-      });
+
+  if (hubs.length === 1) {
+    const hubId = hubs[0]!;
+    const peers = byHub.get(hubId)!;
+    const baselineY = 46;
+    const localCenter: Point = { x: -300, y: baselineY };
+    const positions: Record<string, Point> = {
+      [LOCAL]: topLeft(localCenter, NODE_SIZES.local),
+      [hubId]: topLeft({ x: 0, y: -128 }, NODE_SIZES.bridge),
+    };
+    peers.forEach((card, index) => {
+      const y = baselineY + (index - (peers.length - 1) / 2) * peerGap;
+      positions[card.id] = topLeft({ x: 300, y }, cardSize(card.kind));
+    });
+    unowned.forEach((card, index) => {
+      positions[card.id] = topLeft({ x: localCenter.x, y: localCenter.y + 132 + index * peerGap }, cardSize(card.kind));
+    });
+    return positions;
+  }
+
+  const bandGap = 48;
+  const localCenter: Point = { x: -290, y: 0 };
+  const bridgeX = -20;
+  const remoteX = 345;
+  const positions: Record<string, Point> = { [LOCAL]: topLeft(localCenter, NODE_SIZES.local) };
+  const bands = hubs.map(id => {
+    const list = byHub.get(id)!;
+    const height = list.length <= 1 ? 184 : Math.max(184, 108 + (list.length - 1) * peerGap + 48);
+    return { id, list, height };
+  });
+  const totalHeight = bands.reduce((sum, band) => sum + band.height, 0) + Math.max(0, bands.length - 1) * bandGap;
+  let cursor = -totalHeight / 2;
+
+  for (const { id, list, height } of bands) {
+    const top = cursor;
+    const bottom = cursor + height;
+    const center = (top + bottom) / 2;
+    cursor = bottom + bandGap;
+    const upper = center <= 0;
+    // Place each Bridge toward the outer vertical edge of its band so direct P2P links from Local stay clear of the hub.
+    const hubY = upper ? top + NODE_SIZES.bridge.height / 2 + 4 : bottom - NODE_SIZES.bridge.height / 2 - 4;
+    positions[id] = topLeft({ x: bridgeX, y: hubY }, NODE_SIZES.bridge);
+    if (list.length === 1) {
+      const peerY = upper ? bottom - 48 : top + 48;
+      positions[list[0]!.id] = topLeft({ x: remoteX, y: peerY }, cardSize(list[0]!.kind));
     } else {
-      const hub = hubCenters.find(item => item.id === owner) ?? hubCenters[0]!;
       list.forEach((card, index) => {
-        const y = hub.center.y + (index - (list.length - 1) / 2) * peerGap;
-        positions[card.id] = topLeft({ x: hub.center.x + 360, y }, cardSize(card.kind));
+        const y = upper ? top + 108 + index * peerGap : bottom - 108 - index * peerGap;
+        positions[card.id] = topLeft({ x: remoteX, y }, cardSize(card.kind));
       });
     }
   }
+
+  unowned.forEach((card, index) => {
+    positions[card.id] = topLeft({ x: localCenter.x, y: localCenter.y + 132 + index * peerGap }, cardSize(card.kind));
+  });
   return positions;
 }

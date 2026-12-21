@@ -30,6 +30,7 @@ const MeshErrorCopy: Record<string, string> = {
 
 export function useNodeActions({ api, csrf, writable, refreshLive, refreshSnapshot, onExpired }: Commands) {
   const [busy, setBusy] = useState(false);
+  const [busyOperation, setBusyOperation] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const running = useRef(false);
 
@@ -37,6 +38,7 @@ export function useNodeActions({ api, csrf, writable, refreshLive, refreshSnapsh
     if (!writable || running.current) return null;
     running.current = true;
     setBusy(true);
+    setBusyOperation(operation);
     setError(null);
     try {
       const result = await api.command(operation, params, csrf);
@@ -56,11 +58,12 @@ export function useNodeActions({ api, csrf, writable, refreshLive, refreshSnapsh
       } finally {
         running.current = false;
         setBusy(false);
+        setBusyOperation(null);
       }
     }
   }
 
-  return { run, busy, error, canWrite: writable && !busy };
+  return { run, busy, busyOperation, error, canWrite: writable && !busy };
 }
 
 export type NodeActions = ReturnType<typeof useNodeActions>;

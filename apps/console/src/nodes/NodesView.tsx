@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Globe, Plus, Ticket } from "lucide-react";
+import { Globe, Link2, Plus } from "lucide-react";
 import { useTranslation, type UseTranslationResponse } from "react-i18next";
 import { errorText, type ConsoleApi } from "../api";
 import { Button } from "../components/ui/button";
@@ -49,7 +49,6 @@ function meshTiles(snapshot: Snapshot, live: NodesLive, t: Translate): Tile[] {
     const fromPeer = inbound.filter(execution => execution.boardId === boardId).length;
     const rtt = peerFor(node, live.bridges)?.selectedPath?.rttMs;
     const transport = kind === "p2p" ? t("transport.p2p") : kind === "bridge" ? t("transport.bridge") : undefined;
-    const ownerId = owner && kind !== "p2p" ? bridgeNodeId(owner.bridgeId) : LOCAL;
     tiles.push({
       subject: { kind: "paired", node },
       card: {
@@ -59,7 +58,7 @@ function meshTiles(snapshot: Snapshot, live: NodesLive, t: Translate): Tile[] {
           : t(kind === "offline" ? "offline" : "idle"),
         enabled: enabledTag(node.nodeId), outbound: outbound > 0, inbound: fromPeer > 0,
         edgeLabel: transport && (rtt == null ? transport : `${formatRtt(rtt)} · ${transport}`),
-        owner: ownerId,
+        hubId: owner ? bridgeNodeId(owner.bridgeId) : undefined,
       },
     });
   }
@@ -80,6 +79,18 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
   const sharing = useMeshSharing(actions);
   const tiles = useMemo(() => live ? meshTiles(snapshot, live, t) : [], [live, snapshot, t]);
   const cards = useMemo(() => tiles.map(tile => tile.card), [tiles]);
+  const signalingBridgeIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!live) return ids;
+    if (sharing.signalingBridgeId) ids.add(sharing.signalingBridgeId);
+    if (actions.busyOperation === "mesh_pair" || actions.busyOperation === "mesh_configure") {
+      for (const bridge of live.bridges) {
+        if (bridge.state === "online") ids.add(bridge.bridgeId);
+      }
+    }
+    return ids;
+  }, [live, sharing.signalingBridgeId, actions.busyOperation]);
+
   if (!live) return <div className="nodes-loading">
     {readError != null ? <><p role="alert">{errorText(readError)}</p><Button variant="outline" size="sm" onClick={() => void refreshLive()}>{t("retry")}</Button></>
       : <p role="status">{t("loading")}</p>}
@@ -102,7 +113,7 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
   const invite = () => {
     if (!inviteBridge) return;
     select(LOCAL);
-    void sharing.makeTicket(live.bridges.length > 1 ? inviteBridge.bridgeId : undefined);
+    void sharing.makeTicket(live.bridges.length > 1 ? inviteBridge.bridgeId : undefined, inviteBridge.bridgeId);
   };
 
   return <div className="nodes-workspace" data-slot="nodes-workspace">
@@ -120,7 +131,7 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
             })}</p>}
           </div>
           {configured ? <ul className="mesh-legend" aria-label={t("legend")}>
-              {(["p2p", "bridge", "offline"] as const).map(kind =>
+              {(["p2p", "bridge", "standby", "offline"] as const).map(kind =>
                 <li key={kind} data-mesh-kind={kind}><i aria-hidden="true" />{t(`link.${kind}`)}</li>)}
             </ul> : <p>{t("singleNodeHint")}</p>}
           {!live.c4.available && <p className="mesh-c4-hint" role="status">
@@ -133,13 +144,20 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
           </Button>
           <Button variant="outline" size="sm" onClick={() => select(JOIN)}><Plus aria-hidden="true" />{t("join")}</Button>
           {configured && inviteBridge && <Button size="sm" disabled={!actions.canWrite}
-            onClick={invite}><Ticket aria-hidden="true" />{t("inviteDevice")}</Button>}
+            onClick={invite}><Link2 aria-hidden="true" />{t("inviteDevice")}</Button>}
         </div>
       </header>
       {readError != null && <div className="mesh-read-notice" role="alert">
         <span>{errorText(readError)}</span><Button size="sm" variant="outline" onClick={() => void refreshLive()}>{t("retry")}</Button>
       </div>}
-      <MeshCanvas cards={cards} bridges={live.bridges} selected={selected} onSelect={select} active={active && visible} />
+      <MeshCanvas
+        cards={cards}
+        bridges={live.bridges}
+        selected={selected}
+        onSelect={select}
+        active={active && visible}
+        signalingBridgeIds={signalingBridgeIds}
+      />
     </div>
     <NodeInspector subject={subject} live={live} nodes={snapshot.executionNodes} actions={actions} sharing={sharing} active={active}
       onSetup={() => select(BRIDGE)} />

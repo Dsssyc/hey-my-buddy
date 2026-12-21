@@ -19,16 +19,16 @@ const command = (page: Page, operation: string) => page.waitForResponse(response
 
 test.use({ locale: "en-US", colorScheme: "dark", reducedMotion: "reduce" });
 
-test("shows single-node onboarding, focuses ticket input, and saves local alias", async ({ page, context }, testInfo) => {
+test("shows single-node onboarding, focuses invite link input, and saves local alias", async ({ page, context }, testInfo) => {
   const { inspector, canvas, stage } = await openNodes(page, context, testInfo.testId, false);
-  await expect(stage.getByRole("heading", { name: "Single-node mode" })).toBeVisible();
+  await expect(stage.getByRole("heading", { name: "This device only" })).toBeVisible();
   const local = node(page, "local");
   await expect(local).toBeVisible();
   await expect(canvas.locator("[data-mesh-target][data-mesh-kind=ghost]")).toHaveCount(2);
   await expect(canvas.locator("[data-mesh-pill]")).toHaveCount(0);
   await node(page, "join").focus();
   await page.keyboard.press("Space");
-  await expect(inspector.getByRole("textbox", { name: "Pairing ticket" })).toBeFocused();
+  await expect(inspector.getByRole("textbox", { name: "Invite link" })).toBeFocused();
   await local.press("Enter");
   const alias = inspector.getByRole("textbox", { name: "Alias" });
   await alias.fill("Workshop");
@@ -40,27 +40,27 @@ test("shows single-node onboarding, focuses ticket input, and saves local alias"
   await expect(page.locator('[data-slot="execution-target"]')).toHaveCount(0);
 });
 
-test("configures a Bridge and generates a one-step pairing ticket with mesh config included", async ({ page, context }, testInfo) => {
+test("adds a Bridge strictly via bridge link and generates a one-step invite link with Bridge config included", async ({ page, context }, testInfo) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const { inspector, canvas, stage } = await openNodes(page, context, testInfo.testId, false);
   await stage.locator("header").getByRole("button", { name: "Configure Bridge" }).click();
-  await inspector.getByRole("textbox", { name: "Bridge URL" }).fill("https://bridge-new.synthetic.invalid");
-  await inspector.getByLabel("Bridge token").fill("synthetic-token");
-  await inspector.getByLabel("Cluster secret (optional)").fill("a".repeat(64));
+  await expect(inspector.getByLabel("Bridge token")).toHaveCount(0);
+  const newLink = meshLink("hmb-bridge", { v: 1, bridge: "https://bridge-new.synthetic.invalid", bridgeToken: "synthetic-token" });
+  await inspector.getByRole("textbox", { name: "Bridge link" }).fill(newLink);
   const configure = command(page, "mesh_configure");
-  await inspector.getByRole("button", { name: "Apply Bridge settings" }).click();
+  await inspector.getByRole("button", { name: "Add Bridge" }).click();
   expect((await configure).request().postDataJSON().params).toEqual({
     action: "add",
-    network: { bridge: "https://bridge-new.synthetic.invalid", bridgeToken: "synthetic-token", clusterSecret: "a".repeat(64) },
+    bridgeLink: newLink,
   });
-  await expect(canvas.getByRole("button", { name: "c4 Bridge", exact: true })).toBeVisible();
-  await expect(inspector.getByLabel("Bridge token")).toHaveValue("");
+  await expect(canvas.getByRole("button", { name: "Bridge", exact: true })).toBeVisible();
+  await expect(inspector.getByRole("textbox", { name: "Bridge link" })).toHaveValue("");
   const invite = command(page, "mesh_invite");
   await stage.getByRole("button", { name: "Invite device" }).click();
   expect((await invite).request().postDataJSON().params).toEqual({});
-  const ticket = inspector.getByRole("textbox", { name: "Pairing ticket" });
-  await expect(ticket).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await ticket.inputValue());
+  const inviteInput = inspector.getByRole("textbox", { name: "Invite link" });
+  await expect(inviteInput).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await inviteInput.inputValue());
 });
 
 for (const [theme, language] of [["dark", "en-US"], ["light", "zh-CN"]] as const) {
@@ -121,15 +121,26 @@ for (const [theme, language] of [["dark", "en-US"], ["light", "zh-CN"]] as const
 test.describe("multi-bridge topology", () => {
   test.use({ locale: "en-US", colorScheme: "dark", viewport: { width: 1440, height: 900 } });
 
-  test("renders one hub per configured Bridge, joins each peer to its owning Bridge, and uses the selected Bridge for invitations", async ({ page, context }, testInfo) => {
+  test("renders symmetric standby affiliation for P2P peers, active amber legs for forwarded peers, and signaling state on invite", async ({ page, context }, testInfo) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     const { canvas, inspector, stage } = await openNodes(page, context, testInfo.testId, true);
     await expect(canvas.locator("[data-mesh-kind=bridge][data-bridge-id]")).toHaveCount(2);
-    await expect(bridgeHub(page, homeBridge)).toHaveAccessibleName("Home Bridge · c4 Bridge");
-    await expect(bridgeHub(page, labBridge)).toHaveAccessibleName("Lab Bridge · c4 Bridge");
-    await expect(canvas.locator('[data-link="bridge-uplink"]')).toHaveCount(2);
+    await expect(bridgeHub(page, homeBridge)).toHaveAccessibleName("Home Bridge · Bridge");
+    await expect(bridgeHub(page, labBridge)).toHaveAccessibleName("Lab Bridge · Bridge");
+    // Home Bridge owns P2P peer (Windows lab) -> standby on both Local->Home and Home->Windows, plus active P2P edge.
+    // Lab Bridge owns forwarded peer -> active amber on both Local->Lab and Lab->Peer.
+    await expect(bridgeHub(page, homeBridge)).toHaveAttribute("data-bridge-activity", "standby");
+    await expect(bridgeHub(page, labBridge)).toHaveAttribute("data-bridge-activity", "forwarding");
+    await expect(canvas.locator('[data-link="bridge-standby"]')).toHaveCount(2);
+    await expect(canvas.locator('[data-link="bridge-active"]')).toHaveCount(1);
     await expect(canvas.locator('[data-link="bridge"]')).toHaveCount(1);
     await expect(canvas.locator('[data-link="p2p"]')).toHaveCount(1);
+
+    await bridgeHub(page, homeBridge).click();
+    await expect(canvas.locator('[data-link="bridge-standby"][data-highlighted="true"]')).toHaveCount(2);
+    await expect(inspector.getByText("Relay ID")).toHaveCount(0);
+    await inspector.getByRole("button", { name: "Technical details" }).click();
+    await expect(inspector.getByText("Relay ID")).toBeVisible();
 
     await bridgeHub(page, labBridge).click();
     await expect(inspector.getByRole("heading", { name: "Lab Bridge" })).toBeVisible();
@@ -137,7 +148,15 @@ test.describe("multi-bridge topology", () => {
     const invite = command(page, "mesh_invite");
     await stage.getByRole("button", { name: "Invite device" }).click();
     expect((await invite).request().postDataJSON().params).toEqual({ bridgeId: labBridge });
-    await expect(inspector.getByRole("textbox", { name: "Pairing ticket" })).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
+    await expect(inspector.getByRole("textbox", { name: "Invite link" })).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
+
+    // Inviting on the standby Home Bridge promotes it to signaling until paired or cleared.
+    await bridgeHub(page, homeBridge).click();
+    const homeInvite = command(page, "mesh_invite");
+    await stage.getByRole("button", { name: "Invite device" }).click();
+    expect((await homeInvite).request().postDataJSON().params).toEqual({ bridgeId: homeBridge });
+    await expect(bridgeHub(page, homeBridge)).toHaveAttribute("data-bridge-activity", "signaling");
+    await expect(canvas.locator('[data-link="bridge-signaling"]')).toHaveCount(1);
 
     // Updating through a Bridge link reaches the selected Bridge.
     await bridgeHub(page, labBridge).click();
@@ -145,20 +164,20 @@ test.describe("multi-bridge topology", () => {
     const updateForm = inspector.getByRole("textbox", { name: "Bridge link" });
     await updateForm.fill(link);
     const update = command(page, "mesh_configure");
-    await inspector.getByRole("button", { name: "Apply bridge link" }).click();
+    await inspector.getByRole("button", { name: "Update Bridge" }).click();
     expect((await update).request().postDataJSON().params).toEqual({ action: "update", bridgeId: labBridge, bridgeLink: link });
-    await expect(bridgeHub(page, labBridge)).toHaveAccessibleName("Renamed Lab · c4 Bridge");
+    await expect(bridgeHub(page, labBridge)).toHaveAccessibleName("Renamed Lab · Bridge");
 
     // Adding a Bridge from a link adds its own hub, and an unused Bridge can be removed.
     await stage.getByRole("button", { name: "Configure Bridge" }).click();
     const tempLink = meshLink("hmb-bridge", { v: 1, bridge: "https://bridge-temp.synthetic.invalid", bridgeToken: "temp-token", label: "Temp Bridge" });
     await inspector.getByRole("textbox", { name: "Bridge link" }).fill(tempLink);
     const add = command(page, "mesh_configure");
-    await inspector.getByRole("button", { name: "Add from link" }).click();
+    await inspector.getByRole("button", { name: "Add Bridge" }).click();
     expect((await add).request().postDataJSON().params).toEqual({ action: "add", bridgeLink: tempLink });
     await expect(canvas.locator("[data-mesh-kind=bridge][data-bridge-id]")).toHaveCount(3);
-    await expect(canvas.getByRole("button", { name: "Temp Bridge · c4 Bridge" })).toBeVisible();
-    await canvas.getByRole("button", { name: "Temp Bridge · c4 Bridge" }).click();
+    await expect(canvas.getByRole("button", { name: "Temp Bridge · Bridge" })).toBeVisible();
+    await canvas.getByRole("button", { name: "Temp Bridge · Bridge" }).click();
     await inspector.getByRole("button", { name: "Remove Bridge" }).click();
     const removal = page.getByRole("dialog", { name: "Remove this Bridge?" });
     const remove = command(page, "mesh_configure");
@@ -219,11 +238,11 @@ test("redeems a pairing ticket in one step and shows the paired node immediately
     },
   };
   const ticket = meshLink("hmb-pair", ticketPayload);
-  await page.getByRole("button", { name: "Join with ticket" }).click();
-  await inspector.getByRole("textbox", { name: "Pairing ticket" }).fill(ticket);
-  await inspector.getByRole("radio", { name: "One-way" }).click();
+  await page.getByRole("button", { name: "Join with invite link" }).click();
+  await inspector.getByRole("textbox", { name: "Invite link" }).fill(ticket);
+  await inspector.getByRole("radio", { name: "Receive tasks only" }).click();
   const paired = command(page, "mesh_pair");
-  await inspector.getByRole("button", { name: "Join & pair" }).click();
+  await inspector.getByRole("button", { name: "Join & connect" }).click();
   expect((await paired).request().postDataJSON().params).toEqual({ target: ticket, bidirectional: false });
   await expect(canvas.getByRole("button", { name: "Dev VM · Shared account" })).toBeVisible();
 });
