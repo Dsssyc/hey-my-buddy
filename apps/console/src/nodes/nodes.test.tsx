@@ -133,10 +133,11 @@ it("focuses the invite section without side effects, orders local sections clean
   };
   const { inspector } = open(withStopped, command);
   const headings = [...inspector.querySelectorAll("h3")].map(el => el.textContent);
-  expect(headings).toEqual(["节点身份", "邀请其他设备"]);
-  expect(within(inspector).getByRole("radio", { name: "当前入站 (1)" }).getAttribute("aria-checked")).toBe("true");
-  const peersTab = within(inspector).getByRole("radio", { name: "入站设备 (1)" });
-  const manageLink = within(inspector).getByRole("link", { name: "管理此节点的 Buddy" });
+  expect(headings).toEqual(["节点详情", "邀请其他设备"]);
+  expect(inspector.querySelector("header")?.textContent).not.toContain("本机执行节点");
+  expect(within(inspector).getByRole("tab", { name: "当前入站 1" }).getAttribute("aria-selected")).toBe("true");
+  const peersTab = within(inspector).getByRole("tab", { name: "入站设备 1" });
+  const manageLink = within(inspector).getByRole("link", { name: /管理此节点的 Buddy/ });
   expect(manageLink.getAttribute("href")).toBe(`#buddies/models/node/${encodeURIComponent(localNode.nodeId)}`);
   expect(inspector.textContent).not.toContain("finished-model");
   expect(within(inspector).queryByRole("checkbox")).toBeNull();
@@ -179,9 +180,11 @@ it.each([true, false])("previews affected model services before leaving shared c
   const { inspector, refreshLive, refreshSnapshot } = open(liveMesh, command);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: /Windows lab/ }));
-  expect([...inspector.querySelectorAll("h3")].map(el => el.textContent)).toEqual(["节点与链路", "默认并发"]);
-  expect([...inspector.querySelectorAll("dt")].slice(0, 2).map(el => el.textContent)).toEqual(["节点原名", "别名"]);
+  expect([...inspector.querySelectorAll("h3")].map(el => el.textContent)).toEqual(["节点详情", "默认并发"]);
+  expect([...inspector.querySelectorAll("dt")].slice(0, 4).map(el => el.textContent)).toEqual(["原名", "别名", "标识", "平台"]);
   const header = inspector.querySelector("header") as HTMLElement;
+  expect(header.textContent).not.toContain("已连接远端节点");
+  expect(header.textContent).toContain("P2P 直连");
   expect(within(header).getByRole("button", { name: "解绑" })).toBeTruthy();
 
   const shareBox = within(inspector).getByRole("checkbox", { name: "默认并入共享并发组" });
@@ -236,7 +239,8 @@ it("adds, renames, and updates a Bridge, folds technical details, and maps multi
   }, "csrf");
   expect(refreshSnapshot).not.toHaveBeenCalled();
 
-  await user.click(within(inspector).getByRole("button", { name: "移除桥接器" }));
+  const bridgeHeader = inspector.querySelector("header") as HTMLElement;
+  await user.click(within(bridgeHeader).getByRole("button", { name: "移除" }));
   await user.click(within(screen.getByRole("dialog", { name: "移除此桥接器？" })).getByRole("button", { name: "移除桥接器" }));
   expect(command).toHaveBeenLastCalledWith("mesh_configure", { action: "remove", bridgeId: liveMesh.bridges[0]!.bridgeId }, "csrf");
   expect(refreshLive).toHaveBeenCalledTimes(3);
@@ -254,7 +258,7 @@ it("adds, renames, and updates a Bridge, folds technical details, and maps multi
   expect(command).toHaveBeenLastCalledWith("mesh_configure", { action: "update", bridgeId: liveMesh.bridges[0]!.bridgeId, bridgeLink: addLink }, "csrf");
 
   command.mockRejectedValueOnce(new ApiError("BRIDGE_IN_USE", "Bridge has active peer bindings"));
-  await user.click(within(inspector).getByRole("button", { name: "移除桥接器" }));
+  await user.click(within(bridgeHeader).getByRole("button", { name: "移除" }));
   const dialog = screen.getByRole("dialog", { name: "移除此桥接器？" });
   await user.click(within(dialog).getByRole("button", { name: "移除桥接器" }));
   await waitFor(() => expect(within(dialog).getByRole("alert").textContent)

@@ -1,17 +1,15 @@
-import { ArrowUpRight } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { z } from "zod";
 import { errorText } from "../api";
-import { buddyHash } from "../buddies/navigation";
 import { CopyableIdentifier } from "../components/CopyableIdentifier";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { locale } from "../i18n";
-import { formatNumber } from "../i18n/format";
+import { byteText } from "../settings/storage-display";
 import type { ExecutionNode } from "../types";
-import { Facts, InlineAlias, InspectorSection } from "./InspectorParts";
+import { Facts, InlineAlias, InspectorSection, NodeBuddyEntry } from "./InspectorParts";
 import { accountScopePreview, type NodesLive } from "./types";
 import { bridgeFor, linkKind, peerFor } from "./topology";
 import type { NodeActions } from "./use-node-actions";
@@ -21,11 +19,11 @@ export function formatRtt(ms: number) {
 }
 
 function bytes(value: number | null | undefined) {
-  return value == null ? "—" : `${formatNumber(value)} B`;
+  return value == null ? "—" : byteText(value);
 }
 
-export function PairedInspector({ node, live, actions, active }: {
-  node: ExecutionNode; live: NodesLive; actions: NodeActions; active: boolean;
+export function PairedInspector({ node, live, enabledCount, actions, active }: {
+  node: ExecutionNode; live: NodesLive; enabledCount: number; actions: NodeActions; active: boolean;
 }) {
   const { t } = useTranslation("nodes");
   const scopeControl = useRef<HTMLButtonElement>(null);
@@ -54,22 +52,31 @@ export function PairedInspector({ node, live, actions, active }: {
   }
 
   return <>
-    <InspectorSection title={t("telemetry")}>
+    <InspectorSection title={t("nodeDetails")}>
       <Facts rows={[
         [t("nodeName"), node.nodeName],
         [t("alias"), <InlineAlias key={node.nodeId} value={node.userAlias} placeholder={node.nodeName}
           disabled={!actions.canWrite}
           onSave={async nodeAlias => Boolean(await actions.run("node_rename", { nodeId: node.nodeId, nodeAlias }, { snapshot: true }))} />],
-        [t("nodeId"), <CopyableIdentifier value={node.nodeId} />],
+        [t("id"), <CopyableIdentifier value={node.nodeId} />],
         [t("platform"), <code>{node.platform} / {node.arch}</code>],
         [t("bridge"), <code>{bridgeName ?? "—"}</code>],
-        [t("transportPath"), <span data-mesh-kind={kind}>{t(`link.${kind}`)}{telemetry?.kind ? ` · ${telemetry.kind}` : ""}</span>],
-        [t("rtt"), <code>{telemetry?.rttMs != null ? formatRtt(telemetry.rttMs) : "—"}</code>],
-        [t("sent"), <code>{bytes(telemetry?.sentBytes)}</code>], [t("received"), <code>{bytes(telemetry?.receivedBytes)}</code>],
       ]} />
-      <Button asChild size="sm" variant="outline" className="self-start">
-        <a href={buddyHash({ view: "models", nodeId: node.nodeId })}>{t("manageBuddies")}<ArrowUpRight aria-hidden="true" /></a>
-      </Button>
+      <dl className="node-metrics" data-slot="node-metrics">
+        <div>
+          <dt>{t("rtt")}</dt>
+          <dd>{telemetry?.rttMs != null ? formatRtt(telemetry.rttMs) : "—"}</dd>
+        </div>
+        <div>
+          <dt>{t("sent")}</dt>
+          <dd>{bytes(telemetry?.sentBytes)}</dd>
+        </div>
+        <div>
+          <dt>{t("received")}</dt>
+          <dd>{bytes(telemetry?.receivedBytes)}</dd>
+        </div>
+      </dl>
+      <NodeBuddyEntry nodeId={node.nodeId} enabledCount={enabledCount} />
     </InspectorSection>
     <InspectorSection title={t("concurrencyScope")}>
       <label className="node-checkbox">

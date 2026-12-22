@@ -1,9 +1,12 @@
+import { ArrowUpRight } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { errorText } from "../api";
+import { buddyHash } from "../buddies/navigation";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { Segmented, SegmentedItem } from "../components/ui/segmented";
+import { formatNumber } from "../i18n/format";
 import type { PairingDirection } from "./types";
 
 export function InspectorSection({ title, children }: { title: string; children: ReactNode }) {
@@ -14,8 +17,19 @@ export function InspectorSection({ title, children }: { title: string; children:
 }
 
 export function Facts({ rows }: { rows: [string, ReactNode][] }) {
-  return <dl className="node-facts">{rows.map(([label, value]) =>
+  return <dl className="node-facts-card">{rows.map(([label, value]) =>
     <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
+}
+
+export function NodeBuddyEntry({ nodeId, enabledCount }: { nodeId: string; enabledCount: number }) {
+  const { t } = useTranslation("nodes");
+  return <a className="node-buddy-entry" href={buddyHash({ view: "models", nodeId })}>
+    <span className="node-buddy-entry-label">{t("manageBuddies")}</span>{" "}
+    <span className="node-buddy-entry-meta">
+      <span>{t("enabled", { n: formatNumber(enabledCount) })}</span>
+      <ArrowUpRight className="size-3.5" aria-hidden="true" />
+    </span>
+  </a>;
 }
 
 export function InlineAlias({
@@ -61,7 +75,7 @@ export function InlineAlias({
     />
     <span className="node-fact-alias-action">
       {dirty && <Button size="sm" variant="outline" type="submit" aria-label={t("saveAlias")} disabled={disabled}
-        className="h-6 px-2 text-xs">{t("save")}</Button>}
+        className="px-2 text-xs">{t("save")}</Button>}
     </span>
   </form>;
 }

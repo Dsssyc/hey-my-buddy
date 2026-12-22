@@ -78,6 +78,13 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
   const commands = { api, csrf: snapshot.csrfToken, writable, refreshLive, refreshSnapshot, onExpired };
   const actions = useNodeActions(commands);
   const sharing = useMeshSharing(actions);
+  const enabledByNode = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const buddy of snapshot.buddies) {
+      if (buddy.enabled) counts.set(buddy.nodeId, (counts.get(buddy.nodeId) ?? 0) + 1);
+    }
+    return counts;
+  }, [snapshot.buddies]);
   const tiles = useMemo(() => live ? meshTiles(snapshot, live, t) : [], [live, snapshot, t]);
   const cards = useMemo(() => tiles.map(tile => tile.card), [tiles]);
   const signalingBridgeIds = useMemo(() => {
@@ -143,7 +150,7 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
         signalingBridgeIds={signalingBridgeIds}
       />
     </div>
-    <NodeInspector subject={subject} live={live} nodes={snapshot.executionNodes} actions={actions} sharing={sharing} active={active}
-      onSetup={() => select(BRIDGE)} inviteFocus={inviteFocus} />
+    <NodeInspector subject={subject} live={live} nodes={snapshot.executionNodes} enabledByNode={enabledByNode}
+      actions={actions} sharing={sharing} active={active} onSetup={() => select(BRIDGE)} inviteFocus={inviteFocus} />
   </div>;
 }

@@ -1,26 +1,26 @@
-import { ArrowUpRight, Copy } from "lucide-react";
+import { Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { buddyHash } from "../buddies/navigation";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { Segmented, SegmentedItem } from "../components/ui/segmented";
 import { CopyableIdentifier } from "../components/CopyableIdentifier";
 import { formatDateTime, formatNumber } from "../i18n/format";
 import type { ExecutionNode } from "../types";
-import { ConfirmNodeAction, Facts, InlineAlias, InspectorSection } from "./InspectorParts";
+import { ConfirmNodeAction, Facts, InlineAlias, InspectorSection, NodeBuddyEntry } from "./InspectorParts";
 import type { MeshSharing } from "./use-mesh-sharing";
 import type { NodeActions } from "./use-node-actions";
 import { stopBinding, type InboundExecution, type NodesLive } from "./types";
 
-export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, active, inviteFocus }: {
-  node: ExecutionNode; live: NodesLive; nodes: ExecutionNode[]; actions: NodeActions; sharing: MeshSharing;
+export function LocalInspector({ node, live, nodes, enabledCount, actions, sharing, onSetup, active, inviteFocus }: {
+  node: ExecutionNode; live: NodesLive; nodes: ExecutionNode[]; enabledCount: number; actions: NodeActions; sharing: MeshSharing;
   onSetup: () => void; active: boolean; inviteFocus?: { seq: number; bridgeId: string | null };
 }) {
   const { t } = useTranslation("nodes");
   const [stop, setStop] = useState<{ execution: InboundExecution; trigger: HTMLButtonElement } | null>(null);
   const [unbindPeer, setUnbindPeer] = useState<{ boardId: string; trigger: HTMLButtonElement } | null>(null);
   const [inboundTab, setInboundTab] = useState<"active" | "peers">("active");
+  const activeTabRef = useRef<HTMLButtonElement>(null);
+  const peersTabRef = useRef<HTMLButtonElement>(null);
   const [inviteBridgeId, setInviteBridgeId] = useState<string | null>(inviteFocus?.bridgeId ?? null);
   const inviteButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -48,19 +48,21 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
     <Button type="button" variant="ghost" size="icon-sm" aria-label={t("copyLink", { label })}
       onClick={() => void sharing.copy(value)}><Copy aria-hidden="true" /></Button>
   </div>;
+  const switchInboundTab = (next: "active" | "peers") => {
+    setInboundTab(next);
+    (next === "active" ? activeTabRef : peersTabRef).current?.focus();
+  };
   return <>
-    <InspectorSection title={t("identity")}>
+    <InspectorSection title={t("nodeDetails")}>
       <Facts rows={[
         [t("nodeName"), node.nodeName],
         [t("alias"), <InlineAlias key={node.nodeId} value={node.userAlias} placeholder={node.nodeName}
           disabled={!actions.canWrite}
           onSave={async nodeAlias => Boolean(await actions.run("node_rename", { nodeId: node.nodeId, nodeAlias }, { snapshot: true }))} />],
-        [t("nodeId"), <CopyableIdentifier value={node.nodeId} />],
+        [t("id"), <CopyableIdentifier value={node.nodeId} />],
         [t("platform"), <code>{node.platform} / {node.arch}</code>],
       ]} />
-      <Button asChild size="sm" variant="outline" className="self-start">
-        <a href={buddyHash({ view: "models", nodeId: node.nodeId })}>{t("manageBuddies")}<ArrowUpRight aria-hidden="true" /></a>
-      </Button>
+      <NodeBuddyEntry nodeId={node.nodeId} enabledCount={enabledCount} />
     </InspectorSection>
     <InspectorSection title={t("share")}>
       {shareable ? <>
@@ -88,11 +90,26 @@ export function LocalInspector({ node, live, nodes, actions, sharing, onSetup, a
       </> : <Button size="sm" variant="outline" className="self-start" onClick={onSetup}>{t("configure")}</Button>}
     </InspectorSection>
     <section className="node-inspector-section">
-      <Segmented value={inboundTab} onValueChange={next => setInboundTab(next === "peers" ? "peers" : "active")}
-        className="node-segments" aria-label={t("inboundSection")}>
-        <SegmentedItem value="active">{t("inboundExecutions")} ({formatNumber(executions.length)})</SegmentedItem>
-        <SegmentedItem value="peers">{t("inboundPeers")} ({formatNumber(live.inboundPeers.length)})</SegmentedItem>
-      </Segmented>
+      <div className="node-tabs" role="tablist" aria-label={t("inboundSection")}
+        onKeyDown={event => {
+          if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+            event.preventDefault();
+            switchInboundTab(inboundTab === "active" ? "peers" : "active");
+          }
+        }}>
+        <button ref={activeTabRef} type="button" role="tab" className="node-tab"
+          aria-selected={inboundTab === "active"} tabIndex={inboundTab === "active" ? 0 : -1}
+          onClick={() => setInboundTab("active")}>
+          <span>{t("inboundExecutions")}</span>{" "}
+          <span className="node-tab-count">{formatNumber(executions.length)}</span>
+        </button>
+        <button ref={peersTabRef} type="button" role="tab" className="node-tab"
+          aria-selected={inboundTab === "peers"} tabIndex={inboundTab === "peers" ? 0 : -1}
+          onClick={() => setInboundTab("peers")}>
+          <span>{t("inboundPeers")}</span>{" "}
+          <span className="node-tab-count">{formatNumber(live.inboundPeers.length)}</span>
+        </button>
+      </div>
       {inboundTab === "active" ? (
         executions.length === 0 ? <p className="node-note">{t("noInboundExecutions")}</p> : <ul className="node-records">
           {executions.map(execution => <li key={JSON.stringify(stopBinding(execution))}>

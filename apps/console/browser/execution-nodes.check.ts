@@ -303,7 +303,7 @@ test.describe("multi-bridge topology", () => {
     await expect(canvas.locator("[data-mesh-kind=bridge][data-bridge-id]")).toHaveCount(3);
     await expect(canvas.getByRole("button", { name: "Temp Bridge · Bridge" })).toBeVisible();
     await canvas.getByRole("button", { name: "Temp Bridge · Bridge" }).click();
-    await inspector.getByRole("button", { name: "Remove Bridge" }).click();
+    await inspector.locator("header").getByRole("button", { name: "Remove", exact: true }).click();
     const removal = page.getByRole("dialog", { name: "Remove this Bridge?" });
     const remove = command(page, "mesh_configure");
     await removal.getByRole("button", { name: "Remove Bridge" }).click();
@@ -330,13 +330,15 @@ test("keeps cards legible on a narrow phone and follows reduced motion", async (
 test("tabs active inbound and inbound peers cleanly, confirms unbind with immediate stop, and opens the local node’s Models", async ({ page, context }, testInfo) => {
   const { inspector } = await openNodes(page, context, testInfo.testId, true);
   await expect(inspector.locator("h3")).toHaveText([
-    "Node identity",
+    "Node details",
     "Invite another device",
   ]);
   await expect(inspector.getByRole("checkbox")).toHaveCount(0);
-  const activeTab = inspector.getByRole("radio", { name: "Active inbound (1)" });
-  const peersTab = inspector.getByRole("radio", { name: "Inbound peers (1)" });
-  await expect(activeTab).toBeChecked();
+  const activeTab = inspector.getByRole("tab", { name: "Active inbound 1" });
+  const peersTab = inspector.getByRole("tab", { name: "Inbound peers 1" });
+  await expect(activeTab).toHaveAttribute("aria-selected", "true");
+  await expect(activeTab).toHaveCSS("font-size", "14px");
+  await expect(activeTab).toHaveCSS("font-weight", "500");
 
   // Confirming Unbind on an inbound peer immediately requests stop on its active inbound work.
   await peersTab.click();
@@ -351,7 +353,7 @@ test("tabs active inbound and inbound peers cleanly, confirms unbind with immedi
   await activeTab.click();
   await expect(inspector.getByText("Stop requested", { exact: true })).toBeVisible();
 
-  await inspector.getByRole("link", { name: "Manage this node’s buddies" }).click();
+  await inspector.getByRole("link", { name: /Manage this node’s buddies/ }).click();
   await expect(page).toHaveURL(/#buddies\/models\/node\/[0-9a-f-]+$/);
   await expect(page.getByRole("button", { name: "Execution node scope: local" })).toBeVisible();
   await expect(page.getByRole("button", { name: "local / codex / openai / gpt-5-codex", exact: true })).toBeVisible();
@@ -390,11 +392,14 @@ test("redeems a pairing ticket in one step and shows the paired node immediately
 test("previews exact cross-node services, splits on confirmation, places alias and revoke cleanly, and opens that node’s Models", async ({ page, context }, testInfo) => {
   const { inspector } = await openNodes(page, context, testInfo.testId, true);
   await node(page, `node:${windows}`).press("Enter");
-  await expect(inspector.locator("h3")).toHaveText(["Node and link", "Default concurrency"]);
-  await expect(inspector.locator("dt").nth(0)).toHaveText("Original name");
+  await expect(inspector.locator("h3")).toHaveText(["Node details", "Default concurrency"]);
+  await expect(inspector.locator("dt").nth(0)).toHaveText("Name");
   await expect(inspector.locator("dt").nth(1)).toHaveText("Alias");
+  await expect(inspector.locator("dt").nth(2)).toHaveText("ID");
+  await expect(inspector.locator("dt").nth(3)).toHaveText("Platform");
+  await expect(inspector.locator("header")).toContainText("Direct P2P");
   await expect(inspector.locator("header").getByRole("button", { name: "Unbind" })).toBeVisible();
-  await expect(inspector.getByText("1.4 ms", { exact: true })).toBeVisible();
+  await expect(inspector.locator('[data-slot="node-metrics"]')).toContainText("1.4 ms");
   const shareBox = inspector.getByRole("checkbox", { name: "Join shared concurrency groups by default" });
   await expect(shareBox).toBeChecked();
   const preview = command(page, "node_account_scope");
@@ -411,7 +416,7 @@ test("previews exact cross-node services, splits on confirmation, places alias a
   await dialog.getByRole("button", { name: "Split listed services" }).click();
   expect((await applied).request().postDataJSON().params).toEqual({ nodeId: windows, accountScope: "separate", splitExisting: true });
   await expect(shareBox).not.toBeChecked();
-  await inspector.getByRole("link", { name: "Manage this node’s buddies" }).click();
+  await inspector.getByRole("link", { name: /Manage this node’s buddies/ }).click();
   await expect(page).toHaveURL(new RegExp(`#buddies/models/node/${windows}$`));
   await expect(page.getByRole("button", { name: "Execution node scope: Windows lab" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Windows lab / codex / openai / gpt-5-codex", exact: true })).toBeVisible();
@@ -429,8 +434,8 @@ test("locks only enablement when a paired node goes offline", async ({ page, con
   });
   const { inspector } = await openNodes(page, context, testInfo.testId, true);
   await node(page, `node:${windows}`).press("Enter");
-  await expect(inspector.getByText("Offline", { exact: true }).first()).toBeVisible();
-  await inspector.getByRole("link", { name: "Manage this node’s buddies" }).click();
+  await expect(inspector.locator("header")).toContainText("Offline");
+  await inspector.getByRole("link", { name: /Manage this node’s buddies/ }).click();
   await page.getByRole("button", { name: "Windows lab / codex / openai / gpt-5-codex", exact: true }).click();
   const drawer = page.locator("[data-slot=model-drawer]");
   const enable = drawer.getByRole("switch", { name: /^Enable high$/ });

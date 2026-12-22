@@ -149,7 +149,7 @@ describe("console interactions", () => {
     await user.click(mesh);
     expect(mesh.getAttribute("aria-current")).toBe("page");
     await user.click(await screen.findByRole("button", { name: /Windows lab/ }));
-    await user.click(screen.getByRole("link", { name: "管理此节点的 Buddy" }));
+    await user.click(screen.getByRole("link", { name: /管理此节点的 Buddy/ }));
     await screen.findByRole("button", { name: /节点范围.*Windows lab/ });
     expect(window.location.hash).toBe("#buddies/models/node/node-remote");
     expect(api.command).not.toHaveBeenCalled();

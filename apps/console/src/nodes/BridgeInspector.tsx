@@ -5,21 +5,20 @@ import { CopyableIdentifier } from "../components/CopyableIdentifier";
 import { Button } from "../components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger, Disclosure } from "../components/ui/collapsible";
 import { Input } from "../components/ui/input";
-import { ConfirmNodeAction, DirectionSelect, Facts, InlineAlias, InspectorSection } from "./InspectorParts";
+import { DirectionSelect, Facts, InlineAlias, InspectorSection } from "./InspectorParts";
 import { pairReply, type NodesLive, type PairingDirection } from "./types";
 import type { NodeActions } from "./use-node-actions";
 
 const PAIR_LINK = /^hmb-pair:\/\/[\w-]+$/;
 const BRIDGE_LINK = /^hmb-bridge:\/\/[\w-]+$/;
 
-export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChange, active }: {
+export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChange, active: _active }: {
   live: NodesLive; bridge: BridgeView | null; join: boolean; actions: NodeActions; onMeshChange: () => void; active: boolean;
 }) {
   const { t } = useTranslation("nodes");
   const id = useId();
   const [link, setLink] = useState("");
   const [direction, setDirection] = useState<PairingDirection>("bidirectional");
-  const [remove, setRemove] = useState<HTMLButtonElement | null>(null);
   const [notice, setNotice] = useState<"ticketRedeemed" | "configured" | "updated" | null>(null);
   const [invalidLink, setInvalidLink] = useState(false);
   const [addLink, setAddLink] = useState("");
@@ -101,13 +100,13 @@ export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChan
   </>;
 
   const bridgePlaceholder = bridge.bridgeUrl?.replace(/^https?:\/\//, "") || t("bridge");
-  const connectionSection = <InspectorSection title={t("connection")}>
+  const detailsSection = <InspectorSection title={t("bridgeDetails")}>
     <Facts rows={[
       [t("bridgeUrl"), <code>{bridge.bridgeUrl ?? "—"}</code>],
       [t("alias"), <InlineAlias key={bridge.bridgeId} value={bridge.label} placeholder={bridgePlaceholder}
         disabled={!actions.canWrite}
         onSave={async label => Boolean(await actions.run("mesh_configure", { action: "rename", bridgeId: bridge.bridgeId, label }))} />],
-      ...(bridge.lastError ? [[t("error"), <code key="lastError">{bridge.lastError}</code>] as [string, ReactNode]] : []),
+      ...(bridge.lastError ? [[t("error"), <code key="lastError" className="text-fail">{bridge.lastError}</code>] as [string, ReactNode]] : []),
     ]} />
     <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
       <CollapsibleTrigger className="group -ml-2.5 inline-flex h-7 items-center gap-2 rounded-md px-2.5 text-xs text-ink2">
@@ -115,15 +114,11 @@ export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChan
       </CollapsibleTrigger>
       <CollapsibleContent className="pt-2">
         <Facts rows={[
-          [t("bridgeId"), <CopyableIdentifier value={bridge.bridgeId} />],
+          [t("id"), <CopyableIdentifier value={bridge.bridgeId} />],
           [t("relayId"), <code>{bridge.relayId ?? "—"}</code>],
         ]} />
       </CollapsibleContent>
     </Collapsible>
-    <div className="node-actions">
-      <Button variant="outline" size="sm" className="node-danger" disabled={!actions.canWrite}
-        onClick={event => setRemove(event.currentTarget)}>{t("remove")}</Button>
-    </div>
   </InspectorSection>;
 
   const updateSection = <InspectorSection title={t("updateBridge")}>
@@ -141,15 +136,7 @@ export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChan
   </InspectorSection>;
 
   return <>
-    {connectionSection}
+    {detailsSection}
     {updateSection}
-    {remove && <ConfirmNodeAction active={active} title={t("removeTitle")} description={t("removeDescription")} label={t("remove")}
-      busy={actions.busy} canWrite={actions.canWrite} error={actions.error} trigger={remove} onCancel={() => setRemove(null)}
-      onConfirm={async () => {
-        if (await actions.run("mesh_configure", { action: "remove", bridgeId: bridge.bridgeId }, { snapshot: true })) {
-          onMeshChange();
-          setRemove(null);
-        }
-      }} />}
   </>;
 }
