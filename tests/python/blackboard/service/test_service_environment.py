@@ -9,15 +9,16 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+from hey_my_buddy import environment as environment_module
 from hey_my_buddy.install import launcher, upgrade
 from hey_my_buddy.protocol import transport
 
 
 FIXTURE_ROOT = Path("C:/" if os.name == "nt" else "/")
-SYSTEM_ROOT_KEY = "SYSTEMROOT" if os.name == "nt" else "SystemRoot"
 
 
 #: Variables a Claude Code or Codex Host session exports that must never enter a
@@ -54,8 +55,9 @@ SERVICE_KEPT_VARIABLES = {
     "USER": "fixture",
     "LOGNAME": "fixture",
     "TMPDIR": str(FIXTURE_ROOT / "tmp/fixture"),
-    SYSTEM_ROOT_KEY: str(FIXTURE_ROOT / "Windows"),
-    "SystemDrive": FIXTURE_ROOT.drive,
+    "SYSTEMROOT": str(FIXTURE_ROOT / "Windows"),
+    "SYSTEMDRIVE": FIXTURE_ROOT.drive or "C:",
+    "WINDIR": str(FIXTURE_ROOT / "Windows"),
     "CLAUDE_CONFIG_DIR": str(FIXTURE_ROOT / "users/fixture/.claude"),
     "CODEX_HOME": str(FIXTURE_ROOT / "users/fixture/.codex"),
     "ZCODE_DATA_BASE_DIR": str(FIXTURE_ROOT / "users/fixture/.zcode"),
@@ -91,7 +93,9 @@ class ServiceEnvironmentBuilderTests(unittest.TestCase):
         self.assertEqual(environment["USERPROFILE"], str(FIXTURE_ROOT / "users/fixture"))
         self.assertEqual(environment["LOCALAPPDATA"], str(FIXTURE_ROOT / "users/fixture/AppData/Local"))
         self.assertEqual(environment["TMPDIR"], str(FIXTURE_ROOT / "tmp/fixture"))
-        self.assertEqual(environment[SYSTEM_ROOT_KEY], str(FIXTURE_ROOT / "Windows"))
+        self.assertEqual(environment["SYSTEMROOT"], str(FIXTURE_ROOT / "Windows"))
+        self.assertEqual(environment["SYSTEMDRIVE"], FIXTURE_ROOT.drive or "C:")
+        self.assertEqual(environment["WINDIR"], str(FIXTURE_ROOT / "Windows"))
         self.assertEqual(environment["CLAUDE_CONFIG_DIR"], str(FIXTURE_ROOT / "users/fixture/.claude"))
         self.assertEqual(environment["HMB_STATE_DIR"], str(FIXTURE_ROOT / "private/service/state"))
         self.assertEqual(environment["HMB_RUNTIME_ROOT"], str(FIXTURE_ROOT / "private/service/runtime"))
@@ -144,6 +148,59 @@ class ServiceEnvironmentBuilderTests(unittest.TestCase):
                 environment = launcher.service_environment()
                 self.assertEqual(environment["HMB_DISABLE_PYPI_CHECK"], "1")
                 self.assertNotIn(marker, environment)
+
+    def test_windows_service_environment_keeps_case_folded_system_keys_without_duplicates(self):
+        uppercase_windows = {
+            **HOST_SESSION_VARIABLES,
+            "PATH": r"C:\Windows\System32",
+            "SYSTEMDRIVE": "C:",
+            "SYSTEMROOT": r"C:\Windows",
+            "WINDIR": r"C:\Windows",
+            "PROGRAMFILES": r"C:\Program Files",
+            "PROGRAMFILES(X86)": r"C:\Program Files (x86)",
+            "PROGRAMDATA": r"C:\ProgramData",
+            "COMSPEC": r"C:\Windows\System32\cmd.exe",
+            "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+            "OS": "Windows_NT",
+            "NUMBER_OF_PROCESSORS": "16",
+            "PROCESSOR_ARCHITECTURE": "AMD64",
+            "HTTP_PROXY": "http://proxy.local:8080",
+        }
+        mixed_windows = {
+            **HOST_SESSION_VARIABLES,
+            "Path": r"C:\Windows\System32",
+            "SystemDrive": "C:",
+            "SystemRoot": r"C:\Windows",
+            "windir": r"C:\Windows",
+            "ProgramFiles": r"C:\Program Files",
+            "ProgramFiles(x86)": r"C:\Program Files (x86)",
+            "ProgramData": r"C:\ProgramData",
+            "http_proxy": "http://proxy.local:8080",
+        }
+        with mock.patch.object(environment_module, "os", SimpleNamespace(name="nt")):
+            with mock.patch.dict(os.environ, uppercase_windows, clear=True):
+                result = launcher.service_environment({"path": r"C:\Custom\Bin"})
+            self.assertEqual(forbidden_environment(result), set())
+            for key in ("SYSTEMDRIVE", "SYSTEMROOT", "WINDIR", "PROGRAMFILES", "PROGRAMFILES(X86)",
+                        "PROGRAMDATA", "COMSPEC", "PATHEXT", "OS", "NUMBER_OF_PROCESSORS",
+                        "PROCESSOR_ARCHITECTURE", "HTTP_PROXY"):
+                self.assertEqual(result[key], uppercase_windows[key], key)
+            self.assertEqual(result["PATH"], r"C:\Custom\Bin")
+            self.assertNotIn("path", result)
+            self.assertNotIn("http_proxy", result)
+
+            folded = environment_module.allowlisted_environment(
+                mixed_windows, launcher.SERVICE_ENVIRONMENT_KEYS, windows=True)
+            self.assertEqual(folded["SYSTEMDRIVE"], "C:")
+            self.assertEqual(folded["SYSTEMROOT"], r"C:\Windows")
+            self.assertEqual(folded["WINDIR"], r"C:\Windows")
+            self.assertEqual(folded["PROGRAMFILES"], r"C:\Program Files")
+            self.assertEqual(folded["PROGRAMFILES(X86)"], r"C:\Program Files (x86)")
+            self.assertEqual(folded["PROGRAMDATA"], r"C:\ProgramData")
+            self.assertEqual(folded["HTTP_PROXY"], "http://proxy.local:8080")
+            self.assertNotIn("http_proxy", folded)
+            self.assertNotIn("windir", folded)
+            self.assertNotIn("SystemDrive", folded)
 
     def test_the_cli_invocation_path_preserves_attempt_credential(self):
         with mock.patch.dict(os.environ, {"HMB_AGENT_CREDENTIAL_FILE": str(FIXTURE_ROOT / "private/attempt.json")}, clear=True):

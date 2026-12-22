@@ -599,7 +599,8 @@ def _launch_agent(*, cwd: str, invocation_root: Path,
     argv += ["--patch", str(patch_path)]
     try:
         return AcpClient.start(argv, private_root=invocation_root,
-                               extra_env=extra_env or None, launch_environment=launch_environment, cwd=Path(cwd),
+                               extra_env=extra_env or None, source_environment=incoming,
+                               launch_environment=launch_environment, cwd=Path(cwd),
                                permission_policy=permission_policy)
     except LaunchOwnershipError as error:
         # The child existed; preserve its observed stop facts.

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from types import SimpleNamespace
 from unittest import mock
 
 from hey_my_buddy.buddy.harnesses.discovery import native_environment
@@ -29,10 +30,30 @@ class LaunchTest(AcpTestCase):
         source = {"PATH": "/usr/bin:/bin", "HOME": "/users/person",
                   "DSH_HOME": "/users/person/native", "HMB_STATE_DIR": "/private/board"}
         extra = {"DSH_PERMISSION_MODE": "read-only"}
-        expected = native_environment(source)
+        expected = native_environment(source, command=[sys.executable])
         expected.update(extra)
-        self.assertEqual(expected, child_environment(extra, source=source))
+        self.assertEqual(expected, child_environment(extra, source=source, command=[sys.executable]))
+        self.assertEqual(expected["PATH"].split(os.pathsep)[0], str(os.path.dirname(sys.executable)))
         self.assertNotIn("HMB_STATE_DIR", expected)
+
+    def test_child_environment_merges_windows_case_overrides_without_duplicates(self):
+        from hey_my_buddy import environment as environment_module
+
+        source = {"Path": r"C:\Windows\System32", "SystemRoot": r"C:\Windows", "windir": r"C:\Windows"}
+        with mock.patch.object(environment_module, "os", SimpleNamespace(name="nt")):
+            result = child_environment(
+                {"dsh_permission_mode": "read-only"},
+                source=source,
+                launch_environment={"electron_run_as_node": "1", "Path": r"C:\Custom\Bin"},
+            )
+        self.assertEqual(result["SYSTEMROOT"], r"C:\Windows")
+        self.assertEqual(result["WINDIR"], r"C:\Windows")
+        self.assertEqual(result["PATH"], r"C:\Custom\Bin")
+        self.assertEqual(result["ELECTRON_RUN_AS_NODE"], "1")
+        self.assertEqual(result["DSH_PERMISSION_MODE"], "read-only")
+        self.assertNotIn("Path", result)
+        self.assertNotIn("dsh_permission_mode", result)
+        self.assertNotIn("electron_run_as_node", result)
 
     def test_spawned_child_receives_native_environment(self):
         argv = [sys.executable, "-c", "import json,os;print(json.dumps(dict(os.environ)))"]

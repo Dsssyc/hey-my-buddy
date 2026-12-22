@@ -710,10 +710,10 @@ def _launch_flags(request: RunRequest) -> list[str]:
     return []
 
 
-def _command() -> tuple[list[str], dict]:
+def _command(incoming: dict | None = None) -> tuple[list[str], dict]:
     """The selected agy command and the launch environment its children inherit."""
     try:
-        return launch_for(HARNESS, dict(environment_for()))
+        return launch_for(HARNESS, dict(environment_for()) if incoming is None else incoming)
     except (BoardError, discovery.EntryUnavailable):
         raise NativeError("harness-unavailable", "the selected agy executable is unavailable") from None
 
@@ -725,9 +725,11 @@ def _launch_agent(*, argv: list[str], cwd: str, invocation_root: Path,
     HOME is inherited: ``agy`` reads only HOME, so the user's own login, settings,
     skills and MCP reach the native process unchanged.
     """
-    command, launch_environment = _command()
+    incoming = dict(environment_for())
+    command, launch_environment = _command(incoming)
     try:
         return AcpClient.start([*command, "acp", *argv], private_root=invocation_root,
+                               source_environment=incoming,
                                launch_environment=launch_environment, cwd=Path(cwd),
                                permission_policy=permission_policy)
     except LaunchOwnershipError as error:

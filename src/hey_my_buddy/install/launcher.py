@@ -15,6 +15,17 @@ import re
 import sys
 import tempfile
 
+if __name__ == '__main__':
+    # Absolute script execution makes this package's upgrade bootstrap independent
+    # of inherited PYTHONPATH or an older runtime pin.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from hey_my_buddy.environment import (
+    WINDOWS_BASIC_ENVIRONMENT_KEYS,
+    allowlisted_environment,
+    merge_environment,
+)
+
 LAUNCH_KEYS = {'HMB_MAX_CONCURRENT': (1, 32)}
 HOST_INTERNAL_KEYS = frozenset({
     'HMB_RUNTIME', 'HMB_RUNTIME_IDENTITY',
@@ -29,10 +40,8 @@ HOST_INTERNAL_KEYS = frozenset({
 #: authentication stays with each harness's own native configuration directory.
 SERVICE_ENVIRONMENT_KEYS = frozenset({
     # Process basics every child, native harness and interpreter needs.
-    'HOME', 'PATH', 'USER', 'LOGNAME', 'USERNAME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
-    'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
-    'SystemDrive', 'SystemRoot', 'SYSTEMROOT', 'windir', 'COMSPEC', 'PATHEXT',
-    'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS',
+    'HOME', 'PATH', 'USER', 'LOGNAME', 'USERNAME',
+    *WINDOWS_BASIC_ENVIRONMENT_KEYS,
     'TMPDIR', 'TMP', 'TEMP',
     'LANG', 'LANGUAGE', 'TERM', 'COLORTERM',
     'LC_ALL', 'LC_CTYPE', 'LC_MESSAGES', 'LC_COLLATE', 'LC_NUMERIC', 'LC_TIME',
@@ -248,7 +257,7 @@ def service_environment(overrides: dict[str, str] | None = None) -> dict[str, st
     allowed = SERVICE_ENVIRONMENT_KEYS
     if os.environ.get('HMB_DEV_SOURCE') == '1':
         allowed = allowed | DEVELOPMENT_ENVIRONMENT_KEYS
-    environment = {key: value for key, value in os.environ.items() if key in allowed}
+    environment = allowlisted_environment(os.environ, allowed)
     if 'HMB_CHECKS_TMPDIR' in os.environ or 'PYTEST_CURRENT_TEST' in os.environ:
         environment.setdefault('HMB_DISABLE_PYPI_CHECK', '1')
     if 'PATH' in environment and sys.prefix != sys.base_prefix:
@@ -257,7 +266,7 @@ def service_environment(overrides: dict[str, str] | None = None) -> dict[str, st
             entry for entry in environment['PATH'].split(os.pathsep)
             if os.path.normcase(os.path.abspath(entry)) != os.path.normcase(os.path.abspath(executable_directory)))
     if overrides:
-        environment.update(overrides)
+        merge_environment(environment, overrides)
     return environment
 
 
@@ -352,7 +361,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == '__main__':
-    # Absolute script execution makes this package's upgrade bootstrap independent
-    # of inherited PYTHONPATH or an older runtime pin.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     raise SystemExit(main())

@@ -60,12 +60,14 @@ class AcpClient:
 
     @classmethod
     def start(cls, argv: list[str], *, private_root: Path, extra_env: dict | None = None,
-              cwd: Path | None = None, launch_environment: dict | None = None,
+              cwd: Path | None = None, source_environment: dict | None = None,
+              launch_environment: dict | None = None,
               permission_policy: PermissionPolicy | None = None) -> "AcpClient":
         """Launch the process and start its connection; a fake agent under test
         launches through the same wrapper with inherited native configuration."""
         stdin_lock = threading.Lock()
         process, handle = launch(argv, private_root=private_root, extra_env=extra_env, cwd=cwd,
+                                 source_environment=source_environment,
                                  launch_environment=launch_environment, stdin_lock=stdin_lock)
         try:
             policy = permission_policy if permission_policy is not None else PermissionPolicy()

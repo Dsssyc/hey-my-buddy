@@ -12,6 +12,7 @@ import sys
 from typing import Literal
 from xml.parsers.expat import ExpatError
 
+from .environment import env_get
 from .paths import is_absolute_path
 from .protocol.harness_names import HARNESS_NAMES
 
@@ -254,10 +255,10 @@ def _registry_paths() -> list[str]:
 def _common_dirs(home: Path, environment: dict | None = None) -> list[Path]:
     if os.name == "nt":
         env = os.environ if environment is None else environment
-        return [Path(env[key]) / suffix for key, suffix in (
+        return [Path(value) / suffix for key, suffix in (
             ("APPDATA", "npm"), ("LOCALAPPDATA", "Programs/nodejs"), ("LOCALAPPDATA", "agy/bin"),
-            ("ProgramFiles", "nodejs"))
-            if env.get(key)] + [home / ".local/bin"]
+            ("PROGRAMFILES", "nodejs"))
+            if (value := env_get(env, key, windows=True))] + [home / ".local/bin"]
     return [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin"), home / ".local/bin",
             home / ".npm-global/bin", home / ".volta/bin"]
 
