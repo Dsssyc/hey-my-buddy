@@ -1,1 +1,0 @@
-import{m as e}from"./index-DEROo0YU.js";export{e as Mermaid};

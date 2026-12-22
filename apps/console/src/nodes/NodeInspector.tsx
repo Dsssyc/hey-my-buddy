@@ -47,7 +47,8 @@ export function NodeInspector({ subject, live, nodes, enabledByNode, actions, sh
   const activeRemoveBridge = kind === "bridge" && bridge && removeBridge?.bridgeId === bridge.bridgeId ? removeBridge : null;
   return <aside className="node-inspector" tabIndex={-1} aria-label={t("inspector")} data-slot="node-inspector">
     <header className="node-inspector-heading">
-      <div className="node-inspector-eyebrow">
+      <h2>{title}</h2>
+      <div className="node-inspector-meta">
         <span data-mesh-kind={status} className="node-status-pill"><i aria-hidden="true" />{eyebrowStatus}</span>
         {kind === "paired" && <Button size="sm" variant="outline" className="node-danger node-header-action"
           disabled={!actions.canWrite}
@@ -56,7 +57,6 @@ export function NodeInspector({ subject, live, nodes, enabledByNode, actions, sh
           disabled={!actions.canWrite}
           onClick={event => setRemoveBridge({ bridgeId: bridge.bridgeId, trigger: event.currentTarget })}>{t("removeShort")}</Button>}
       </div>
-      <h2>{title}</h2>
     </header>
     {actions.error != null && <p className="node-command-error" role="alert">{errorText(actions.error)}</p>}
     <div className="node-inspector-body" tabIndex={0}>
