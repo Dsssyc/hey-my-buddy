@@ -1,6 +1,6 @@
 import {
   Background, BackgroundVariant, ReactFlow, ReactFlowProvider,
-  useNodesState, useReactFlow, useViewport,
+  useNodesState, useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Maximize2, Minus, Plus, RotateCcw } from "lucide-react";
@@ -291,31 +291,30 @@ function buildEdges(
   return [...standbyEdges, ...mutedEdges, ...activeEdges];
 }
 
-function MeshFooter({ onReset }: { onReset: () => void }) {
+function MeshControls({ onReset }: { onReset: () => void }) {
   const { t } = useTranslation("nodes");
   const { zoomIn, zoomOut, fitView } = useReactFlow();
-  const { zoom } = useViewport();
-  return <div className="mesh-footer">
-    <div className="mesh-zoom" role="group" aria-label={t("viewControls")}>
-      <Hint text={t("zoomOut")}>
-        <Button variant="ghost" size="icon-sm" aria-label={t("zoomOut")} onClick={() => void zoomOut({ duration: 150 })}>
-          <Minus aria-hidden="true" />
-        </Button>
-      </Hint>
-      <output aria-label={t("zoom")}>{Math.round(zoom * 100)}%</output>
-      <Hint text={t("zoomIn")}>
-        <Button variant="ghost" size="icon-sm" aria-label={t("zoomIn")} onClick={() => void zoomIn({ duration: 150 })}>
-          <Plus aria-hidden="true" />
-        </Button>
-      </Hint>
-      <Button variant="ghost" size="sm" onClick={() => void fitView({ padding: 0.22, maxZoom: 1, duration: 200 })}>
-        <Maximize2 size={13} aria-hidden="true" />{t("fitView")}
+  return <div className="mesh-zoom" role="group" aria-label={t("viewControls")}>
+    <Hint text={t("zoomOut")}>
+      <Button variant="ghost" size="icon-sm" aria-label={t("zoomOut")} onClick={() => void zoomOut({ duration: 150 })}>
+        <Minus className="size-3.5" aria-hidden="true" />
       </Button>
-      <Button variant="ghost" size="sm" onClick={onReset}>
-        <RotateCcw size={13} aria-hidden="true" />{t("resetView")}
+    </Hint>
+    <Hint text={t("zoomIn")}>
+      <Button variant="ghost" size="icon-sm" aria-label={t("zoomIn")} onClick={() => void zoomIn({ duration: 150 })}>
+        <Plus className="size-3.5" aria-hidden="true" />
       </Button>
-    </div>
-    <p>{t("canvasHint")}</p>
+    </Hint>
+    <Hint text={t("fitView")}>
+      <Button variant="ghost" size="icon-sm" aria-label={t("fitView")} onClick={() => void fitView({ padding: 0.22, maxZoom: 1, duration: 200 })}>
+        <Maximize2 className="size-3.5" aria-hidden="true" />
+      </Button>
+    </Hint>
+    <Hint text={t("resetView")}>
+      <Button variant="ghost" size="icon-sm" aria-label={t("resetView")} onClick={onReset}>
+        <RotateCcw className="size-3.5" aria-hidden="true" />
+      </Button>
+    </Hint>
   </div>;
 }
 
@@ -375,38 +374,36 @@ function MeshFlowCanvas({ cards, bridges, selected, onSelect, active, signalingB
     requestAnimationFrame(() => void fitView({ padding: 0.22, maxZoom: 1, duration: 220 }));
   }, [cards, bridges, selected, motion, onSelect, t, setNodes, fitView, hubs, signalingBridgeIds]);
 
-  return <>
-    <div className="mesh-canvas mesh-canvas-shell" data-slot="mesh-canvas">
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
-        onNodesChange={onNodesChange}
-        onNodeClick={(_event, node) => onSelect(node.id)}
-        onNodeDragStart={(_event, node) => {
-          setDraggingId(node.id);
-          onSelect(node.id);
-        }}
-        onNodeDragStop={() => setDraggingId(null)}
-        onNodeMouseEnter={(_event, node) => setHovered(node.id)}
-        onNodeMouseLeave={() => setHovered(null)}
-        fitView
-        fitViewOptions={{ padding: 0.22, maxZoom: 1 }}
-        minZoom={0.35}
-        maxZoom={2.5}
-        zoomOnScroll
-        panOnDrag
-        nodesConnectable={false}
-        elementsSelectable={false}
-        proOptions={{ hideAttribution: true }}
-        aria-label={t("canvas")}
-      >
-        <Background variant={BackgroundVariant.Dots} gap={26} size={1.1} color="var(--line2)" />
-      </ReactFlow>
-    </div>
-    <MeshFooter onReset={reset} />
-  </>;
+  return <div className="mesh-canvas mesh-canvas-shell" data-slot="mesh-canvas">
+    <ReactFlow
+      nodes={nodes}
+      edges={edges}
+      nodeTypes={nodeTypes}
+      edgeTypes={edgeTypes}
+      onNodesChange={onNodesChange}
+      onNodeClick={(_event, node) => onSelect(node.id)}
+      onNodeDragStart={(_event, node) => {
+        setDraggingId(node.id);
+        onSelect(node.id);
+      }}
+      onNodeDragStop={() => setDraggingId(null)}
+      onNodeMouseEnter={(_event, node) => setHovered(node.id)}
+      onNodeMouseLeave={() => setHovered(null)}
+      fitView
+      fitViewOptions={{ padding: 0.22, maxZoom: 1 }}
+      minZoom={0.35}
+      maxZoom={2.5}
+      zoomOnScroll
+      panOnDrag
+      nodesConnectable={false}
+      elementsSelectable={false}
+      proOptions={{ hideAttribution: true }}
+      aria-label={t("canvas")}
+    >
+      <Background variant={BackgroundVariant.Dots} gap={26} size={1.1} color="var(--line2)" />
+    </ReactFlow>
+    <MeshControls onReset={reset} />
+  </div>;
 }
 
 export function MeshCanvas(props: CanvasProps) {

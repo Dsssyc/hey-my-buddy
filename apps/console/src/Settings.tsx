@@ -6,6 +6,7 @@ import type { LanguageChoice } from "./i18n";
 import { ScrollArea } from "./components/ui/scroll-area";
 import { Segmented, SegmentedItem } from "./components/ui/segmented";
 import { Section } from "./settings/Section";
+import { MeshSection, type MeshSettingsState } from "./settings/MeshSection";
 import { AccessSection } from "./settings/AccessSection";
 import { ReminderSection } from "./settings/ReminderSection";
 import { VersionSection } from "./settings/VersionSection";
@@ -13,11 +14,11 @@ import { StorageSection } from "./settings/StorageSection";
 
 /** Each setting belongs to its named section; visiting other pages preserves drafts. */
 export function Settings({ api, csrfToken, connectionError = "", writesAvailable = true, access, reminders,
-  refresh = async () => {}, theme, onTheme, language, onLanguage, active = true }: {
+  refresh = async () => {}, theme, onTheme, language, onLanguage, mesh, active = true }: {
   api: ConsoleApi; csrfToken: string; connectionError?: string; writesAvailable?: boolean;
   access?: ConsoleAccess; reminders?: ReminderSettings; refresh?: () => Promise<unknown>;
   theme: ThemeChoice; onTheme: (choice: ThemeChoice) => void;
-  language: LanguageChoice; onLanguage: (choice: LanguageChoice) => void; active?: boolean;
+  language: LanguageChoice; onLanguage: (choice: LanguageChoice) => void; mesh: MeshSettingsState; active?: boolean;
 }) {
   const { t } = useTranslation("settings");
   return <ScrollArea className="h-full min-h-0 bg-card" viewportProps={{ "aria-label": t("title"), tabIndex: 0 }}>
@@ -32,6 +33,7 @@ export function Settings({ api, csrfToken, connectionError = "", writesAvailable
           {(["browser", "zh", "en"] as const).map(choice => <SegmentedItem key={choice} value={choice}>{t(choice === "zh" ? "chinese" : choice === "en" ? "english" : "browser")}</SegmentedItem>)}
         </Segmented>
       </Section>
+      <MeshSection mesh={mesh} />
       <ReminderSection api={api} csrfToken={csrfToken} settings={reminders} refresh={refresh} unavailable={!!connectionError || !writesAvailable} />
       <AccessSection api={api} csrfToken={csrfToken} access={access} refresh={refresh} unavailable={!!connectionError || !writesAvailable} />
       <VersionSection api={api} active={active} />

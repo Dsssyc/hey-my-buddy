@@ -138,7 +138,7 @@ describe("desktop console", () => {
     render(<App suppliedApi={f.api} />);
     const navigation = await screen.findByRole("navigation", { name: "主要导航" });
     // A mark on a tab adds words for a screen reader after its name; the name itself is the first text.
-    expect(within(navigation).getAllByRole("link").map(link => link.firstChild?.textContent)).toEqual(["任务", "节点", "Buddy", "设置"]);
+    expect(within(navigation).getAllByRole("link").map(link => link.firstChild?.textContent)).toEqual(["任务", "Buddy", "设置"]);
     expect(navigation.closest("header")).not.toBeNull();
     expect(document.querySelector(".sidebar")).toBeNull();
     expect(screen.getAllByRole("navigation")).toHaveLength(1);

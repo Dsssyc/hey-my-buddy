@@ -301,18 +301,23 @@ it("counts remote outbound work on the local card excluding local-node attempts"
   expect(document.querySelector('[data-mesh-target="local"]')?.textContent).toContain("入站 1 · 出站 2");
 });
 
-it("keeps Configure Bridge reachable, shows the component install hint, and removes jargon from the UI", async () => {
+it("keeps Configure Bridge reachable on a clean canvas, shows the component install hint, and removes jargon from the UI", async () => {
   const user = userEvent.setup();
   const live: NodesLive = { ...liveMesh, c4: { ...liveMesh.c4, available: false, pinnedVersion: "0.9.0-rc.7" } };
   open(live);
   const stage = document.querySelector('[data-slot="mesh-stage"]') as HTMLElement;
-  expect(stage.textContent).toContain("桥接转发");
-  expect(stage.textContent).toContain("桥接待命");
+  expect(stage.querySelector(".mesh-hud")).toBeNull();
+  expect(stage.querySelector(".mesh-legend")).toBeNull();
+  expect(stage.querySelector(".mesh-footer")).toBeNull();
+  const zoomBar = within(stage).getByRole("group", { name: "画布缩放" });
+  expect(within(zoomBar).getAllByRole("button").map(btn => btn.getAttribute("aria-label"))).toEqual(["缩小", "放大", "适应画布", "重置布局"]);
+  expect(zoomBar.textContent?.trim()).toBe("");
   expect(stage.textContent).toContain("桥接器");
   expect(stage.textContent).not.toContain("c4 桥接器");
   expect(stage.textContent).not.toContain("中继");
   expect(stage.textContent).not.toContain("票据");
   expect(stage.textContent).not.toContain("个人信任网格");
+  expect(stage.textContent).not.toContain("滚轮缩放");
   expect(stage.textContent).toContain("hey-my-buddy c4-install");
   expect(stage.textContent).toContain("0.9.0-rc.7");
   await user.click(within(stage).getByRole("button", { name: "配置桥接器" }));

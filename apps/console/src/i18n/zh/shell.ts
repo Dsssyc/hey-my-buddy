@@ -248,7 +248,7 @@ export default {
     fixedBy: "有 {{count}} 项修正",
     target: "被修正的微任务",
   },
-  nav: { nodes: "节点",
+  nav: { mesh: "Mesh",
     label: "主要导航",
     tasks: "任务",
     buddies: "Buddy",

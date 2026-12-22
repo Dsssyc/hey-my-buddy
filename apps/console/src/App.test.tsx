@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { App } from "./App";
 import type { ConsoleApi } from "./api";
 import type { Snapshot } from "./types";
-import { liveMesh } from "./nodes/nodes.fixtures";
+import { emptyLive, liveMesh } from "./nodes/nodes.fixtures";
 import { modelFacts } from "./buddies/model-fixtures";
 import { levelSwitch, listed, pane, selectModel } from "./buddies/page.testing";
 
@@ -47,6 +47,7 @@ const emptyMacroTasks = () => ({ groups: [], totals: { all: 0, active: 0, host: 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  window.localStorage.clear();
   window.location.hash = "";
   document.documentElement.dataset.theme = "";
 });
@@ -90,11 +91,13 @@ describe("console interactions", () => {
     await listed(1, 1);
     expect(screen.getByRole("heading", { name: "Buddy" })).toBeTruthy();
     first.unmount();
-    // A retired bookmark is a hash like any other the console does not know.
-    window.location.hash = "#models";
-    const second = render(<App suppliedApi={api} />);
-    expect((await screen.findByRole("link", { name: "任务" })).getAttribute("aria-current")).toBe("page");
-    second.unmount();
+    // Retired bookmarks are hashes like any other the console does not know.
+    for (const retired of ["#models", "#nodes"]) {
+      window.location.hash = retired;
+      const fallback = render(<App suppliedApi={api} />);
+      expect((await screen.findByRole("link", { name: "任务" })).getAttribute("aria-current")).toBe("page");
+      fallback.unmount();
+    }
     window.location.hash = "#settings";
     render(<App suppliedApi={api} />);
     await screen.findByRole("heading", { name: "主题" });
@@ -106,7 +109,30 @@ describe("console interactions", () => {
     expect(api.command).not.toHaveBeenCalled();
   });
 
-  it("opens the Nodes tab and navigates to Models scoped to the selected node", async () => {
+  it("hides Mesh on a fresh single-node board until enabled, without polling live topology while off", async () => {
+    const state = initial();
+    state.executionNodes = [localNode];
+    const nodesLive = vi.fn(async () => emptyLive);
+    const api = {
+      snapshot: vi.fn(async () => state), nodesLive,
+      command: vi.fn(), macroTasks: vi.fn(async () => emptyMacroTasks()),
+    } as unknown as ConsoleApi;
+    window.location.hash = "#mesh";
+    const user = userEvent.setup();
+    render(<App suppliedApi={api} />);
+    const nav = await screen.findByRole("navigation", { name: "主要导航" });
+    expect(within(nav).getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(["#tasks", "#buddies", "#settings"]);
+    expect(screen.getByRole("heading", { name: "Mesh 未启用" })).toBeTruthy();
+    expect(nodesLive).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "启用 Mesh" }));
+    expect(within(nav).getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(["#tasks", "#mesh", "#buddies", "#settings"]);
+    expect(await screen.findByRole("complementary", { name: "节点检查器" })).toBeTruthy();
+    expect(nodesLive).toHaveBeenCalledTimes(1);
+    expect(api.command).not.toHaveBeenCalled();
+  });
+
+  it("opens the Mesh tab when Bridges exist and navigates to Models scoped to the selected node", async () => {
     const state = initial();
     state.executionNodes = [localNode, remoteNode];
     state.bridges = [fixtureBridge];
@@ -118,10 +144,10 @@ describe("console interactions", () => {
     const user = userEvent.setup();
     render(<App suppliedApi={api} />);
     const nav = await screen.findByRole("navigation", { name: "主要导航" });
-    expect(within(nav).getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(["#tasks", "#nodes", "#buddies", "#settings"]);
-    const nodes = within(nav).getByRole("link", { name: "节点" });
-    await user.click(nodes);
-    expect(nodes.getAttribute("aria-current")).toBe("page");
+    expect(within(nav).getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(["#tasks", "#mesh", "#buddies", "#settings"]);
+    const mesh = within(nav).getByRole("link", { name: "Mesh" });
+    await user.click(mesh);
+    expect(mesh.getAttribute("aria-current")).toBe("page");
     await user.click(await screen.findByRole("button", { name: /Windows lab/ }));
     await user.click(screen.getByRole("link", { name: "管理此节点的 Buddy" }));
     await screen.findByRole("button", { name: /节点范围.*Windows lab/ });

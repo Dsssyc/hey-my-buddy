@@ -105,8 +105,6 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
   const subject: Inspection = selected === BRIDGE || selected === JOIN ? { kind: "bridge", bridgeId: null, join: selected === JOIN }
     : selectedBridge ? { kind: "bridge", bridgeId: selectedBridge.bridgeId, join: false }
       : tiles.find(tile => tile.card.id === selected)?.subject ?? local.subject;
-  const tally = (kinds: string[]) => formatNumber(cards.filter(card => kinds.includes(card.kind)).length);
-  const online = live.bridges.some(bridge => bridge.state === "online");
   const shareableBridges = live.bridges.filter(bridge => bridge.state === "online" && bridge.seedUrl !== null);
   const inviteBridge = selectedBridge && shareableBridges.some(bridge => bridge.bridgeId === selectedBridge.bridgeId)
     ? selectedBridge : shareableBridges[0] ?? null;
@@ -118,27 +116,16 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
 
   return <div className="nodes-workspace" data-slot="nodes-workspace">
     <div className="mesh-stage" data-slot="mesh-stage">
-      <header className="mesh-hud">
-        <div className="mesh-summary">
-          <div className="mesh-summary-line">
-            <i data-online={online} aria-hidden="true" />
-            <h2>{t(configured ? "mesh" : "singleNode")}</h2>
-            {configured && <p>{t("meshCounts", {
-              paired: tally(["p2p", "bridge", "online", "offline"]),
-              direct: tally(["p2p"]),
-              bridged: tally(["bridge"]),
-              offline: tally(["offline"]),
-            })}</p>}
-          </div>
-          {configured ? <ul className="mesh-legend" aria-label={t("legend")}>
-              {(["p2p", "bridge", "standby", "offline"] as const).map(kind =>
-                <li key={kind} data-mesh-kind={kind}><i aria-hidden="true" />{t(`link.${kind}`)}</li>)}
-            </ul> : <p>{t("singleNodeHint")}</p>}
-          {!live.c4.available && <p className="mesh-c4-hint" role="status">
+      <div className="mesh-canvas-overlay">
+        <div className="mesh-canvas-notices">
+          {!live.c4.available && <p className="mesh-read-notice" role="status">
             {t("c4InstallHint", { version: live.c4.pinnedVersion })}
           </p>}
+          {readError != null && <div className="mesh-read-notice" role="alert">
+            <span>{errorText(readError)}</span><Button size="sm" variant="outline" onClick={() => void refreshLive()}>{t("retry")}</Button>
+          </div>}
         </div>
-        <div className="node-actions mesh-hud-actions">
+        <div className="node-actions mesh-canvas-actions">
           <Button variant={configured ? "outline" : "default"} size="sm" onClick={() => select(BRIDGE)}>
             <Globe aria-hidden="true" />{t("configure")}
           </Button>
@@ -146,10 +133,7 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
           {configured && inviteBridge && <Button size="sm" disabled={!actions.canWrite}
             onClick={invite}><Link2 aria-hidden="true" />{t("inviteDevice")}</Button>}
         </div>
-      </header>
-      {readError != null && <div className="mesh-read-notice" role="alert">
-        <span>{errorText(readError)}</span><Button size="sm" variant="outline" onClick={() => void refreshLive()}>{t("retry")}</Button>
-      </div>}
+      </div>
       <MeshCanvas
         cards={cards}
         bridges={live.bridges}

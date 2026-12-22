@@ -8,7 +8,7 @@ const views = [
   { name: "tasks", hash: `#tasks/${macro}`, ready: "[data-slot=timeline-tracks]" },
   { name: "detail", hash: `#tasks/${macro}/preview-run-a3/3`, ready: "[data-slot=task-detail]" },
   { name: "buddies", hash: "#buddies", ready: "[data-slot=catalogue-controls]" },
-  { name: "nodes", hash: "#nodes", ready: "[data-slot=node-inspector]" },
+  { name: "mesh", hash: "#mesh", ready: "[data-slot=node-inspector]" },
   { name: "settings", hash: "#settings", ready: "[data-slot=settings-page]" },
   { name: "drawer", hash: "#buddies", ready: "[data-slot=catalogue-controls]" },
   { name: "dialog", hash: `#tasks/${macro}`, ready: "[data-slot=timeline-tracks]" },
@@ -17,9 +17,12 @@ const views = [
 for (const width of [1280, 390]) for (const theme of ["light", "dark"] as const) {
   test.describe(`shared design rules at ${width}px in ${theme}`, () => {
     test.use({ locale: "zh-CN", viewport: { width, height: 900 }, colorScheme: theme, reducedMotion: "reduce" });
-    for (const view of views) test(view.name, async ({ page }) => {
+    for (const view of views) test(view.name, async ({ page, context }) => {
       await page.clock.setFixedTime(new Date("2026-09-27T10:00:00.000Z"));
       await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
+      if (view.name === "mesh") {
+        await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": `mesh-design-${width}-${theme}` });
+      }
       await open(page, view.hash);
       await page.locator(view.ready).first().waitFor();
       if (view.name === "drawer") await page.getByRole("button", { name: "local / codex / openai / gpt-5-codex", exact: true }).click();

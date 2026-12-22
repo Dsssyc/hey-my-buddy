@@ -19,9 +19,59 @@ const command = (page: Page, operation: string) => page.waitForResponse(response
 
 test.use({ locale: "en-US", colorScheme: "dark", reducedMotion: "reduce" });
 
+test("gates Mesh behind Settings on a single-node board and locks it on when Bridges or bound devices exist", async ({ page, context }, testInfo) => {
+  await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": `single-gate-${testInfo.testId}` });
+  let liveReads = 0;
+  await page.route("**/api/nodes/live", async route => { liveReads++; await route.continue(); });
+  await open(page, "#mesh");
+  const nav = page.getByRole("navigation").first();
+  await expect(nav.getByRole("link")).toHaveCount(3);
+  await expect(nav.getByRole("link", { name: "Mesh" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Mesh is off" })).toBeVisible();
+  expect(liveReads).toBe(0);
+
+  await page.goto("#settings");
+  const meshSection = page.getByRole("region", { name: "Mesh", exact: true });
+  const toggle = meshSection.getByRole("switch", { name: "Enable Mesh" });
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(toggle).not.toHaveAttribute("aria-disabled", "true");
+  await expect(meshSection.getByRole("link", { name: "Open Mesh" })).toHaveCount(0);
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(nav.getByRole("link")).toHaveCount(4);
+  await expect(nav.getByRole("link", { name: "Mesh" })).toBeVisible();
+  await expect(meshSection.getByRole("link", { name: "Open Mesh" })).toHaveAttribute("href", "#mesh");
+
+  await page.reload();
+  await expect(page.getByRole("navigation").first().getByRole("link", { name: "Mesh" })).toBeVisible();
+  await page.getByRole("region", { name: "Mesh", exact: true }).getByRole("switch", { name: "Enable Mesh" }).click();
+  await expect(page.getByRole("navigation").first().getByRole("link", { name: "Mesh" })).toHaveCount(0);
+
+  // Configured Mesh automatically enables the page and locks the Settings switch until devices and Bridges are removed.
+  await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": `mesh-gate-${testInfo.testId}` });
+  await page.reload();
+  const lockedSection = page.getByRole("region", { name: "Mesh", exact: true });
+  const lockedToggle = lockedSection.getByRole("switch", { name: "Enable Mesh" });
+  await expect(page.getByRole("navigation").first().getByRole("link", { name: "Mesh" })).toBeVisible();
+  await expect(lockedToggle).toHaveAttribute("aria-checked", "true");
+  await expect(lockedToggle).toHaveAttribute("aria-disabled", "true");
+  await expect(lockedSection).toContainText("unbind all devices and remove all Bridges");
+  await lockedToggle.focus();
+  await page.keyboard.press("Space");
+  await expect(lockedToggle).toHaveAttribute("aria-checked", "true");
+  await lockedToggle.click({ force: true });
+  await expect(lockedToggle).toHaveAttribute("aria-checked", "true");
+  await lockedSection.getByRole("link", { name: "Open Mesh" }).click();
+  await expect(page).toHaveURL(/#mesh$/);
+  await expect(page.locator('[data-slot="node-inspector"]')).toBeVisible();
+});
+
 test("shows single-node onboarding, focuses invite link input, and saves local alias", async ({ page, context }, testInfo) => {
   const { inspector, canvas, stage } = await openNodes(page, context, testInfo.testId, false);
-  await expect(stage.getByRole("heading", { name: "This device only" })).toBeVisible();
+  await expect(stage.locator(".mesh-hud")).toHaveCount(0);
+  await expect(stage.locator(".mesh-legend")).toHaveCount(0);
+  await expect(stage.locator(".mesh-footer")).toHaveCount(0);
   const local = node(page, "local");
   await expect(local).toBeVisible();
   await expect(canvas.locator("[data-mesh-target][data-mesh-kind=ghost]")).toHaveCount(2);
@@ -47,7 +97,7 @@ test("shows single-node onboarding, focuses invite link input, and saves local a
 test("adds a Bridge strictly via bridge link and generates a one-step invite link with Bridge config included", async ({ page, context }, testInfo) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const { inspector, canvas, stage } = await openNodes(page, context, testInfo.testId, false);
-  await stage.locator("header").getByRole("button", { name: "Configure Bridge" }).click();
+  await stage.getByRole("button", { name: "Configure Bridge" }).click();
   await expect(inspector.getByLabel("Bridge token")).toHaveCount(0);
   const newLink = meshLink("hmb-bridge", { v: 1, bridge: "https://bridge-new.synthetic.invalid", bridgeToken: "synthetic-token" });
   await inspector.getByRole("textbox", { name: "Bridge link" }).fill(newLink);
@@ -95,13 +145,20 @@ for (const [theme, language] of [["dark", "en-US"], ["light", "zh-CN"]] as const
       expect(selectedFill).not.toBe(unselectedFill);
       expect(parseFloat(selectedStroke)).toBeGreaterThan(parseFloat(unselectedStroke));
 
-      // Mouse wheel zooms the React Flow viewport smoothly.
-      const zoomLabel = page.getByRole("status", { name: language === "zh-CN" ? "缩放比例" : "Zoom level" });
-      const initialZoom = await zoomLabel.textContent();
+      // Pure icon-only floating controls (no visible text or HUD clutter), and mouse wheel zooms the React Flow viewport smoothly.
+      const zoomGroup = canvas.getByRole("group", { name: language === "zh-CN" ? "画布缩放" : "Canvas zoom controls" });
+      await expect(zoomGroup.getByRole("button")).toHaveCount(4);
+      await expect(zoomGroup).toHaveText("");
+      const viewport = canvas.locator(".react-flow__viewport");
+      const scaleOf = () => viewport.evaluate(el => {
+        const match = getComputedStyle(el).transform.match(/^matrix\(([^,]+)/);
+        return match ? Number(match[1]) : 1;
+      });
+      const initialScale = await scaleOf();
       const stageBox = (await canvas.boundingBox())!;
       await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
       await page.mouse.wheel(0, -320);
-      await expect(zoomLabel).not.toHaveText(initialZoom!);
+      await expect.poll(scaleOf).toBeGreaterThan(initialScale);
 
       // Dragging an unselected node selects it immediately, moves freely past the old clamp, and preserves selection after release.
       const remote = node(page, `node:${windows}`);

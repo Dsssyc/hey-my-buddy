@@ -317,12 +317,12 @@ describe("direct editing and the save bar", () => {
     expect(f.published.at(-1)).not.toHaveProperty("cards");
   });
 
-  it("uses the four-page navigation without any global edit switch", async () => {
+  it("uses the default single-node navigation without any global edit switch", async () => {
     const f = fixture();
     const user = userEvent.setup();
     await openBuddy(f.api, user);
     const nav = screen.getByRole("navigation", { name: "主要导航" });
-    expect(within(nav).getAllByRole("link").map(link => link.textContent)).toEqual(["任务", "节点", "Buddy", "设置"]);
+    expect(within(nav).getAllByRole("link").map(link => link.textContent)).toEqual(["任务", "Buddy", "设置"]);
     expect(screen.queryByText("模型卡片")).toBeNull();
     expect(screen.queryByText("路由配置")).toBeNull();
     expect(screen.queryByText("编辑设置")).toBeNull();

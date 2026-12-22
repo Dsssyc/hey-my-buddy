@@ -15,6 +15,7 @@
   color: var(--ink3);
 }
 .mesh-stage {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -23,34 +24,7 @@
   background-color: var(--sunk);
   background-image: radial-gradient(ellipse at 44% 48%, color-mix(in srgb, var(--mesh-p2p) 5%, transparent), transparent 62%);
 }
-.mesh-hud {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px 16px;
-  padding: 14px 20px 6px;
-}
-.mesh-summary {
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-  color: var(--ink3);
-  font-size: 12px;
-}
-.mesh-summary-line, .mesh-legend {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.mesh-summary-line h2 {
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -.01em;
-}
-.mesh-summary-line i, .node-status i, .mesh-node-detail i {
+.node-status i, .mesh-node-detail i {
   display: inline-block;
   border-radius: 50%;
   background: currentColor;
@@ -58,50 +32,63 @@
   block-size: 6px;
   flex: none;
 }
-.mesh-c4-hint {
-  margin: 0;
-  color: var(--ink3);
-  font-size: 11px;
-  line-height: 1.4;
-}
-.mesh-summary-line i { color: var(--past); }
-.mesh-summary-line i[data-online="true"] {
-  color: var(--live);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 17%, transparent);
-}
-.mesh-legend { gap: 5px 16px; }
-.mesh-legend li { display: flex; align-items: center; gap: 6px; }
-.mesh-legend i { display: inline-block; width: 18px; height: 2px; background: var(--mesh-tone); }
-.mesh-legend [data-mesh-kind="offline"] i,
-.mesh-legend [data-mesh-kind="standby"] i {
-  background: repeating-linear-gradient(90deg, var(--mesh-tone) 0 4px, transparent 4px 7px);
-}
-.mesh-legend [data-mesh-kind="standby"] i { opacity: .65; }
 .node-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
-.mesh-hud-actions { padding-top: 2px; }
+.mesh-canvas-overlay {
+  position: absolute;
+  top: 14px;
+  inset-inline: 16px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px 12px;
+  pointer-events: none;
+}
+.mesh-canvas-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(440px, 100%);
+}
+.mesh-canvas-notices:empty { display: none; }
+.mesh-canvas-notices > *, .mesh-canvas-actions > * { pointer-events: auto; }
+.mesh-canvas-actions { margin-left: auto; }
+.mesh-canvas-actions [data-variant="outline"] {
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+}
+.mesh-canvas-actions [data-variant="outline"]:hover {
+  background: var(--accent);
+}
 .mesh-read-notice {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 6px 20px 0;
+  margin: 0;
   padding: 6px 10px;
+  border: 1px solid var(--line);
   border-left: 2px solid var(--live);
-  background: var(--surface);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(8px);
   color: var(--ink2);
   font-size: 12px;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
-.mesh-read-notice[role="alert"] { color: var(--fail); border-color: var(--fail); }
+.mesh-read-notice[role="alert"] { color: var(--fail); border-left-color: var(--fail); }
 
 .mesh-canvas-shell {
   flex: 1;
   min-height: 0;
   width: 100%;
+  height: 100%;
   position: relative;
 }
 .mesh-canvas-shell .react-flow {
@@ -129,32 +116,23 @@
   transform: translate(-50%, -50%) !important;
 }
 
-.mesh-footer {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px 12px;
-  padding: 6px 20px 14px;
-  color: var(--ink3);
-  font-size: 12px;
-}
 .mesh-zoom {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 5;
   display: inline-flex;
   align-items: center;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(8px);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: 6px;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--overlay) 34%, transparent);
 }
-.mesh-zoom output {
-  min-width: 44px;
-  text-align: center;
-  padding: 0 6px;
-  border-inline: 1px solid var(--line);
-  font-family: var(--font-mono);
-}
-.mesh-zoom button { height: 28px; font-size: 12px; }
-.mesh-zoom button:nth-child(4),
-.mesh-zoom button:nth-child(5) { border-left: 1px solid var(--line); }
+.mesh-zoom button { border-radius: 0; }
+.mesh-zoom button:first-child { border-radius: 5px 0 0 5px; }
+.mesh-zoom button:last-child { border-radius: 0 5px 5px 0; }
+.mesh-zoom button + button { border-left: 1px solid var(--line); }
 
 .mesh-stage [data-mesh-kind="p2p"], .node-inspector [data-mesh-kind="p2p"] { --mesh-tone: var(--mesh-p2p); }
 .mesh-stage [data-mesh-kind="bridge"], .node-inspector [data-mesh-kind="bridge"] { --mesh-tone: var(--mesh-bridge); }
@@ -559,8 +537,8 @@
 .node-inline-form { display: flex; align-items: flex-end; gap: 6px; min-width: 0; }
 .node-inline-form > div { display: grid; gap: 4px; flex: 1; min-width: 0; }
 .node-inline-form button { height: 28px; font-size: 12px; }
-.node-segments { width: 100%; height: auto; min-height: 28px; background: var(--sunk); }
-.node-segments button { flex: 1; height: auto; min-height: 28px; padding-block: 3px; white-space: normal; text-align: center; font-size: 12px; }
+.node-segments { width: 100%; height: 28px; background: var(--sunk); }
+.node-segments button { flex: 1; height: 100%; padding-inline: 8px; text-align: center; font-size: 12px; }
 .node-note { color: var(--ink3); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .node-note[role="alert"] { color: var(--fail); }
 .node-invite-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -585,9 +563,12 @@
 @media (max-width: 760px) {
   .nodes-workspace { display: block; overflow-y: auto; }
   .mesh-canvas-shell { flex: auto; height: clamp(300px, 62vw, 440px); }
+  .mesh-canvas-overlay { position: static; padding: 10px 10px 4px; pointer-events: auto; }
+  .mesh-canvas-actions { margin-left: 0; }
+  .mesh-zoom { left: 10px; bottom: 10px; }
   .node-inspector { border-top: 1px solid var(--line); border-left: 0; overflow: visible; }
   .node-inspector-body { overflow: visible; }
-  .mesh-hud, .mesh-footer, .node-inspector-heading, .node-inspector-section { padding-inline: 14px; }
+  .node-inspector-heading, .node-inspector-section { padding-inline: 14px; }
   .node-records { margin-inline: -14px; }
   .node-records > li { padding-inline: 14px; }
 }

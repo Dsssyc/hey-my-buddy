@@ -28,12 +28,13 @@ import { BuddyConfig } from "./BuddyConfig";
 import { Settings } from "./Settings";
 import { useNodesLive } from "./nodes/use-nodes-live";
 import { offlineNodeIds } from "./nodes/topology";
+import { useViewPreference } from "./view-preferences";
 import buddyIcon from "../../../docs/assets/icon.svg?no-inline";
 
 const NodesView = lazy(() => import("./nodes/NodesView").then(module => ({ default: module.NodesView })));
 
 /** The pages. Each is addressed by its own name as the URL hash and named by `nav.<page>` in the text. */
-const tabs = ["tasks", "nodes", "buddies", "settings"] as const;
+const tabs = ["tasks", "mesh", "buddies", "settings"] as const;
 type Tab = (typeof tabs)[number];
 /** The page the URL hash names; any other hash opens the tasks. */
 function currentTab(): Tab {
@@ -146,8 +147,28 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
   // The server's board-wide count of micro tasks awaiting their Host —
   // computed over every run, never inferred from a page of recent rows.
   const pending = snapshot.tasks.pendingCount;
-  const { live, error: topologyError, refresh: refreshNodes } = useNodesLive(api, tab === "nodes", snapshot.bridges.length > 0);
+  const [meshPref, setMeshPref] = useViewPreference("mesh.enabled");
+  const activeRemoteNodes = useMemo(
+    () => snapshot.executionNodes.filter(node => !node.isLocal && node.trustState === "active"),
+    [snapshot.executionNodes],
+  );
+  const hasSnapshotBridges = snapshot.bridges.length > 0;
+  const initialMeshInUse = hasSnapshotBridges || activeRemoteNodes.length > 0;
+  const { live, error: topologyError, refresh: refreshNodes } = useNodesLive(
+    api,
+    tab === "mesh" && (meshPref || initialMeshInUse),
+    hasSnapshotBridges,
+  );
   const topologyBridges = live?.bridges ?? snapshot.bridges;
+  const hasBridges = topologyBridges.length > 0;
+  const hasInboundPeers = (live?.inboundPeers.length ?? 0) > 0;
+  const hasBoundNodes = activeRemoteNodes.length > 0 || hasInboundPeers;
+  const meshInUse = hasBridges || hasBoundNodes;
+  const meshEnabled = meshPref || meshInUse;
+  useEffect(() => {
+    if (meshInUse && !meshPref) setMeshPref(true);
+  }, [meshInUse, meshPref, setMeshPref]);
+  const visibleTabs = useMemo(() => tabs.filter(key => key !== "mesh" || meshEnabled), [meshEnabled]);
   const offlineNodes = useMemo(() => offlineNodeIds(snapshot.executionNodes, topologyBridges),
     [snapshot.executionNodes, snapshot.bridges, live]);
   const saveRefusal = editor.saveBlockedReason;
@@ -171,7 +192,7 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
         <span className="font-semibold tracking-tight max-sm:hidden">Hey my buddy</span>
       </a>
       <UnderlineNav className="flex h-full" aria-label={t("nav.label")}>
-        {tabs.map(key => {
+        {visibleTabs.map(key => {
           const hint = tabHints[key];
           const count = key === "tasks" ? pending : 0;
           const link = <a key={key} href={key === "tasks" ? tasksAddress : "#" + key} onClick={() => select(key)} aria-current={tab === key ? "page" : undefined}
@@ -227,16 +248,26 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
         className="view-presence min-h-0 min-w-0 flex-1 overflow-hidden" aria-label={t(`nav.${key}`)}>
         {key === "tasks" ? <MacroTasks snapshot={snapshot} api={api} refresh={refresh} active={tab === key}
           authority={authority} writesAvailable={writesAvailable} onAddress={setTasksAddress} connectionError={connectionError} verifiedAtMs={verifiedAt} /> :
-          key === "nodes" ? <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-ink3" role="status">{nodesText.t("loading")}</div>}>
+          key === "mesh" ? (meshEnabled ? <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-ink3" role="status">{nodesText.t("loading")}</div>}>
             <NodesView api={api} snapshot={snapshot} active={tab === key} writable={writesAvailable}
               live={live} readError={topologyError} refreshLive={refreshNodes} refreshSnapshot={refresh}
               onExpired={() => { authority.lose(snapshot.consoleSession?.id); void refresh(); }} />
-          </Suspense> :
+          </Suspense> : <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center" data-slot="mesh-disabled">
+            <h2 className="text-base font-semibold text-ink">{nodesText.t("disabledTitle")}</h2>
+            <p className="max-w-[420px] text-sm text-ink2">{nodesText.t("disabledDescription")}</p>
+            <div className="mt-1 flex items-center gap-2">
+              <Button size="sm" onClick={() => setMeshPref(true)}>{nodesText.t("enableMesh")}</Button>
+              <Button variant="outline" size="sm" asChild>
+                <a href="#settings" onClick={() => select("settings")}>{nodesText.t("openSettings")}</a>
+              </Button>
+            </div>
+          </div>) :
           key === "buddies" ? <BuddyConfig snapshot={snapshot} editor={editor} api={api} refresh={refresh}
             active={tab === key} offlineNodes={offlineNodes} mutationsAvailable={mutationsAvailable} /> :
             <Settings api={api} csrfToken={snapshot.csrfToken} connectionError={connectionError}
               access={snapshot.consoleAccess} reminders={snapshot.reminderSettings} refresh={refresh} writesAvailable={writesAvailable}
               active={tab === "settings"}
+              mesh={{ enabled: meshEnabled, locked: meshInUse, hasNodes: hasBoundNodes, hasBridges, onToggle: setMeshPref }}
               theme={theme.choice} onTheme={theme.setChoice} language={getLanguageChoice()} onLanguage={setLanguageChoice} />}
       </section>)}
       {draftTab && <Collapsible open={Boolean(editor.mode)} className="shrink-0"><CollapsibleContent>

@@ -2,22 +2,31 @@ import { expect } from "@playwright/test";
 import { contrastOf, expectNoSidewaysScroll, expectTextUncut, expectWholeAndApart, open, test } from "./preview";
 
 const languages = [
-  { locale: "zh-CN", tabs: ["任务", "节点", "Buddy", "设置"], pending: "等待 Host 决定的微任务" },
-  { locale: "en-US", tabs: ["Tasks", "Nodes", "Buddies", "Settings"], pending: "Micro tasks waiting for their Host's decision" },
+  { locale: "zh-CN", defaultTabs: ["任务", "Buddy", "设置"], meshTabs: ["任务", "Mesh", "Buddy", "设置"], pending: "等待 Host 决定的微任务" },
+  { locale: "en-US", defaultTabs: ["Tasks", "Buddies", "Settings"], meshTabs: ["Tasks", "Mesh", "Buddies", "Settings"], pending: "Micro tasks waiting for their Host's decision" },
 ];
 
-for (const { locale, tabs, pending } of languages) for (const width of [1440, 390]) {
+for (const { locale, defaultTabs, meshTabs, pending } of languages) for (const width of [1440, 390]) {
   test.describe(`the top bar in ${locale} at ${width}px`, () => {
     test.use({ locale, viewport: { width, height: 844 } });
 
-    test("keeps every item whole and apart", async ({ page }) => {
+    test("keeps every item whole and apart (default and with Mesh enabled)", async ({ page }) => {
       // A read made today shows its clock time alone; the preview's reads are of 2026-09-27.
       await page.clock.setFixedTime(new Date("2026-09-27T10:00:00.000Z"));
       await open(page, "#tasks");
       const bar = page.getByRole("banner").first();
       const links = bar.getByRole("navigation").getByRole("link");
+      await expect(links).toHaveCount(3);
+      for (const [index, name] of defaultTabs.entries()) await expect(links.nth(index)).toContainText(name);
+      await expectWholeAndApart(bar, bar.locator(":scope > *"));
+      await expectWholeAndApart(bar.getByRole("navigation"), links);
+      await expectTextUncut(bar.locator("a, p"));
+      await expectNoSidewaysScroll(page);
+
+      await page.evaluate(() => localStorage.setItem("hey-my-buddy.console.view.mesh.enabled", "true"));
+      await page.reload();
       await expect(links).toHaveCount(4);
-      for (const [index, name] of tabs.entries()) await expect(links.nth(index)).toContainText(name);
+      for (const [index, name] of meshTabs.entries()) await expect(links.nth(index)).toContainText(name);
       await expectWholeAndApart(bar, bar.locator(":scope > *"));
       await expectWholeAndApart(bar.getByRole("navigation"), links);
       await expectTextUncut(bar.locator("a, p"));

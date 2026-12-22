@@ -1,5 +1,14 @@
 export default {
   title: "设置", theme: "主题", language: "语言", light: "浅色", dark: "深色", system: "跟随系统", browser: "跟随浏览器", chinese: "中文", english: "English",
+  mesh: {
+    title: "Mesh",
+    enable: "启用 Mesh",
+    description: "开启后在顶栏显示 Mesh 界面，用于通过桥接器连接多台个人设备并协同执行任务。",
+    openMesh: "打开 Mesh",
+    lockedBoth: "如需停用 Mesh，请先在 Mesh 中解绑全部设备并移除全部桥接器。",
+    lockedBridges: "仍有已配置的桥接器保持后台连接；如需停用 Mesh，请先在 Mesh 中移除全部桥接器。",
+    lockedNodes: "仍有已绑定设备；如需停用 Mesh，请先在 Mesh 中解绑全部设备。",
+  },
   access: {
     title: "访问", allowAuthorized: "只允许已授权的浏览器",
     description: "开启后，新浏览器须经 hey-my-buddy console 给出的链接授权才能打开控制台。本机有其他账户，或端口转发至其他机器时应开启。",

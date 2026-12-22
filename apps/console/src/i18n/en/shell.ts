@@ -248,7 +248,7 @@ export default {
     fixedBy: "Fixes: {{count}}",
     target: "Micro task being fixed",
   },
-  nav: { nodes: "Nodes",
+  nav: { mesh: "Mesh",
     label: "Main navigation",
     tasks: "Tasks",
     buddies: "Buddies",

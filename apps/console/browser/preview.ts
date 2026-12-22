@@ -32,11 +32,14 @@ export async function open(page: Page, hash: string): Promise<void> {
   if (await startupError.isVisible()) throw new Error(`Synthetic console startup failed: ${await startupError.innerText()}`);
 }
 
-/** Give the Nodes view its own synthetic mesh and verify that its live surface is in use. */
+/** Give the Mesh view its own synthetic mesh and verify that its live surface is in use. */
 export async function openNodes(page: Page, context: BrowserContext, caseId: string, configured: boolean) {
   await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": `${configured ? "mesh" : "single"}-${caseId}` });
+  if (!configured) {
+    await page.addInitScript(() => localStorage.setItem("hey-my-buddy.console.view.mesh.enabled", "true"));
+  }
   const read = page.waitForResponse(response => new URL(response.url()).pathname === "/api/nodes/live");
-  await open(page, "#nodes");
+  await open(page, "#mesh");
   const response = await read;
   expect(response.ok()).toBe(true);
   expect(response.headers()["x-hey-my-buddy-preview"]).toBe("synthetic-fixture-data");
