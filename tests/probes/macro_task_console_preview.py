@@ -3646,6 +3646,16 @@ def preview_node_command(operation, params, state):
         elif operation == "node_revoke":
             from hey_my_buddy.blackboard.store.store import _purge_revoked_node_state
             _purge_revoked_node_state(connection, node_id, now)
+            for board_id, peer in list(state.inbound_peers.items()):
+                if peer.get("peerNodeId") == node_id or (previous.get("peerBoardId") and board_id == previous["peerBoardId"]):
+                    active = [attempt for attempt in state.inbound_executions.values()
+                              if attempt["boardId"] == board_id and (not attempt["stopped"] or attempt["status"] == "sealing")]
+                    for attempt in active:
+                        attempt.update(cancelRequested=True, stopInitiator="node-owner", terminationReason="node-owner-stop")
+                    if active:
+                        peer["state"] = "draining-revoked"
+                    else:
+                        state.inbound_peers.pop(board_id, None)
             state.node_changes += 1
             return {**previous, "trustState": "revoked", "userAlias": None, "alias": previous["nodeName"],
                     "relayRoute": None, "peerBoardId": None, "bridgeId": None, "updatedAt": now}
@@ -3772,8 +3782,17 @@ def preview_mesh_command(operation: str, params: dict, state: PreviewState) -> d
         peer = state.inbound_peers.get(fields["boardId"])
         if peer is None:
             raise BoardError("NOT_FOUND", "Unknown synthetic inbound peer")
-        peer["state"] = "draining-revoked"
-        return {"boardId": peer["boardId"], "peerNodeId": peer["peerNodeId"], "state": peer["state"]}
+        active = [attempt for attempt in state.inbound_executions.values()
+                  if attempt["boardId"] == fields["boardId"] and (not attempt["stopped"] or attempt["status"] == "sealing")]
+        for attempt in active:
+            attempt.update(cancelRequested=True, stopInitiator="node-owner", terminationReason="node-owner-stop")
+        if active:
+            peer["state"] = "draining-revoked"
+            state_label = "draining-revoked"
+        else:
+            state.inbound_peers.pop(fields["boardId"], None)
+            state_label = "revoked"
+        return {"boardId": peer["boardId"], "peerNodeId": peer["peerNodeId"], "state": state_label}
     raise AssertionError(operation)
 
 

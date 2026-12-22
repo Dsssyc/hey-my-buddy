@@ -59,8 +59,10 @@ export function InlineAlias({
         }
       }}
     />
-    {dirty && <Button size="sm" variant="outline" type="submit" aria-label={t("saveAlias")} disabled={disabled}
-      className="h-6 shrink-0 px-2 text-xs">{t("save")}</Button>}
+    <span className="node-fact-alias-action">
+      {dirty && <Button size="sm" variant="outline" type="submit" aria-label={t("saveAlias")} disabled={disabled}
+        className="h-6 px-2 text-xs">{t("save")}</Button>}
+    </span>
   </form>;
 }
 

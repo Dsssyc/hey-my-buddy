@@ -133,7 +133,9 @@ it("focuses the invite section without side effects, orders local sections clean
   };
   const { inspector } = open(withStopped, command);
   const headings = [...inspector.querySelectorAll("h3")].map(el => el.textContent);
-  expect(headings).toEqual(["节点身份", "邀请其他设备", "当前入站", "入站授权"]);
+  expect(headings).toEqual(["节点身份", "邀请其他设备"]);
+  expect(within(inspector).getByRole("radio", { name: "当前入站 (1)" }).getAttribute("aria-checked")).toBe("true");
+  const peersTab = within(inspector).getByRole("radio", { name: "入站设备 (1)" });
   const manageLink = within(inspector).getByRole("link", { name: "管理此节点的 Buddy" });
   expect(manageLink.getAttribute("href")).toBe(`#buddies/models/node/${encodeURIComponent(localNode.nodeId)}`);
   expect(inspector.textContent).not.toContain("finished-model");
@@ -160,9 +162,16 @@ it("focuses the invite section without side effects, orders local sections clean
   await user.click(within(dialog).getByRole("button", { name: "停止执行" }));
   expect(command).toHaveBeenLastCalledWith("inbound_stop", { boardId: remote.peerBoardId, nodeId: localNode.nodeId,
     taskId: "task", attemptId: "attempt", generation: 3, ledgerId: "ledger" }, "csrf");
+
+  await user.click(peersTab);
+  await user.click(within(inspector).getByRole("button", { name: "解绑" }));
+  const unbindDialog = screen.getByRole("dialog", { name: "解绑此入站设备？" });
+  expect(unbindDialog.textContent).toContain("立即中断停止");
+  await user.click(within(unbindDialog).getByRole("button", { name: "解绑" }));
+  expect(command).toHaveBeenLastCalledWith("inbound_revoke", { boardId: remote.peerBoardId }, "csrf");
 });
 
-it.each([true, false])("previews affected model services before leaving shared concurrency (split=%s) and places revoke in header", async splitExisting => {
+it.each([true, false])("previews affected model services before leaving shared concurrency (split=%s) and places unbind in header", async splitExisting => {
   const command = vi.fn(async () => ({ nodeId: remote.nodeId, accountScope: "separate", currentAccountScope: "shared",
     preview: true, splitExisting: false, affectedMembers: [{ harness: "codex", provider: "openai", model: "gpt-5-codex",
       currentGroupId: "codex", currentGroupName: "Subscription", currentLimit: 3, enabledEffortCount: 1 }],
@@ -173,7 +182,7 @@ it.each([true, false])("previews affected model services before leaving shared c
   expect([...inspector.querySelectorAll("h3")].map(el => el.textContent)).toEqual(["节点与链路", "默认并发"]);
   expect([...inspector.querySelectorAll("dt")].slice(0, 2).map(el => el.textContent)).toEqual(["节点原名", "别名"]);
   const header = inspector.querySelector("header") as HTMLElement;
-  expect(within(header).getByRole("button", { name: "撤销信任" })).toBeTruthy();
+  expect(within(header).getByRole("button", { name: "解绑" })).toBeTruthy();
 
   const shareBox = within(inspector).getByRole("checkbox", { name: "默认并入共享并发组" });
   expect(shareBox.getAttribute("aria-checked")).toBe("true");
@@ -188,9 +197,10 @@ it.each([true, false])("previews affected model services before leaving shared c
   expect(refreshLive).toHaveBeenCalledOnce();
   expect(refreshSnapshot).toHaveBeenCalledOnce();
 
-  await user.click(within(header).getByRole("button", { name: "撤销信任" }));
-  const revokeDialog = screen.getByRole("dialog", { name: "撤销此节点的信任？" });
-  await user.click(within(revokeDialog).getByRole("button", { name: "撤销信任" }));
+  await user.click(within(header).getByRole("button", { name: "解绑" }));
+  const unbindDialog = screen.getByRole("dialog", { name: "解绑此节点？" });
+  expect(unbindDialog.textContent).toContain("立即中断停止");
+  await user.click(within(unbindDialog).getByRole("button", { name: "解绑" }));
   expect(command).toHaveBeenLastCalledWith("node_revoke", { nodeId: remote.nodeId }, "csrf");
 });
 

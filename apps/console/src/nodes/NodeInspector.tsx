@@ -43,7 +43,7 @@ export function NodeInspector({ subject, live, nodes, actions, sharing, active, 
         <p>{t(`inspectorKind.${kind}`)}</p>
         {kind === "paired" && <Button size="sm" variant="outline" className="node-danger node-header-action"
           disabled={!actions.canWrite}
-          onClick={event => setRevoke({ nodeId: subject.node.nodeId, trigger: event.currentTarget })}>{t("revokeTrust")}</Button>}
+          onClick={event => setRevoke({ nodeId: subject.node.nodeId, trigger: event.currentTarget })}>{t("unbind")}</Button>}
       </div>
       <div className="node-inspector-title"><h2>{title}</h2><span data-mesh-kind={status} className="node-status"><i />{headStatus}</span></div>
     </header>
@@ -53,7 +53,7 @@ export function NodeInspector({ subject, live, nodes, actions, sharing, active, 
       {kind === "bridge" && <BridgeInspector key={bridgeKey} bridge={bridge} join={subject.join} live={live} actions={actions} onMeshChange={sharing.clear} active={active} />}
       {kind === "paired" && <PairedInspector key={subject.node.nodeId} node={subject.node} live={live} actions={actions} active={active} />}
     </div>
-    {activeRevoke && <ConfirmNodeAction active={active} title={t("revokeTitle")} description={t("revokeDescription")} label={t("revokeTrust")}
+    {activeRevoke && <ConfirmNodeAction active={active} title={t("unbindNodeTitle")} description={t("unbindNodeDescription")} label={t("unbind")}
       busy={actions.busy} canWrite={actions.canWrite} error={actions.error} trigger={activeRevoke.trigger} onCancel={() => setRevoke(null)}
       onConfirm={async () => {
         if (await actions.run("node_revoke", { nodeId: activeRevoke.nodeId }, { snapshot: true })) setRevoke(null);

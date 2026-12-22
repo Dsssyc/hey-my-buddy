@@ -525,6 +525,12 @@ class NodeRuntime:
                 del updated["boards"][board_id]
                 state = "revoked"
             write_private_json(self.root / "node-config.json", updated)
+            live_keys = [Attempt.from_row(row) for row in self.ledger.live_for_board(board_id)]
+            for key in live_keys:
+                self.ledger.cancel(key, {"force": True, "reason": "node-owner-stop",
+                                         "stopInitiator": "node-owner", "stopPurpose": "end"})
+            if live_keys:
+                self.wake.set()
         return {"boardId": board_id, "state": state, "peerNodeId": peer_node_id}
 
     def _finish_inbound_revocation(self, board_id: str) -> None:

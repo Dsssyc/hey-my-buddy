@@ -534,7 +534,8 @@
 .node-facts code { font-size: 12px; }
 .node-fact-alias { display: flex; align-items: center; gap: 6px; min-width: 0; margin: -2px 0 -2px -6px; }
 .node-fact-input {
-  flex: 1;
+  flex: 0 1 148px;
+  width: min(100%, 148px);
   min-width: 0;
   height: 24px;
   padding: 0 6px;
@@ -548,6 +549,7 @@
   outline: none;
   transition: border-color 140ms ease, background-color 140ms ease;
 }
+.node-fact-alias-action { display: inline-flex; align-items: center; flex: none; min-width: 48px; }
 .node-fact-input::placeholder { color: var(--ink3); }
 .node-fact-input:hover:not(:disabled) { background: var(--sunk); border-color: var(--line2); }
 .node-fact-input:focus-visible { background: var(--sunk); border-color: var(--focus); }

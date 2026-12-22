@@ -520,8 +520,12 @@ class ConsoleSecurityTests(ConsoleTestCase):
         self.assertEqual(refused, 404)
         refused, _, _ = browser.command("node_stop", {"nodeId": node_id, "requireIdle": True}, csrf=csrf)
         self.assertEqual(refused, 404)
+        board.service.node = mock.Mock(
+            list_inbound_peers=mock.Mock(return_value=[{"boardId": peer_board_id, "peerNodeId": node_id, "state": "active"}]),
+        )
         accepted, _, body = browser.command("node_revoke", {"nodeId": node_id}, csrf=csrf)
         self.assertEqual(accepted, 200, body)
+        board.service.node.revoke_inbound.assert_called_once_with(peer_board_id)
         revoked = browser.bootstrap()
         self.assertEqual([node["nodeId"] for node in revoked["executionNodes"]], [local["nodeId"]])
         self.assertNotIn(node_id, revoked["harnessesByNode"])

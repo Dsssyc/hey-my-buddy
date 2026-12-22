@@ -240,6 +240,13 @@ class Ledger:
                                  AND (stopped=0 OR status IN ('sealing','cleaning','archived','tombstoned')) LIMIT 1""",
                               (board_id,)).fetchone() is not None
 
+    def live_for_board(self, board_id: str):
+        with self.connection() as db:
+            return db.execute(
+                f"SELECT {_COLUMNS} FROM dispatches WHERE board_id=? AND stopped=0",
+                (board_id,),
+            ).fetchall()
+
     def acknowledge_tombstone(self, key: Attempt):
         with self.write() as db:
             row = self._row(db, key)

@@ -31,7 +31,11 @@ test("shows single-node onboarding, focuses invite link input, and saves local a
   await expect(inspector.getByRole("textbox", { name: "Invite link" })).toBeFocused();
   await local.press("Enter");
   const alias = inspector.getByRole("textbox", { name: "Alias" });
+  const beforeBox = (await alias.boundingBox())!;
+  expect(beforeBox.width).toBeLessThanOrEqual(152);
   await alias.fill("Workshop");
+  const afterBox = (await alias.boundingBox())!;
+  expect(Math.abs(afterBox.width - beforeBox.width)).toBeLessThan(1);
   await inspector.getByRole("button", { name: "Save alias" }).click();
   await expect(local).toHaveAccessibleName("Workshop · Local");
   await page.reload();
@@ -204,11 +208,14 @@ test.describe("multi-bridge topology", () => {
     await inspector.getByRole("button", { name: "Dismiss" }).click();
     await expect(inspector.getByRole("textbox", { name: "Invite link" })).toHaveCount(0);
 
-    // Renaming a Bridge updates its canvas hub, inspector heading, and invite picker without restarting or signaling.
+    // Renaming a Bridge keeps a stable compact input width and updates its canvas hub and heading without signaling.
     await bridgeHub(page, labBridge).click();
     const aliasInput = inspector.getByRole("textbox", { name: "Alias" });
     await expect(aliasInput).toHaveValue("Lab Bridge");
+    const bridgeAliasBefore = (await aliasInput.boundingBox())!;
     await aliasInput.fill("Singapore Bridge");
+    const bridgeAliasAfter = (await aliasInput.boundingBox())!;
+    expect(Math.abs(bridgeAliasAfter.width - bridgeAliasBefore.width)).toBeLessThan(1);
     const rename = command(page, "mesh_configure");
     await inspector.getByRole("button", { name: "Save alias" }).click();
     expect((await rename).request().postDataJSON().params).toEqual({ action: "rename", bridgeId: labBridge, label: "Singapore Bridge" });
@@ -263,26 +270,28 @@ test("keeps cards legible on a narrow phone and follows reduced motion", async (
   await expectNoSidewaysScroll(page);
 });
 
-test("requests an inbound stop, keeps active inbound live-only, and opens the local node’s Models", async ({ page, context }, testInfo) => {
+test("tabs active inbound and inbound peers cleanly, confirms unbind with immediate stop, and opens the local node’s Models", async ({ page, context }, testInfo) => {
   const { inspector } = await openNodes(page, context, testInfo.testId, true);
   await expect(inspector.locator("h3")).toHaveText([
     "Node identity",
     "Invite another device",
-    "Active inbound",
-    "Authorized inbound peers",
   ]);
   await expect(inspector.getByRole("checkbox")).toHaveCount(0);
-  const running = inspector.getByRole("listitem").filter({ hasText: "Running" });
-  await running.getByRole("button", { name: "Stop execution", exact: true }).click();
-  const confirm = page.getByRole("dialog", { name: "Stop this inbound execution?" });
-  const stopped = command(page, "inbound_stop");
-  await confirm.getByRole("button", { name: "Stop execution", exact: true }).click();
-  expect((await stopped).ok()).toBe(true);
-  await expect(inspector.getByText("Stop requested", { exact: true })).toBeVisible();
+  const activeTab = inspector.getByRole("radio", { name: "Active inbound (1)" });
+  const peersTab = inspector.getByRole("radio", { name: "Inbound peers (1)" });
+  await expect(activeTab).toBeChecked();
+
+  // Confirming Unbind on an inbound peer immediately requests stop on its active inbound work.
+  await peersTab.click();
+  await inspector.getByRole("button", { name: "Unbind", exact: true }).click();
+  const confirmUnbind = page.getByRole("dialog", { name: "Unbind this inbound peer?" });
+  await expect(confirmUnbind).toContainText("immediately stops");
   const revoked = command(page, "inbound_revoke");
-  await inspector.getByRole("button", { name: "Revoke inbound", exact: true }).click();
+  await confirmUnbind.getByRole("button", { name: "Unbind", exact: true }).click();
   expect((await revoked).ok()).toBe(true);
-  await expect(inspector.getByText("Revoked · Draining · 1 active")).toBeVisible();
+  await expect(inspector.getByText("Stopping & unbinding · 1 active")).toBeVisible();
+
+  await activeTab.click();
   await expect(inspector.getByText("Stop requested", { exact: true })).toBeVisible();
 
   await inspector.getByRole("link", { name: "Manage this node’s buddies" }).click();
@@ -327,7 +336,7 @@ test("previews exact cross-node services, splits on confirmation, places alias a
   await expect(inspector.locator("h3")).toHaveText(["Node and link", "Default concurrency"]);
   await expect(inspector.locator("dt").nth(0)).toHaveText("Original name");
   await expect(inspector.locator("dt").nth(1)).toHaveText("Alias");
-  await expect(inspector.locator("header").getByRole("button", { name: "Revoke trust" })).toBeVisible();
+  await expect(inspector.locator("header").getByRole("button", { name: "Unbind" })).toBeVisible();
   await expect(inspector.getByText("1.4 ms", { exact: true })).toBeVisible();
   const shareBox = inspector.getByRole("checkbox", { name: "Join shared concurrency groups by default" });
   await expect(shareBox).toBeChecked();

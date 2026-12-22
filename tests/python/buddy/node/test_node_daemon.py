@@ -709,8 +709,13 @@ class InboundOwnershipTests(unittest.TestCase):
         fsync_json(node.root / 'node-config.json', config)
         key = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
         node.ledger.dispatch(key, key.fact() | {"requestSha256": "b" * 64}, draining=node.draining)
+        node.wake.clear()
         self.assertEqual(node.revoke_inbound(BOARD_B), {"boardId": BOARD_B,
                           "state": "draining-revoked", "peerNodeId": None})
+        row = node.ledger.get(key)
+        self.assertEqual((row["cancel_requested"], row["force"], row["stop_initiator"], row["stop_purpose"]),
+                         (1, 1, "node-owner", "end"))
+        self.assertTrue(node.wake.is_set())
         node.ledger.close()
         reopened = NodeRuntime(node.root)
         reopened.local_board_id = BOARD_A

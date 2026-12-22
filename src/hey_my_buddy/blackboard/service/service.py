@@ -904,6 +904,11 @@ class BoardService(_BaseResource):
                 finally:
                     if self.nodes is not None:
                         self.nodes.forget(params["nodeId"])
+            if self.node is not None:
+                for peer in self.node.list_inbound_peers():
+                    if (peer.get("peerNodeId") == params["nodeId"]
+                            or (original.get("peer_board_id") and peer["boardId"] == original["peer_board_id"])):
+                        self.node.revoke_inbound(peer["boardId"])
             if self.network is not None and original['bridge_id'] is not None:
                 self.network.bridges.relay_action(original['bridge_id'], 'forget_peer', f"hmb-node-{params['nodeId']}")
             return result
