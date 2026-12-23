@@ -151,11 +151,15 @@ describe("maintenance controls", () => {
     expect(within(tree).getByRole("alert").textContent).toBe("操作已提交，读取未刷新");
     expect(f.operations).toEqual(["domain_rename"]);
   });
-  it("offers only enabled available no-tool buddies and publishes maintenance edits through the shared draft", async () => {
-    const f = fixture(state()); await openRoles(f); const user = userEvent.setup();
+  it("offers only enabled available local no-tool buddies and publishes maintenance edits through the shared draft", async () => {
+    const data = state();
+    data.executionNodes.push({ nodeId: "node-mac", alias: "mac-aebb", nodeName: "mac-aebb", userAlias: null, isLocal: false, platform: "darwin", arch: "arm64", trustState: "active", relayRoute: "hmb-node-mac", accountScope: "shared", peerBoardId: "board-mac", bridgeId: "b1", createdAt: "2026-10-28T00:00:00Z", updatedAt: "2026-10-28T00:00:00Z" });
+    data.buddies.push({ ...data.buddies.find(b => b.buddyId === FLASH_ID)!, buddyId: "remote-flash", nodeId: "node-mac", nodeAlias: "mac-aebb", isLocal: false, enabled: true, available: true });
+    const f = fixture(data); await openRoles(f); const user = userEvent.setup();
     await user.click(within(document.querySelector<HTMLElement>('[data-slot="maintenance-plane"]')!).getByRole("button", { name: "选择 buddy" }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/dsh \/ deepseek-official/)).toBeTruthy();
+    expect(within(dialog).queryByText(/mac-aebb/)).toBeNull();
     expect(within(dialog).queryByText(/codex/)).toBeNull();
     expect(within(dialog).queryByText(/sonnet-4-6 \/ high/)).toBeNull();
     await user.click(within(dialog).getByText(/dsh \/ deepseek-official/));

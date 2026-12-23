@@ -53,6 +53,7 @@ export default {
   "clockSkewInSpan": "片段存在时钟偏差",
   "stopUnconfirmedExcluded": "结束未确认 · 未计入",
   "runningCountedUntilReadTime": "运行中 · 计至读取时刻",
+  "routerRequiresLocalBuddy": "Router 仅限本机 buddy",
   "thisHarnessDoesNotSupportRoutingWithout": "所属 harness 尚不支持无工具路由调用",
   "thisHarnessDoesNotSupportLocalRead": "所属 harness 尚不具备本地只读路由资格",
   "thisReasoningEffortIsCurrentlyUnavailable": "该推理强度当前不可用",

@@ -139,6 +139,16 @@ describe("the buddies that can be added", () => {
     expect(quads([], "review", "  max ")).toEqual([FLASH]);
     expect(quads([], "review", "no-such-buddy")).toEqual([]);
   });
+
+  it("excludes remote execution node buddies from Router candidates and refuses them by code", () => {
+    const remote = { ...buddies()[0], buddyId: "remote-medium", nodeId: "node-mac", nodeAlias: "mac-aebb", isLocal: false };
+    expect(routerCandidates([...buddies(), remote], [], "review", "").some(({ buddy }) => buddy.buddyId === remote.buddyId)).toBe(false);
+    expect(routerCandidates([...buddies(), remote], [], "fast", "mac-aebb")).toEqual([]);
+    for (const mode of ["fast", "review"] as const) {
+      expect(routerRefusalOf(remote, mode)).toBe("remote");
+      expect(zh.roles.refusal.remote).toBe(routerRefusal(remote, mode));
+    }
+  });
 });
 
 describe("the three changes of the list", () => {

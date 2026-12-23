@@ -36,6 +36,7 @@ export default {
     noMatch: "No buddy matches",
   },
   refusal: {
+    remote: "Router requires a local buddy",
     fast: "Its harness does not support routing calls without tools yet",
     review: "Its harness does not meet the local read-only routing eligibility yet",
     unavailable: "This reasoning effort is unavailable now",

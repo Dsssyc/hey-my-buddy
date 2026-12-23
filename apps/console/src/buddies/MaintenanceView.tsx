@@ -43,7 +43,7 @@ export function MaintenanceView({ snapshot, editor, api, refresh, mutationsAvail
   const dirty = !!config && !!snapshot.configuration && config.maintenanceBuddyId !== snapshot.configuration.maintenanceBuddyId;
   const dirtyInterval = !!config && !!snapshot.configuration && !Object.is(config.maintenanceIntervalSeconds, snapshot.configuration.maintenanceIntervalSeconds);
   const selected = editor.view.buddies.find(b => b.buddyId === config?.maintenanceBuddyId);
-  const candidates = editor.view.buddies.filter(b => b.enabled && b.available && snapshot.harnesses?.some(h => h.harness === b.harness && h.permissions?.none));
+  const candidates = editor.view.buddies.filter(b => b.isLocal && b.enabled && b.available && snapshot.harnesses?.some(h => h.harness === b.harness && h.permissions?.none));
   const validInterval = config?.maintenanceIntervalSeconds !== undefined && Number.isSafeInteger(config.maintenanceIntervalSeconds) && config.maintenanceIntervalSeconds > 0;
   const latest = runs.find(run => run.finishedAt);
   const nextAt = config?.maintenanceBuddyId && validInterval && latest?.finishedAt && !runs.some(run => run.state === "running")

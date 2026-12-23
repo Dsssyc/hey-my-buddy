@@ -55,6 +55,7 @@ export default {
   "clockSkewInSpan": "Clock skew in span",
   "stopUnconfirmedExcluded": "Stop unconfirmed · excluded",
   "runningCountedUntilReadTime": "Running · counted until read time",
+  "routerRequiresLocalBuddy": "Router requires a local buddy",
   "thisHarnessDoesNotSupportRoutingWithout": "This harness does not support routing without tools yet",
   "thisHarnessDoesNotSupportLocalRead": "This harness does not support local read-only routing yet",
   "thisReasoningEffortIsCurrentlyUnavailable": "This reasoning effort is currently unavailable",

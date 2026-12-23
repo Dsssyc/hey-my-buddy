@@ -16,7 +16,7 @@ import { Message } from "../i18n/Message";
 import { matchesModelService } from "../buddy-display";
 import { BuddyIdentityName } from "../components/AliasTag";
 import { UnderlineNav } from "../components/UnderlineNav";
-import type { EvaluationStatistics, KindEvaluation, Model, Snapshot } from "../types";
+import type { Buddy, EvaluationStatistics, KindEvaluation, Model, Snapshot } from "../types";
 import type { Editor } from "../use-editor";
 import { HarnessLogo } from "./HarnessLogo";
 import { DomainEvaluation, ModelPortrait } from "./EvaluationContent";
@@ -30,6 +30,26 @@ import { useProfileActions } from "./use-profile-actions";
 const zero: EvaluationStatistics = { samples: 0, successes: 0, failures: 0, firstPasses: 0, reworkRounds: 0, firstPassRate: null, failureRate: null, medianDeliverySeconds: null,
   usage: { samples: 0, medianInputTokens: null, medianCachedInputTokens: null, medianOutputTokens: null } };
 const key = ({ harness, modelId, effort }: EvaluationIdentity) => JSON.stringify([harness, modelId, effort]);
+
+/** Default evaluation view keeps locally enabled kinds and kinds with local evidence or a built profile on an enabled buddy. */
+function inDefaultScope(row: KindEvaluation, buddies: Buddy[], model: Model | undefined): boolean {
+  return buddies.some(buddy => buddy.isLocal && buddy.enabled)
+    || row.statistics.overall.samples > 0
+    || row.summary !== null
+    || (buddies.some(buddy => buddy.enabled) && Boolean(model?.profile));
+}
+
+function nodeNamesOf(buddies: Buddy[], executionNodes: Snapshot["executionNodes"]): string[] {
+  const seen = new Map<string, { label: string; isLocal: boolean }>();
+  for (const buddy of buddies) {
+    if (seen.has(buddy.nodeId)) continue;
+    const node = executionNodes.find(entry => entry.nodeId === buddy.nodeId);
+    seen.set(buddy.nodeId, { label: node?.alias ?? buddy.nodeAlias ?? buddy.nodeId, isLocal: buddy.isLocal });
+  }
+  return [...seen.values()]
+    .sort((a, b) => Number(b.isLocal) - Number(a.isLocal) || a.label.localeCompare(b.label))
+    .map(entry => entry.label);
+}
 
 /** Disabled actions retain a hover and keyboard target for their Router setup hint. */
 function ActionButton({ lock, description, disabled = false, children, onClick, variant = "outline" }: {
@@ -64,13 +84,15 @@ export function EvaluationView({ snapshot, editor, api, refresh, mutationsAvaila
         statistics: { overall: zero, byDomain: {}, byDomainTaskType: {}, infrastructureFailures: [] } });
     }
   }
+  const modelsById = new Map(data.models.map(model => [model.modelId, model]));
   const previous = new Set([...evaluations.values()].flatMap(row => row.previousGroups.map(group => key({ ...row, modelId: group.modelId }))));
   const current = [...evaluations.values()].filter(row => !previous.has(key(row)));
   const rows = current.filter(row => {
     const buddies = using.get(key(row)) ?? [];
     const recordedNames = row.modelNames.filter(name => name.harness === row.harness).map(name => name.model);
-    const text = [row.harness, row.modelDisplayName, row.effort, ...recordedNames].join(" ").toLowerCase();
-    return (all || buddies.some(buddy => buddy.enabled))
+    const nodeNames = nodeNamesOf(buddies, data.executionNodes);
+    const text = [row.harness, row.modelDisplayName, row.effort, ...recordedNames, ...nodeNames].join(" ").toLowerCase();
+    return (all || inDefaultScope(row, buddies, modelsById.get(row.modelId)))
       && (text.includes(query.trim().toLowerCase()) || buddies.some(buddy => matchesModelService(buddy, query)));
   });
   const explicit = location.view === "evaluation" ? location.evaluation : undefined;
@@ -87,8 +109,17 @@ export function EvaluationView({ snapshot, editor, api, refresh, mutationsAvaila
   useEffect(() => { visible.current = !hidden; }, [hidden]);
   const [panel, setPanel] = useState({ key: detailKey, animated: false });
   if (panel.key !== detailKey) setPanel({ key: detailKey, animated: visible.current && !hidden });
-  const providers = selected ? [...new Set((using.get(key(selected)) ?? []).map(buddy => buddy.provider))] : [];
-  useEffect(() => { if (explicit) { setLastSelection(key(explicit)); if (!using.get(key(explicit))?.some(buddy => buddy.enabled)) setAll(true); setQuery(""); } }, [explicit?.harness, explicit?.modelId, explicit?.effort]);
+  const selectedBuddies = selected ? using.get(key(selected)) ?? [] : [];
+  const providers = [...new Set(selectedBuddies.map(buddy => buddy.provider))];
+  const showNodes = data.executionNodes.filter(node => node.trustState === "active").length > 1 || selectedBuddies.some(buddy => !buddy.isLocal);
+  const selectedNodes = showNodes ? nodeNamesOf(selectedBuddies, data.executionNodes) : [];
+  useEffect(() => {
+    if (!explicit) return;
+    setLastSelection(key(explicit));
+    const target = evaluations.get(key(explicit));
+    if (!target || !inDefaultScope(target, using.get(key(explicit)) ?? [], modelsById.get(target.modelId))) setAll(true);
+    setQuery("");
+  }, [explicit?.harness, explicit?.modelId, explicit?.effort]);
   const select = (row: KindEvaluation, profile = false) => {
     setLastSelection(key(row));
     onNavigate({ view: "evaluation", evaluation: { harness: row.harness, modelId: row.modelId, effort: row.effort }, ...(profile ? { profile: true } : {}) });
@@ -108,16 +139,26 @@ export function EvaluationView({ snapshot, editor, api, refresh, mutationsAvaila
         {harnesses.map(harness => {
           const group = rows.filter(row => row.harness === harness);
           return group.length > 0 && <section key={harness} className="mb-3"><h2 className="flex items-center gap-2 px-5 py-2 text-sm font-medium"><HarnessLogo harness={harness} />{harnessName(harness)}</h2>
-            {group.map(row => <a key={key(row)} href={buddyHash({ view: "evaluation", evaluation: row })} aria-current={selected && key(selected) === key(row) ? "page" : undefined} className="flex items-center gap-2 px-5 py-3 text-xs outline-none transition-colors duration-150 hover:bg-sunk focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-past-wash motion-reduce:transition-none" onClick={event => { event.preventDefault(); select(row); }}>
-              <span className="min-w-0 flex-1 wrap-anywhere">{row.modelDisplayName} / {row.effort}</span>{!data.models.find(model => model.modelId === row.modelId)?.profile && <Hint text={t("modelProfile.notBuilt")}><span aria-label={t("modelProfile.notBuilt")} className="size-2 shrink-0 rounded-full border border-ink2" /></Hint>}<span className="text-ink3 tabular-nums">{formatNumber(row.statistics.overall.samples)}</span>
-            </a>)}
+            {group.map(row => {
+              const buddies = using.get(key(row)) ?? [];
+              const remoteOnly = buddies.length > 0 && buddies.every(buddy => !buddy.isLocal);
+              const rowNodes = remoteOnly ? nodeNamesOf(buddies, data.executionNodes) : [];
+              return <a key={key(row)} href={buddyHash({ view: "evaluation", evaluation: row })} aria-current={selected && key(selected) === key(row) ? "page" : undefined} className="flex items-center gap-2 px-5 py-3 text-xs outline-none transition-colors duration-150 hover:bg-sunk focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-past-wash motion-reduce:transition-none" onClick={event => { event.preventDefault(); select(row); }}>
+                <span className="min-w-0 flex-1">
+                  <span className="block wrap-anywhere">{row.modelDisplayName} / {row.effort}</span>
+                  {rowNodes.length > 0 && <span data-slot="evaluation-remote-nodes" className="mt-0.5 block truncate text-ink3">{t("evaluation.remoteOnlyNodes", { names: formatList(rowNodes) })}</span>}
+                </span>
+                {!modelsById.get(row.modelId)?.profile && <Hint text={t("modelProfile.notBuilt")}><span aria-label={t("modelProfile.notBuilt")} className="size-2 shrink-0 rounded-full border border-ink2" /></Hint>}
+                <span className="text-ink3 tabular-nums">{formatNumber(row.statistics.overall.samples)}</span>
+              </a>;
+            })}
           </section>;
         })}
       </nav></ScrollArea>
     </aside>
     <ScrollArea className="min-h-0 min-w-0 flex-1"><div data-slot="evaluation-detail" className="min-w-0 px-8 pt-6 pb-10">
       {selected && selectedModel ? <>
-        <header className="flex flex-wrap items-baseline gap-x-5 gap-y-2"><h2 className="text-lg font-semibold">{selected.harness} / {selected.modelDisplayName} / {selected.effort}</h2>{providers.length > 0 && <span className="text-xs text-ink3">{t("evaluation.providers", { names: formatList(providers) })}</span>}</header>
+        <header className="flex flex-wrap items-baseline gap-x-5 gap-y-2"><h2 className="text-lg font-semibold">{selected.harness} / {selected.modelDisplayName} / {selected.effort}</h2>{providers.length > 0 && <span className="text-xs text-ink3">{t("evaluation.providers", { names: formatList(providers) })}</span>}{selectedNodes.length > 0 && <span data-slot="evaluation-detail-nodes" className="text-xs text-ink3">{t("evaluation.nodes", { names: formatList(selectedNodes) })}</span>}</header>
         <UnderlineNav aria-label={t("evaluation.detailTabs")} className="mb-6 mt-5 flex gap-6 border-b text-sm">{[false, true].map(profile => <a key={String(profile)} href={buddyHash({ view: "evaluation", evaluation: selected, ...(profile ? { profile: true } : {}) })} aria-current={!!inProfile === profile ? "page" : undefined} className="relative pb-2 text-ink2 outline-none aria-[current=page]:text-foreground aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-0 aria-[current=page]:after:bottom-0 aria-[current=page]:after:h-0.5 aria-[current=page]:after:bg-foreground focus-visible:ring-2 focus-visible:ring-ring" onClick={event => { event.preventDefault(); select(selected, profile); }}>{t(profile ? "modelProfile.title" : "evaluation.domains")}</a>)}</UnderlineNav>
         <div key={detailKey} className={panel.animated ? "panel-enter" : undefined}>
         {inProfile ? <ModelPortrait model={selectedModel}>

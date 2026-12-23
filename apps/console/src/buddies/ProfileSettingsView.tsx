@@ -118,7 +118,7 @@ export function ProfileSettingsView({ snapshot, editor, profileRunId }: { snapsh
   const config = snapshot.configuration === null ? null : editor.view.configuration;
   const locked = !config ? t("roles.upgrade.locked") : !editor.sessionWritable ? t("pane.locked.session") : !editor.editing ? t("pane.locked.saving") : undefined;
   const selected = editor.view.buddies.find(buddy => buddy.buddyId === config?.profileBuddyId);
-  const candidates = editor.view.buddies.filter(buddy => buddy.enabled && buddy.available &&
+  const candidates = editor.view.buddies.filter(buddy => buddy.isLocal && buddy.enabled && buddy.available &&
     snapshot.harnesses?.some(harness => harness.harness === buddy.harness && harness.permissions?.web === "enforced"));
   const dirty = !!config && !!snapshot.configuration && config.profileBuddyId !== snapshot.configuration.profileBuddyId;
   const models = editor.view.models;
