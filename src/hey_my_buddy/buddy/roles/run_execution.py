@@ -453,7 +453,7 @@ def worker_request(control: dict, module, *, wrap_up: bool = False):
     credential_file = control.get("credentialFile") if delegation_authority and not wrap_up else None
     if delegation_authority and not wrap_up and not credential_file:
         raise BoardError("UNAUTHORIZED", "A Lead turn requires its attempt credential file")
-    inquiry = control.get("inquiry") if isinstance(control.get("inquiry"), dict) else None
+    inquiry = None if wrap_up else (control.get("inquiry") if isinstance(control.get("inquiry"), dict) else None)
     attention_path = Path(control["directory"]) / "attention.json"
     task_text = "" if wrap_up else read_text(Path(control["taskFile"]))
     from ..harnesses.registry import worker_format
@@ -466,13 +466,14 @@ def worker_request(control: dict, module, *, wrap_up: bool = False):
     prior_sessions = control.get("priorSessions")
     if not isinstance(prior_sessions, list):
         prior_sessions = []
-    mount_prior = (mode == "reconstructed-new-session" and bool(prior_sessions)
+    mount_prior = (not wrap_up and mode == "reconstructed-new-session" and bool(prior_sessions)
                    and not (permission == "web" and not declaration.web_allows_mcp))
     if format is None:
         from ...protocol.live import EXISTING_CAPABILITIES
         checkpoint = EXISTING_CAPABILITIES[control["harness"]].inquiry_delivery == "cooperative-checkpoint"
-        tools = worker_services.session_tools(delegation_authority=delegation_authority, checkpoint=checkpoint,
-                                              prior_sessions=mount_prior)
+        tools = worker_services.session_tools(delegation_authority=delegation_authority,
+                                              checkpoint=checkpoint and not wrap_up,
+                                              prior_sessions=mount_prior, inquiry=not wrap_up)
         binding = module.prepare_services(
             invocation_root=invocation_root, identity=identity, input_sha256=input_hash(turn_input),
             attention_path=attention_path,
@@ -500,7 +501,7 @@ def worker_request(control: dict, module, *, wrap_up: bool = False):
         prompt, schema = format.prompt(task_text, prompt_input, credential_file=credential_file, wrap_up=wrap_up), format.schema
         inquiry_services = None
         dynamic_tools = declaration.session_tool_carrier == "dynamic-tools"
-        carry_codex_prior = dynamic_tools and mode == "native-session" and bool(prior_sessions)
+        carry_codex_prior = not wrap_up and dynamic_tools and mode == "native-session" and bool(prior_sessions)
         if inquiry is not None or mount_prior or carry_codex_prior:
             inquiry_services = module.prepare_inquiry_services(
                 invocation_root=invocation_root, identity=identity, input_sha256=input_hash(turn_input),

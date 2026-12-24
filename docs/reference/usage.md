@@ -121,7 +121,7 @@ Delegate independent outcomes under the same macro task. Give concurrent Git wri
 
 ## A Lead for a large macro task
 
-Only an explicit user request authorizes a Lead. Submit with `delegationAuthority: true`, a complete named buddy and `access: "full"` with its reason. The Lead uses execution credentials to submit and accept its own micro tasks and returns one result for the Host to review. It never talks to the user. [Workflow](workflow.md#delegation-authority-lead) owns its role, waiting and descendant-stop rules; a Lead's report still requires Host acceptance.
+Only an explicit user request authorizes a Lead. Submit with `delegationAuthority: true`, a complete named buddy and `access: "full"` with its reason, and list the allowed downstream buddy full names or aliases in the brief because a Lead cannot list the catalog. The Lead uses execution credentials to submit and accept its own micro tasks and returns one result for the Host to review. It never talks to the user. [Workflow](workflow.md#delegation-authority-lead) owns its role, waiting and descendant-stop rules; a Lead's report still requires Host acceptance.
 
 ## Operating rules
 

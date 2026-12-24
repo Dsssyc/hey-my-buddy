@@ -229,7 +229,7 @@ class RolePromptTests(unittest.TestCase):
             for lead in (False, True):
                 with self.subTest(harness=harness, lead=lead), \
                      tempfile.TemporaryDirectory(prefix="hey-my-buddy-wrap-up-prompt-") as temporary, \
-                     mock.patch.object(run_execution, "_native_services", return_value={}):
+                     mock.patch.object(run_execution, "_native_services", return_value={}) as native_services:
                     root = Path(temporary)
                     turn = real_turn_input()
                     turn["resumeMode"] = "reconstructed-new-session"
@@ -246,13 +246,17 @@ class RolePromptTests(unittest.TestCase):
                         "stateDir": str(root), "sessionRecordPath": str(root / "session.jsonl"),
                         "directory": str(root), "cwd": str(root), "invocationId": "invocation",
                         "inputFile": str(root / "input.json"),
-                        "priorSessions": [{"sessionId": "prior-session-1"}], "inquiry": {},
+                        "priorSessions": [{"sessionId": "prior-session-1"}],
+                        "inquiry": {"resultsPath": str(root / "inquiry.results.jsonl")},
                         "spec": {"provider": "fixture", "model": "fixture", "effort": "low"},
                         "timeoutSeconds": 60,
                     }
                     for credential in (None, "/private/revoked-token-path"):
                         control["credentialFile"] = credential
-                        request, _, _, error, parts = run_execution.worker_request(control, worker_module(harness), wrap_up=True)
+                        control["privateRoot"] = str(root / ("cred" if credential else "nocred"))
+                        module = worker_module(harness)
+                        native_services.reset_mock()
+                        request, _, _, error, parts = run_execution.worker_request(control, module, wrap_up=True)
                         self.assertIsNone(error)
                         self.assertEqual(parts.role, summary_role + "\n")
                         self.assertEqual(parts.task, "")
@@ -261,6 +265,18 @@ class RolePromptTests(unittest.TestCase):
                         self.assertEqual(json.loads(parts.context), {"executionWorkspace": {
                             "kind": "worktree", "path": turn["executionWorkspace"]["path"], "access": "write",
                         }})
+                        if harness in ("codex", "claude"):
+                            module.prepare_inquiry_services.assert_not_called()
+                            native_services.assert_called_once()
+                            self.assertIsNone(native_services.call_args.kwargs["inquiry"])
+                        else:
+                            module.prepare_services.assert_called_once()
+                            kwargs = module.prepare_services.call_args.kwargs
+                            self.assertIsNone(kwargs["inquiry"])
+                            self.assertEqual(kwargs["inquiry_tools"], ())
+                            self.assertIsNone(kwargs["prior_sessions"])
+                            self.assertEqual([tool["name"] for tool in kwargs["session_tools"]],
+                                             ["hey_my_buddy_finish_turn"])
                         for omitted in ("Prior assistant evidence", "Old work instruction", "Old next action",
                                         "revoked-token-path", "checkpoint", "answer_inquiry", "read_prior_session",
                                         "detached HEAD", "waiting", "owned-task"):
@@ -301,7 +317,7 @@ class RolePromptTests(unittest.TestCase):
                     existing_git = kind == "existing" and project_kind in ("git", None) and access != "read"
                     self.assertEqual("git stash" in delivery, worktree or existing_git)
                     self.assertEqual("switch, move or delete branches or tags" in delivery, worktree or existing_git)
-                    self.assertEqual("create, switch" in delivery, worktree)
+                    self.assertEqual("create, switch" in delivery, worktree or existing_git)
                     self.assertEqual("detached HEAD" in delivery, worktree)
                     self.assertEqual("specified checkout" in delivery, existing_git)
                     self.assertEqual("Do not modify files" in delivery, access == "read")

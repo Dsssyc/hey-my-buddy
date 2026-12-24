@@ -89,7 +89,8 @@ def _execution_target(value: str) -> str:
 NAMED_BUDDY_DESCRIPTION = ("a buddy's alias (case-insensitive) or complete name"
                            " 'nodeAlias / harness / provider / model / effort', optionally followed by ' [alias]';"
                            " both parts must identify the same buddy")
-BUDDY_NAME_DESCRIPTION = f"'route' or {NAMED_BUDDY_DESCRIPTION}; `get` with buddies reads enabled names"
+ROLE_CONTINUE_BUDDY_DESCRIPTION = f"'route' or {NAMED_BUDDY_DESCRIPTION}"
+BUDDY_NAME_DESCRIPTION = f"{ROLE_CONTINUE_BUDDY_DESCRIPTION}; `get` with buddies reads enabled names"
 
 Title = Annotated[str, Field(min_length=1, max_length=200, description="Nonempty title, at most 200 characters"), AfterValidator(_title)]
 Text = Annotated[str, Field(json_schema_extra={"x-maxUtf8Bytes": MAX_TEXT_BYTES}),
@@ -390,6 +391,12 @@ class ContinueRequest(Request):
 class IntegrationTarget(Request):
     path: AbsolutePath
     ref: Annotated[str, Field(min_length=1, max_length=512), AfterValidator(_nonempty)]
+
+
+class RoleContinueRequest(ContinueRequest):
+    """Lead-owned continuation; buddy directory queries belong to Hosts."""
+
+    buddy: BuddyName | None = Field(default=None, description=ROLE_CONTINUE_BUDDY_DESCRIPTION)
 
 
 class AcceptRequest(Request):
@@ -802,7 +809,7 @@ OPERATIONS_REQUESTS: dict[str, type[Request]] = {
 }
 ROLE_REQUESTS: dict[str, type[Request]] = {
     "submit": LeadSubmitRequest, "get": RoleGetRequest, "await": AwaitRequest,
-    "inquire": InquireRequest, "continue": ContinueRequest, "accept": AcceptRequest,
+    "inquire": InquireRequest, "continue": RoleContinueRequest, "accept": AcceptRequest,
     "interrupt": InterruptRequest, "cancel": CancelRequest,
     "suggest": SuggestRequest, "list": LeadListRequest,
 }

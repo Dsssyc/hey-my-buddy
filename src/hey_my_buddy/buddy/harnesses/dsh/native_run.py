@@ -303,6 +303,7 @@ def prepare_session_service(*, invocation_root: Path, identity: dict, input_sha2
     answer_tool = qualified.get("hey_my_buddy_answer_inquiry")
     bridge = {"identity": dict(identity), "inputSha256": input_sha256, "key": secrets.token_hex(32),
               "attentionPath": str(attention_path), "delegationAuthority": delegation_authority,
+              "toolNames": [tool["name"] for tool in session_tools],
               "finishAcceptedPath": str(root / "finish-accepted.json")}
     if inquiry is not None:
         bridge["inquiryJournalPath"] = inquiry["resultsPath"]

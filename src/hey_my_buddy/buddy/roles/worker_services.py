@@ -337,16 +337,18 @@ def _finish_receipt(arguments: dict, configuration: dict) -> dict:
 
 
 def session_tools(*, delegation_authority: bool = False, checkpoint: bool = True,
-                  prior_sessions: bool = False) -> list[dict]:
+                  prior_sessions: bool = False, inquiry: bool = True) -> list[dict]:
     """Role tools selected for the harness's actual inquiry delivery path."""
     tools = [
-        {"name": "hey_my_buddy_answer_inquiry", "inputSchema": ANSWER_SCHEMA, "description": ANSWER_DESCRIPTION},
         {"name": "hey_my_buddy_finish_turn", "inputSchema": outcome_schema_for(
             delegation_authority=delegation_authority), "description": FINISH_DESCRIPTION},
     ]
-    if checkpoint:
-        tools.insert(0, {"name": "hey_my_buddy_checkpoint", "inputSchema": CHECKPOINT_SCHEMA,
-                         "description": CHECKPOINT_DESCRIPTION})
+    if inquiry:
+        tools.insert(0, {"name": "hey_my_buddy_answer_inquiry", "inputSchema": ANSWER_SCHEMA,
+                         "description": ANSWER_DESCRIPTION})
+        if checkpoint:
+            tools.insert(0, {"name": "hey_my_buddy_checkpoint", "inputSchema": CHECKPOINT_SCHEMA,
+                             "description": CHECKPOINT_DESCRIPTION})
     if prior_sessions:
         tools.extend(prior_session_tool_specs())
     return tools

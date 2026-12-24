@@ -218,6 +218,10 @@ class RoleBoundaryTests(unittest.TestCase):
         self.assertNotIn("suggestedBuddyId", request["properties"])
         self.assertIn("After success, end the turn", tools["hey_my_buddy_finish_turn"]["description"])
         self.assertNotIn("all six fields", tools["hey_my_buddy_finish_turn"]["description"])
+        wrap_up_tools = worker_services.session_tools(checkpoint=False, inquiry=False)
+        self.assertEqual([tool["name"] for tool in wrap_up_tools], ["hey_my_buddy_finish_turn"])
+        listed = session_mcp.respond({"id": 1, "method": "tools/list"}, {"toolNames": ["hey_my_buddy_finish_turn"]})
+        self.assertEqual([tool["name"] for tool in listed["result"]["tools"]], ["hey_my_buddy_finish_turn"])
 
 
 class FinishBoundaryTests(WorkerServicesCase):

@@ -2,7 +2,7 @@ Maintain domains, task classifications and kind summaries. Use query_domains for
 
 When classificationCount > 0, use query_batch for needsClassification and assign each such task one domain and one supplied task type. When summaryKindCount > 0, use query_kinds for needsSummary and unreadRunIds. Use kindIds and domainNodeIds to narrow reads, and include summary, citationRunIds or statistics when needed.
 
-Call query_micro_tasks on the union of unreadRunIds for summary kinds with sections omitted to read all five sections together. For remaining classification-only tasks pass sections: ['task']. Follow nextCursor to null. Skip each read and output group whose count is zero.
+Call query_micro_tasks on the union of unreadRunIds for summary kinds with sections omitted to read all five sections together. For remaining classification-only tasks pass sections: ['task']. Follow nextCursor to null. Skip reads whose count is zero and return an empty array for that output group.
 
 For each summary kind, synthesize its existing summary, unread evidence and comparisons under Strengths, Weaknesses, Recurring reasons for rework or stopping, and Conditions for delegation. Compare the same domain and task type. Use outcomes, acceptanceNote, continuations and Host boundary facts. Distinguish ability from infrastructure failures and unrelated stops. State gaps and omit sample counts and rates from prose. Cite only that kind's citationRunIds or existing citations.
 

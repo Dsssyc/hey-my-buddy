@@ -128,8 +128,8 @@ def _workspace_guidance(workspace: dict) -> str:
     # An existing checkout comes from a Git manifest, whose kind already
     # identifies it as Git even without the projectKind of a none workspace.
     if workspace.get("kind") == "existing" and workspace.get("projectKind", "git") == "git":
-        return ("Work in the specified checkout. Do not use git stash or switch, move or delete "
-                "branches or tags.")
+        return ("Work in the specified checkout. Do not use git stash or create, switch, move or "
+                "delete branches or tags. Leave changes in the checkout or commit on the current HEAD.")
     return ""
 
 
