@@ -1,11 +1,11 @@
-import { ArrowUpRight } from "lucide-react";
+import { ArrowLeftRight, ArrowUpRight } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { errorText } from "../api";
 import { buddyHash } from "../buddies/navigation";
+import { Hint } from "../components/hint";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
-import { Segmented, SegmentedItem } from "../components/ui/segmented";
 import { formatNumber } from "../i18n/format";
 import type { PairingDirection } from "./types";
 
@@ -80,15 +80,38 @@ export function InlineAlias({
   </form>;
 }
 
-export function DirectionSelect({ value, onChange, disabled }: {
+export function DirectionToggle({ value, onChange, disabled }: {
   value: PairingDirection; onChange: (value: PairingDirection) => void; disabled: boolean;
 }) {
   const { t } = useTranslation("nodes");
-  return <Segmented className="node-segments" value={value} onValueChange={next => onChange(next === "bidirectional" ? "bidirectional" : "one-way")}
-    aria-label={t("direction")} disabled={disabled}>
-    <SegmentedItem value="one-way">{t("dispatchDirection.one-way")}</SegmentedItem>
-    <SegmentedItem value="bidirectional">{t("dispatchDirection.bidirectional")}</SegmentedItem>
-  </Segmented>;
+  const bidirectional = value === "bidirectional";
+  const label = t(`dispatchDirection.${value}`);
+  const toggle = () => onChange(bidirectional ? "one-way" : "bidirectional");
+  return <div className="node-direction" data-slot="pairing-direction" data-direction={value}>
+    <Hint text={t(`dispatchDirectionHint.${value}`)}>
+      <span className="node-direction-status" data-slot="pairing-direction-status">
+        <svg className="node-direction-glyph" viewBox="0 0 34 18" width="34" height="18" aria-hidden="true">
+          <circle className="node-direction-dot-local" cx="4" cy="9" r="2.75" />
+          <g className="node-direction-arrow-out">
+            <line x1="9.5" y1="9" x2="23.5" y2="9" />
+            <polyline points="20.4,6.2 23.8,9 20.4,11.8" />
+          </g>
+          <g className="node-direction-arrow-in">
+            <line x1="24.5" y1="9" x2="10.5" y2="9" />
+            <polyline points="13.6,6.2 10.2,9 13.6,11.8" />
+          </g>
+          <circle className="node-direction-dot-peer" cx="30" cy="9" r="2.75" />
+        </svg>
+        <span key={value} className="node-direction-label">{label}</span>
+      </span>
+    </Hint>
+    <Hint text={t("switchDirection")}>
+      <Button type="button" variant="outline" size="icon-sm" className="node-direction-switch"
+        aria-label={t("switchDirection")} aria-pressed={bidirectional} disabled={disabled} onClick={toggle}>
+        <ArrowLeftRight className="node-direction-switch-icon size-3.5" aria-hidden="true" />
+      </Button>
+    </Hint>
+  </div>;
 }
 
 export function ConfirmNodeAction({ active, title, description, label, busy, canWrite, error, onCancel, onConfirm, trigger }: {

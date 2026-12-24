@@ -228,8 +228,11 @@ it("replaces a bridge’s active link, shows the server countdown, and clears th
   const view = open(server, command);
   view.refreshLive.mockImplementation(async () => view.show(server));
   const inspector = within(view.inspector);
-  const oneWay = inspector.getByRole("radio", { name: "仅向对方派发" });
-  expect(oneWay.getAttribute("aria-checked")).toBe("true");
+  const direction = view.inspector.querySelector('[data-slot="pairing-direction"]')!;
+  expect(direction.getAttribute("data-direction")).toBe("one-way");
+  expect(inspector.getByText("单向派发")).toBeTruthy();
+  const switchDirection = inspector.getByRole("button", { name: "切换协作方向" });
+  expect(switchDirection.getAttribute("aria-pressed")).toBe("false");
   const generate = inspector.getByRole("button", { name: "生成组网链接" });
   await act(async () => { fireEvent.click(generate); });
   expect(command).toHaveBeenLastCalledWith("mesh_invite", { bridgeId: liveMesh.bridges[0]!.bridgeId, direction: "one-way" }, "csrf");
@@ -238,7 +241,10 @@ it("replaces a bridge’s active link, shows the server countdown, and clears th
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
   expect(inspector.getByRole("timer").textContent).toBe("09:59");
 
-  fireEvent.click(inspector.getByRole("radio", { name: "双向互派" }));
+  fireEvent.click(switchDirection);
+  expect(direction.getAttribute("data-direction")).toBe("bidirectional");
+  expect(switchDirection.getAttribute("aria-pressed")).toBe("true");
+  expect(inspector.getByText("双向互派")).toBeTruthy();
   await act(async () => { fireEvent.click(generate); });
   expect(command).toHaveBeenLastCalledWith("mesh_invite", { bridgeId: liveMesh.bridges[0]!.bridgeId, direction: "bidirectional" }, "csrf");
   expect(inspector.getAllByRole("timer")).toHaveLength(1);

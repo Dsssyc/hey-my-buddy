@@ -6,7 +6,7 @@ import { Input } from "../components/ui/input";
 import { CopyableIdentifier } from "../components/CopyableIdentifier";
 import { formatDateTime, formatNumber } from "../i18n/format";
 import type { ExecutionNode } from "../types";
-import { ConfirmNodeAction, DirectionSelect, Facts, InlineAlias, InspectorSection, NodeBuddyEntry } from "./InspectorParts";
+import { ConfirmNodeAction, DirectionToggle, Facts, InlineAlias, InspectorSection, NodeBuddyEntry } from "./InspectorParts";
 import { formatPairingCountdown, type MeshSharing } from "./use-mesh-sharing";
 import type { NodeActions } from "./use-node-actions";
 import { stopBinding, type InboundExecution, type NodesLive, type PairingDirection } from "./types";
@@ -68,12 +68,12 @@ export function LocalInspector({ node, live, nodes, enabledCount, actions, shari
           </Button>)}
         </div>}
         {shareable ? <>
-          <DirectionSelect value={direction} onChange={setDirection} disabled={!actions.canWrite} />
-          <div className="node-pairing-generate">
+          <div className="node-pairing-bar">
+            <DirectionToggle value={direction} onChange={setDirection} disabled={!actions.canWrite} />
             <Button data-pairing-action size="sm" disabled={!actions.canWrite}
               onClick={() => void sharing.generate(bridge.bridgeId, direction)}>{t("generateLink")}</Button>
-            <p className="text-hand">{t(bridge.bridgeUrl ? "bridgedLinkLifetime" : "linkLifetime")}</p>
           </div>
+          <p className="node-pairing-hint text-hand">{t(bridge.bridgeUrl ? "bridgedLinkLifetime" : "linkLifetime")}</p>
         </> : <Button data-pairing-action size="sm" variant="outline" className="self-start" onClick={onSetup}>{t("configure")}</Button>}
         {current && <div className="node-pairing-active">
           {pairingLink ? <div className="node-inline-form">

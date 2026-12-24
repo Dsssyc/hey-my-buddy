@@ -114,8 +114,15 @@ test("adds a Bridge strictly via bridge link and generates a one-step pairing li
   const generate = inspector.getByRole("button", { name: "Generate link" });
   await expect(generate).toBeFocused();
   await expect(stage.locator(".mesh-canvas-actions").getByRole("button")).toHaveText(["Add Bridge", "Join Mesh", "Link device"]);
-  await expect(inspector.getByRole("radio", { name: "Dispatch to device only" })).toBeChecked();
-  await inspector.getByRole("radio", { name: "Dispatch both ways" }).click();
+  const direction = inspector.locator('[data-slot="pairing-direction"]');
+  await expect(direction).toHaveAttribute("data-direction", "one-way");
+  await expect(direction).toContainText("Outbound only");
+  const switchDirection = inspector.getByRole("button", { name: "Switch direction" });
+  await expect(switchDirection).toHaveAttribute("aria-pressed", "false");
+  await switchDirection.click();
+  await expect(direction).toHaveAttribute("data-direction", "bidirectional");
+  await expect(direction).toContainText("Bidirectional");
+  await expect(switchDirection).toHaveAttribute("aria-pressed", "true");
   const generation = command(page, "mesh_invite");
   await generate.click();
   const generated = await generation;
