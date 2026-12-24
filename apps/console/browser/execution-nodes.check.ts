@@ -282,16 +282,19 @@ test.describe("multi-bridge topology", () => {
     await stage.getByRole("button", { name: "Link device" }).click();
     const generate = inspector.getByRole("button", { name: "Generate link" });
     await expect(generate).toBeFocused();
-    await expect(inspector.getByRole("button", { name: "Lab Bridge" })).toHaveAttribute("aria-pressed", "true");
+    const picker = inspector.locator('[data-slot="pairing-bridge-picker"]');
+    await expect(picker).toHaveAttribute("data-selected-bridge-id", labBridge);
+    await expect(picker).toContainText("Lab Bridge");
     const generation = command(page, "mesh_invite");
     await generate.click();
     expect((await generation).request().postDataJSON().params).toEqual({ bridgeId: labBridge, direction: "one-way" });
     await expect(inspector.getByRole("textbox", { name: "Pairing link" })).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
 
-    // Generating and closing a pairing link leaves the standby Home Bridge calm.
-    await bridgeHub(page, homeBridge).click();
-    await stage.getByRole("button", { name: "Link device" }).click();
-    await expect(inspector.getByRole("button", { name: "Home Bridge" })).toHaveAttribute("aria-pressed", "true");
+    // Switching bridges via the dropdown list selects Home Bridge and keeps standby calm.
+    await picker.click();
+    await page.getByRole("option", { name: /Home Bridge/ }).click();
+    await expect(picker).toHaveAttribute("data-selected-bridge-id", homeBridge);
+    await expect(picker).toContainText("Home Bridge");
     const homeGeneration = command(page, "mesh_invite");
     await generate.click();
     expect((await homeGeneration).request().postDataJSON().params).toEqual({ bridgeId: homeBridge, direction: "one-way" });

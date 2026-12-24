@@ -489,3 +489,31 @@ it("keeps Add Bridge reachable on a clean canvas, shows the component install hi
   const joinHeadings = [...inspector.querySelectorAll("h3")].map(el => el.textContent);
   expect(joinHeadings).toEqual(["加入 Mesh", "添加桥接"]);
 });
+
+it("selects among multiple Bridges in a scalable dropdown list with search above six entries", async () => {
+  const user = userEvent.setup();
+  const bridges = Array.from({ length: 7 }, (_, index) => ({
+    ...liveMesh.bridges[0]!,
+    bridgeId: `bridge-${index + 1}`,
+    label: index === 0 ? "Home Bridge" : index === 6 ? "Tokyo Bridge" : `Bridge ${index + 1}`,
+    bridgeUrl: `https://b${index + 1}.example.invalid:8443`,
+    peers: index === 0 ? liveMesh.bridges[0]!.peers : [],
+  }));
+  const command = vi.fn<ConsoleApi["command"]>().mockResolvedValue({
+    inviteId: "inv-tokyo", bridgeId: "bridge-7", direction: "one-way",
+    expiresAt: Math.floor(Date.now() / 1000) + 600, link: encodePairing({ ...pairingPayload, direction: "one-way" }),
+  });
+  const view = open({ ...liveMesh, bridges }, command);
+  const picker = view.inspector.querySelector<HTMLButtonElement>('[data-slot="pairing-bridge-picker"]')!;
+  expect(picker.textContent).toContain("Home Bridge");
+  await user.click(picker);
+  const search = screen.getByRole("searchbox", { name: "搜索桥接器" });
+  await user.type(search, "Tokyo");
+  const options = screen.getAllByRole("option");
+  expect(options).toHaveLength(1);
+  await user.click(options[0]!);
+  expect(picker.getAttribute("data-selected-bridge-id")).toBe("bridge-7");
+  expect(picker.textContent).toContain("Tokyo Bridge");
+  await user.click(within(view.inspector).getByRole("button", { name: "生成组网链接" }));
+  expect(command).toHaveBeenCalledWith("mesh_invite", { bridgeId: "bridge-7", direction: "one-way" }, "csrf");
+});

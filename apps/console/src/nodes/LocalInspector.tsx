@@ -1,4 +1,4 @@
-import { Copy } from "lucide-react";
+import { Copy, Link2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../components/ui/button";
@@ -6,7 +6,7 @@ import { Input } from "../components/ui/input";
 import { CopyableIdentifier } from "../components/CopyableIdentifier";
 import { formatDateTime, formatNumber } from "../i18n/format";
 import type { ExecutionNode } from "../types";
-import { ConfirmNodeAction, DirectionToggle, Facts, InlineAlias, InspectorSection, NodeBuddyEntry } from "./InspectorParts";
+import { BridgePicker, ConfirmNodeAction, DirectionToggle, Facts, InlineAlias, InspectorSection, NodeBuddyEntry } from "./InspectorParts";
 import { formatPairingCountdown, type MeshSharing } from "./use-mesh-sharing";
 import type { NodeActions } from "./use-node-actions";
 import { stopBinding, type InboundExecution, type NodesLive, type PairingDirection } from "./types";
@@ -61,18 +61,14 @@ export function LocalInspector({ node, live, nodes, enabledCount, actions, shari
     </InspectorSection>
     <InspectorSection title={t("linkDevice")}>
       <div ref={linkSection} className="node-pairing" tabIndex={-1}>
-        {live.bridges.length > 1 && <div className="node-actions" role="group" aria-label={t("pairingBridge")}>
-          {live.bridges.map(item => <Button key={item.bridgeId} size="sm" variant={item === bridge ? "default" : "outline"}
-            aria-pressed={item === bridge} onClick={() => setBridgeId(item.bridgeId)}>
-            {item.label || item.bridgeUrl?.replace(/^https?:\/\//, "") || t("bridge")}
-          </Button>)}
-        </div>}
+        <BridgePicker bridges={live.bridges} value={bridge?.bridgeId} onChange={setBridgeId} active={active} />
         {shareable ? <>
-          <div className="node-pairing-bar">
-            <DirectionToggle value={direction} onChange={setDirection} disabled={!actions.canWrite} />
-            <Button data-pairing-action size="sm" disabled={!actions.canWrite}
-              onClick={() => void sharing.generate(bridge.bridgeId, direction)}>{t("generateLink")}</Button>
-          </div>
+          <DirectionToggle value={direction} onChange={setDirection} disabled={!actions.canWrite} />
+          <Button data-pairing-action size="default" className="w-full" disabled={!actions.canWrite}
+            onClick={() => void sharing.generate(bridge.bridgeId, direction)}>
+            <Link2 className="size-3.5" aria-hidden="true" />
+            <span>{t("generateLink")}</span>
+          </Button>
           <p className="node-pairing-hint text-hand">{t(bridge.bridgeUrl ? "bridgedLinkLifetime" : "linkLifetime")}</p>
         </> : <Button data-pairing-action size="sm" variant="outline" className="self-start" onClick={onSetup}>{t("configure")}</Button>}
         {current && <div className="node-pairing-active">
