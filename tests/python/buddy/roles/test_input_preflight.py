@@ -32,9 +32,12 @@ class PartitionTests(unittest.TestCase):
             continuation={"kind": "host", "input": host, "note": "备注😀", "trigger": None})
         prompt = prompts.worker_prompt(host, turn, delivery=(host, ""), credential_file='/private/证据".json')
         expected = (resource_path("roles.worker").read_text(encoding="utf-8") + "\n"
-                    + resource_path("roles.lead").read_text(encoding="utf-8") + "\n\n"
+                    + resource_path("roles.lead").read_text(encoding="utf-8") + "\n"
                     + "Credential file path: " + canonical_json('/private/证据".json')
-                    + "\n\n" + host + "\n\n" + "" + "\n\n" + host
+                    + "\n\n" + host
+                    + "\n\nDo not use git stash or create, switch, move or delete branches or tags. "
+                    "Leave changes in the worktree or commit on the current detached HEAD."
+                    + "\n\n" + host
                     + "\n\n" + canonical_json(prompt_input(turn)))
         self.assertEqual(prompt, expected)
         self.assertEqual(prompt.parts.task, "\n\n" + host)
@@ -51,12 +54,15 @@ class PartitionTests(unittest.TestCase):
 
     def test_router_role_and_schema_have_their_own_sources(self):
         schema = {"type": "object", "description": '中文😀\\"\n'}
-        prompt = structured_prompt(prompts.router_prompt("Choose 中文😀"), schema)
-        self.assertEqual(prompt.parts.role, resource_path("roles.router").read_text(encoding="utf-8") + "\n")
+        prompt = structured_prompt(prompts.router_prompt(
+            "Choose 中文😀", resources=("roles.router_selection", "roles.router_explore")), schema)
+        for name in ("roles.router", "roles.router_selection", "roles.router_explore"):
+            self.assertIn(resource_path(name).read_text(encoding="utf-8"), prompt.parts.role)
         self.assertEqual(prompt.parts.task, "Choose 中文😀")
         self.assertEqual(prompt.parts.format,
                          "\n\nReturn only one JSON value matching this schema: " + canonical_json(schema))
         self.assertEqual(measure_prompt(prompt.parts).total.unicode_scalars, len(prompt))
+        self.assertEqual(measure_prompt(prompt.parts).total.utf8_bytes, len(prompt.encode()))
 
     def test_an_inquiry_answer_uses_its_existing_bound_without_initial_prompt_preflight(self):
         with tempfile.TemporaryDirectory(prefix="inquiry-input-") as directory:

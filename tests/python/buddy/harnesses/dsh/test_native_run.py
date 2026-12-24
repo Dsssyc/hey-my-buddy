@@ -972,7 +972,7 @@ class WorkerSeamTests(NativeRunCase):
     def test_large_utf8_worker_prompt_reaches_native_acp_peer_complete(self):
         capture = self.base / "native-prompt.ndjson"
         task_text = "核对文件🙂，正文只出现一次-97ba54"
-        context = {"evidence": "完整上下文😀\n\"quoted\"\\path " * 75000}
+        context = {"continuation": {"kind": "continue", "input": "完整上下文😀\n\"quoted\"\\path " * 75000}}
         frozen_context = json.dumps(context, ensure_ascii=False)
         request, bound, mount = self.worker_request(task_text=task_text, context=context)
         self.assertGreater(len(request.input_text.encode("utf-8")), 2 * 1024 * 1024)

@@ -3,8 +3,7 @@ from blackboard.routing.test_decision import DecisionTestCase
 from admission import admit_board
 
 from hey_my_buddy.blackboard.routing import router_sequence
-from hey_my_buddy.buddy.roles.router import render_selection_prompt
-from hey_my_buddy.buddy.roles.prompts import router_prompt
+from hey_my_buddy.buddy.roles.router import selection_prompt
 from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.private_files import read_snapshot
 from hey_my_buddy.protocol.snapshot_query import SnapshotQuery
@@ -40,7 +39,8 @@ class RouterPromptTests(DecisionTestCase):
         self.assertLessEqual(len(document["task"].encode()), 8192)
         self.assertTrue(task.startswith(document["task"]))
         self.assertLess(len(canonical_json(document).encode()), 12 * 1024)
-        prompt = router_prompt(render_selection_prompt(document))
+        prompt = selection_prompt(document)
+        self.assertIn("following nextOffset", prompt.parts.role)
         self.assertLess(len(prompt.encode()), 12 * 1024)
         for field in ("buddies", "domainNodes", "routingBasis", "resultTime", "firstPassRateInterval"):
             self.assertNotIn(f'"{field}"', prompt)
@@ -61,6 +61,25 @@ class RouterPromptTests(DecisionTestCase):
             dispatch = router_sequence.dispatch(connection, selected["runId"])
         from hey_my_buddy.json_codec import sha256_text
         self.assertEqual(document["inputSha256"], sha256_text(canonical_json(dispatch["document"])))
+
+    def test_selection_guidance_tracks_mode_truncation_and_quota(self):
+        for mode in ("fast", "review"):
+            for truncated in (None, False, True):
+                for quota in (None, False, True):
+                    with self.subTest(mode=mode, truncated=truncated, quota=quota):
+                        document = {"routingMode": mode, "task": "separate task text"}
+                        if truncated is not None:
+                            document["taskTruncated"] = truncated
+                        if quota is not None:
+                            document["exploration"] = {"quota": quota}
+                        prompt = selection_prompt(document)
+                        self.assertEqual("query_task" in prompt.parts.role, truncated is True)
+                        self.assertEqual("query_explore" in prompt.parts.role, quota is True)
+                        self.assertEqual("only the frozen query tools" in prompt.parts.role, mode == "fast")
+                        self.assertEqual("checkout-relative path without a :line suffix" in prompt.parts.role,
+                                         mode == "review")
+                        self.assertEqual(prompt.parts.task, canonical_json(document))
+                        self.assertNotIn(document["task"], prompt.parts.role)
 
     def test_historical_protocol_19_dispatch_remains_readable_without_a_snapshot_file(self):
         import json

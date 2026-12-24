@@ -86,9 +86,10 @@ def _execution_target(value: str) -> str:
     return target
 
 
-BUDDY_NAME_DESCRIPTION = ("'route', a buddy's alias (case-insensitive), or its complete name"
-                          " 'nodeAlias / harness / provider / model / effort', optionally followed by ' [alias]';"
-                          " both parts must identify the same buddy; `get` with buddies reads enabled names")
+NAMED_BUDDY_DESCRIPTION = ("a buddy's alias (case-insensitive) or complete name"
+                           " 'nodeAlias / harness / provider / model / effort', optionally followed by ' [alias]';"
+                           " both parts must identify the same buddy")
+BUDDY_NAME_DESCRIPTION = f"'route' or {NAMED_BUDDY_DESCRIPTION}; `get` with buddies reads enabled names"
 
 Title = Annotated[str, Field(min_length=1, max_length=200, description="Nonempty title, at most 200 characters"), AfterValidator(_title)]
 Text = Annotated[str, Field(json_schema_extra={"x-maxUtf8Bytes": MAX_TEXT_BYTES}),
@@ -188,7 +189,7 @@ class _Submission(Request):
     cwd: str = Field(description="Absolute work directory on the execution node for checkout none")
     title: Title
     task: Text = Field(description="Nonempty task, at most 1 MiB UTF-8")
-    buddy: BuddyName = Field(description=BUDDY_NAME_DESCRIPTION)
+    buddy: BuddyName
     executionTarget: Annotated[str, AfterValidator(_execution_target)] = "local"
     checkout: Checkout
     access: Access
@@ -231,6 +232,7 @@ class _Submission(Request):
 class SubmitRequest(_Submission):
     """Submit a Host micro task under one macro task or as standalone."""
     macroTaskId: RunId | Literal["standalone"] = Field(description="Existing macro task id or explicit 'standalone'")
+    buddy: BuddyName = Field(description=BUDDY_NAME_DESCRIPTION)
     delegationAuthority: Literal[True] | None = Field(default=None, description="Only when explicitly authorized; requires full access and a named buddy")
     rules: ClassVar[tuple[str, ...]] = _Submission.rules + (
         "delegationAuthority=true requires access full and a complete named buddy",
@@ -246,6 +248,8 @@ class SubmitRequest(_Submission):
 
 class LeadSubmitRequest(_Submission):
     """Lead-owned submission; macro task and owner come from the credential."""
+
+    buddy: BuddyName = Field(description=NAMED_BUDDY_DESCRIPTION)
 
     @model_validator(mode="after")
     def _explicit_buddy(self):

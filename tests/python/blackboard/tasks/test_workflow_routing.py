@@ -9,8 +9,7 @@ from hey_my_buddy.errors import BoardError
 from blackboard.routing.fixtures.router_tool_receipt import claim_tool_receipt
 from blackboard.routing.fixtures.selection import assert_frozen_dispatch, frozen_input
 from admission import run_next
-from hey_my_buddy.buddy.roles.prompts import router_prompt
-from hey_my_buddy.buddy.roles.router import render_selection_prompt
+from hey_my_buddy.buddy.roles.router import render_selection_prompt, selection_prompt
 from hey_my_buddy.buddy.roles.structured_call import structured_prompt
 from hey_my_buddy.protocol import router_selection
 from hey_my_buddy.protocol.snapshot_query import SnapshotQuery
@@ -441,7 +440,7 @@ class TestWorkflowRouting(WorkflowTestCase):
         self.assertEqual(head["outputSchema"], schema)
         self.assertEqual(fixture_request.output_schema, schema)
         self.assertNotIn("outputSchema", audit["input"])
-        expected_prompt = router_prompt(render_selection_prompt(head))
+        expected_prompt = selection_prompt(head)
         self.assertEqual(fixture_request.prompt, expected_prompt)
         self.assertEqual(held[0].request.input_text, structured_prompt(expected_prompt, schema))
         self.assertEqual(context.spec["modelResponseWaitSeconds"], audit["input"]["modelResponseWaitSeconds"])

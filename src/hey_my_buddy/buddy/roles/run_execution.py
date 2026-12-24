@@ -450,12 +450,12 @@ def worker_request(control: dict, module, *, wrap_up: bool = False):
         raise BoardError("INVALID_ARGUMENT", "the micro task input is not an object")
     identity = {key: turn_input[key] for key in ("taskId", "attemptId", "generation", "turnId")}
     delegation_authority = turn_input.get("context", {}).get("delegationAuthority") is True
-    credential_file = control.get("credentialFile") if delegation_authority else None
-    if delegation_authority and not credential_file:
+    credential_file = control.get("credentialFile") if delegation_authority and not wrap_up else None
+    if delegation_authority and not wrap_up and not credential_file:
         raise BoardError("UNAUTHORIZED", "A Lead turn requires its attempt credential file")
     inquiry = control.get("inquiry") if isinstance(control.get("inquiry"), dict) else None
     attention_path = Path(control["directory"]) / "attention.json"
-    task_text = read_text(Path(control["taskFile"]))
+    task_text = "" if wrap_up else read_text(Path(control["taskFile"]))
     from ..harnesses.registry import worker_format
     format = worker_format(control["harness"])
     declaration = harness_declaration(control["harness"])
@@ -507,12 +507,11 @@ def worker_request(control: dict, module, *, wrap_up: bool = False):
                 attention_path=attention_path, inquiry=inquiry, answer_schema=worker_services.ANSWER_SCHEMA,
                 prior_sessions=prior_sessions if mount_prior or carry_codex_prior else None,
                 **({"mount_prior_tools": mount_prior} if dynamic_tools else {}))
-            if inquiry_services.answer_tool:
-                prompt = prompt.appended("delivery", "\nHost questions may arrive as inputs during this running turn. Answer each with "
-                           f"{inquiry_services.answer_tool}, using its exact "
-                           "inquiryId and answer text. Assistant prose does not count as an answer. "
-                           "Questions never open a new turn or extend this turn's deadline.\n")
-            if mount_prior and inquiry_services.prior_session_tools:
+            if not wrap_up and inquiry_services.answer_tool:
+                prompt = prompt.appended("delivery", "\nAnswer live Host inquiries using "
+                                         f"{inquiry_services.answer_tool} and the exact inquiryId. "
+                                         "Questions do not extend the turn.\n")
+            if not wrap_up and mount_prior and inquiry_services.prior_session_tools:
                 guidance = worker_services.prior_session_guidance(inquiry_services.prior_session_tools)
                 prompt = prompt.appended("delivery", "\n" + guidance + "\n")
         services = _native_services(module, inquiry=inquiry_services)

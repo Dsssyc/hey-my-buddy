@@ -36,6 +36,10 @@
     "reasons.codes": "src/hey_my_buddy/protocol/reason-codes.json",
     "roles.worker": "src/hey_my_buddy/buddy/roles/texts/worker.txt",
     "roles.router": "src/hey_my_buddy/buddy/roles/texts/router.txt",
+    "roles.router_selection": "src/hey_my_buddy/buddy/roles/texts/router_selection.txt",
+    "roles.router_explore": "src/hey_my_buddy/buddy/roles/texts/router_explore.txt",
+    "roles.router_maintain": "src/hey_my_buddy/buddy/roles/texts/router_maintain.txt",
+    "roles.router_profile": "src/hey_my_buddy/buddy/roles/texts/router_profile.txt",
     "roles.lead": "src/hey_my_buddy/buddy/roles/texts/lead.txt",
     "roles.wrap_up": "src/hey_my_buddy/buddy/roles/texts/wrap_up.txt"
   }

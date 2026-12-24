@@ -958,7 +958,7 @@ class ZcodeInquiryIntegrationTests(ZcodeFixtureCase):
                                  answer_tool="mcp__buddy_x__hey_my_buddy_answer_inquiry")
         self.assertNotIn("mcp__buddy_x__hey_my_buddy_checkpoint", prompt)
         self.assertIn("mcp__buddy_x__hey_my_buddy_answer_inquiry", prompt)
-        self.assertIn("Unanswered questions do not block", prompt)
+        self.assertIn("Unanswered inquiries do not block completion", prompt)
 
 
 class NativeCatalogEmptyTests(ZcodeFixtureCase):

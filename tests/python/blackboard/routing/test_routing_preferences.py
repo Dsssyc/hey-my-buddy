@@ -10,15 +10,13 @@ from unittest import mock
 
 from hey_my_buddy.protocol.requests import parse_request
 from hey_my_buddy.buddy.harnesses.base import Adapter, ExecutionContext, ReadOnlyStructuredRequest
-from hey_my_buddy.buddy.roles.router import DecisionAdapter
-from hey_my_buddy.buddy.roles.prompts import router_prompt
+from hey_my_buddy.buddy.roles.router import DecisionAdapter, render_selection_prompt, selection_prompt
 from hey_my_buddy.buddy.harnesses.dsh.adapter import DshAdapter
 from hey_my_buddy.buddy.harnesses.codex.adapter import CodexAdapter
 from hey_my_buddy.buddy.harnesses.claude.adapter import ClaudeAdapter
 from hey_my_buddy.buddy.harnesses.zcode.adapter import ZcodeAdapter
 from hey_my_buddy.blackboard.routing import router
 from hey_my_buddy.protocol import router_selection
-from hey_my_buddy.buddy.roles.router import render_selection_prompt
 from blackboard.routing.fixtures.selection import frozen_input
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.install.runtime import resource_path
@@ -129,10 +127,10 @@ class DecisionCapabilityTests(unittest.TestCase):
             self.assertIsInstance(request, ReadOnlyStructuredRequest)
             self.assertEqual(request.cwd, str(frozen))
             body = render_selection_prompt(document)
-            self.assertEqual(request.prompt, router_prompt(body))
+            self.assertEqual(request.prompt, selection_prompt(document))
             role = resource_path("roles.router").read_text(encoding="utf-8")
             self.assertTrue(request.prompt.startswith(role + "\n"))
-            self.assertEqual(request.prompt[len(role) + 1:], body)
+            self.assertEqual(request.prompt.parts.task, body)
             self.assertEqual(request.output_schema, document["outputSchema"])
             self.assertEqual(child.spec["modelResponseWaitSeconds"], 60)
             self.assertIsNone(child.turn)

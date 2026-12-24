@@ -381,6 +381,7 @@ class RoleStopTests(unittest.TestCase):
         self.assertEqual(second.identity.task_id, first.identity.task_id)
         self.assertEqual(second.identity.attempt_id, first.identity.attempt_id)
         self.assertEqual(second.identity.turn_id, first.identity.turn_id)
+        self.assertEqual(second.identity.input_sha256, first.identity.input_sha256)
         self.assertNotEqual(second.identity.invocation_id, first.identity.invocation_id)
         self.assertEqual(second.private_state.native_root, first.private_state.native_root)
         self.assertNotEqual(second.private_state.invocation_root, first.private_state.invocation_root)

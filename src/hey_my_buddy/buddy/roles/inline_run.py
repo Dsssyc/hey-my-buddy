@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ...errors import BoardError
 from ...json_codec import decode_strict_json
-from ...private_files import publish_bytes, read_bytes
+from ...private_files import read_bytes
 from ...private_dirs import ensure_private_dir
 from ...protocol.capabilities import select_input_limit
 from ...protocol.input_failure import INPUT_REJECTED, input_failure, is_input_too_large
@@ -28,7 +28,6 @@ from ..harnesses.run_contract import (
 )
 from . import run_execution
 from .controller import run_harness
-from .prompts import wrap_up_prompt
 
 
 def _prelaunch_stopped(handle) -> bool:
@@ -301,9 +300,7 @@ def _summary_run(control, request, result, module, deadline, handle):
     if remaining <= 0:
         return control, request, result, False, True
     root = ensure_private_dir(Path(control["privateRoot"]) / "stop-summary")
-    task_path = root / "summary-task.txt"
-    publish_bytes(task_path, wrap_up_prompt().encode(), immutable=True)
-    next_control = {**control, "privateRoot": str(root), "taskFile": str(task_path),
+    next_control = {**control, "privateRoot": str(root),
                     "invocationId": uuid.uuid4().hex,
                     "timeoutSeconds": min(86400, math.ceil(remaining))}
     next_request, services, observer, _, _parts = run_execution.worker_request(next_control, module, wrap_up=True)

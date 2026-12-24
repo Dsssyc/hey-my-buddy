@@ -59,6 +59,7 @@ class NativeSchemaWorker:
     native_identity_keys: tuple[str, ...] = ()
     reject_previous_on_initial: bool = False
     delegation_authority: bool = False
+    previous_message_guidance: str = ""
 
     def for_turn(self, turn_input: dict) -> NativeSchemaWorker:
         if turn_input.get("context", {}).get("delegationAuthority") is not True:
@@ -69,10 +70,8 @@ class NativeSchemaWorker:
 
     def prompt(self, task_text: str, turn_input: dict, *, credential_file: str | None = None,
                wrap_up: bool = False) -> str:
-        delivery = self.prefixes + ((
-            "When you have handed off work to micro tasks you own and need their results, finish this Lead turn with disposition waiting, request: null and a clear summary. The blackboard will start a later turn when an owned task needs your attention.",
-        ) if self.delegation_authority else ())
-        return worker_prompt(task_text, turn_input, delivery=delivery, credential_file=credential_file, wrap_up=wrap_up)
+        return worker_prompt(task_text, turn_input, delivery=self.prefixes, credential_file=credential_file,
+                             wrap_up=wrap_up, previous_message_guidance=self.previous_message_guidance)
 
     def parse_value(self, result) -> tuple[dict | None, str | None]:
         """Use the same outcome validator for the decision and its diagnostic."""
