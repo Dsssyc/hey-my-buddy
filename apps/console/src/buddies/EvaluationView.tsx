@@ -31,12 +31,13 @@ const zero: EvaluationStatistics = { samples: 0, successes: 0, failures: 0, firs
   usage: { samples: 0, medianInputTokens: null, medianCachedInputTokens: null, medianOutputTokens: null } };
 const key = ({ harness, modelId, effort }: EvaluationIdentity) => JSON.stringify([harness, modelId, effort]);
 
-/** Default evaluation view keeps locally enabled kinds and kinds with local evidence or a built profile on an enabled buddy. */
+/** Default evaluation view keeps locally enabled kinds and enabled remote kinds with local evidence or a built profile. */
 function inDefaultScope(row: KindEvaluation, buddies: Buddy[], model: Model | undefined): boolean {
+  if (!buddies.some(buddy => buddy.enabled)) return false;
   return buddies.some(buddy => buddy.isLocal && buddy.enabled)
     || row.statistics.overall.samples > 0
     || row.summary !== null
-    || (buddies.some(buddy => buddy.enabled) && Boolean(model?.profile));
+    || Boolean(model?.profile);
 }
 
 function nodeNamesOf(buddies: Buddy[], executionNodes: Snapshot["executionNodes"]): string[] {
