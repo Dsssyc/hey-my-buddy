@@ -7,6 +7,7 @@ import zhTaskDetail from "./zh/taskDetail";
 import zhCommon from "./zh/common";
 import zhConsole from "./zh/console";
 import zhNodes from "./zh/nodes";
+import enNodes from "./en/nodes";
 
 /**
  * A word that no view says is dead text in two languages: the copy of a page holds
@@ -71,6 +72,8 @@ describe("the copy of the pages", () => {
 
   it("has no retired Nodes copy", () => {
     expect(unusedNamespace(zhNodes, pages.shared, "nodes")).toEqual([]);
+    expect(JSON.stringify(zhNodes)).not.toMatch(/邀请/);
+    expect(JSON.stringify(enNodes)).not.toMatch(/\binvit(?:e|es|ed|ing|ation|ations)\b/i);
   });
 
   it("has no key of the Buddy page that no view uses", () => {

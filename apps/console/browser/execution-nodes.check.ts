@@ -67,7 +67,7 @@ test("gates Mesh behind Settings on a single-node board and locks it on when Bri
   await expect(page.locator('[data-slot="node-inspector"]')).toBeVisible();
 });
 
-test("shows single-node onboarding, focuses invite link input, and saves local alias", async ({ page, context }, testInfo) => {
+test("shows single-node onboarding, focuses the pairing link input, and saves local alias", async ({ page, context }, testInfo) => {
   const { inspector, canvas, stage } = await openNodes(page, context, testInfo.testId, false);
   await expect(stage.locator(".mesh-hud")).toHaveCount(0);
   await expect(stage.locator(".mesh-legend")).toHaveCount(0);
@@ -76,9 +76,10 @@ test("shows single-node onboarding, focuses invite link input, and saves local a
   await expect(local).toBeVisible();
   await expect(canvas.locator("[data-mesh-target][data-mesh-kind=ghost]")).toHaveCount(2);
   await expect(canvas.locator("[data-mesh-pill]")).toHaveCount(0);
+  await expect(stage.locator(".mesh-canvas-actions").getByRole("button")).toHaveText(["Configure Bridge", "Join Mesh", "Link device"]);
   await node(page, "join").focus();
   await page.keyboard.press("Space");
-  await expect(inspector.getByRole("textbox", { name: "Invite link" })).toBeFocused();
+  await expect(inspector.getByRole("textbox", { name: "Pairing link" })).toBeFocused();
   await local.press("Enter");
   const alias = inspector.getByRole("textbox", { name: "Alias" });
   const beforeBox = (await alias.boundingBox())!;
@@ -94,7 +95,7 @@ test("shows single-node onboarding, focuses invite link input, and saves local a
   await expect(page.locator('[data-slot="execution-target"]')).toHaveCount(0);
 });
 
-test("adds a Bridge strictly via bridge link and generates a one-step invite link with Bridge config included", async ({ page, context }, testInfo) => {
+test("adds a Bridge strictly via bridge link and generates a one-step pairing link with Bridge config included", async ({ page, context }, testInfo) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const { inspector, canvas, stage } = await openNodes(page, context, testInfo.testId, false);
   await stage.getByRole("button", { name: "Configure Bridge" }).click();
@@ -109,17 +110,44 @@ test("adds a Bridge strictly via bridge link and generates a one-step invite lin
   });
   await expect(canvas.getByRole("button", { name: "Bridge", exact: true })).toBeVisible();
   await expect(inspector.getByRole("textbox", { name: "Bridge link" })).toHaveValue("");
-  await stage.getByRole("button", { name: "Invite device" }).click();
-  const generate = inspector.getByRole("button", { name: "Generate invite link (10 min)" });
+  await stage.getByRole("button", { name: "Link device" }).click();
+  const generate = inspector.getByRole("button", { name: "Generate link" });
   await expect(generate).toBeFocused();
-  const invite = command(page, "mesh_invite");
+  await expect(stage.locator(".mesh-canvas-actions").getByRole("button")).toHaveText(["Add Bridge", "Join Mesh", "Link device"]);
+  await expect(inspector.getByRole("radio", { name: "Dispatch to device only" })).toBeChecked();
+  await inspector.getByRole("radio", { name: "Dispatch both ways" }).click();
+  const generation = command(page, "mesh_invite");
   await generate.click();
-  expect((await invite).request().postDataJSON().params).toEqual({});
-  const inviteInput = inspector.getByRole("textbox", { name: "Invite link" });
-  await expect(inviteInput).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await inviteInput.inputValue());
-  await inspector.getByRole("button", { name: "Dismiss" }).click();
-  await expect(inviteInput).toHaveCount(0);
+  const generated = await generation;
+  expect(generated.request().postDataJSON().params).toEqual({ direction: "bidirectional" });
+  const pairingInput = inspector.getByRole("textbox", { name: "Pairing link" });
+  await expect(pairingInput).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
+  const link = await pairingInput.inputValue();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+  const payload = JSON.parse(Buffer.from(link.slice("hmb-pair://".length), "base64url").toString("utf8"));
+  expect(payload).toMatchObject({ direction: "bidirectional", mesh: { bridge: "https://bridge-new.synthetic.invalid" } });
+  const timer = inspector.getByRole("timer", { name: "Pairing link time remaining" });
+  await expect(timer).toHaveText(/^\d{2}:\d{2}$/);
+  const initial = await timer.textContent();
+  await expect(timer).not.toHaveText(initial!);
+
+  await page.reload();
+  await expect(pairingInput).toHaveValue(link);
+  const otherPage = await context.newPage();
+  await open(otherPage, "#mesh");
+  const otherInspector = otherPage.getByRole("complementary", { name: "Node inspector" });
+  await expect(otherInspector.getByText(/A pairing link is active/)).toBeVisible();
+  await expect(otherInspector.getByRole("textbox", { name: "Pairing link" })).toHaveCount(0);
+  await expect(otherInspector.getByRole("timer")).toHaveText(/^\d{2}:\d{2}$/);
+  const revoked = command(otherPage, "mesh_invite_revoke");
+  await otherInspector.getByRole("button", { name: "Close link" }).click();
+  const revoke = await revoked;
+  expect(revoke.request().postDataJSON().params).toEqual({ inviteId: payload.inviteId });
+  expect(revoke.ok()).toBe(true);
+  await expect(otherInspector.getByRole("timer")).toHaveCount(0);
+  await otherPage.close();
+  await expect(pairingInput).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith("hmb:mesh-links:")))).toEqual([]);
 });
 
 for (const [theme, language] of [["dark", "en-US"], ["light", "zh-CN"]] as const) {
@@ -192,7 +220,7 @@ for (const [theme, language] of [["dark", "en-US"], ["light", "zh-CN"]] as const
 test.describe("multi-bridge topology", () => {
   test.use({ locale: "en-US", colorScheme: "dark", viewport: { width: 1440, height: 900 } });
 
-  test("renders symmetric standby affiliation for P2P peers, active amber legs for forwarded peers, and signaling state on invite", async ({ page, context }, testInfo) => {
+  test("renders symmetric standby affiliation for P2P peers, active amber legs for forwarded peers, and quiet link generation", async ({ page, context }, testInfo) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     const { canvas, inspector, stage } = await openNodes(page, context, testInfo.testId, true);
     await expect(canvas.locator("[data-mesh-kind=bridge][data-bridge-id]")).toHaveCount(2);
@@ -244,26 +272,26 @@ test.describe("multi-bridge topology", () => {
     await bridgeHub(page, labBridge).click();
     await expect(inspector.getByRole("heading", { name: "Lab Bridge" })).toBeVisible();
     await expect(inspector).toContainText("https://bridge-two.synthetic.invalid");
-    await stage.getByRole("button", { name: "Invite device" }).click();
-    const generate = inspector.getByRole("button", { name: "Generate invite link (10 min)" });
+    await stage.getByRole("button", { name: "Link device" }).click();
+    const generate = inspector.getByRole("button", { name: "Generate link" });
     await expect(generate).toBeFocused();
     await expect(inspector.getByRole("button", { name: "Lab Bridge" })).toHaveAttribute("aria-pressed", "true");
-    const invite = command(page, "mesh_invite");
+    const generation = command(page, "mesh_invite");
     await generate.click();
-    expect((await invite).request().postDataJSON().params).toEqual({ bridgeId: labBridge });
-    await expect(inspector.getByRole("textbox", { name: "Invite link" })).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
+    expect((await generation).request().postDataJSON().params).toEqual({ bridgeId: labBridge, direction: "one-way" });
+    await expect(inspector.getByRole("textbox", { name: "Pairing link" })).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
 
-    // Minting an invite link on standby Home Bridge leaves its canvas state calm (no fake signaling marquee) and can be dismissed.
+    // Generating and closing a pairing link leaves the standby Home Bridge calm.
     await bridgeHub(page, homeBridge).click();
-    await stage.getByRole("button", { name: "Invite device" }).click();
+    await stage.getByRole("button", { name: "Link device" }).click();
     await expect(inspector.getByRole("button", { name: "Home Bridge" })).toHaveAttribute("aria-pressed", "true");
-    const homeInvite = command(page, "mesh_invite");
+    const homeGeneration = command(page, "mesh_invite");
     await generate.click();
-    expect((await homeInvite).request().postDataJSON().params).toEqual({ bridgeId: homeBridge });
+    expect((await homeGeneration).request().postDataJSON().params).toEqual({ bridgeId: homeBridge, direction: "one-way" });
     await expect(bridgeHub(page, homeBridge)).toHaveAttribute("data-bridge-activity", "standby");
     await expect(canvas.locator('[data-link="bridge-signaling"]')).toHaveCount(0);
-    await inspector.getByRole("button", { name: "Dismiss" }).click();
-    await expect(inspector.getByRole("textbox", { name: "Invite link" })).toHaveCount(0);
+    await inspector.getByRole("button", { name: "Close link" }).click();
+    await expect(inspector.getByRole("textbox", { name: "Pairing link" })).toHaveCount(0);
 
     // Renaming a Bridge keeps a stable compact input width and updates its canvas hub and heading without signaling.
     await bridgeHub(page, labBridge).click();
@@ -294,7 +322,7 @@ test.describe("multi-bridge topology", () => {
     await expect(bridgeHub(page, labBridge)).toHaveAccessibleName("Renamed Lab · Bridge");
 
     // Adding a Bridge from a link adds its own hub, and an unused Bridge can be removed.
-    await stage.getByRole("button", { name: "Configure Bridge" }).click();
+    await stage.getByRole("button", { name: "Add Bridge" }).click();
     const tempLink = meshLink("hmb-bridge", { v: 1, bridge: "https://bridge-temp.synthetic.invalid", bridgeToken: "temp-token", label: "Temp Bridge" });
     await inspector.getByRole("textbox", { name: "Bridge link" }).fill(tempLink);
     const add = command(page, "mesh_configure");
@@ -327,11 +355,11 @@ test("keeps cards legible on a narrow phone and follows reduced motion", async (
   await expectNoSidewaysScroll(page);
 });
 
-test("tabs active inbound and inbound peers cleanly, confirms unbind with immediate stop, and opens the local node’s Models", async ({ page, context }, testInfo) => {
+test("tabs active inbound and inbound peers, revokes inbound with immediate stop, and opens the local node’s Models", async ({ page, context }, testInfo) => {
   const { inspector } = await openNodes(page, context, testInfo.testId, true);
   await expect(inspector.locator("h3")).toHaveText([
     "Node details",
-    "Invite another device",
+    "Link device",
   ]);
   await expect(inspector.getByRole("checkbox")).toHaveCount(0);
   const activeTab = inspector.getByRole("tab", { name: "Active inbound 1" });
@@ -340,15 +368,15 @@ test("tabs active inbound and inbound peers cleanly, confirms unbind with immedi
   await expect(activeTab).toHaveCSS("font-size", "14px");
   await expect(activeTab).toHaveCSS("font-weight", "500");
 
-  // Confirming Unbind on an inbound peer immediately requests stop on its active inbound work.
   await peersTab.click();
-  await inspector.getByRole("button", { name: "Unbind", exact: true }).click();
-  const confirmUnbind = page.getByRole("dialog", { name: "Unbind this inbound peer?" });
-  await expect(confirmUnbind).toContainText("immediately stops");
+  await inspector.getByRole("button", { name: "Revoke inbound", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: "Revoke this device’s inbound access?" });
+  await expect(confirmation).toContainText("immediately stops");
+  await expect(confirmation).toContainText("can still dispatch to the peer");
   const revoked = command(page, "inbound_revoke");
-  await confirmUnbind.getByRole("button", { name: "Unbind", exact: true }).click();
+  await confirmation.getByRole("button", { name: "Revoke inbound", exact: true }).click();
   expect((await revoked).ok()).toBe(true);
-  await expect(inspector.getByText("Stopping & unbinding · 1 active")).toBeVisible();
+  await expect(inspector.getByText("Stopping inbound work · 1 active")).toBeVisible();
 
   await activeTab.click();
   await expect(inspector.getByText("Stop requested", { exact: true })).toBeVisible();
@@ -360,9 +388,9 @@ test("tabs active inbound and inbound peers cleanly, confirms unbind with immedi
   await expect(page.getByRole("button", { name: "Windows lab / codex / openai / gpt-5-codex", exact: true })).toHaveCount(0);
 });
 
-test("redeems a pairing ticket in one step and shows the paired node immediately", async ({ page, context }, testInfo) => {
+test("previews and joins a bidirectional pairing link in one step", async ({ page, context }, testInfo) => {
   const { inspector, canvas } = await openNodes(page, context, testInfo.testId, true);
-  const ticketPayload = {
+  const pairingPayload = {
     v: 1,
     nodeId: "00000000-0000-4000-8000-000000000053",
     boardId: "00000000-0000-4000-8000-000000000057",
@@ -371,6 +399,7 @@ test("redeems a pairing ticket in one step and shows the paired node immediately
     seedUrl: "iroh://" + "5".repeat(64),
     inviteId: "00000000-0000-4000-8000-000000000061",
     inviteSecret: "e".repeat(64),
+    direction: "bidirectional",
     mesh: {
       v: 1,
       bridge: "https://bridge.synthetic.invalid",
@@ -379,14 +408,50 @@ test("redeems a pairing ticket in one step and shows the paired node immediately
       seeds: ["iroh://" + "5".repeat(64)],
     },
   };
-  const ticket = meshLink("hmb-pair", ticketPayload);
-  await page.getByRole("button", { name: "Join with invite link" }).click();
-  await inspector.getByRole("textbox", { name: "Invite link" }).fill(ticket);
-  await inspector.getByRole("radio", { name: "Receive tasks only" }).click();
+  const link = meshLink("hmb-pair", pairingPayload);
+  await page.getByRole("button", { name: "Join Mesh" }).click();
+  await inspector.getByRole("textbox", { name: "Pairing link" }).fill(link);
+  const preview = inspector.getByLabel("Pairing link preview");
+  await expect(preview.getByText("Dev VM", { exact: true })).toBeVisible();
+  await expect(inspector.getByText("Bidirectional (dispatch both ways)")).toBeVisible();
+  await expect(inspector.getByRole("radio")).toHaveCount(0);
   const paired = command(page, "mesh_pair");
   await inspector.getByRole("button", { name: "Join & connect" }).click();
-  expect((await paired).request().postDataJSON().params).toEqual({ target: ticket, bidirectional: false });
+  expect((await paired).request().postDataJSON().params).toEqual({ target: link });
   await expect(canvas.getByRole("button", { name: "Dev VM · Remote" })).toBeVisible();
+});
+
+test("reflects live access revocation on the remote card and inspector", async ({ page, context }, testInfo) => {
+  let authRevoked = true;
+  await page.route("**/api/nodes/live", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), authRevokedNodeIds: authRevoked ? [windows] : [] } });
+  });
+  const { inspector } = await openNodes(page, context, testInfo.testId, true);
+  const remote = node(page, `node:${windows}`);
+  await expect(remote).toHaveAccessibleName("Windows lab · Peer revoked access");
+  await expect(remote.getByText("Peer revoked access")).toBeVisible();
+  await expectTextUncut(remote.getByText("Peer revoked access"));
+  await remote.press("Enter");
+  const pill = inspector.locator(".node-status-pill");
+  await expect(pill).toHaveText("Peer revoked access");
+  await expect(pill).toHaveAttribute("data-mesh-kind", "auth-revoked");
+  const warningTone = await pill.evaluate(el => {
+    const style = getComputedStyle(el);
+    return style.getPropertyValue("--mesh-tone").trim() === style.getPropertyValue("--fail").trim();
+  });
+  expect(warningTone).toBe(true);
+  await expect(inspector.getByText(/Your local alias and history are kept/)).toBeVisible();
+  await expect(inspector.getByText("Bidirectional", { exact: true })).toBeVisible();
+  await inspector.locator("header").getByRole("button", { name: "Unbind" }).click();
+  const confirmation = page.getByRole("dialog", { name: "Unbind this node?" });
+  await expect(confirmation).toContainText("disconnects both outbound and inbound access");
+  await expect(confirmation).toContainText("immediately stops");
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  authRevoked = false;
+  await expect(remote).toHaveAttribute("data-mesh-kind", "p2p");
+  await expect(pill).toContainText("Direct P2P");
+  await expect(inspector.getByText(/Your local alias and history are kept/)).toHaveCount(0);
 });
 
 test("previews exact cross-node services, splits on confirmation, places alias and revoke cleanly, and opens that node’s Models", async ({ page, context }, testInfo) => {

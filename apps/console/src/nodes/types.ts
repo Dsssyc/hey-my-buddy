@@ -8,6 +8,9 @@ const identity = z.strictObject({
 
 export const pairingDirection = z.enum(["bidirectional", "one-way"]);
 const expiry = z.int().positive().max(8_640_000_000_000);
+const activeInvite = z.strictObject({
+  inviteId: nonblankString, bridgeId: nonblankString, direction: pairingDirection, expiresAt: expiry,
+});
 
 const inboundPeer = z.strictObject({
   boardId: nonblankString, peerNodeId: nonblankString.nullable(), peerNodeName: nonblankString.nullable(),
@@ -39,6 +42,8 @@ export const nodesLiveSchema = z.strictObject({
   c4: c4Status,
   inboundPeers: z.array(inboundPeer), inboundExecutions: z.array(inboundExecution),
   activeExecutionsByNode: z.record(nonblankString, safeCount),
+  activeInvites: z.array(activeInvite),
+  authRevokedNodeIds: z.array(nonblankString),
 });
 
 export type NodesLive = z.infer<typeof nodesLiveSchema>;
@@ -50,9 +55,8 @@ export function stopBinding({ boardId, nodeId, taskId, attemptId, generation, le
   return { boardId, nodeId, taskId, attemptId, generation, ledgerId };
 }
 
-export const meshInviteReply = z.strictObject({
-  link: z.string().regex(/^hmb-pair:\/\/[\w-]+$/), inviteId: nonblankString, expiresAt: expiry,
-});
+export const meshInviteReply = activeInvite.extend({ link: z.string().regex(/^hmb-pair:\/\/[\w-]+$/) });
+export const meshInviteRevokeReply = z.strictObject({ revoked: z.boolean(), inviteId: nonblankString });
 export const pairReply = z.strictObject({
   requestId: nonblankString, status: z.literal("complete"), peer: identity,
 });

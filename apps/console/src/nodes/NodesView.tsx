@@ -10,7 +10,7 @@ import { BRIDGE, JOIN, LOCAL, bridgeNodeId, type Card } from "./layout";
 import { MeshCanvas } from "./MeshCanvas";
 import { NodeInspector, type Inspection } from "./NodeInspector";
 import { formatRtt } from "./PeerInspectors";
-import { bridgeFor, linkKind, peerFor } from "./topology";
+import { bridgeFor, isAuthRevoked, linkKind, peerFor } from "./topology";
 import type { NodesLive } from "./types";
 import { useNodeActions } from "./use-node-actions";
 import { useMeshSharing } from "./use-mesh-sharing";
@@ -43,6 +43,7 @@ function meshTiles(snapshot: Snapshot, live: NodesLive, t: Translate): Tile[] {
   const paired = snapshot.executionNodes.filter(node => !node.isLocal && node.trustState === "active");
   for (const node of paired) {
     const kind = linkKind(node, live);
+    const authRevoked = isAuthRevoked(node, live);
     const owner = bridgeFor(node, live.bridges);
     const outbound = live.activeExecutionsByNode[node.nodeId] ?? 0;
     const boardId = node.peerBoardId ?? live.inboundPeers.find(peer => peer.peerNodeId === node.nodeId)?.boardId;
@@ -53,10 +54,11 @@ function meshTiles(snapshot: Snapshot, live: NodesLive, t: Translate): Tile[] {
       subject: { kind: "paired", node },
       card: {
         id: `node:${node.nodeId}`, kind, title: node.alias, platform: node.platform, subtitle: platform(node),
-        tag: kind === "offline" ? t("offline") : t("remote"),
+        tag: kind === "offline" && !authRevoked ? t("offline") : t("remote"),
         detail: outbound + fromPeer > 0 ? t("activeExecutions", { n: formatNumber(outbound + fromPeer) })
           : t(kind === "offline" ? "offline" : "idle"),
         enabled: enabledTag(node.nodeId), outbound: outbound > 0, inbound: fromPeer > 0,
+        warning: authRevoked ? t("authRevoked") : undefined,
         edgeLabel: transport && (rtt == null ? transport : `${formatRtt(rtt)} · ${transport}`),
         hubId: owner ? bridgeNodeId(owner.bridgeId) : undefined,
       },
@@ -74,10 +76,10 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
   const { t } = useTranslation("nodes");
   const visible = useDocumentVisible();
   const [selection, select] = useState(LOCAL);
-  const [inviteFocus, setInviteFocus] = useState<{ seq: number; bridgeId: string | null }>({ seq: 0, bridgeId: null });
+  const [pairingFocus, setPairingFocus] = useState<{ seq: number; bridgeId: string | null }>({ seq: 0, bridgeId: null });
   const commands = { api, csrf: snapshot.csrfToken, writable, refreshLive, refreshSnapshot, onExpired };
   const actions = useNodeActions(commands);
-  const sharing = useMeshSharing(actions);
+  const sharing = useMeshSharing(actions, live);
   const enabledByNode = useMemo(() => {
     const counts = new Map<string, number>();
     for (const buddy of snapshot.buddies) {
@@ -112,13 +114,9 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
   const subject: Inspection = selected === BRIDGE || selected === JOIN ? { kind: "bridge", bridgeId: null, join: selected === JOIN }
     : selectedBridge ? { kind: "bridge", bridgeId: selectedBridge.bridgeId, join: false }
       : tiles.find(tile => tile.card.id === selected)?.subject ?? local.subject;
-  const shareableBridges = live.bridges.filter(bridge => bridge.state === "online" && bridge.seedUrl !== null);
-  const inviteBridge = selectedBridge && shareableBridges.some(bridge => bridge.bridgeId === selectedBridge.bridgeId)
-    ? selectedBridge : shareableBridges[0] ?? null;
-  const invite = () => {
-    if (!inviteBridge) return;
+  const focusPairing = () => {
     select(LOCAL);
-    setInviteFocus(prev => ({ seq: prev.seq + 1, bridgeId: inviteBridge.bridgeId }));
+    setPairingFocus(prev => ({ seq: prev.seq + 1, bridgeId: selectedBridge?.bridgeId ?? null }));
   };
 
   return <div className="nodes-workspace" data-slot="nodes-workspace">
@@ -134,11 +132,12 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
         </div>
         <div className="node-actions mesh-canvas-actions">
           <Button variant={configured ? "outline" : "default"} size="sm" onClick={() => select(BRIDGE)}>
-            <Globe aria-hidden="true" />{t("configure")}
+            <Globe aria-hidden="true" />{t(configured ? "addBridge" : "configure")}
           </Button>
           <Button variant="outline" size="sm" onClick={() => select(JOIN)}><Plus aria-hidden="true" />{t("join")}</Button>
-          {configured && inviteBridge && <Button size="sm" disabled={!actions.canWrite}
-            onClick={invite}><Link2 aria-hidden="true" />{t("inviteDevice")}</Button>}
+          <Button size="sm" variant={configured ? "default" : "outline"} onClick={focusPairing}>
+            <Link2 aria-hidden="true" />{t("linkDevice")}
+          </Button>
         </div>
       </div>
       <MeshCanvas
@@ -151,6 +150,6 @@ export function NodesView({ api, snapshot, active, writable, live, readError, re
       />
     </div>
     <NodeInspector subject={subject} live={live} nodes={snapshot.executionNodes} enabledByNode={enabledByNode}
-      actions={actions} sharing={sharing} active={active} onSetup={() => select(BRIDGE)} inviteFocus={inviteFocus} />
+      actions={actions} sharing={sharing} active={active} onSetup={() => select(BRIDGE)} pairingFocus={pairingFocus} />
   </div>;
 }

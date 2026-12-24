@@ -6,35 +6,36 @@ import { Input } from "../components/ui/input";
 import { CopyableIdentifier } from "../components/CopyableIdentifier";
 import { formatDateTime, formatNumber } from "../i18n/format";
 import type { ExecutionNode } from "../types";
-import { ConfirmNodeAction, Facts, InlineAlias, InspectorSection, NodeBuddyEntry } from "./InspectorParts";
-import type { MeshSharing } from "./use-mesh-sharing";
+import { ConfirmNodeAction, DirectionSelect, Facts, InlineAlias, InspectorSection, NodeBuddyEntry } from "./InspectorParts";
+import { formatPairingCountdown, type MeshSharing } from "./use-mesh-sharing";
 import type { NodeActions } from "./use-node-actions";
-import { stopBinding, type InboundExecution, type NodesLive } from "./types";
+import { stopBinding, type InboundExecution, type NodesLive, type PairingDirection } from "./types";
 
-export function LocalInspector({ node, live, nodes, enabledCount, actions, sharing, onSetup, active, inviteFocus }: {
+export function LocalInspector({ node, live, nodes, enabledCount, actions, sharing, onSetup, active, pairingFocus }: {
   node: ExecutionNode; live: NodesLive; nodes: ExecutionNode[]; enabledCount: number; actions: NodeActions; sharing: MeshSharing;
-  onSetup: () => void; active: boolean; inviteFocus?: { seq: number; bridgeId: string | null };
+  onSetup: () => void; active: boolean; pairingFocus: { seq: number; bridgeId: string | null };
 }) {
   const { t } = useTranslation("nodes");
   const [stop, setStop] = useState<{ execution: InboundExecution; trigger: HTMLButtonElement } | null>(null);
-  const [unbindPeer, setUnbindPeer] = useState<{ boardId: string; trigger: HTMLButtonElement } | null>(null);
+  const [revokeInbound, setRevokeInbound] = useState<{ boardId: string; trigger: HTMLButtonElement } | null>(null);
   const [inboundTab, setInboundTab] = useState<"active" | "peers">("active");
   const activeTabRef = useRef<HTMLButtonElement>(null);
   const peersTabRef = useRef<HTMLButtonElement>(null);
-  const [inviteBridgeId, setInviteBridgeId] = useState<string | null>(inviteFocus?.bridgeId ?? null);
-  const inviteButton = useRef<HTMLButtonElement>(null);
+  const [bridgeId, setBridgeId] = useState(pairingFocus.bridgeId);
+  const [direction, setDirection] = useState<PairingDirection>("one-way");
+  const linkSection = useRef<HTMLDivElement>(null);
+  const bridge = live.bridges.find(item => item.bridgeId === bridgeId)
+    ?? live.bridges.find(item => item.state === "online" && item.seedUrl !== null) ?? live.bridges[0];
+  const shareable = bridge && bridge.state === "online" && bridge.seedUrl !== null;
+  const current = sharing.activeFor(bridge?.bridgeId);
+  const pairingLink = current?.link;
   useEffect(() => {
-    if (!inviteFocus?.seq) return;
-    if (inviteFocus.bridgeId) setInviteBridgeId(inviteFocus.bridgeId);
-    const target = inviteButton.current;
-    if (!target) return;
-    target.scrollIntoView?.({ block: "nearest" });
-    target.focus();
-  }, [inviteFocus]);
-  const shareableBridges = live.bridges.filter(bridge => bridge.state === "online" && bridge.seedUrl !== null);
-  const inviteBridge = shareableBridges.find(bridge => bridge.bridgeId === inviteBridgeId) ?? shareableBridges[0] ?? null;
-  const bridged = Boolean(inviteBridge?.bridgeUrl);
-  const shareable = inviteBridge !== null;
+    if (!pairingFocus.seq) return;
+    if (pairingFocus.bridgeId) setBridgeId(pairingFocus.bridgeId);
+    linkSection.current?.scrollIntoView?.({ block: "nearest" });
+    const button = linkSection.current?.querySelector<HTMLButtonElement>("button[data-pairing-action]:enabled");
+    (button ?? linkSection.current)?.focus();
+  }, [pairingFocus]);
   const executions = live.inboundExecutions.filter(execution => !execution.stopped || execution.status === "sealing");
   const inbound = new Map(live.inboundPeers.map(peer => [peer.boardId, peer]));
   const nameFor = (boardId: string) => {
@@ -42,12 +43,6 @@ export function LocalInspector({ node, live, nodes, enabledCount, actions, shari
     return nodes.find(remote => remote.peerBoardId === boardId || remote.nodeId === peer?.peerNodeId)?.alias
       ?? peer?.peerNodeName;
   };
-  const copyField = (label: string, value: string) => <div className="node-inline-form">
-    <Input className="font-mono" type="text" aria-label={label} value={value} readOnly
-      onFocus={event => event.currentTarget.select()} />
-    <Button type="button" variant="ghost" size="icon-sm" aria-label={t("copyLink", { label })}
-      onClick={() => void sharing.copy(value)}><Copy aria-hidden="true" /></Button>
-  </div>;
   const switchInboundTab = (next: "active" | "peers") => {
     setInboundTab(next);
     (next === "active" ? activeTabRef : peersTabRef).current?.focus();
@@ -64,30 +59,38 @@ export function LocalInspector({ node, live, nodes, enabledCount, actions, shari
       ]} />
       <NodeBuddyEntry nodeId={node.nodeId} enabledCount={enabledCount} />
     </InspectorSection>
-    <InspectorSection title={t("share")}>
-      {shareable ? <>
-        {shareableBridges.length > 1 && <div className="node-actions" role="group" aria-label={t("inviteBridge")}>
-          {shareableBridges.map(bridge => {
-            const bridgeName = bridge.label || bridge.bridgeUrl?.replace(/^https?:\/\//, "") || t("bridge");
-            return <Button key={bridge.bridgeId} size="sm" variant={inviteBridge?.bridgeId === bridge.bridgeId ? "default" : "outline"}
-              aria-pressed={inviteBridge?.bridgeId === bridge.bridgeId} disabled={!actions.canWrite}
-              onClick={() => setInviteBridgeId(bridge.bridgeId)}>{bridgeName}</Button>;
-          })}
+    <InspectorSection title={t("linkDevice")}>
+      <div ref={linkSection} className="node-pairing" tabIndex={-1}>
+        {live.bridges.length > 1 && <div className="node-actions" role="group" aria-label={t("pairingBridge")}>
+          {live.bridges.map(item => <Button key={item.bridgeId} size="sm" variant={item === bridge ? "default" : "outline"}
+            aria-pressed={item === bridge} onClick={() => setBridgeId(item.bridgeId)}>
+            {item.label || item.bridgeUrl?.replace(/^https?:\/\//, "") || t("bridge")}
+          </Button>)}
         </div>}
-        <div className="node-actions">
-          <Button ref={inviteButton} size="sm" disabled={!actions.canWrite}
-            onClick={() => void sharing.makeTicket(live.bridges.length > 1 ? inviteBridge!.bridgeId : undefined)}>{t("generateTicket")}</Button>
-        </div>
-        {bridged && <p className="node-note">{t("ticketAutoMesh")}</p>}
-        {sharing.ticket && <>
-          {copyField(t("pairTicket"), sharing.ticket.link)}
-          <div className="node-invite-meta">
-            <p className="node-note">{t("singleUse")} · {t("expires", { date: formatDateTime(sharing.ticket.expiresAt * 1000) })}</p>
-            <Button type="button" variant="ghost" size="sm" onClick={sharing.clear}>{t("dismissInvite")}</Button>
+        {shareable ? <>
+          <DirectionSelect value={direction} onChange={setDirection} disabled={!actions.canWrite} />
+          <div className="node-pairing-generate">
+            <Button data-pairing-action size="sm" disabled={!actions.canWrite}
+              onClick={() => void sharing.generate(bridge.bridgeId, direction)}>{t("generateLink")}</Button>
+            <p className="text-hand">{t(bridge.bridgeUrl ? "bridgedLinkLifetime" : "linkLifetime")}</p>
           </div>
-        </>}
-        {sharing.feedback && <p className="node-note" role="status">{t(sharing.feedback === "copied" ? "copied" : "copyFailed")}</p>}
-      </> : <Button size="sm" variant="outline" className="self-start" onClick={onSetup}>{t("configure")}</Button>}
+        </> : <Button data-pairing-action size="sm" variant="outline" className="self-start" onClick={onSetup}>{t("configure")}</Button>}
+        {current && <div className="node-pairing-active">
+          {pairingLink ? <div className="node-inline-form">
+            <Input className="font-mono" type="text" aria-label={t("pairingLink")} value={pairingLink} readOnly
+              onFocus={event => event.currentTarget.select()} />
+            <Button type="button" variant="ghost" size="icon-sm" aria-label={t("copyLink")}
+              onClick={() => void sharing.copy(pairingLink)}><Copy aria-hidden="true" /></Button>
+          </div> : <p className="node-note">{t("linkActiveElsewhere")}</p>}
+          <div className="node-pairing-meta">
+            <span>{t(`dispatchDirection.${current.direction}`)}</span>
+            <span role="timer" aria-label={t("linkTimeRemaining")} className="tabular-nums">{formatPairingCountdown(current.seconds)}</span>
+            <Button type="button" variant="ghost" size="sm" disabled={!actions.canWrite}
+              onClick={() => void sharing.revoke(current.inviteId)}>{t("closeLink")}</Button>
+          </div>
+          {current.feedback && <p className="node-note" role="status">{t(`copyStatus.${current.feedback}`)}</p>}
+        </div>}
+      </div>
     </InspectorSection>
     <section className="node-inspector-section">
       <div className="node-tabs" role="tablist" aria-label={t("inboundSection")}
@@ -133,7 +136,7 @@ export function LocalInspector({ node, live, nodes, enabledCount, actions, shari
               <span>{t(peer.state === "active" ? "allowed" : "draining")} · {t("activeExecutions", { n: formatNumber(peer.activeCount) })}</span>
             </div>
             {peer.state === "active" && <Button size="sm" variant="outline" className="node-danger" disabled={!actions.canWrite}
-              onClick={event => setUnbindPeer({ boardId: peer.boardId, trigger: event.currentTarget })}>{t("unbind")}</Button>}
+              onClick={event => setRevokeInbound({ boardId: peer.boardId, trigger: event.currentTarget })}>{t("revokeInbound")}</Button>}
           </li>)}
         </ul>
       )}
@@ -143,10 +146,10 @@ export function LocalInspector({ node, live, nodes, enabledCount, actions, shari
       onConfirm={async () => {
         if (await actions.run("inbound_stop", stopBinding(stop.execution))) setStop(null);
       }} />}
-    {unbindPeer && <ConfirmNodeAction active={active} title={t("unbindInboundTitle")} description={t("unbindInboundDescription")} label={t("unbind")}
-      busy={actions.busy} canWrite={actions.canWrite} error={actions.error} trigger={unbindPeer.trigger} onCancel={() => setUnbindPeer(null)}
+    {revokeInbound && <ConfirmNodeAction active={active} title={t("revokeInboundTitle")} description={t("revokeInboundDescription")} label={t("revokeInbound")}
+      busy={actions.busy} canWrite={actions.canWrite} error={actions.error} trigger={revokeInbound.trigger} onCancel={() => setRevokeInbound(null)}
       onConfirm={async () => {
-        if (await actions.run("inbound_revoke", { boardId: unbindPeer.boardId }, { snapshot: true })) setUnbindPeer(null);
+        if (await actions.run("inbound_revoke", { boardId: revokeInbound.boardId }, { snapshot: true })) setRevokeInbound(null);
       }} />}
   </>;
 }

@@ -11,7 +11,7 @@ import { byteText } from "../settings/storage-display";
 import type { ExecutionNode } from "../types";
 import { Facts, InlineAlias, InspectorSection, NodeBuddyEntry } from "./InspectorParts";
 import { accountScopePreview, type NodesLive } from "./types";
-import { bridgeFor, linkKind, peerFor } from "./topology";
+import { bridgeFor, collaborationDirection, isAuthRevoked, linkKind, peerFor } from "./topology";
 import type { NodeActions } from "./use-node-actions";
 
 export function formatRtt(ms: number) {
@@ -53,6 +53,7 @@ export function PairedInspector({ node, live, enabledCount, actions, active }: {
 
   return <>
     <InspectorSection title={t("nodeDetails")}>
+      {isAuthRevoked(node, live) && <p className="node-note text-fail node-auth-warning" role="status">{t("authRevokedNote")}</p>}
       <Facts rows={[
         [t("nodeName"), node.nodeName],
         [t("alias"), <InlineAlias key={node.nodeId} value={node.userAlias} placeholder={node.nodeName}
@@ -61,6 +62,7 @@ export function PairedInspector({ node, live, enabledCount, actions, active }: {
         [t("id"), <CopyableIdentifier value={node.nodeId} />],
         [t("platform"), <code>{node.platform} / {node.arch}</code>],
         [t("bridge"), <code>{bridgeName ?? "—"}</code>],
+        [t("direction"), t(`peerDirection.${collaborationDirection(node, live)}`)],
       ]} />
       <dl className="node-metrics" data-slot="node-metrics">
         <div>

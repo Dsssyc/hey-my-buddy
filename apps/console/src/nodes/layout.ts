@@ -17,6 +17,7 @@ export type Card = {
   subtitle: string;
   tag: string;
   detail?: string;
+  warning?: string;
   enabled?: string;
   edgeLabel?: string;
   outbound?: boolean;

@@ -5,40 +5,39 @@ import { CopyableIdentifier } from "../components/CopyableIdentifier";
 import { Button } from "../components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger, Disclosure } from "../components/ui/collapsible";
 import { Input } from "../components/ui/input";
-import { DirectionSelect, Facts, InlineAlias, InspectorSection } from "./InspectorParts";
-import { pairReply, type NodesLive, type PairingDirection } from "./types";
+import { Facts, InlineAlias, InspectorSection } from "./InspectorParts";
+import { parsePairingLinkPreview } from "./pairing-link";
+import { pairReply } from "./types";
 import type { NodeActions } from "./use-node-actions";
 
-const PAIR_LINK = /^hmb-pair:\/\/[\w-]+$/;
 const BRIDGE_LINK = /^hmb-bridge:\/\/[\w-]+$/;
 
-export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChange, active: _active }: {
-  live: NodesLive; bridge: BridgeView | null; join: boolean; actions: NodeActions; onMeshChange: () => void; active: boolean;
+export function BridgeInspector({ bridge, join, actions }: {
+  bridge: BridgeView | null; join: boolean; actions: NodeActions;
 }) {
   const { t } = useTranslation("nodes");
   const id = useId();
   const [link, setLink] = useState("");
-  const [direction, setDirection] = useState<PairingDirection>("bidirectional");
-  const [notice, setNotice] = useState<"ticketRedeemed" | "configured" | "updated" | null>(null);
+  const [notice, setNotice] = useState<"joined" | "configured" | "updated" | null>(null);
   const [invalidLink, setInvalidLink] = useState(false);
   const [addLink, setAddLink] = useState("");
   const [invalidAddLink, setInvalidAddLink] = useState(false);
   const [invalidBridgeLink, setInvalidBridgeLink] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const preview = bridge ? null : parsePairingLinkPreview(link);
 
   async function pair(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const target = link.trim();
-    if (!PAIR_LINK.test(target)) { setInvalidLink(true); return; }
+    if (!preview) { setInvalidLink(true); return; }
     const result = await actions.run(
       "mesh_pair",
-      { target, bidirectional: direction === "bidirectional" },
+      { target },
       { schema: pairReply, snapshot: true, signaling: true },
     );
     if (result) {
-      onMeshChange();
       setLink("");
-      setNotice("ticketRedeemed");
+      setNotice("joined");
     }
   }
 
@@ -47,7 +46,6 @@ export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChan
     const target = addLink.trim();
     if (!BRIDGE_LINK.test(target)) { setInvalidAddLink(true); return; }
     if (await actions.run("mesh_configure", { action: "add", bridgeLink: target }, { snapshot: true, signaling: true })) {
-      onMeshChange();
       setAddLink("");
       setNotice("configured");
     }
@@ -59,7 +57,6 @@ export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChan
     if (!BRIDGE_LINK.test(target)) { setInvalidBridgeLink(true); return; }
     if (!bridge) return;
     if (await actions.run("mesh_configure", { action: "update", bridgeId: bridge.bridgeId, bridgeLink: target }, { snapshot: true, signaling: true })) {
-      onMeshChange();
       setLink("");
       setNotice("updated");
     }
@@ -67,16 +64,19 @@ export function BridgeInspector({ live: _live, bridge, join, actions, onMeshChan
 
   const joinSection = <InspectorSection title={t("join")}>
     <form className="node-form" onSubmit={event => void pair(event)}>
-      <label htmlFor={`${id}-join`}>{t("joinLink")}</label>
+      <label htmlFor={`${id}-join`}>{t("pairingLink")}</label>
       <Input id={`${id}-join`} value={link} onChange={event => { setLink(event.target.value); setInvalidLink(false); setNotice(null); }}
         className="font-mono" placeholder="hmb-pair://…" autoComplete="off" spellCheck={false} autoFocus={join}
         aria-invalid={invalidLink || undefined} aria-describedby={invalidLink ? `${id}-link-error` : undefined} required disabled={!actions.canWrite} />
       {invalidLink && <p id={`${id}-link-error`} role="alert" className="node-note text-fail">{t("invalidLink")}</p>}
-      <DirectionSelect value={direction} onChange={setDirection} disabled={!actions.canWrite} />
+      {preview && <dl className="node-pairing-preview" aria-label={t("pairingPreview")}>
+        <div><dt>{t("pairingSource")}</dt><dd>{preview.nodeName}</dd></div>
+        <div><dt>{t("direction")}</dt><dd>{t(`receiveDirection.${preview.direction}`)}</dd></div>
+      </dl>}
       <Button type="submit" size="sm" className="self-start" disabled={!actions.canWrite || !link.trim()}>
-        {t("redeemTicket")}
+        {t("joinAction")}
       </Button>
-      {notice === "ticketRedeemed" && <p role="status" className="node-note">{t("ticketRedeemed")}</p>}
+      {notice === "joined" && <p role="status" className="node-note">{t("joined")}</p>}
     </form>
   </InspectorSection>;
 

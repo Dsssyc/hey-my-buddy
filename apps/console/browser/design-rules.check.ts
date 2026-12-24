@@ -16,15 +16,32 @@ const views = [
 
 for (const width of [1280, 390]) for (const theme of ["light", "dark"] as const) {
   test.describe(`shared design rules at ${width}px in ${theme}`, () => {
-    test.use({ locale: "zh-CN", viewport: { width, height: 900 }, colorScheme: theme, reducedMotion: "reduce" });
+    test.use({ locale: "zh-CN", viewport: { width, height: 900 }, colorScheme: theme, reducedMotion: "reduce", deviceScaleFactor: 2 });
     for (const view of views) test(view.name, async ({ page, context }) => {
       await page.clock.setFixedTime(new Date("2026-09-27T10:00:00.000Z"));
       await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
       if (view.name === "mesh") {
         await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": `mesh-design-${width}-${theme}` });
+        await page.route("**/api/nodes/live", async route => {
+          const response = await route.fetch();
+          const live = await response.json();
+          const bridgeId = live.bridges[0].bridgeId;
+          await route.fulfill({ response, json: { ...live, activeInvites: [{
+            bridgeId, direction: "one-way", inviteId: "synthetic-pairing", expiresAt: Date.parse("2026-09-27T10:09:42Z") / 1000,
+          }] } });
+        });
       }
       await open(page, view.hash);
       await page.locator(view.ready).first().waitFor();
+      if (view.name === "mesh") {
+        const stage = page.locator("[data-slot=mesh-stage]");
+        const inspector = page.locator(view.ready);
+        await expect(stage.locator(".mesh-canvas-actions").getByRole("button")).toHaveText(["添加桥接", "加入 Mesh", "接入设备"]);
+        const timer = inspector.getByRole("timer");
+        await expect(timer).toHaveText("09:42");
+        await expect(timer).toHaveCSS("font-variant-numeric", "tabular-nums");
+        await expect(inspector.locator(".node-pairing-active")).toHaveCSS("border-radius", "0px");
+      }
       if (view.name === "drawer") await page.getByRole("button", { name: "local / codex / openai / gpt-5-codex", exact: true }).click();
       if (view.name === "dialog") {
         const list = page.getByRole("region", { name: "宏任务列表" });
@@ -73,6 +90,9 @@ for (const width of [1280, 390]) for (const theme of ["light", "dark"] as const)
         .map(node => ({ slot: node.getAttribute("data-slot"), radius: getComputedStyle(node).borderRadius })));
       expect(floatingRadii.every(({ radius }) => radius === "6px"), "floating surfaces share the overlay radius").toBe(true);
       if (view.name === "dialog") expect(floatingRadii.some(({ slot }) => slot === "dialog-content")).toBe(true);
+      if (view.name === "mesh") await page.locator(".node-pairing").screenshot({
+        path: join(shots, `mesh-pairing-${width}-${theme}.png`), animations: "disabled",
+      });
     });
   });
 }

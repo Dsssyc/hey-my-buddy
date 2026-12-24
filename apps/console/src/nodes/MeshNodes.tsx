@@ -68,10 +68,10 @@ export const MeshCardNode = memo(function MeshCardNode({ data }: NodeProps<MeshC
   return <div
     role="button"
     tabIndex={0}
-    aria-label={label}
+    aria-label={card.warning ? `${card.title} · ${card.warning}` : label}
     aria-pressed={selected}
     data-mesh-target={targetId}
-    data-mesh-kind={card.kind}
+    data-mesh-kind={card.warning ? "auth-revoked" : card.kind}
     data-mesh-frame
     data-selected={selected}
     className="mesh-card-node"
@@ -89,7 +89,7 @@ export const MeshCardNode = memo(function MeshCardNode({ data }: NodeProps<MeshC
       </div>
       {card.detail && <div className="mesh-node-detail">
         {busy && <i className={motion ? "mesh-breathe" : undefined} aria-hidden="true" />}
-        <span>{card.detail}</span>
+        <span className={card.warning ? "text-fail" : undefined}>{card.warning ?? card.detail}</span>
         {card.enabled && <small>{card.enabled}</small>}
       </div>}
     </div>

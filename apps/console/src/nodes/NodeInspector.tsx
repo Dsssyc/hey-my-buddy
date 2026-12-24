@@ -10,17 +10,17 @@ import { PairedInspector } from "./PeerInspectors";
 import type { NodesLive } from "./types";
 import type { MeshSharing } from "./use-mesh-sharing";
 import type { NodeActions } from "./use-node-actions";
-import { linkKind, peerFor } from "./topology";
+import { isAuthRevoked, linkKind, peerFor } from "./topology";
 
 export type Inspection =
   | { kind: "local"; node: ExecutionNode }
   | { kind: "bridge"; bridgeId: string | null; join: boolean }
   | { kind: "paired"; node: ExecutionNode };
 
-export function NodeInspector({ subject, live, nodes, enabledByNode, actions, sharing, active, onSetup, inviteFocus }: {
+export function NodeInspector({ subject, live, nodes, enabledByNode, actions, sharing, active, onSetup, pairingFocus }: {
   subject: Inspection; live: NodesLive; nodes: ExecutionNode[]; enabledByNode: ReadonlyMap<string, number>;
   actions: NodeActions; sharing: MeshSharing; active: boolean; onSetup: () => void;
-  inviteFocus?: { seq: number; bridgeId: string | null };
+  pairingFocus: { seq: number; bridgeId: string | null };
 }) {
   const { t } = useTranslation("nodes");
   const [revoke, setRevoke] = useState<{ nodeId: string; trigger: HTMLButtonElement } | null>(null);
@@ -31,14 +31,15 @@ export function NodeInspector({ subject, live, nodes, enabledByNode, actions, sh
   const link = kind === "paired" ? linkKind(subject.node, live) : "offline";
   const transportKind = kind === "paired" && link !== "offline"
     ? peerFor(subject.node, live.bridges)?.selectedPath?.kind ?? null : null;
-  const status = kind === "paired" ? link
+  const authRevoked = kind === "paired" && isAuthRevoked(subject.node, live);
+  const status = kind === "paired" ? (authRevoked ? "auth-revoked" : link)
     : kind === "bridge" ? (bridge ? (bridge.state === "error" ? "error" : bridge.state === "online" ? "bridge" : "offline") : "ghost")
       : kind;
   const title = kind === "paired" ? subject.node.alias : kind === "local" ? subject.node.alias
     : bridge ? (bridge.label || bridge.bridgeUrl?.replace(/^https?:\/\//, "") || t("bridge"))
-      : subject.join ? t("join") : live.bridges.length ? t("addBridge") : t("setup");
+      : subject.join ? t("join") : live.bridges.length ? t("addBridge") : t("configure");
   const eyebrowStatus = kind === "local" ? t("local")
-    : kind === "paired" ? (transportKind ? `${t(`link.${link}`)} · ${transportKind}` : t(`link.${link}`))
+    : kind === "paired" ? (authRevoked ? t("authRevoked") : transportKind ? `${t(`link.${link}`)} · ${transportKind}` : t(`link.${link}`))
       : bridge ? `${t("bridge")} · ${t(bridge.state)}`
         : subject.join ? t("meshLabel")
           : live.bridges.length ? t("bridge") : `${t("bridge")} · ${t("unconfigured")}`;
@@ -62,8 +63,8 @@ export function NodeInspector({ subject, live, nodes, enabledByNode, actions, sh
     <div className="node-inspector-body" tabIndex={0}>
       {kind === "local" && <LocalInspector node={subject.node} live={live} nodes={nodes}
         enabledCount={enabledByNode.get(subject.node.nodeId) ?? 0}
-        actions={actions} sharing={sharing} onSetup={onSetup} active={active} inviteFocus={inviteFocus} />}
-      {kind === "bridge" && <BridgeInspector key={bridgeKey} bridge={bridge} join={subject.join} live={live} actions={actions} onMeshChange={sharing.clear} active={active} />}
+        actions={actions} sharing={sharing} onSetup={onSetup} active={active} pairingFocus={pairingFocus} />}
+      {kind === "bridge" && <BridgeInspector key={bridgeKey} bridge={bridge} join={subject.join} actions={actions} />}
       {kind === "paired" && <PairedInspector key={subject.node.nodeId} node={subject.node} live={live}
         enabledCount={enabledByNode.get(subject.node.nodeId) ?? 0} actions={actions} active={active} />}
     </div>
@@ -75,10 +76,7 @@ export function NodeInspector({ subject, live, nodes, enabledByNode, actions, sh
     {activeRemoveBridge && <ConfirmNodeAction active={active} title={t("removeTitle")} description={t("removeDescription")} label={t("remove")}
       busy={actions.busy} canWrite={actions.canWrite} error={actions.error} trigger={activeRemoveBridge.trigger} onCancel={() => setRemoveBridge(null)}
       onConfirm={async () => {
-        if (await actions.run("mesh_configure", { action: "remove", bridgeId: activeRemoveBridge.bridgeId }, { snapshot: true })) {
-          sharing.clear();
-          setRemoveBridge(null);
-        }
+        if (await actions.run("mesh_configure", { action: "remove", bridgeId: activeRemoveBridge.bridgeId }, { snapshot: true })) setRemoveBridge(null);
       }} />}
   </aside>;
 }

@@ -1,6 +1,16 @@
 import type { BridgeView, ExecutionNode, LivePeer } from "../types";
+import type { NodesLive, PairingDirection } from "./types";
 
 export type LinkKind = "p2p" | "bridge" | "offline" | "online";
+
+export function collaborationDirection(node: ExecutionNode, live: NodesLive): PairingDirection {
+  return live.inboundPeers.some(peer => peer.state === "active"
+    && (peer.boardId === node.peerBoardId || peer.peerNodeId === node.nodeId)) ? "bidirectional" : "one-way";
+}
+
+export function isAuthRevoked(node: ExecutionNode, live: NodesLive): boolean {
+  return live.authRevokedNodeIds.includes(node.nodeId);
+}
 
 function peerMatches(node: ExecutionNode, peer: LivePeer): boolean {
   return peer.nodeId === node.nodeId || (node.relayRoute !== null && peer.relayId === node.relayRoute);

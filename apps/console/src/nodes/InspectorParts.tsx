@@ -84,10 +84,10 @@ export function DirectionSelect({ value, onChange, disabled }: {
   value: PairingDirection; onChange: (value: PairingDirection) => void; disabled: boolean;
 }) {
   const { t } = useTranslation("nodes");
-  return <Segmented className="node-segments" value={value} onValueChange={next => onChange(next === "one-way" ? "one-way" : "bidirectional")}
+  return <Segmented className="node-segments" value={value} onValueChange={next => onChange(next === "bidirectional" ? "bidirectional" : "one-way")}
     aria-label={t("direction")} disabled={disabled}>
-    <SegmentedItem value="bidirectional">{t("bidirectional")}</SegmentedItem>
-    <SegmentedItem value="one-way">{t("one-way")}</SegmentedItem>
+    <SegmentedItem value="one-way">{t("dispatchDirection.one-way")}</SegmentedItem>
+    <SegmentedItem value="bidirectional">{t("dispatchDirection.bidirectional")}</SegmentedItem>
   </Segmented>;
 }
 
