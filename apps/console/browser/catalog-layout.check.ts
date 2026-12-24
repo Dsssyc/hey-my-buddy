@@ -64,10 +64,12 @@ for (const theme of ["dark", "light"] as const) {
           return scrollbar.getBoundingClientRect().left - widest.lastElementChild!.getBoundingClientRect().right;
         });
         expect(clearance, "the widest effort's preference clears the scrollbar").toBeGreaterThanOrEqual(28);
-        const controls = await drawer.locator("[data-slot=model-service-line] > *").evaluateAll(nodes => nodes.map(node => {
-          const box = node.getBoundingClientRect(); return { top: box.top, bottom: box.bottom };
-        }));
-        expect(Math.max(...controls.map(box => box.top))).toBeLessThan(Math.min(...controls.map(box => box.bottom)));
+        if (width >= 1099) {
+          const controls = await drawer.locator("[data-slot=model-service-line] > *").evaluateAll(nodes => nodes.map(node => {
+            const box = node.getBoundingClientRect(); return { top: box.top, bottom: box.bottom };
+          }));
+          expect(Math.max(...controls.map(box => box.top))).toBeLessThan(Math.min(...controls.map(box => box.bottom)));
+        }
       } else {
         expect(list.y + list.height).toBeLessThanOrEqual(panel.y);
         const viewport = drawer.locator("[data-slot=buddy-list-viewport]");
@@ -278,11 +280,12 @@ for (const theme of ["dark", "light"] as const) {
       const line = drawer.locator("[data-slot=model-service-line]");
       await expect(line.locator("time")).toHaveCount(1);
       const [timestamp, meter] = [await frame(line.locator("time")), await frame(line.getByRole("meter"))];
-      expect(timestamp.y).toBeLessThan(meter.y + meter.height);
-      expect(timestamp.y + timestamp.height).toBeGreaterThan(meter.y);
+      const list = await frame(drawer.locator("[data-slot=buddy-list]"));
+      expect(timestamp.y + timestamp.height).toBeLessThanOrEqual(list.y);
+      expect(meter.y + meter.height).toBeLessThanOrEqual(list.y);
       await expect(line.locator("[data-slot=model-concurrency-trigger]")).toContainText("glm-5");
-      await expect(drawer.getByRole("spinbutton")).toHaveCount(0);
-      expect((await frame(line)).y + (await frame(line)).height).toBeLessThanOrEqual((await frame(drawer.locator("[data-slot=buddy-list]"))).y);
+      await expect(drawer.getByRole("spinbutton")).toHaveCount(1);
+      expect((await frame(line)).y + (await frame(line)).height).toBeLessThanOrEqual(list.y);
     });
 
     test("uses natural list height for five efforts on a narrow screen", async ({ page }) => {

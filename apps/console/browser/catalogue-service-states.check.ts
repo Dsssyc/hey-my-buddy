@@ -42,7 +42,7 @@ for (const theme of ["light", "dark"]) for (const locale of ["zh-CN", "en-US"]) 
       await expect(drawer.getByRole("note")).toHaveCount(0);
       await expect(drawer.locator("[data-slot=buddy-choice] [role=switch]")).toHaveCount(await drawer.locator("[data-slot=buddy-stop]").count());
       await capture("drawer");
-      await expect(drawer.getByRole("spinbutton")).toHaveCount(0);
+      await expect(drawer.getByRole("spinbutton")).toHaveCount(1);
       await drawer.locator("[data-slot=model-concurrency-trigger]").click();
       await page.getByRole("link", { name: zh ? "在并发与冷却中管理" : "Manage in Concurrency & Cooling" }).click();
       await expect(page.getByRole("region", { name: "Codex subscription", exact: true })).toBeFocused();
