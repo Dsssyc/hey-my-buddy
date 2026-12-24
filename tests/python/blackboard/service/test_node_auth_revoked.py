@@ -112,22 +112,25 @@ class AuthRevokedTests(unittest.TestCase):
                     with store.db.read() as db:
                         self.assertIsNone(db.execute(
                             "SELECT 1 FROM service_issues WHERE stage='catalog-sync:remote'").fetchone())
-                    # Re-insert an issue and attach a matching worker before stop()
-                    # so only stop() detaches it (and must not deadlock or write).
-                    with pool._lock:
-                        active[0] = True
-                        pool._workers['remote'] = ExecutionScheduler(service, node_a, live_registry=Mock())
-                    store.record_service_issue('catalog-sync:remote', BoardError('C4_UNAVAILABLE', 'again'))
                 finally:
-                    stopped = threading.Event()
+                    pool.stop()
 
-                    def do_stop():
-                        pool.stop()
-                        stopped.set()
+                # Verify stop() detaches workers outside _lock without deadlocking or clearing issues.
+                store.record_service_issue('catalog-sync:remote', BoardError('C4_UNAVAILABLE', 'again'))
+                stop_pool = NodeScheduler(service, nodes, live_registry=Mock())
+                store.on_change = lambda task_ids: stop_pool.wake(task_ids)
+                stop_worker = ExecutionScheduler(service, node_a, live_registry=Mock())
+                stop_pool._workers['remote'] = stop_worker
+                stopped = threading.Event()
 
-                    stopper = threading.Thread(target=do_stop, daemon=True)
-                    stopper.start()
-                    self.assertTrue(stopped.wait(timeout=5.0), 'NodeScheduler.stop() deadlocked during detach')
+                def do_stop():
+                    stop_pool.stop()
+                    stopped.set()
+
+                stopper = threading.Thread(target=do_stop, daemon=True)
+                stopper.start()
+                self.assertTrue(stopped.wait(timeout=5.0), 'NodeScheduler.stop() deadlocked during detach')
+                self.assertTrue(stop_worker.detached)
                 with store.db.read() as db:
                     self.assertIsNotNone(db.execute(
                         "SELECT 1 FROM service_issues WHERE stage='catalog-sync:remote'").fetchone())

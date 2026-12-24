@@ -18,6 +18,7 @@ unchanged without freezing state that must expire.
 from __future__ import annotations
 
 import json
+import math
 import time as _time
 from urllib.parse import urlsplit
 
@@ -31,41 +32,42 @@ _UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 
 
 def _selected_path(peer: dict) -> dict | None:
-    """Extract the active transport path from real c4 /_peers connection telemetry."""
+    """Extract the active transport path from real c4 0.9.0-rc.8 /_peers connection telemetry."""
     candidates = []
     for connection in peer.get("connections") or ():
         if not isinstance(connection, dict):
             continue
-        raw = connection.get("selected_path")
-        if isinstance(raw, dict) and raw:
-            lane = connection.get("lane")
-            candidates.append((lane, raw))
+        lane = connection.get("lane")
+        stats = connection.get("stats") if isinstance(connection.get("stats"), dict) else {}
+        for path in connection.get("paths") or ():
+            if isinstance(path, dict) and path.get("selected") is True:
+                candidates.append((lane, path, stats))
     if not candidates:
         return None
 
-    def number(raw: dict, *names: str):
-        for name in names:
-            value = raw.get(name)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                return value
+    def number(raw: dict, name: str):
+        value = raw.get(name)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+            return value
         return None
 
-    def priority(item: tuple[str | None, dict]):
-        lane, raw = item
+    def priority(item: tuple[str | None, dict, dict]):
+        lane, raw, _ = item
         kind = raw.get("kind") or ""
-        rtt = number(raw, "rtt_ms", "rttMs")
+        rtt = number(raw, "rtt_ms")
         return (
             0 if lane == "data" else 1,
             0 if isinstance(kind, str) and kind.startswith("direct") else 1,
             rtt if rtt is not None else float("inf"),
         )
 
-    _, best = min(candidates, key=priority)
+    _, best_path, best_stats = min(candidates, key=priority)
+    raw_kind = best_path.get("kind")
     return {
-        "kind": best.get("kind"),
-        "rttMs": number(best, "rtt_ms", "rttMs"),
-        "sentBytes": number(best, "sent_bytes", "sentBytes", "bytes_sent"),
-        "receivedBytes": number(best, "received_bytes", "receivedBytes", "bytes_received"),
+        "kind": raw_kind.strip() if isinstance(raw_kind, str) and raw_kind.strip() else None,
+        "rttMs": number(best_path, "rtt_ms"),
+        "sentBytes": number(best_stats, "udp_tx_bytes"),
+        "receivedBytes": number(best_stats, "udp_rx_bytes"),
     }
 
 

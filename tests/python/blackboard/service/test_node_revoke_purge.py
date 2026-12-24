@@ -110,6 +110,8 @@ class NodeRevokePurgeTests(WorkflowTestCase):
                                for member in group["members"]})
         self.assertEqual(self.b.call("node_list", {})["bridges"], [])
 
+        self.store.record_service_issue(f"catalog-sync:{remote}", BoardError("C4_UNAVAILABLE", "stale sync"))
+        self.store.record_service_issue(f"reconnection:{remote}", BoardError("C4_UNAVAILABLE", "stale link"))
         revoked_drop = self.store.revoke_node(drop)
         self.assertEqual(revoked_drop["trustState"], "revoked")
         revoked_remote = self.store.revoke_node(remote)
@@ -118,6 +120,9 @@ class NodeRevokePurgeTests(WorkflowTestCase):
                          ("revoked", None, None, "remote-host"))
 
         with self.store.db.read() as db:
+            for stage in (f"catalog-sync:{remote}", f"reconnection:{remote}"):
+                self.assertIsNone(db.execute(
+                    "SELECT 1 FROM service_issues WHERE stage=?", (stage,)).fetchone())
             self.assertIsNone(db.execute(
                 "SELECT 1 FROM execution_nodes WHERE node_id=?", (drop,)).fetchone())
             for table in ("buddies", "model_services", "model_correspondences", "catalog_current",

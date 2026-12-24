@@ -46,10 +46,16 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
                 "relay_id": f"hmb-node-{remote}", "status": "Alive", "route_count": 2,
                 "connections": [
                     {"lane": "control", "side": "initiator",
-                     "selected_path": {"kind": "bridge", "rtt_ms": 48.0, "sent_bytes": 50}},
+                     "stats": {"udp_tx_bytes": 50, "udp_rx_bytes": 60},
+                     "paths": [
+                         {"path_id": 0, "kind": "bridge", "selected": True, "rtt_ms": 48.0, "sent_bytes": 40},
+                     ]},
                     {"lane": "data", "side": "initiator",
-                     "selected_path": {"kind": "direct_ipv4", "rtt_ms": 12.5,
-                                       "sent_bytes": 100, "received_bytes": 200}},
+                     "stats": {"udp_tx_bytes": 100, "udp_rx_bytes": 200},
+                     "paths": [
+                         {"path_id": 0, "kind": "direct_ipv4", "selected": True, "rtt_ms": 12.5, "sent_bytes": 80},
+                         {"path_id": 1, "kind": "bridge", "selected": False, "rtt_ms": 140.0, "sent_bytes": 20},
+                     ]},
                 ],
                 "address": {"iroh": {"endpoint_id": "peer-seed-secret"}},
                 "token": "peer-route-secret",

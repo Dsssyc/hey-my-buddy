@@ -2069,6 +2069,9 @@ class BoardStore:
                 raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be revoked")
             now = self.now()
             _purge_revoked_node_state(connection, node_id, now)
+            for stage in (f"catalog-sync:{node_id}", f"reconnection:{node_id}", f"node-stop:{node_id}"):
+                if connection.execute("DELETE FROM service_issues WHERE stage=?", (stage,)).rowcount:
+                    self._append_event(connection, "service.issue_resolved", payload={"stage": stage})
             revoked = dict(row) | {"trust_state": "revoked", "alias": None, "relay_route": None,
                                    "peer_board_id": None, "bridge_id": None, "updated_at": now}
             node = self._node_view(revoked)
