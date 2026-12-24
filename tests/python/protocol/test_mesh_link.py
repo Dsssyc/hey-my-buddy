@@ -24,8 +24,12 @@ class MeshLinkTests(unittest.TestCase):
         invite = {"v": 1, "nodeId": "00000000-0000-0000-0000-000000000001", "nodeName": "node",
                   "boardId": "00000000-0000-0000-0000-000000000003",
                   "pairRoute": "hmb-pair-00000000-0000-0000-0000-000000000001", "seedUrl": "iroh://" + "a" * 64,
-                  "inviteId": "00000000-0000-0000-0000-000000000002", "inviteSecret": "b" * 64}
+                  "inviteId": "00000000-0000-0000-0000-000000000002", "inviteSecret": "b" * 64, "direction": "one-way"}
         bridge = {"v": 1, "bridge": "https://example.test", "bridgeToken": "secret"}
+        for invalid in ({key: value for key, value in invite.items() if key != 'direction'},
+                        invite | {'direction': 'sideways'}, invite | {'direction': True}):
+            with self.assertRaises(ValueError):
+                encode_link('hmb-pair', invalid)
         for scheme, fact in (("hmb-pair", invite), ("hmb-bridge", bridge)):
             with self.subTest(scheme=scheme):
                 self.assertEqual(decode_link(encode_link(scheme, fact), scheme), fact)
@@ -37,7 +41,7 @@ class MeshLinkTests(unittest.TestCase):
         fact = {"v": 1, "nodeId": "00000000-0000-0000-0000-000000000001",
                 "boardId": "00000000-0000-0000-0000-000000000002", "nodeName": "node",
                 "pairRoute": "hmb-pair-00000000-0000-0000-0000-000000000001", "seedUrl": "iroh://" + "a" * 64,
-                "inviteId": "00000000-0000-0000-0000-000000000003", "inviteSecret": "b" * 64,
+                "inviteId": "00000000-0000-0000-0000-000000000003", "inviteSecret": "b" * 64, "direction": "one-way",
                 "mesh": {"v": 1, "bridge": "http://unsafe.example", "bridgeToken": "token",
                          "clusterSecret": "c" * 64, "seeds": ["iroh://" + "a" * 64]}}
         with self.assertRaises(ValueError):

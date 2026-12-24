@@ -24,10 +24,14 @@ from ..private_files import publish_bytes, read_bytes
 from .owned_process import owned_popen
 
 _VERSION = re.compile(r"c4 (\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?")
-_MINIMUM = (0, 9, 0, 0, 7)
 _SEED = re.compile(rb"C-Two relay mesh seed (iroh://[0-9a-f]+)\b")
 _LOOPBACK = build_opener(ProxyHandler({}))
 _MANIFEST = decode_strict_json(Path(__file__).with_name("c4-manifest.json").read_bytes())
+_minimum_match = _VERSION.fullmatch("c4 " + _MANIFEST["minimumVersion"])
+if _minimum_match is None:
+    raise ValueError("Invalid c4 minimumVersion in manifest")
+_major, _minor, _patch, _release = _minimum_match.groups()
+_MINIMUM = (int(_major), int(_minor), int(_patch), int(_release is None), int(_release or 0))
 _c4_status_lock = threading.Lock()
 _c4_status_cache = {}
 
@@ -54,7 +58,7 @@ def _probe_c4_binary(binary):
         version = (int(major), int(minor), int(patch), int(release is None), int(release or 0))
         if version >= _MINIMUM:
             return observed.removeprefix("c4 ")
-    raise BoardError("C4_VERSION_UNSUPPORTED", f"{binary} reported {observed[:200]!r}; require c4 >= 0.9.0-rc.7",
+    raise BoardError("C4_VERSION_UNSUPPORTED", f"{binary} reported {observed[:200]!r}; require c4 >= {_MANIFEST['minimumVersion']}",
                      observedVersion=observed.removeprefix("c4 ") if match else None)
 
 

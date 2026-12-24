@@ -56,7 +56,12 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
             }],
             "routes": [{"name": "hmb-node-route", "locality": "local"}],
         }
-        board.service.network = SimpleNamespace()
+        invitation = {'inviteId': str(uuid.uuid4()), 'bridgeId': status['bridgeId'],
+                      'direction': 'one-way', 'expiresAt': 2000000000}
+        board.service.network = SimpleNamespace(
+            mesh=SimpleNamespace(active_invites=lambda: [invitation]),
+            scheduler=SimpleNamespace(auth_revoked_node_ids=lambda: [remote]),
+        )
         board.service.network_status = lambda: {"boardId": "board-fixture", "bridges": [status]}
         node_list = board.call('node_list', {})
         for secret in ('bridge-secret', 'bridge-token', 'peer-route-secret', 'peer-seed-secret'):
@@ -87,6 +92,7 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
         view = json.loads(body)
         self.assertEqual(set(view), {
             "boardId", "bridges", "c4", "inboundPeers", "inboundExecutions", "activeExecutionsByNode",
+            "activeInvites", "authRevokedNodeIds",
         })
         bridge = view['bridges'][0]
         self.assertEqual(bridge["state"], "online")
@@ -102,6 +108,8 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
         self.assertEqual(view["inboundPeers"], inbound_peers)
         self.assertEqual(view["inboundExecutions"], inbound_executions)
         self.assertEqual(view["activeExecutionsByNode"], {remote: 1})
+        self.assertEqual(view["activeInvites"], [invitation])
+        self.assertEqual(view["authRevokedNodeIds"], [remote])
 
     def test_offline_live_read_keeps_its_shape(self):
         response = self.browser.get("/api/nodes/live")
@@ -111,6 +119,8 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
         self.assertEqual(set(view['c4']), {'available', 'version', 'pinnedVersion', 'minimumVersion', 'source'})
         self.assertEqual(view["inboundPeers"], [])
         self.assertEqual(view["inboundExecutions"], [])
+        self.assertEqual(view["activeInvites"], [])
+        self.assertEqual(view["authRevokedNodeIds"], [])
 
     def test_console_command_releases_the_lock_before_remote_user_policy_rpc(self):
         board = self.board_instance

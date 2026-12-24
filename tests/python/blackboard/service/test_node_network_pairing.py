@@ -586,7 +586,8 @@ class ThreeNodeMeshPairingTests(BoardTestCase):
             return MeshPairing(roots[index], node_id=ids[index], board_id=boards[index],
                                node_name=lambda: infos[index]["nodeName"],
                                bridges=Bridges(), conflict=lambda *_: None,
-                               grant_inbound=grant, verify_node=verify, commit_outbound=commit,
+                               grant_inbound=grant, revoke_inbound=lambda board: grants[index].pop(board, None),
+                               list_inbound=lambda: list(grants[index].values()), verify_node=verify, commit_outbound=commit,
                                upgrading=lambda: False, local_info=lambda: infos[index].copy())
 
         meshes = [make_pairing(index) for index in range(3)]
@@ -621,7 +622,7 @@ class ThreeNodeMeshPairingTests(BoardTestCase):
                 self.assertEqual(ticket_fact["mesh"]["clusterSecret"], network["clusterSecret"])
                 joined = meshes[0].pair(ticket)
                 self.assertEqual(joined["status"], "complete")
-                self.assertEqual(commits[0][ids[1]]["token"], grants[1][boards[0]]["token"])
+                self.assertEqual(commits[1][ids[0]]["token"], grants[0][boards[1]]["token"])
                 self.assertEqual(read_private_json(roots[0] / "network" / "relay.json")["pid"], relay_pid)
 
                 sent = meshes[0]._state["claims"][ticket_fact["inviteId"]]
@@ -629,16 +630,19 @@ class ThreeNodeMeshPairingTests(BoardTestCase):
                           "initiatorNodeId": ids[0], "initiatorBoardId": boards[0],
                           "initiatorNodeName": sent["initiatorNodeName"],
                           "initiatorPlatform": sent["initiatorPlatform"], "initiatorArch": sent["initiatorArch"],
-                          "bidirectional": False, "contractVersion": sent["peer"]["contractVersion"]}
-                original = grants[1][boards[0]]["token"]
-                self.assertEqual(meshes[0]._rpc(bridge_ids[0], ticket_fact["pairRoute"], "claim_invite", replay)["token"], original)
+                          "direction": "one-way", "reverseToken": sent["initiatorToken"],
+                          "reverseRelayRoute": f"hmb-node-{ids[0]}", "reverseInputRoute": f"hmb-board-input-{boards[0]}",
+                          "contractVersion": sent["peer"]["contractVersion"]}
+                original = meshes[0]._rpc(bridge_ids[0], ticket_fact["pairRoute"], "claim_invite", replay)
+                self.assertNotIn("token", original)
                 with meshes[1]._lock:
                     meshes[1]._state["invites"][ticket_fact["inviteId"]]["expiresAt"] = int(time.time()) - 1
                     meshes[1]._save()
-                self.assertEqual(meshes[0]._rpc(bridge_ids[0], ticket_fact["pairRoute"], "claim_invite", replay)["token"], original)
+                self.assertEqual(meshes[0]._rpc(bridge_ids[0], ticket_fact["pairRoute"], "claim_invite", replay), original)
                 with self.assertRaises(BoardError) as rival:
                     meshes[2]._rpc(bridge_ids[2], ticket_fact["pairRoute"], "claim_invite", replay | {
                         "initiatorNodeId": ids[2], "initiatorBoardId": boards[2],
+                        "reverseRelayRoute": f"hmb-node-{ids[2]}", "reverseInputRoute": f"hmb-board-input-{boards[2]}",
                         "initiatorNodeName": infos[2]["nodeName"]})
                 self.assertEqual(rival.exception.code, "PAIRING_INVITE_CLAIMED")
                 with meshes[1]._lock:
@@ -648,8 +652,8 @@ class ThreeNodeMeshPairingTests(BoardTestCase):
                     meshes[0]._rpc(bridge_ids[0], ticket_fact["pairRoute"], "claim_invite", replay)
                 self.assertEqual(too_late.exception.code, "PAIRING_INVITE_EXPIRED")
 
-                reciprocal_ticket = meshes[1].invite()["link"]
-                reciprocal = meshes[2].pair(reciprocal_ticket, direction="bidirectional")
+                reciprocal_ticket = meshes[1].invite(direction="bidirectional")["link"]
+                reciprocal = meshes[2].pair(reciprocal_ticket)
                 self.assertEqual(reciprocal["status"], "complete")
                 self.assertEqual(commits[2][ids[1]]["token"],
                                  grants[1][boards[2]]["token"])

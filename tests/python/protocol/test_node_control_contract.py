@@ -41,6 +41,29 @@ def _raw_payload(spec, write):
 
 
 class NodeWireTests(unittest.TestCase):
+    def test_pairing_claim_requires_direction_and_reverse_credential(self):
+        fact = {'inviteId': LEDGER, 'inviteSecret': 'a' * 64,
+                'initiatorNodeId': NODE['nodeId'], 'initiatorBoardId': BOARD_ID,
+                'initiatorNodeName': 'peer', 'initiatorPlatform': 'test', 'initiatorArch': 'test',
+                'direction': 'one-way', 'reverseToken': 'b' * 64, 'reverseRelayRoute': 'route',
+                'reverseInputRoute': 'input', 'contractVersion': '0.86.0'}
+        for direction in ('one-way', 'bidirectional'):
+            with nc.encode_envelope(fact | {'direction': direction}) as payload:
+                self.assertEqual(nc.decode_pairing_fact('claim_invite', 'request', payload)['direction'], direction)
+        for invalid in ({k: v for k, v in fact.items() if k != 'reverseToken'},
+                        {k: v for k, v in fact.items() if k != 'direction'},
+                        fact | {'direction': 'sideways'}, fact | {'bidirectional': True}):
+            with self.subTest(invalid=invalid), nc.encode_envelope(invalid) as payload:
+                with self.assertRaises(ValueError):
+                    nc.decode_pairing_fact('claim_invite', 'request', payload)
+        response = {'ledgerId': LEDGER, 'relayRoute': 'route', 'nodeBoardId': BOARD_ID,
+                    'nodeName': 'peer', 'platform': 'test', 'arch': 'test'}
+        for value in (response, response | {'token': 'c' * 64}):
+            with nc.encode_envelope(value) as payload:
+                self.assertEqual(nc.decode_pairing_fact('claim_invite', 'response', payload), value)
+        with nc.encode_envelope(response | {'token': 'bad'}) as payload, self.assertRaises(ValueError):
+            nc.decode_pairing_fact('claim_invite', 'response', payload)
+
     def test_remote_discovery_projects_both_candidate_lists(self):
         candidate = {"path": "/private/codex", "source": "path", "status": "ready", "reason": None}
         record = {"harness": "codex", "status": "ready", "version": "1.2.3", "executable": candidate["path"],

@@ -79,6 +79,23 @@ def bridge(root, binary):
 
 
 class RelayTests(BoardTestCase):
+    def test_manifest_pins_rc8_platform_assets(self):
+        from hey_my_buddy.protocol.c4_relay import _MANIFEST
+        expected = {
+            'darwin-arm64': ('c4-aarch64-apple-darwin', 16028064, '08355cc0c7144c3e1d248db0a6ccd08adeb9b3d105c8d08a82be81925d5f96c5'),
+            'darwin-x64': ('c4-x86_64-apple-darwin', 17620472, '6d6d9f43df92bfaa168f64b87c99af82887b1b463be61a9f89f17802b59baafa'),
+            'linux-arm64': ('c4-aarch64-unknown-linux-gnu', 18121072, 'af649696e26bb1027a46fb423ab17dffc5fb8fe212b545893ff859754b9f883c'),
+            'linux-x64': ('c4-x86_64-unknown-linux-gnu', 20504464, '58cc0ef06aa8abbc12377ef407eb478478eebf414253107229e4ad944b7d0319'),
+            'win32-arm64': ('c4-aarch64-pc-windows-msvc.exe', 18857984, 'c7a4f8cf54d32f7a944c06d745d7607ac89352b88c7b6c47fd65475b0d4b8601'),
+            'win32-x64': ('c4-x86_64-pc-windows-msvc.exe', 22186496, 'f36c1eb371e2d44605136a53c0324078d07139bb65e2679c334f760a6f6ddc6b'),
+        }
+        self.assertEqual((_MANIFEST['version'], _MANIFEST['minimumVersion']), ('0.9.0-rc.8', '0.9.0-rc.8'))
+        self.assertEqual(_MANIFEST['baseUrl'], 'https://github.com/world-in-progress/c-two/releases/download/c4-v0.9.0-rc.8/')
+        self.assertEqual(_MANIFEST['platforms'], {
+            key: {'filename': filename, 'bytes': size, 'sha256': digest}
+            for key, (filename, size, digest) in expected.items()
+        })
+
     def test_explicit_private_and_path_binary_lookup_order(self):
         module = "hey_my_buddy.protocol.c4_relay"
         explicit = str(self.directory / "explicit-c4")
@@ -87,7 +104,7 @@ class RelayTests(BoardTestCase):
             with self.subTest(platform=platform), patch(f"{module}.data_root", return_value=self.directory), \
                     patch(f"{module}.os", SimpleNamespace(name=platform, path=os.path)), \
                     patch(f"{module}.shutil.which") as which, patch(f"{module}.subprocess.run") as run:
-                run.return_value = Mock(stdout="c4 0.9.0-rc.7\n", returncode=0)
+                run.return_value = Mock(stdout="c4 0.9.0-rc.8\n", returncode=0)
                 private = str(self.directory / "bin" / filename)
                 for requested, found, calls in (
                     (explicit, explicit, [call(explicit)]),
@@ -103,7 +120,7 @@ class RelayTests(BoardTestCase):
     def test_release_and_release_candidate_order(self):
         with patch("hey_my_buddy.protocol.c4_relay.shutil.which", return_value="c4"), \
                 patch("hey_my_buddy.protocol.c4_relay.subprocess.run") as run:
-            for version, accepted in (("0.9.0-rc.6", False), ("0.9.0-rc.7", True), ("0.9.0", True),
+            for version, accepted in (("0.9.0-rc.7", False), ("0.9.0-rc.8", True), ("0.9.0", True),
                                       ("0.9.1", True), ("0.8.9", False)):
                 with self.subTest(version=version):
                     run.return_value = Mock(stdout=f"c4 {version}\n", returncode=0)
@@ -114,6 +131,7 @@ class RelayTests(BoardTestCase):
                             resolve_c4_binary()
                         self.assertEqual(failure.exception.code, "C4_VERSION_UNSUPPORTED")
                         self.assertIn(version, failure.exception.message)
+                        self.assertIn('require c4 >= 0.9.0-rc.8', failure.exception.message)
 
     def test_platform_specific_directory_ownership(self):
         module = "hey_my_buddy.protocol.c4_relay"

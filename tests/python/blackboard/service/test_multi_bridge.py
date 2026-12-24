@@ -220,13 +220,18 @@ class MultiBridgeTests(unittest.TestCase):
         info = {'nodeId': self.node, 'nodeBoardId': self.board, 'nodeName': 'local', 'ledgerId': uid(),
                 'platform': 'test', 'arch': 'test'}
         grants = Mock()
-        pairing = MeshPairing(self.root, node_id=self.node, board_id=self.board, node_name=lambda: 'local',
-                              bridges=bridges, grant_inbound=grants, verify_node=Mock(), commit_outbound=Mock(),
+        peer_info = {'nodeId': self.peer, 'nodeBoardId': self.peer_board, 'nodeName': 'peer', 'ledgerId': uid(),
+                     'platform': 'test', 'arch': 'test'}
+        pairing = MeshPairing(self.root / 'pairing', node_id=self.node, board_id=self.board, node_name=lambda: 'local',
+                              bridges=bridges, grant_inbound=grants, revoke_inbound=Mock(), list_inbound=lambda: [],
+                              verify_node=Mock(return_value=peer_info), commit_outbound=Mock(),
                               upgrading=lambda: False, local_info=lambda: info, conflict=Mock())
-        ticket = decode_link(pairing.invite(self.a)['link'], 'hmb-pair')
+        ticket = decode_link(pairing.invite(self.a, direction='bidirectional')['link'], 'hmb-pair')
         request = {'inviteId': ticket['inviteId'], 'inviteSecret': ticket['inviteSecret'],
                    'initiatorNodeId': self.peer, 'initiatorBoardId': self.peer_board, 'initiatorNodeName': 'peer',
-                   'initiatorPlatform': 'test', 'initiatorArch': 'test', 'bidirectional': False,
+                   'initiatorPlatform': 'test', 'initiatorArch': 'test', 'direction': 'bidirectional',
+                   'reverseToken': 'a' * 64, 'reverseRelayRoute': f'hmb-node-{self.peer}',
+                   'reverseInputRoute': f'hmb-board-input-{self.peer_board}',
                    'contractVersion': CONTRACT_VERSION}
         with self.assertRaises(BoardError) as denied:
             pairing._in_claim_invite(request, bridge_id=self.b)
@@ -333,7 +338,8 @@ class MultiBridgeTests(unittest.TestCase):
             bridge_id = manager.add(network)
             conflict = Mock()
             pairing = MeshPairing(self.root, node_id=self.node, board_id=self.board, node_name=lambda: 'local',
-                                  bridges=manager, grant_inbound=Mock(), verify_node=Mock(), commit_outbound=Mock(),
+                                  bridges=manager, grant_inbound=Mock(), revoke_inbound=Mock(), list_inbound=lambda: [],
+                                  verify_node=Mock(), commit_outbound=Mock(),
                                   upgrading=lambda: False, local_info=Mock(), conflict=conflict)
             invitation = {'nodeId': self.peer, 'boardId': self.peer_board,
                           'mesh': {'v': 1, **network, 'seeds': ['iroh://' + 'b' * 64]}}
@@ -396,7 +402,8 @@ class MultiBridgeTests(unittest.TestCase):
 
                 meshes.append(MeshPairing(self.root / str(i), node_id=ids[i], board_id=boards[i],
                                           node_name=lambda i=i: f'node-{i}', bridges=managers[i],
-                                          grant_inbound=grant, verify_node=verify, commit_outbound=commit,
+                                          grant_inbound=grant, revoke_inbound=lambda board, i=i: grants[i].pop(board, None),
+                                          list_inbound=lambda i=i: list(grants[i].values()), verify_node=verify, commit_outbound=commit,
                                           upgrading=lambda: False, local_info=lambda i=i: info[i], conflict=Mock()))
 
             def rpc(local, bridge_id, route, method, fact):
@@ -409,8 +416,8 @@ class MultiBridgeTests(unittest.TestCase):
 
             for i in range(3):
                 meshes[i]._rpc = lambda bridge_id, route, method, fact, i=i: rpc(i, bridge_id, route, method, fact)
-            first = meshes[1].invite()['link']
-            second = meshes[2].invite()['link']
+            first = meshes[1].invite(direction='bidirectional')['link']
+            second = meshes[2].invite(direction='bidirectional')['link']
             self.assertEqual(meshes[0].pair(first)['status'], 'complete')
             self.assertEqual(meshes[0].pair(second)['status'], 'complete')
             self.assertEqual(commits[0][ids[1]]['bridgeId'], bridge_ids[0][0])
@@ -440,7 +447,8 @@ class MultiBridgeTests(unittest.TestCase):
                 committed[params['nodeId']] = params
 
             pairing = MeshPairing(self.root, node_id=self.node, board_id=self.board, node_name=lambda: 'local',
-                                  bridges=manager, grant_inbound=Mock(), verify_node=lambda *_: node_info,
+                                  bridges=manager, grant_inbound=Mock(), revoke_inbound=Mock(), list_inbound=lambda: [],
+                                  verify_node=lambda *_: node_info,
                                   commit_outbound=commit, upgrading=lambda: False, local_info=Mock(), conflict=conflict)
 
             def rpc(_bridge_id, _route, method, _fact):
@@ -455,6 +463,7 @@ class MultiBridgeTests(unittest.TestCase):
                 return encode_link('hmb-pair', {'v': 1, 'nodeId': self.peer, 'boardId': self.peer_board,
                                    'nodeName': 'peer', 'pairRoute': 'hmb-pair-' + self.peer,
                                    'seedUrl': 'iroh://' + 'a' * 64, 'inviteId': uid(), 'inviteSecret': 'b' * 64,
+                                   'direction': 'bidirectional',
                                    'mesh': {'v': 1, 'bridge': bridge, 'bridgeToken': 'token',
                                             'clusterSecret': 'c' * 64, 'seeds': ['iroh://' + 'a' * 64]}})
 

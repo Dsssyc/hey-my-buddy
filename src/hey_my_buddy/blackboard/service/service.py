@@ -35,7 +35,7 @@ PROTOCOL_VERSION = 2
 
 CONSOLE_NODE_OPERATIONS = frozenset({
     "node.pair", "node.revoke", "node.list", "node.rename", "node.account_scope",
-    "mesh.configure", "mesh.invite", "mesh.pair",
+    "mesh.configure", "mesh.invite", "mesh.invite_revoke", "mesh.pair",
     "inbound.list", "inbound.stop", "inbound.revoke",
 })
 
@@ -64,6 +64,7 @@ CONTROL_OPERATIONS = (
     "node_account_scope",
     "mesh_configure",
     "mesh_invite",
+    "mesh_invite_revoke",
     "mesh_pair",
     "inbound_list",
     "inbound_stop",
@@ -884,10 +885,11 @@ class BoardService(_BaseResource):
                     raise BoardError("INVALID_ARGUMENT", "Pairing credentials name a different peer Board")
                 params["peerBoardId"] = peer_board_id
                 self.network._pairing_conflict(node_id, peer_board_id, bridge_id)
-                with self._node_settings_lock:
-                    result = self.store.pair_node(params, info)
-                    self.nodes.forget(node_id)
-                self.network.bridges.relay_action(bridge_id, 'allow_peer', params["relayRoute"])
+                with self.network._network_lock:
+                    with self._node_settings_lock:
+                        result = self.store.pair_node(params, info)
+                        self.nodes.forget(node_id)
+                    self.network.bridges.relay_action(bridge_id, 'allow_peer', params["relayRoute"])
                 scheduler = getattr(self.network, "scheduler", None)
                 if scheduler is not None:
                     scheduler.request_catalog_sync(node_id)
@@ -897,20 +899,21 @@ class BoardService(_BaseResource):
 
     def node_revoke(self, request_json: str) -> str:
         def handler(params):
-            with self._node_settings_lock:
-                original = self.store.node_record(params['nodeId'])
-                try:
-                    result = self.store.revoke_node(params["nodeId"])
-                finally:
-                    if self.nodes is not None:
-                        self.nodes.forget(params["nodeId"])
-            if self.node is not None:
-                for peer in self.node.list_inbound_peers():
-                    if (peer.get("peerNodeId") == params["nodeId"]
-                            or (original.get("peer_board_id") and peer["boardId"] == original["peer_board_id"])):
-                        self.node.revoke_inbound(peer["boardId"])
-            if self.network is not None and original['bridge_id'] is not None:
-                self.network.bridges.relay_action(original['bridge_id'], 'forget_peer', f"hmb-node-{params['nodeId']}")
+            with self.network._network_lock if self.network is not None else nullcontext():
+                with self._node_settings_lock:
+                    original = self.store.node_record(params['nodeId'])
+                    try:
+                        result = self.store.revoke_node(params["nodeId"])
+                    finally:
+                        if self.nodes is not None:
+                            self.nodes.forget(params["nodeId"])
+                if self.node is not None:
+                    for peer in self.node.list_inbound_peers():
+                        if (peer.get("peerNodeId") == params["nodeId"]
+                                or (original.get("peer_board_id") and peer["boardId"] == original["peer_board_id"])):
+                            self.node.revoke_inbound(peer["boardId"])
+                if self.network is not None and original['bridge_id'] is not None:
+                    self.network.bridges.relay_action(original['bridge_id'], 'forget_peer', f"hmb-node-{params['nodeId']}")
             return result
         return self._guard("node.revoke", request_json, handler)
 
@@ -941,12 +944,15 @@ class BoardService(_BaseResource):
 
     def mesh_invite(self, request_json: str) -> str:
         return self._guard("mesh.invite", request_json,
-                           lambda params: self._require_mesh().invite(params.get('bridgeId')))
+                           lambda params: self._require_mesh().invite(params.get('bridgeId'), params.get('direction', 'one-way')))
+
+    def mesh_invite_revoke(self, request_json: str) -> str:
+        return self._guard("mesh.invite_revoke", request_json,
+                           lambda params: self._require_mesh().revoke_invite(params['inviteId']))
 
     def mesh_pair(self, request_json: str) -> str:
         return self._guard("mesh.pair", request_json,
-                           lambda params: self._require_mesh().pair(
-                               params["target"], direction="bidirectional" if params.get("bidirectional", False) else "one-way"))
+                           lambda params: self._require_mesh().pair(params["target"]))
 
     def _require_local_node(self):
         if self.node is None:
@@ -965,11 +971,19 @@ class BoardService(_BaseResource):
 
     def inbound_revoke(self, request_json: str) -> str:
         def handler(params):
-            peers = self._require_local_node().list_inbound_peers()
-            bridge_id = next((peer.get('bridgeId') for peer in peers if peer['boardId'] == params['boardId']), None)
-            result = self._require_local_node().revoke_inbound(params["boardId"])
-            if self.network is not None and bridge_id is not None and result.get("peerNodeId"):
-                self.network.bridges.relay_action(bridge_id, 'forget_peer', f"hmb-node-{result['peerNodeId']}")
+            with self.network._network_lock if self.network is not None else nullcontext():
+                peers = self._require_local_node().list_inbound_peers()
+                bridge_id = next((peer.get('bridgeId') for peer in peers if peer['boardId'] == params['boardId']), None)
+                result = self._require_local_node().revoke_inbound(params["boardId"])
+                if self.network is not None and bridge_id is not None and result.get("peerNodeId"):
+                    with self.store.db.read() as connection:
+                        outbound = connection.execute(
+                            "SELECT 1 FROM execution_nodes WHERE trust_state='active' AND bridge_id=?"
+                            " AND (node_id=? OR peer_board_id=?) LIMIT 1",
+                            (bridge_id, result['peerNodeId'], params['boardId']),
+                        ).fetchone()
+                    if outbound is None:
+                        self.network.bridges.relay_action(bridge_id, 'forget_peer', f"hmb-node-{result['peerNodeId']}")
             return result
         return self._guard("inbound.revoke", request_json, handler)
 

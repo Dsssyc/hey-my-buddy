@@ -262,7 +262,7 @@ ALLOWED_OPERATIONS = (
     "concurrency_group_create", "concurrency_group_update", "concurrency_group_assign", "concurrency_group_delete",
     "cooling_group_create", "cooling_group_update", "cooling_group_assign", "cooling_group_delete",
     "node_list", "node_rename", "node_pair", "node_revoke", "node_account_scope", "harness_set",
-    "mesh_configure", "mesh_invite", "mesh_pair", "inbound_list", "inbound_stop", "inbound_revoke",
+    "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair", "inbound_list", "inbound_stop", "inbound_revoke",
 )
 #: Operations the 0.15.1 read-only repair removed from the browser surface.
 REMOVED_OPERATIONS = (
@@ -464,11 +464,14 @@ def bridge_views(state: PreviewState | None = None) -> list[dict]:
 def nodes_live(state: PreviewState | None = None) -> dict:
     bridges = bridge_views(state)
     result = {"boardId": PREVIEW_BOARD_ID, 'bridges': bridges,
-              'c4': {'available': True, 'version': '0.9.0-rc.7', 'pinnedVersion': '0.9.0-rc.7',
-                     'minimumVersion': '0.9.0-rc.7', 'source': 'private'}, "inboundPeers": [],
-              "inboundExecutions": [], "activeExecutionsByNode": {}}
+              'c4': {'available': True, 'version': '0.9.0-rc.8', 'pinnedVersion': '0.9.0-rc.8',
+                     'minimumVersion': '0.9.0-rc.8', 'source': 'private'}, "inboundPeers": [],
+              "inboundExecutions": [], "activeExecutionsByNode": {}, "activeInvites": [], "authRevokedNodeIds": []}
     if state is None or not bridges:
         return result
+    state.active_invites = {key: invite for key, invite in state.active_invites.items()
+                            if invite['expiresAt'] > time.time()}
+    result['activeInvites'] = sorted(state.active_invites.values(), key=lambda invite: invite['expiresAt'])
     if state.mesh_topology:
         result["activeExecutionsByNode"] = {EXECUTION_NODE_ID: 1, REMOTE_NODE_ID: 1}
     result.update(inboundPeers=list(state.inbound_peers.values()), inboundExecutions=list(state.inbound_executions.values()))
@@ -1744,6 +1747,7 @@ class PreviewState:
              'bridgeToken': 'synthetic-preview-token-2', 'clusterSecret': 'a' * 64, 'seeds': [PREVIEW_SEED]},
         ] if multinode else [])
         self.discovery_paired = False
+        self.active_invites = {}
         self.inbound_peers = {REMOTE_BOARD_ID: INBOUND_PEER.copy()} if mesh_topology else {}
         self.inbound_executions = {INBOUND_EXECUTION["attemptId"]: INBOUND_EXECUTION.copy()} if mesh_topology else {}
         self.deleted: dict[str, dict] = {}
@@ -3737,13 +3741,22 @@ def preview_mesh_command(operation: str, params: dict, state: PreviewState) -> d
     if operation == "mesh_invite":
         item = select(fields.get('bridgeId'))
         invite_id = str(uuid.uuid4())
+        direction = fields.get('direction', 'one-way')
         fact = {"v": 1, "nodeId": EXECUTION_NODE_ID, "boardId": PREVIEW_BOARD_ID, "nodeName": LOCAL_NODE["nodeName"],
                 "pairRoute": f"hmb-pair-{EXECUTION_NODE_ID}", "seedUrl": PREVIEW_SEED,
-                "inviteId": invite_id, "inviteSecret": "e" * 64}
+                "inviteId": invite_id, "inviteSecret": "e" * 64, "direction": direction}
         if item.get('bridge') and item.get('bridgeToken') and item.get('clusterSecret'):
             fact['mesh'] = {"v": 1, "bridge": item['bridge'], "bridgeToken": item['bridgeToken'],
                             "clusterSecret": item['clusterSecret'], "seeds": [PREVIEW_SEED]}
-        return {"link": encode_link("hmb-pair", fact), "inviteId": invite_id, "expiresAt": int(time.time()) + 600}
+        state.active_invites = {key: invite for key, invite in state.active_invites.items()
+                                if invite['bridgeId'] != item['bridgeId'] and invite['expiresAt'] > time.time()}
+        invite = {"inviteId": invite_id, "bridgeId": item['bridgeId'], "direction": direction,
+                  "expiresAt": int(time.time()) + 600}
+        state.active_invites[invite_id] = invite
+        return {"link": encode_link("hmb-pair", fact), **invite}
+    if operation == "mesh_invite_revoke":
+        invite = state.active_invites.pop(fields['inviteId'], None)
+        return {"revoked": invite is not None and invite['expiresAt'] > time.time(), "inviteId": fields['inviteId']}
     if operation == "mesh_pair":
         try:
             ticket = decode_link(fields['target'], 'hmb-pair')
@@ -3768,7 +3781,11 @@ def preview_mesh_command(operation: str, params: dict, state: PreviewState) -> d
             match = ({'bridgeId': str(uuid.uuid4()), 'seeds': [ticket['seedUrl']]} if mesh is None else
                      {'bridgeId': str(uuid.uuid4()), **{k: v for k, v in mesh.items() if k != 'v'}})
             state.mesh_bridges.append(match)
-        paired(TICKET_PEER, match['bridgeId'])
+        if ticket['direction'] == 'bidirectional':
+            paired(TICKET_PEER, match['bridgeId'])
+        state.inbound_peers[ticket['boardId']] = {"boardId": ticket['boardId'], "peerNodeId": ticket['nodeId'],
+            "peerNodeName": ticket['nodeName'], "pairedAt": instant(9, 13), "state": "active", "activeCount": 0,
+            "bridgeId": match['bridgeId']}
         return {"requestId": str(uuid.uuid4()), "status": "complete", "peer": TICKET_PEER}
     if operation == "inbound_list":
         return {"attempts": list(state.inbound_executions.values())}

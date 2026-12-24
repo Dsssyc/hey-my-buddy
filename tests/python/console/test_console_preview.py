@@ -24,6 +24,22 @@ SPEC.loader.exec_module(preview)
 
 
 class LeadStopPreviewTests(unittest.TestCase):
+    def test_preview_link_lifecycle_tracks_direction_and_revocation(self):
+        state = preview.PreviewState(multinode=True)
+        bridge = preview.PREVIEW_BRIDGE_ID
+        first = preview.command_result('nodes', 'mesh_invite', {'bridgeId': bridge}, state)
+        second = preview.command_result('nodes', 'mesh_invite', {'bridgeId': bridge, 'direction': 'bidirectional'}, state)
+        from hey_my_buddy.protocol.mesh_link import decode_link
+        self.assertEqual(decode_link(first['link'], 'hmb-pair')['direction'], 'one-way')
+        self.assertEqual(decode_link(second['link'], 'hmb-pair')['direction'], 'bidirectional')
+        self.assertEqual(preview.nodes_live(state)['activeInvites'], [{key: second[key] for key in
+                         ('inviteId', 'bridgeId', 'direction', 'expiresAt')}])
+        self.assertFalse(preview.command_result('nodes', 'mesh_invite_revoke', {'inviteId': first['inviteId']}, state)['revoked'])
+        self.assertTrue(preview.command_result('nodes', 'mesh_invite_revoke', {'inviteId': second['inviteId']}, state)['revoked'])
+        self.assertEqual(preview.nodes_live(state)['activeInvites'], [])
+        with self.assertRaises(preview.PreviewError):
+            preview.command_result('nodes', 'mesh_pair', {'target': first['link'], 'bidirectional': True}, state)
+
     def test_dense_outline_preview_keeps_the_large_tree_shape_and_original_examples(self):
         original = preview.console_snapshot('normal', True)
         dense = preview.console_snapshot('domains', True)
@@ -97,9 +113,9 @@ class LeadStopPreviewTests(unittest.TestCase):
                           for bridge in live['bridges']},
                          {preview.PREVIEW_BRIDGE_ID: {preview.REMOTE_NODE_ID},
                           preview.SECOND_BRIDGE_ID: {preview.BRIDGE_NODE_ID}})
-        self.assertEqual(live['c4'], {'available': True, 'version': '0.9.0-rc.7',
-                                      'pinnedVersion': '0.9.0-rc.7',
-                                      'minimumVersion': '0.9.0-rc.7', 'source': 'private'})
+        self.assertEqual(live['c4'], {'available': True, 'version': '0.9.0-rc.8',
+                                      'pinnedVersion': '0.9.0-rc.8',
+                                      'minimumVersion': '0.9.0-rc.8', 'source': 'private'})
         self.assertEqual(nodes[preview.REMOTE_NODE_ID]['bridgeId'], preview.PREVIEW_BRIDGE_ID)
         self.assertEqual(nodes[preview.BRIDGE_NODE_ID]['bridgeId'], preview.SECOND_BRIDGE_ID)
 

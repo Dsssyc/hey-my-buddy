@@ -113,6 +113,9 @@ def bridge_views(statuses: list[dict]) -> list[dict]:
 def nodes_live(service) -> dict:
     """The independent live node/topology read surface; no board cursor or cache."""
     status = service.network_status()
+    network = getattr(service, "network", None)
+    mesh = getattr(network, "mesh", None)
+    scheduler = getattr(network, "scheduler", None)
     bridges = bridge_views(status['bridges'])
     probe = cached_c4_status()
     local_node = getattr(service, "node", None) or getattr(service.store, "local_node", None)
@@ -138,6 +141,8 @@ def nodes_live(service) -> dict:
         "inboundPeers": inbound_peers,
         "inboundExecutions": inbound_executions,
         "activeExecutionsByNode": active,
+        "activeInvites": mesh.active_invites() if mesh is not None else [],
+        "authRevokedNodeIds": scheduler.auth_revoked_node_ids() if scheduler is not None else [],
     }
 
 

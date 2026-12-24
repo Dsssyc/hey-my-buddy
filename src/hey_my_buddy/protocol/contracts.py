@@ -90,6 +90,9 @@ class BuddyControl:
     def mesh_invite(self, request_json: str) -> str:
         ...
 
+    def mesh_invite_revoke(self, request_json: str) -> str:
+        ...
+
     def mesh_pair(self, request_json: str) -> str:
         ...
 

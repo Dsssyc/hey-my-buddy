@@ -27,6 +27,15 @@ from ...protocol.node_client import (
 from ..tasks.interruption import attempt_private_adapter
 
 
+def _auth_denied(error):
+    if isinstance(error, rpc_error.AdmissionDenied):
+        return True
+    if isinstance(error, BoardError):
+        return (error.code in {"NODE_AUTH_FAILED", "FORBIDDEN"}
+                or str(error.details.get("transportCode")) == "724")
+    return isinstance(error, rpc_error.CCBaseError) and str(getattr(error, "code", "")) == "724"
+
+
 class NodeScheduler:
     """Maintain independent reconciliation, hint and stop loops for each node."""
 
@@ -80,9 +89,15 @@ class NodeScheduler:
             workers = list(self._workers.values())
         for worker in workers:
             if node_id is None or worker.node.node_id == node_id:
+                worker._auth_revoked.clear()
                 worker._next_catalog_sync = 0.0
                 worker._catalog_check.set()
                 worker.wake()
+
+    def auth_revoked_node_ids(self):
+        with self._lock:
+            return sorted(node_id for node_id, worker in self._workers.items()
+                          if not worker.detached and worker._auth_revoked.is_set())
 
     def send_pending_stops(self):
         with self._lock:
@@ -135,6 +150,7 @@ class ExecutionScheduler:
         self._catalog_check = threading.Event()
         self._last_catalog_digest = None
         self._next_catalog_sync = 0.0
+        self._auth_revoked = threading.Event()
         self._channels = {}
         self._stops_sent = {}
         self._thread = threading.Thread(target=self._run, name=f"execution-reconcile:{node.node_id}", daemon=True)
@@ -163,6 +179,7 @@ class ExecutionScheduler:
         return self._thread.is_alive() or self._stops.is_alive()
 
     def detach(self):
+        self._auth_revoked.clear()
         self._stopping.set()
         self.wake()
         self._stop_wake.set()
@@ -178,8 +195,10 @@ class ExecutionScheduler:
         while not self._stopping.is_set():
             try:
                 self.client.next_change(self.node.node_id)
-            except (BoardError, rpc_error.CCBaseError):
-                self._stopping.wait(self.TICK_SECONDS)
+            except (BoardError, rpc_error.CCBaseError) as error:
+                if not self.node.is_local and _auth_denied(error):
+                    self._mark_auth_revoked()
+                self._stopping.wait(self.CATALOG_SYNC_SECONDS if self._auth_revoked.is_set() else self.TICK_SECONDS)
             else:
                 self._catalog_check.set()
                 self.wake()
@@ -196,7 +215,11 @@ class ExecutionScheduler:
                     self.store.clear_service_issue(stage)
                 except (BoardError, rpc_error.CCBaseError, OSError, sqlite3.OperationalError) as error:
                     if not self._stopping.is_set():
-                        self._issue(stage, error)
+                        if not self.node.is_local and _auth_denied(error):
+                            self._mark_auth_revoked()
+                            self.store.clear_service_issue(stage)
+                        else:
+                            self._issue(stage, error)
                 if self._stopping.is_set():
                     break
                 if not self.node.is_local:
@@ -205,8 +228,11 @@ class ExecutionScheduler:
                     except (BoardError, rpc_error.CCBaseError, OSError, sqlite3.OperationalError,
                             ValueError, KeyError, tarfile.TarError) as error:
                         self._last_catalog_digest = None
-                        self._next_catalog_sync = time.monotonic() + 1.0
-                        if not self._stopping.is_set() and not self._lost_contact(error):
+                        if _auth_denied(error):
+                            self._mark_auth_revoked()
+                        else:
+                            self._next_catalog_sync = time.monotonic() + 1.0
+                        if not self._stopping.is_set() and not _auth_denied(error) and not self._lost_contact(error):
                             self._issue(f"catalog-sync:{self.node.node_id}", error)
                 if self.node.is_local and self._admitting():
                     try:
@@ -226,12 +252,18 @@ class ExecutionScheduler:
             return
         now = time.monotonic()
         forced = self._catalog_check.is_set()
-        if not force and not forced and now < self._next_catalog_sync:
+        if not force and now < self._next_catalog_sync and (not forced or self._auth_revoked.is_set()):
             return
         self._next_catalog_sync = now + self.CATALOG_SYNC_SECONDS
         if forced:
             self._catalog_check.clear()
-        info = self.client.call("node_info", self.node.binding)
+        try:
+            info = self._node_info()
+        except (BoardError, rpc_error.CCBaseError) as error:
+            if not _auth_denied(error):
+                raise
+            self._mark_auth_revoked()
+            return
         if not isinstance(info, dict):
             return
         digest = info.get("catalogDigest")
@@ -240,13 +272,30 @@ class ExecutionScheduler:
         if digest == self._last_catalog_digest:
             return
         generation = self.store.catalog_generation(self.node.node_id)
-        snapshot = self.client.get_catalog_snapshot(self.node.binding)
+        try:
+            snapshot = self.client.get_catalog_snapshot(self.node.binding)
+        except (BoardError, rpc_error.CCBaseError) as error:
+            if not _auth_denied(error):
+                raise
+            self._mark_auth_revoked()
+            return
         applied = catalog_store.apply_remote_catalog_snapshot(
             self.store, self.node.node_id, snapshot, generation=generation)
         if applied:
             self._last_catalog_digest = snapshot["catalogDigest"]
         else:
             self._next_catalog_sync = now + self.TICK_SECONDS
+
+    def _mark_auth_revoked(self):
+        if not self._auth_revoked.is_set():
+            self._auth_revoked.set()
+            self._next_catalog_sync = time.monotonic() + self.CATALOG_SYNC_SECONDS
+        self.store.clear_service_issue(f"catalog-sync:{self.node.node_id}")
+
+    def _node_info(self):
+        info = self.client.call("node_info", self.node.binding)
+        self._auth_revoked.clear()
+        return info
 
     def _issue(self, stage, error, *, attempt_id=None):
         try:
@@ -315,7 +364,9 @@ class ExecutionScheduler:
         node_id = self.node.node_id
         ledger_id = self.store.node_ledger_id(node_id)
         if ledger_id is None:
-            info = self.client.call("node_info", self.node.binding)
+            if self._auth_revoked.is_set() and time.monotonic() < self._next_catalog_sync:
+                return
+            info = self._node_info()
             self.store.bind_node_ledger(node_id, info["ledgerId"])
             if not self.node.is_local:
                 self.store.reconcile_node_name(node_id, info["nodeName"], info["ledgerId"])
@@ -325,7 +376,7 @@ class ExecutionScheduler:
                 and (now := time.monotonic()) >= self._next_node_info):
             self._next_node_info = now + self.NODE_INFO_SECONDS
             try:
-                info = self.client.call("node_info", self.node.binding)
+                info = self._node_info()
             except (BoardError, rpc_error.CCBaseError, OSError) as error:
                 # Each dispatch's observation below owns its connection state.
                 if not (self._lost_contact(error)

@@ -40,7 +40,7 @@ class C4InstallTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        executable = make_fake_executable(self.root / "fake-bin", "c4", source="print('c4 0.9.0-rc.7')\n")
+        executable = make_fake_executable(self.root / "fake-bin", "c4", source="print('c4 0.9.0-rc.8')\n")
         self.binary = executable.read_bytes()
         (self.root / "asset").write_bytes(self.binary)
         self.item = {"filename": "asset", "bytes": len(self.binary), "sha256": hashlib.sha256(self.binary).hexdigest()}
@@ -61,7 +61,7 @@ class C4InstallTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), self.binary)
             if os.name != "nt":
                 self.assertEqual(target.stat().st_mode & 0o777, 0o755)
-            self.assertEqual(result["version"], "0.9.0-rc.7")
+            self.assertEqual(result["version"], "0.9.0-rc.8")
             self.assertTrue(result["verifiedByManifest"])
             self.assertFalse(c4_install.install({"baseUrl": url})["installed"])
             for changed in (b"bad", b"x" * len(self.binary)):
@@ -94,14 +94,14 @@ class C4InstallTests(unittest.TestCase):
 
     def test_a_newer_manifest_replaces_an_older_compatible_install(self):
         c4_install.install({"fromFile": str(self.root / "asset")})
-        newer = make_fake_executable(self.root / "new-bin", "c4", source="print('c4 0.9.0-rc.8')\n").read_bytes()
+        newer = make_fake_executable(self.root / "new-bin", "c4", source="print('c4 0.9.0-rc.9')\n").read_bytes()
         (self.root / "asset").write_bytes(newer)
         self.item.update(bytes=len(newer), sha256=hashlib.sha256(newer).hexdigest())
-        self.manifest["version"] = "0.9.0-rc.8"
+        self.manifest["version"] = "0.9.0-rc.9"
         with mirror(self.root) as url:
             result = c4_install.install({"baseUrl": url})
         self.assertTrue(result["installed"])
-        self.assertEqual(result["version"], "0.9.0-rc.8")
+        self.assertEqual(result["version"], "0.9.0-rc.9")
 
     def test_unsupported_offline_version_cannot_replace_the_installed_binary(self):
         c4_install.install({"fromFile": str(self.root / "asset")})

@@ -503,6 +503,19 @@ def restore(state: Path, current: Path) -> None:
     private_files.sync_directory(state, follow_symlinks=False)
 
 
+def _retire_pairing_records(state: Path) -> None:
+    """Discard in-flight links and claims bound to the replaced contract."""
+    from ..protocol.c4_relay import read_private_json, write_private_json
+
+    path = state / 'network' / 'pairing.json'
+    backup._guard_relative(state, 'network/pairing.json')
+    try:
+        read_private_json(path)
+    except FileNotFoundError:
+        return
+    write_private_json(path, {'invites': {}, 'claims': {}})
+
+
 def _migrate_single_bridge(state: Path) -> None:
     """Move a stopped pre-50 network to one locally identified bridge."""
     from ..protocol.c4_relay import read_private_json, write_private_json
@@ -856,6 +869,8 @@ def upgrade(state: Path, *, skill_source: Path | None = None, skill_target: Path
                             _migrate_single_bridge(state)
                         expected = {**idle_snapshot(state), 'runtimeSettings': target_settings}
                         journal['schemaUpgrade'] = migration
+                    if contract_changed:
+                        _retire_pairing_records(state)
                     journal.update(phase='prepared', expected=expected)
                     write_journal(marker, journal)
                     if contract_changed:

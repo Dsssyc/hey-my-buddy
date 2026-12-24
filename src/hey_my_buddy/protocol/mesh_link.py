@@ -98,9 +98,11 @@ def validate_mesh(fact: dict) -> None:
 def validate_invite(fact: dict) -> None:
     if not isinstance(fact, dict):
         raise ValueError("invalid invitation fields")
-    if set(fact) not in ({"v", "nodeId", "boardId", "nodeName", "pairRoute", "seedUrl", "inviteId", "inviteSecret"},
-                         {"v", "nodeId", "boardId", "nodeName", "pairRoute", "seedUrl", "inviteId", "inviteSecret", "mesh"}):
+    if set(fact) not in ({"v", "nodeId", "boardId", "nodeName", "pairRoute", "seedUrl", "inviteId", "inviteSecret", "direction"},
+                         {"v", "nodeId", "boardId", "nodeName", "pairRoute", "seedUrl", "inviteId", "inviteSecret", "direction", "mesh"}):
         raise ValueError("invalid invitation fields")
+    if fact["direction"] not in ("one-way", "bidirectional"):
+        raise ValueError("invalid invitation direction")
     if type(fact["v"]) is not int or fact["v"] != 1 or not isinstance(fact["nodeId"], str) or _UUID.fullmatch(fact["nodeId"]) is None:
         raise ValueError("invalid invitation node")
     if not isinstance(fact["boardId"], str) or _UUID.fullmatch(fact["boardId"]) is None:

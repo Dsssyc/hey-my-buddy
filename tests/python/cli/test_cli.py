@@ -58,7 +58,7 @@ class SurfaceTests(unittest.TestCase):
             self.assertFalse((Path(directory) / 'board.sqlite3').exists())
 
     def test_mesh_operations_are_owner_commands(self):
-        operations = {"mesh-configure", "mesh-invite", "mesh-pair",
+        operations = {"mesh-configure", "mesh-invite", "mesh-invite-revoke", "mesh-pair",
                       "inbound-list", "inbound-stop", "inbound-revoke"}
         self.assertLessEqual(operations, set(OPERATIONS_REQUESTS))
         for retired in ("mesh-link", "mesh-join", "mesh-complete", "mesh-requests",
@@ -121,18 +121,31 @@ class CreationRequestTests(unittest.TestCase):
         self.assertEqual(calls, [("create", {"cwd": str(self.root), "title": "Analysis", "goal": "Compare outputs"})])
         self.assertEqual(result["actions"], ["amend", "submit", "get"])
 
-    def test_mesh_pair_sends_direction_to_the_service_without_a_worker_credential(self):
-        request = {"target": "hmb-pair://invitation", "bidirectional": True}
+    def test_mesh_pair_sends_link_and_rejects_direction_override(self):
+        request = {"target": "hmb-pair://invitation"}
         with mock.patch.object(cli, "_call_service", return_value={"status": "complete"}) as service:
             status, result = invoke("mesh-pair", request)
         self.assertEqual(status, 0, result)
         service.assert_called_once_with("mesh-pair", request, self.root / "private-state")
+        with mock.patch.object(cli, "_call_service", side_effect=AssertionError("must not call")):
+            status, result = invoke("mesh-pair", request | {"bidirectional": True})
+        self.assertEqual((status, result["error"]["code"]), (1, "INVALID_ARGUMENT"))
 
     def test_mesh_invite_rejects_a_mesh_toggle(self):
         with mock.patch.object(cli, "_call_service", side_effect=AssertionError("must not call")):
             status, result = invoke("mesh-invite", {"includeMesh": True})
         self.assertEqual(status, 1)
         self.assertEqual(result["error"]["code"], "INVALID_ARGUMENT")
+
+    def test_mesh_invite_direction_and_revoke_reach_service(self):
+        invite_id = '00000000-0000-4000-8000-000000000001'
+        with mock.patch.object(cli, "_call_service", return_value={"ok": True}) as service:
+            status, _ = invoke("mesh-invite", {"direction": "bidirectional"})
+            self.assertEqual(status, 0)
+            service.assert_called_with("mesh-invite", {"direction": "bidirectional"}, self.root / "private-state")
+            status, _ = invoke("mesh-invite-revoke", {"inviteId": invite_id})
+            self.assertEqual(status, 0)
+            service.assert_called_with("mesh-invite-revoke", {"inviteId": invite_id}, self.root / "private-state")
 
     def test_cooling_clear_cli_accepts_exact_service_and_group_selectors(self):
         group = {"requestId": "clear-group", "groupId": "group-id"}

@@ -604,7 +604,7 @@ def decode_response(method: str, payload: Payload) -> dict:
 
 _PAIR_IDENTITY = {"nodeId": "uuid", "nodeName": "text", "boardId": "uuid",
                   "platform": "text", "arch": "text", "contractVersion": "text", "relayRoute": "text"}
-_PAIR_CREDENTIAL = {"token": "hex64", "ledgerId": "uuid", "relayRoute": "text",
+_PAIR_CREDENTIAL = {"ledgerId": "uuid", "relayRoute": "text",
                     "nodeBoardId": "uuid", "nodeName": "text", "platform": "text", "arch": "text"}
 PAIRING_FACT_SCHEMAS = {
     "preview": {
@@ -614,10 +614,10 @@ PAIRING_FACT_SCHEMAS = {
         "request": _record({"inviteId": "uuid", "inviteSecret": "hex64",
                             "initiatorNodeId": "uuid", "initiatorBoardId": "uuid",
                             "initiatorNodeName": "text", "initiatorPlatform": "text",
-                            "initiatorArch": "text", "bidirectional": "bool",
-                            "contractVersion": "text"},
-                           {"reverseToken": "hex64", "reverseRelayRoute": "text", "reverseInputRoute": "text"}),
-        "response": _record(_PAIR_CREDENTIAL),
+                            "initiatorArch": "text", "direction": "text",
+                            "reverseToken": "hex64", "reverseRelayRoute": "text", "reverseInputRoute": "text",
+                            "contractVersion": "text"}),
+        "response": _record(_PAIR_CREDENTIAL, {"token": "hex64"}),
     },
 }
 
@@ -636,12 +636,8 @@ def decode_pairing_fact(method: str, direction: str, payload: Payload) -> dict:
         raise BoardError(error["code"], error["message"])
     _validate_record(fact, PAIRING_FACT_SCHEMAS[method][direction], f"pairing.{method}.{direction}")
     if method == "claim_invite" and direction == "request":
-        reverse = {"reverseToken", "reverseRelayRoute", "reverseInputRoute"}
-        present = reverse & fact.keys()
-        if present and present != reverse:
-            raise ValueError("reciprocal credential is incomplete")
-        if bool(present) != fact["bidirectional"]:
-            raise ValueError("reciprocal credential must match pairing direction")
+        if fact["direction"] not in ("one-way", "bidirectional"):
+            raise ValueError("invalid pairing direction")
     return fact
 
 

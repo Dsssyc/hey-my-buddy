@@ -746,12 +746,17 @@ class MeshConfigureRequest(Request):
 class MeshInviteRequest(Request):
     """Create a single-use pairing invitation."""
     bridgeId: NodeId | None = None
+    direction: Literal["one-way", "bidirectional"] = "one-way"
+
+
+class MeshInviteRevokeRequest(Request):
+    """Revoke an unclaimed pairing invitation."""
+    inviteId: NodeId
 
 
 class MeshPairRequest(Request):
     """Redeem a single-use hmb-pair:// invitation."""
     target: MeshLink
-    bidirectional: bool = False
 
 
 class InboundRevokeRequest(Request):
@@ -787,7 +792,8 @@ OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
     "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
     "node-account-scope": NodeAccountScopeRequest,
-    "mesh-configure": MeshConfigureRequest, "mesh-invite": MeshInviteRequest, "mesh-pair": MeshPairRequest,
+    "mesh-configure": MeshConfigureRequest, "mesh-invite": MeshInviteRequest,
+    "mesh-invite-revoke": MeshInviteRevokeRequest, "mesh-pair": MeshPairRequest,
     "inbound-list": EmptyRequest, "inbound-stop": InboundStopRequest, "inbound-revoke": InboundRevokeRequest,
 }
 ROLE_REQUESTS: dict[str, type[Request]] = {

@@ -157,6 +157,20 @@ class MultiBridgeUpgradeTests(unittest.TestCase):
     def test_failed_verification_restores_old_stock(self):
         self._assert_rollback('failure')
 
+    def test_contract_change_retires_old_pairing_records_after_backup(self):
+        path = self.state / 'network/pairing.json'
+        old = {'invites': {'old': {'secretHash': 'a' * 64}}, 'claims': {'pending': {'status': 'completing'}}}
+        write_private_json(path, old)
+        self.assertTrue(self._cutover('success')['upgraded'])
+        self.assertEqual(read_private_json(path), {'invites': {}, 'claims': {}})
+
+    def test_failed_contract_change_restores_pairing_records(self):
+        path = self.state / 'network/pairing.json'
+        old = {'invites': {'old': {'secretHash': 'a' * 64}}, 'claims': {'pending': {'status': 'completing'}}}
+        write_private_json(path, old)
+        self.assertFalse(self._cutover('failure')['upgraded'])
+        self.assertEqual(read_private_json(path), old)
+
     def test_crash_recovery_restores_old_stock(self):
         self._assert_rollback('crash')
 

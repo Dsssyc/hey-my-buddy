@@ -193,12 +193,19 @@ class RealC4MeshTests(BoardTestCase):
                          for root in roots]
                 self.assertEqual(len(set(boards)), 3)
                 self.assertEqual(len(set(nodes)), 3)
+                token_a_to_c = self.assert_persisted_peer(a, boards[0], nodes[2], boards[2])
+                self.assert_inbound(c, boards[0], nodes[0], token_a_to_c)
+                self.assertNotIn(nodes[0], {row["nodeId"] for row in self.call(c, "node-list")["nodes"]})
+                self.call(a, 'node-rename', nodeId=nodes[2], nodeAlias='Retained alias')
+                self.assertEqual(self.call(a, 'mesh-pair', target=self.call(c, 'mesh-invite')['link'])['status'], 'complete')
                 token_c_to_a = self.assert_persisted_peer(c, boards[2], nodes[0], boards[0])
                 self.assert_inbound(a, boards[2], nodes[2], token_c_to_a)
-                self.assertNotIn(nodes[2], {row["nodeId"] for row in self.call(a, "node-list")["nodes"]})
+                self.assertEqual(self.assert_persisted_peer(a, boards[0], nodes[2], boards[2]), token_a_to_c)
+                self.assertEqual(next(row for row in self.call(a, 'node-list')['nodes']
+                                      if row['nodeId'] == nodes[2])['alias'], 'Retained alias')
 
-                second = self.call(a, "mesh-invite")["link"]
-                joined_b = self.call(b, "mesh-pair", target=second, bidirectional=True)
+                second = self.call(a, "mesh-invite", direction="bidirectional")["link"]
+                joined_b = self.call(b, "mesh-pair", target=second)
                 self.assertEqual(joined_b["status"], "complete")
                 token_a_to_b = self.assert_persisted_peer(a, boards[0], nodes[1], boards[1])
                 token_b_to_a = self.assert_persisted_peer(b, boards[1], nodes[0], boards[0])
@@ -209,7 +216,7 @@ class RealC4MeshTests(BoardTestCase):
                 relay_path = c / 'network/bridges' / config_c['bridgeId'] / 'relay.json'
                 relay_c = read_private_json(relay_path)
                 before = relay_c["pid"]
-                same_mesh = self.call(c, "mesh-pair", target=self.call(b, "mesh-invite")["link"])
+                same_mesh = self.call(c, "mesh-pair", target=self.call(b, "mesh-invite", direction="bidirectional")["link"])
                 self.assertEqual(same_mesh["status"], "complete")
                 after = read_private_json(relay_path)
                 self.assertEqual(after["pid"], before)
@@ -224,7 +231,7 @@ class RealC4MeshTests(BoardTestCase):
                     d_list = self.call(d, 'node-list')
                     d_board = d_list['boardId']
                     d_node = next(row['nodeId'] for row in d_list['nodes'] if row['isLocal'])
-                    other_ticket = self.call(d, 'mesh-invite')['link']
+                    other_ticket = self.call(d, 'mesh-invite', direction='bidirectional')['link']
                     self.assertEqual(self.call(c, 'mesh-pair', target=other_ticket)['status'], 'complete')
                     self.assertEqual(len(self.call(c, 'node-list')['bridges']), 2)
                     self.assertEqual(read_private_json(relay_path)['pid'], before)
@@ -255,7 +262,6 @@ class RealC4MeshTests(BoardTestCase):
                     finally:
                         os.replace(held_credential, credential)
                     self.assertEqual(conflict.exception.code, 'PAIRING_CONFLICT')
-                    self.assertIn('peer node is already bound to another bridge', conflict.exception.message)
                     self.assertEqual((c / 'network/bridges.json').read_bytes(), before_config)
                     mismatch = decode_link(other_ticket, 'hmb-pair')
                     mismatch['inviteId'] = str(uuid.uuid4())
@@ -266,20 +272,17 @@ class RealC4MeshTests(BoardTestCase):
                         self.call(c, 'mesh-pair', target=encode_link('hmb-pair', mismatch))
                     self.assertEqual(token_error.exception.code, 'BRIDGE_TOKEN_MISMATCH')
 
-                    # A has only an inbound grant from C on the first bridge.
-                    # Mounting the second bridge must not let A bind C there.
+                    # A has both edges with C on the first bridge; a second bridge cannot take either over.
                     a_second = self.call(a, 'mesh-configure', action='add', network=other_network | {
                         'seeds': [other['bridges'][0]['seedUrl']]})
                     grant = read_private_json(a / 'local-node/node-config.json')['boards'][boards[2]]
                     self.assertEqual(grant['bridgeId'], initial['bridgeId'])
-                    self.assertNotIn(nodes[2], {row['nodeId'] for row in self.call(a, 'node-list')['nodes']})
                     inbound_conflict = decode_link(other_ticket, 'hmb-pair') | {
                         'inviteId': str(uuid.uuid4()), 'nodeId': nodes[2], 'boardId': boards[2],
                         'pairRoute': f'hmb-pair-{nodes[2]}'}
                     with self.assertRaises(BoardError) as inbound:
                         self.call(a, 'mesh-pair', target=encode_link('hmb-pair', inbound_conflict))
                     self.assertEqual(inbound.exception.code, 'PAIRING_CONFLICT')
-                    self.assertIn('peer board is already bound to another bridge', inbound.exception.message)
                     self.assertEqual(read_private_json(a / 'local-node/node-config.json')['boards'][boards[2]], grant)
 
                     c_second = next(item for item in read_private_json(c / 'network/bridges.json')['bridges']

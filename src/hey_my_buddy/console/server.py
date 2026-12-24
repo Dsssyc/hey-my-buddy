@@ -46,7 +46,7 @@ ACCESS_OPERATIONS = frozenset({"console_access_set", "console_logout", "console_
 #: Commands whose service handler may perform remote node RPCs; the console
 #: lock is released after authentication and before the call.
 CONSOLE_NETWORK_OPERATIONS = frozenset({
-    "node_pair", "node_account_scope", "mesh_configure", "mesh_invite", "mesh_pair",
+    "node_pair", "node_account_scope", "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair",
     "user_policy_publish", "model_catalog_refresh", "capabilities",
 })
 
@@ -113,7 +113,7 @@ CONSOLE_OPERATIONS = (
     "node_list",
     "node_rename",
     "node_account_scope",
-    "mesh_configure", "mesh_invite", "mesh_pair",
+    "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair",
     "inbound_list", "inbound_stop", "inbound_revoke",
     "user_policy_publish",
     "reminder_settings_set",

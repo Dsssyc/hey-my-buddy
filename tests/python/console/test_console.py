@@ -13,6 +13,7 @@ import os
 import socket
 import sys
 import threading
+import uuid
 from support import FIXTURE_NODE_ID
 import unittest
 from unittest import mock
@@ -160,6 +161,24 @@ class ConsoleTestCase(BoardTestCase):
 
 
 class ConsoleSecurityTests(ConsoleTestCase):
+    def test_inbound_revoke_keeps_relay_peer_while_outbound_remains(self):
+        board = self.board()
+        peer, peer_board, bridge = (str(uuid.uuid4()) for _ in range(3))
+        board.store.pair_node({'nodeId': peer, 'nodeName': 'remote', 'relayRoute': f'hmb-node-{peer}',
+                               'token': 'a' * 64, 'peerBoardId': peer_board, 'bridgeId': bridge},
+                              {'nodeName': 'remote', 'platform': 'test', 'arch': 'test', 'ledgerId': str(uuid.uuid4())})
+        board.service.node = mock.Mock()
+        board.service.node.list_inbound_peers.return_value = [{'boardId': peer_board, 'peerNodeId': peer,
+                                                               'bridgeId': bridge, 'state': 'active'}]
+        board.service.node.revoke_inbound.return_value = {'boardId': peer_board, 'peerNodeId': peer, 'state': 'revoked'}
+        board.service.network = mock.Mock()
+        board.service.network._network_lock = threading.RLock()
+        self.assertEqual(board.call('inbound_revoke', {'boardId': peer_board})['state'], 'revoked')
+        board.service.network.bridges.relay_action.assert_not_called()
+        board.store.revoke_node(peer)
+        self.assertEqual(board.call('inbound_revoke', {'boardId': peer_board})['state'], 'revoked')
+        board.service.network.bridges.relay_action.assert_called_once_with(bridge, 'forget_peer', f'hmb-node-{peer}')
+
     def test_pairing_does_not_block_console_reads(self):
         board = self.board()
         _, browser = self.open_console(board)
@@ -457,6 +476,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
             network_status=lambda: status,
             configure_network=mock.Mock(return_value=offline),
         )
+        board.service.network._network_lock = threading.RLock()
         board.service.network.bridges.select.return_value = bridge_id
         board.service.network.bridges.pin.return_value = nullcontext()
         board.service.nodes = mock.Mock()

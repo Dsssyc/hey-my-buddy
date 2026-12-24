@@ -13,6 +13,7 @@ import time
 import uuid
 
 import c_two as cc
+from c_two import error as rpc_error
 
 from ...protocol import rpc_config
 from ...install import launcher, runtime
@@ -186,6 +187,7 @@ class Daemon:
                 bridges=self.bridges,
                 grant_inbound=self._grant_pairing_inbound,
                 revoke_inbound=self.node.revoke_inbound,
+                list_inbound=self.node.list_inbound_peers,
                 verify_node=self._verify_pairing_node,
                 commit_outbound=self._commit_pairing_node,
                 conflict=self._pairing_conflict,
@@ -248,9 +250,28 @@ class Daemon:
         return relay_runtime
 
     def _verify_pairing_node(self, node_id, token, expected_board_id, bridge_id):
+        self.bridges.relay_action(bridge_id, 'allow_peer', f"hmb-node-{node_id}")
         candidate = self.nodes.candidate(node_id, f"hmb-node-{node_id}", token, bridge_id=bridge_id)
         try:
-            info = candidate.call("node_info")
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    info = candidate.call("node_info", timeout=min(2, max(0.1, deadline - time.monotonic())))
+                    break
+                except BoardError as error:
+                    # Admission failures are never evidence that a route is still joining.
+                    if isinstance(error.__cause__, rpc_error.AdmissionDenied) or str(error.details.get("transportCode")) == "724":
+                        raise BoardError("NODE_AUTH_FAILED", "Peer rejected pairing credentials") from error
+                    if isinstance(error.__cause__, rpc_error.IdentityMismatch):
+                        raise BoardError("NODE_IDENTITY_MISMATCH", "Peer identity did not match") from error
+                    if error.code not in {"C4_UNAVAILABLE", "NODE_CONTROL_UNAVAILABLE", "NODE_CONNECT_PENDING", "NODE_RECONNECT_BACKOFF"}:
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise BoardError("C4_UNAVAILABLE", "Peer node did not become reachable") from error
+                except OSError as error:
+                    if time.monotonic() >= deadline:
+                        raise BoardError("C4_UNAVAILABLE", "Peer node did not become reachable") from error
+                time.sleep(min(0.2, max(0, deadline - time.monotonic())))
         finally:
             candidate.client.close()
         if info["nodeId"] != node_id or info["nodeBoardId"] != expected_board_id:
