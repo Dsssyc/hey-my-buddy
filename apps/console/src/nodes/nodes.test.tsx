@@ -102,7 +102,11 @@ const pairingPayload = {
   pairRoute: `hmb-pair-${sourceId}`, seedUrl: seed, inviteId: "00000000-0000-4000-8000-000000000061",
   inviteSecret: "e".repeat(64),
 };
-const encodePairing = (payload: object) => `hmb-pair://${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
+  : value !== null && typeof value === "object"
+    ? Object.fromEntries(Object.keys(value as Record<string, unknown>).sort().map(key => [key, canonical((value as Record<string, unknown>)[key])]))
+    : value;
+const encodePairing = (payload: object) => `hmb-pair://${Buffer.from(JSON.stringify(canonical(payload))).toString("base64url")}`;
 
 it("extracts only preview fields from a UTF-8 pairing link and rejects malformed payloads", () => {
   const mesh = { v: 1, bridge: "https://relay.example", bridgeToken: "token", clusterSecret: "f".repeat(64), seeds: [seed] };
@@ -110,10 +114,14 @@ it("extracts only preview fields from a UTF-8 pairing link and rejects malformed
   expect(parsePairingLinkPreview(`  ${bridged}  `)).toEqual({ nodeName: "远端 · Lab", direction: "bidirectional", hasMesh: true });
   expect(parsePairingLinkPreview(encodePairing({ ...pairingPayload, direction: "one-way" })))
     .toEqual({ nodeName: "远端 · Lab", direction: "one-way", hasMesh: false });
+  const nonCanonical = `hmb-pair://${Buffer.from(JSON.stringify({ ...pairingPayload, direction: "one-way" })).toString("base64url")}`;
   for (const malformed of [
-    "hmb-pair://a", "hmb-pair://!!!!", "hmb-mesh://c3ludGhldGlj",
+    "hmb-pair://a", "hmb-pair://!!!!", "hmb-mesh://c3ludGhldGlj", nonCanonical,
     encodePairing(pairingPayload), encodePairing({ ...pairingPayload, direction: false }),
     encodePairing({ ...pairingPayload, direction: "one-way", mesh: null }),
+    encodePairing({ ...pairingPayload, direction: "one-way", mesh: { ...mesh, bridge: "http://relay.example" } }),
+    encodePairing({ ...pairingPayload, direction: "one-way", mesh: { ...mesh, seeds: [seed, seed] } }),
+    encodePairing({ ...pairingPayload, direction: "one-way", nodeName: "a".repeat(129) }),
     encodePairing({ ...pairingPayload, direction: "one-way", pairRoute: "wrong-route" }),
   ]) expect(parsePairingLinkPreview(malformed)).toBeNull();
 });
@@ -224,7 +232,7 @@ it("replaces a bridge’s active link, shows the server countdown, and clears th
   expect(oneWay.getAttribute("aria-checked")).toBe("true");
   const generate = inspector.getByRole("button", { name: "生成组网链接" });
   await act(async () => { fireEvent.click(generate); });
-  expect(command).toHaveBeenLastCalledWith("mesh_invite", { direction: "one-way" }, "csrf");
+  expect(command).toHaveBeenLastCalledWith("mesh_invite", { bridgeId: liveMesh.bridges[0]!.bridgeId, direction: "one-way" }, "csrf");
   expect(inspector.getByRole("timer").textContent).toBe("10:00");
   expect(inspector.getByText("单次有效，10 分钟后自动过期，链接含当前桥接配置。").classList).toContain("text-hand");
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
@@ -232,7 +240,7 @@ it("replaces a bridge’s active link, shows the server countdown, and clears th
 
   fireEvent.click(inspector.getByRole("radio", { name: "双向互派" }));
   await act(async () => { fireEvent.click(generate); });
-  expect(command).toHaveBeenLastCalledWith("mesh_invite", { direction: "bidirectional" }, "csrf");
+  expect(command).toHaveBeenLastCalledWith("mesh_invite", { bridgeId: liveMesh.bridges[0]!.bridgeId, direction: "bidirectional" }, "csrf");
   expect(inspector.getAllByRole("timer")).toHaveLength(1);
   expect(inspector.getByRole("textbox", { name: "组网链接" })).toHaveProperty("value", encodePairing({ ...pairingPayload, direction: "bidirectional" }));
   expect(sessionStorage.getItem(`hmb:mesh-links:${server.boardId}`)).not.toContain('"inviteId":"one-way"');
@@ -300,13 +308,15 @@ it("derives a remote direction from active inbound identity and distinguishes re
   expect(inspector.getByText("双向互派")).toBeTruthy();
   view.show({ ...liveMesh, inboundPeers: [{ ...peer, peerNodeId: null }] });
   expect(inspector.getByText("双向互派")).toBeTruthy();
+  view.show({ ...liveMesh, authRevokedNodeIds: [remote.nodeId] });
+  expect(inspector.getByText("出站已撤销 · 保留入站")).toBeTruthy();
   view.show({ ...liveMesh, authRevokedNodeIds: [remote.nodeId],
     inboundPeers: [{ ...peer, state: "draining-revoked" }] });
-  expect(inspector.getByText("仅向其派发")).toBeTruthy();
+  expect(inspector.getByText("出站授权已撤销")).toBeTruthy();
   expect(card().getAttribute("data-mesh-kind")).toBe("auth-revoked");
   expect(card().textContent).toContain("对端已撤销授权");
   expect(inspector.getByText("对端已撤销授权").getAttribute("data-mesh-kind")).toBe("auth-revoked");
-  expect(inspector.getByText(/本地别名与历史记录保留/)).toBeTruthy();
+  expect(inspector.getByText(/请先点击右上角「解绑」/)).toBeTruthy();
   expect(inspector.getByRole("button", { name: "解绑" })).toBeTruthy();
   view.show(liveMesh);
   expect(card().getAttribute("data-mesh-kind")).toBe("p2p");

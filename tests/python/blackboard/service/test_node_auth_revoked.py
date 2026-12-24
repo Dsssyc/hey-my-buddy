@@ -17,7 +17,7 @@ class AuthRevokedTests(unittest.TestCase):
         self.client = Mock()
         self.node = SimpleNamespace(node_id='remote', is_local=False, client=self.client,
                                     binding={'nodeId': 'remote', 'boardId': 'board'})
-        self.worker = ExecutionScheduler(SimpleNamespace(store=self.store), self.node, live_registry=Mock())
+        self.worker = ExecutionScheduler(SimpleNamespace(store=self.store, control={}), self.node, live_registry=Mock())
         self.now = 100.0
         clock = patch('hey_my_buddy.blackboard.service.execution_scheduler.time.monotonic', side_effect=lambda: self.now)
         clock.start()
@@ -67,6 +67,24 @@ class AuthRevokedTests(unittest.TestCase):
         self.worker._mark_auth_revoked()
         self.worker.detach()
         self.assertEqual(pool.auth_revoked_node_ids(), [])
+        self.store.clear_service_issue.assert_called_with('catalog-sync:remote')
+
+    def test_revoked_node_skips_new_dispatch_throttles_inflight_poll_and_clears_issue_on_recovery(self):
+        self.worker._mark_auth_revoked()
+        self.store.clear_service_issue.reset_mock()
+        row = {'attempt_id': 'a1', 'task_id': 't1', 'generation': 1, 'node_id': 'remote',
+               'dispatch_state': 'pending-unstarted', 'execution_state': 'starting', 'shutdown_confirmed': 0,
+               'cancel_requested_at': None, 'force_requested_at': None, 'retry_after': None}
+        self.worker._observe(row)
+        self.client.dispatch_attempt.assert_not_called()
+        inflight = {**row, 'dispatch_state': 'inflight-unknown'}
+        self.worker._observe(inflight)
+        self.client.query_attempt.assert_not_called()
+        self.now += 30
+        self.client.call.return_value = {}
+        self.worker._sync_catalog()
+        self.assertFalse(self.worker._auth_revoked.is_set())
+        self.store.clear_service_issue.assert_called_with('catalog-sync:remote')
 
 
 class PairingNodeReadinessTests(unittest.TestCase):

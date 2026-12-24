@@ -119,7 +119,7 @@ test("adds a Bridge strictly via bridge link and generates a one-step pairing li
   const generation = command(page, "mesh_invite");
   await generate.click();
   const generated = await generation;
-  expect(generated.request().postDataJSON().params).toEqual({ direction: "bidirectional" });
+  expect(generated.request().postDataJSON().params).toMatchObject({ direction: "bidirectional", bridgeId: expect.any(String) });
   const pairingInput = inspector.getByRole("textbox", { name: "Pairing link" });
   await expect(pairingInput).toHaveValue(/^hmb-pair:\/\/[\w-]+$/);
   const link = await pairingInput.inputValue();
@@ -441,8 +441,8 @@ test("reflects live access revocation on the remote card and inspector", async (
     return style.getPropertyValue("--mesh-tone").trim() === style.getPropertyValue("--fail").trim();
   });
   expect(warningTone).toBe(true);
-  await expect(inspector.getByText(/Your local alias and history are kept/)).toBeVisible();
-  await expect(inspector.getByText("Bidirectional", { exact: true })).toBeVisible();
+  await expect(inspector.getByText(/Select Unbind above first/)).toBeVisible();
+  await expect(inspector.getByText("Outbound revoked · inbound active", { exact: true })).toBeVisible();
   await inspector.locator("header").getByRole("button", { name: "Unbind" }).click();
   const confirmation = page.getByRole("dialog", { name: "Unbind this node?" });
   await expect(confirmation).toContainText("disconnects both outbound and inbound access");

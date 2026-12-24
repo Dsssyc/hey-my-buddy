@@ -75,9 +75,9 @@ export function useMeshSharing({ run, refreshLive }: NodeActions, live: NodesLiv
   }
 
   async function generate(bridgeId: string, direction: PairingDirection) {
-    if (!key || !live) return;
+    if (!key) return;
     setFeedback(undefined);
-    const result = await run("mesh_invite", { ...(live.bridges.length > 1 ? { bridgeId } : {}), direction }, {
+    const result = await run("mesh_invite", { bridgeId, direction }, {
       schema: meshInviteReply,
       onReply: value => {
         const links = [...readLinks(key).filter(item => item.bridgeId !== value.bridgeId), value];

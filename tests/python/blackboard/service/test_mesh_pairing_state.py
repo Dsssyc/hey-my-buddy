@@ -459,3 +459,32 @@ class MeshPairingStateTests(BoardTestCase):
         self.nodes[0].grant_inbound = grant
         self.assertEqual(self.nodes[0].pair(ticket)['status'], 'complete')
         self.assertEqual(self.commits[1][self.ids[0]]['token'], token)
+
+    def test_bidirectional_final_commit_deterministic_rejection_revokes_inbound(self):
+        for code in ('NODE_LEDGER_MISMATCH', 'ALIAS_CONFLICT', 'INVALID_ARGUMENT'):
+            with self.subTest(code=code):
+                self.bridge_config(0)
+                self.bridge_config(1)
+                ticket = self.nodes[1].invite(direction='bidirectional')['link']
+                self.forward(0, 1)
+                original_commit = self.nodes[0].commit_outbound
+
+                def reject_commit(_params, _info):
+                    raise BoardError(code, 'deterministic commit rejection')
+
+                self.nodes[0].commit_outbound = reject_commit
+                try:
+                    with self.assertRaises(BoardError) as error:
+                        self.nodes[0].pair(ticket)
+                    self.assertEqual(error.exception.code, code)
+                    self.assertIn(self.boards[1], self.revoked[0])
+                    claim = self.nodes[0]._state['claims'][decode_link(ticket, 'hmb-pair')['inviteId']]
+                    self.assertEqual(claim['status'], 'rejected')
+                finally:
+                    self.nodes[0].commit_outbound = original_commit
+                    self.grants[0].clear()
+                    self.grants[1].clear()
+                    self.commits[0].clear()
+                    self.commits[1].clear()
+                    self.revoked[0].clear()
+                    node_credential_path(self.directory / 'node-1', self.ids[0]).unlink(missing_ok=True)

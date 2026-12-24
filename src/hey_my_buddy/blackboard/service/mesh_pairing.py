@@ -29,6 +29,10 @@ _PAIR_ROUTE = re.compile(r"hmb-pair-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 _INVITE_TTL = 600
 _REPLAY_TTL = 60
 _STATE_KEYS = frozenset({"invites", "claims"})
+_DEFINITIVE_COMMIT_ERRORS = frozenset({
+    "PAIRING_CONFLICT", "NODE_IDENTITY_MISMATCH", "NODE_AUTH_FAILED", "FORBIDDEN",
+    "NODE_LEDGER_MISMATCH", "ALIAS_CONFLICT", "INVALID_ARGUMENT",
+})
 
 
 def _hash(secret: str) -> str:
@@ -302,7 +306,7 @@ class MeshPairing:
         except Exception as error:
             if granting and not (isinstance(error, BoardError) and error.code == 'PAIRING_CONFLICT'):
                 self.revoke_inbound(peer['boardId'])
-            if isinstance(error, BoardError) and error.code in ('PAIRING_CONFLICT', 'NODE_IDENTITY_MISMATCH', 'NODE_AUTH_FAILED', 'FORBIDDEN'):
+            if isinstance(error, BoardError) and error.code in _DEFINITIVE_COMMIT_ERRORS:
                 with self._lock:
                     record['status'] = 'rejected'
                     self._save()
@@ -562,7 +566,7 @@ class MeshPairing:
             if bidirectional:
                 self._commit(record["peer"], response["token"], bridge_id)
         except BoardError as error:
-            if error.code in ('PAIRING_CONFLICT', 'NODE_IDENTITY_MISMATCH', 'NODE_AUTH_FAILED', 'FORBIDDEN'):
+            if error.code in _DEFINITIVE_COMMIT_ERRORS:
                 self.revoke_inbound(record['peer']['boardId'])
                 with self._lock:
                     record['status'] = 'rejected'

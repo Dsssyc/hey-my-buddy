@@ -180,6 +180,7 @@ class ExecutionScheduler:
 
     def detach(self):
         self._auth_revoked.clear()
+        self.store.clear_service_issue(f"catalog-sync:{self.node.node_id}")
         self._stopping.set()
         self.wake()
         self._stop_wake.set()
@@ -231,7 +232,8 @@ class ExecutionScheduler:
                         if _auth_denied(error):
                             self._mark_auth_revoked()
                         else:
-                            self._next_catalog_sync = time.monotonic() + 1.0
+                            self._next_catalog_sync = time.monotonic() + (
+                                self.CATALOG_SYNC_SECONDS if self._auth_revoked.is_set() else 1.0)
                         if not self._stopping.is_set() and not _auth_denied(error) and not self._lost_contact(error):
                             self._issue(f"catalog-sync:{self.node.node_id}", error)
                 if self.node.is_local and self._admitting():
@@ -266,6 +268,7 @@ class ExecutionScheduler:
             return
         if not isinstance(info, dict):
             return
+        self.store.clear_service_issue(f"catalog-sync:{self.node.node_id}")
         digest = info.get("catalogDigest")
         if not isinstance(digest, str):
             return
@@ -395,7 +398,9 @@ class ExecutionScheduler:
             except (BoardError, rpc_error.CCBaseError, OSError, ValueError, KeyError,
                     sqlite3.OperationalError, tarfile.TarError) as error:
                 if not self._stopping.is_set():
-                    if not self.node.is_local and self._lost_contact(error):
+                    if not self.node.is_local and _auth_denied(error):
+                        self._mark_auth_revoked()
+                    elif not self.node.is_local and self._lost_contact(error):
                         self.store.execution_connection(row["attempt_id"], connected=False)
                     self._issue("node-reconciliation", error, attempt_id=row["attempt_id"])
 
@@ -461,10 +466,14 @@ class ExecutionScheduler:
                 return
             if not self._admitting() or cancelled:
                 return
+            if not self.node.is_local and self._auth_revoked.is_set():
+                return
             if row["retry_after"] is None or datetime.fromisoformat(row["retry_after"]) <= datetime.now(timezone.utc):
                 self._dispatch(row, binding)
             return
 
+        if state == "inflight-unknown" and not self.node.is_local and self._auth_revoked.is_set() and time.monotonic() < self._next_catalog_sync:
+            return
         observation = self.client.query_attempt(binding)
         self._require_same_ledger(row, observation)
         if any(observation.get(field) != value for field, value in binding.items()):

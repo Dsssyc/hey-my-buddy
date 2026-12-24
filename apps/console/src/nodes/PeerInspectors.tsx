@@ -51,9 +51,12 @@ export function PairedInspector({ node, live, enabledCount, actions, active }: {
     }, { snapshot: true })) setScopePreview(null);
   }
 
+  const revoked = isAuthRevoked(node, live);
+  const direction = collaborationDirection(node, live);
+
   return <>
     <InspectorSection title={t("nodeDetails")}>
-      {isAuthRevoked(node, live) && <p className="node-note text-fail node-auth-warning" role="status">{t("authRevokedNote")}</p>}
+      {revoked && <p className="node-note text-fail node-auth-warning" role="status">{t("authRevokedNote")}</p>}
       <Facts rows={[
         [t("nodeName"), node.nodeName],
         [t("alias"), <InlineAlias key={node.nodeId} value={node.userAlias} placeholder={node.nodeName}
@@ -62,7 +65,7 @@ export function PairedInspector({ node, live, enabledCount, actions, active }: {
         [t("id"), <CopyableIdentifier value={node.nodeId} />],
         [t("platform"), <code>{node.platform} / {node.arch}</code>],
         [t("bridge"), <code>{bridgeName ?? "—"}</code>],
-        [t("direction"), t(`peerDirection.${collaborationDirection(node, live)}`)],
+        [t("direction"), revoked ? t(`peerDirectionRevoked.${direction}`) : t(`peerDirection.${direction}`)],
       ]} />
       <dl className="node-metrics" data-slot="node-metrics">
         <div>
