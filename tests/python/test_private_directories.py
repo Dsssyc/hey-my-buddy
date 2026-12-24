@@ -234,6 +234,73 @@ class PrivateDirectoryTests(BoardTestCase):
         self.assertTrue(private_dirs.remove_tree(target))
         self.assertEqual(sentinel.read_text(encoding="utf-8"), 'safe')
 
+    def _restrict_removable_directory(self, directory: Path, mode: int) -> None:
+        def restore():
+            try:
+                directory.chmod(0o700)
+            except FileNotFoundError:
+                pass  # The test may already have removed this directory.
+
+        self.addCleanup(restore)
+        directory.chmod(mode)
+
+    def test_remove_tree_deletes_posix_read_only_and_inaccessible_directories(self):
+        if os.name == 'nt':
+            self.skipTest('POSIX directory modes')
+        root = self.directory / 'checkout'
+        read_only = root / 'read-only'
+        inaccessible = read_only / 'inaccessible'
+        inaccessible.mkdir(parents=True)
+        for directory in (read_only, inaccessible):
+            leaf = directory / 'fixture'
+            leaf.write_bytes(b'fixture')
+            leaf.chmod(0o444)
+        self._restrict_removable_directory(inaccessible, 0o000)
+        self._restrict_removable_directory(read_only, 0o555)
+
+        self.assertTrue(private_dirs.remove_tree(root))
+        self.assertFalse(root.exists())
+
+    def test_remove_tree_preserves_posix_read_only_link_targets(self):
+        if os.name == 'nt':
+            self.skipTest('POSIX directory modes')
+        outside = self.directory / 'outside'
+        outside.mkdir()
+        sentinel = outside / 'sentinel'
+        sentinel.write_bytes(b'outside')
+        sentinel.chmod(0o444)
+        self.addCleanup(outside.chmod, 0o700)
+        outside.chmod(0o555)
+        root = self.directory / 'checkout'
+        root.mkdir()
+        (root / 'linked-file').symlink_to(sentinel)
+        (root / 'linked-directory').symlink_to(outside, target_is_directory=True)
+        self._restrict_removable_directory(root, 0o555)
+
+        self.assertTrue(private_dirs.remove_tree(root))
+        self.assertFalse(root.exists())
+        self.assertEqual(sentinel.read_bytes(), b'outside')
+        self.assertEqual(stat.S_IMODE(sentinel.stat().st_mode), 0o444)
+        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o555)
+
+    def test_remove_tree_keeps_posix_path_and_deletes_read_only_siblings(self):
+        if os.name == 'nt':
+            self.skipTest('POSIX directory modes')
+        root = self.directory / 'checkout'
+        sibling = root / 'read-only'
+        sibling.mkdir(parents=True)
+        kept = root / 'evidence'
+        for leaf in (kept, root / 'discarded', sibling / 'discarded'):
+            leaf.write_bytes(b'evidence')
+            leaf.chmod(0o444)
+        self._restrict_removable_directory(sibling, 0o555)
+        self._restrict_removable_directory(root, 0o555)
+
+        self.assertFalse(private_dirs.remove_tree(root, keep=frozenset({kept})))
+        self.assertEqual(list(root.iterdir()), [kept])
+        self.assertEqual(kept.read_bytes(), b'evidence')
+        self.assertEqual(stat.S_IMODE(kept.stat().st_mode), 0o444)
+
     def test_private_open_rejects_parent_traversal_on_both_platforms(self):
         path = self.directory / 'nested' / '..' / 'record'
         with self.assertRaises(BoardError) as caught:
