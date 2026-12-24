@@ -42,8 +42,22 @@
   - 远端节点详情展示推导出的 `协作方向`，对 `authRevokedNodeIds` 展示「对端已撤销授权」警示与解绑入口；入站设备按钮改称 `撤销入站` 并写清仅断入站语义。
 - **前端测试、合成预览与文档：** 更新 `nodes.test.tsx`、`execution-nodes.check.ts`、`design-rules.check.ts`、`tests/probes/macro_task_console_preview.py`，重建 `src/hey_my_buddy/console/assets/`，补充 2x 无头像素截图自审，并同步更新 `docs/reference/console.md`、`docs/reference/operations.md` 与 `skills/hey-my-buddy/references/operations.md`。
 
+### Batch 3：并入 ADR-022 2026-12-24 修订（方案 B1：退役 `expected-duration` 提醒、时间线橙色超时标线与 SQL `schema 50 → 51`）
+
+- **黑板提醒与存储清理（`schema 50 → 51`）：**
+  - `src/hey_my_buddy/blackboard/tasks/reminders.py`：移除 `expected-duration` 扫描、倍数计算、`next_expected`、`view().expectedMultiple` 与 `status().overdue`；仅对 `CODING_HARNESSES` 计算 `native-silence`，`deadlines` 为空时返回 `None`；
+  - `src/hey_my_buddy/blackboard/store/db.py`、`schema_50_51.py`、`upgrade.py`、`blackboard/tasks/macro_task_deletion.py`：`SCHEMA_VERSION = 51`，重建 `attempt_reminders` 清除 `expected-duration` 行并删去 `kind`、`expected_multiple`、`task_id`、`delivered_at` 及 `attempt_reminders_expected_idx`，`silence_started_at` 改为非空且无条件唯一，保留 `sqlite_sequence` 高水位、已有 `native-silence` 记录与历史 `events` 表原文；同步更新 `AGENTS.md` 升级链说明（50 已在真实黑板运行、51 待安装）；
+  - 保留 `expectedSeconds` 提交校验、Router 协议 20 与 `blackboard/routing/evidence.py::_loads()` 的 `load.wait.overdue` 排队估算。
+- **控制台与合成预览：**
+  - `apps/console/src/macro-task-types.ts`、`types.ts`、`task-detail/{types,parse,Header,TurnPane}.*`、`i18n/{zh,en}/shell.ts`：移除执行提醒 `overdue` 字段与“已超过预期”徽标；
+  - `apps/console/src/timeline/Tracks.tsx`：移除由 `startAt + expectedSeconds` 自行绘制的橙色 `expected-mark`（保留中性预期时长读数与静默尾段 `silent-tail`）；
+  - `tests/probes/macro_task_console_preview.py`：移除执行提醒 `overdue` 字段与 overrun 夹具断言；重建 `src/hey_my_buddy/console/assets/` 并核查 4 张 README 时间线图是否受影响。
+- **测试、参考文档与样本迁移演练：**
+  - 更新受影响 Python 提醒/消息/删除/升级链测试（新增 `test_schema_50_51.py`，更新 `test_upgrade_fixture.py`、`test_current_core.py` 等）、前端单测、无头 Playwright 测试与参考文档（`docs/reference/{host,workflow,usage,cli,console,macro-tasks,architecture}.md`）；
+  - 在真实日常黑板的隔离导出样本上执行 `schema 50 → 51` 升级与故障回滚演练，并由 Mastra 对 Batch 3 增量做一轮只读交叉审查。
+
 ### 收口与交叉审查
 
-1. 独立验收 Batch 1 & Batch 2 差异，跑通全部受影响 Python 检查（含真实 `c4 0.9.0-rc.8`）、前端 `typecheck`、单测、无头 Playwright 与 2x 截图核验；
-2. 委派 `Mastra` 对完整变更做一轮只读交叉审查（交代真实边界与 0.x 原则），自主筛选修复真实缺陷并复验；
-3. 向开发者汇报审查与验收结论，待确认后再执行 `0.87.0` 升版、更新 `contract_signatures.json`、`sin` 桥接器与双机安装。
+1. 独立验收 Batch 1、Batch 2 & Batch 3 差异，跑通完整 Python 检查（含真实 `c4 0.9.0-rc.8`）、前端 `typecheck`、单测、无头 Playwright 与 2x 截图核验及隔离样本 `50 → 51` 升级回滚演练；
+2. 委派 `Mastra` 对 Batch 3 增量做一轮只读交叉审查（Batch 1/2 已审查收口），自主筛选修复真实缺陷并复验；
+3. 统一递增 `0.87.0`（`pyproject.toml`、`uv.lock`、`CONTRACT_VERSION`、`contract_signatures.json`、`test_contract_version.py`、双语 `README`）、跑通最终全量门禁，再执行 `sin` 桥接器 `c4 0.9.0-rc.8` 升级与 macOS／Windows 11 双机实装验收。

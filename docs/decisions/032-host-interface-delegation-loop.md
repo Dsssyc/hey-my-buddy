@@ -64,7 +64,7 @@
    - `checkout`：`worktree`、`existing` 或 `none`，见第 7 条；
    - `access`：`read`、`write` 或 `full`，`full` 要写理由；
    - `writeScope` 与 `inputs`：只用于 `worktree` 与 `existing`；`inputs` 列出要带上的未跟踪文件，可以是空列表；
-   - `expectedSeconds`：必填，是 Host 对任务大小的判断。它只用于提醒与 Router 的输入，不打断工作；这一条修改 ADR-022 里默认半小时的规定，其余提醒规则照旧；
+   - `expectedSeconds`：必填，是 Host 对任务大小的判断，用于 Router 负载估算与控制台只读展示，不打断工作也不触发执行提醒（见 [ADR-022](022-expected-duration-and-graceful-stop.md) 2026-12-24 修订）；
    - **只在用到时填写：** Lead 的委派权（只在用户要求时）、标为修正的关系（`fixes`）。
 
    **删掉的：** `requestId`、`owner`、`buddyLocked`、`macroTask` 与 `macroTaskOf`、基础的种类与 `includeUntracked`。`exclusiveResources` 与 `requiredCapabilities` 在执行计划里只读查日常黑板：没人用就删，有人用就保留为条件字段；能从 `access` 推出的能力由机制加上。

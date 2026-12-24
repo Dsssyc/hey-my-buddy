@@ -275,7 +275,7 @@ The fixed artifact the blackboard makes of a checkout's content when a turn ends
 _Avoid_: 第 N 封 (say 第 N 回合的封存), 快照
 
 **预期时长 / expected duration**:
-When the Host expects a micro task to be done, given with every micro task as the Host's judgment of its size; the Router reads it too. Reaching it stops nothing; it is the moment the Host is reminded to look, and the reminder repeats each time the same span passes again.
+When the Host expects a micro task to be done, given with every micro task as the Host's judgment of its size for Router load estimation and neutral console display. Reaching it stops nothing and emits no reminder; prolonged inactivity is reported solely by native silence.
 _Avoid_: timeout, deadline, time limit (for delegated work)
 
 **有序收尾 / wrap-up**:
