@@ -118,7 +118,7 @@ class ContractVersionTests(unittest.TestCase):
             "node_pair", "node_revoke", "node_list", "node_rename", "node_account_scope",
         })
         self.assertEqual({name for name in names if name.startswith("mesh_")}, {
-            "mesh_configure", "mesh_invite", "mesh_pair",
+            "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair",
         })
 
     def test_bare_imports_do_not_load_fastdb_or_numpy(self):
@@ -177,7 +177,7 @@ class ContractVersionTests(unittest.TestCase):
 
     def test_pairing_fact_field_changes_the_fact_digest(self):
         changed = deepcopy(node_control.PAIRING_FACT_SCHEMAS)
-        changed["claim_invite"]["request"]["optional"].pop("reverseToken")
+        changed["claim_invite"]["request"]["required"].pop("reverseToken")
         self.assertNotEqual(_fact_digest(node_control.NODE_FACT_SCHEMAS, changed),
                             _fact_digest(node_control.NODE_FACT_SCHEMAS))
         self.assertEqual(set(node_control.PAIRING_FACT_SCHEMAS), {"preview", "claim_invite"})

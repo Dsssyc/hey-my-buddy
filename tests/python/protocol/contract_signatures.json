@@ -1,19 +1,19 @@
 {
-  "contractVersion": "0.86.0",
-  "sha256": "7473b342e46d9f68c19816c1015f48a697b8b5027576ef6b829a6e4d56a75997",
+  "contractVersion": "0.87.0",
+  "sha256": "749c17088829382b7abe6cc77c2ce838cd37b8d0c064da1976d39863023c5954",
   "node": {
     "astSha256": "b8944bac8e687679cd208a9245a2899df83884bc662483bae32d2346c3ec1752",
     "descriptorSha256": {
-      "NodePairing": "edfb2280403347d65dbf5a8fb7392602fe6ba57ffd071c5eccda58df8f88acc6",
-      "NodeControl": "bee334880c6a001faa076afefc94e67688e29f281a6b6c6dc8255b4a100bda91",
-      "NodeExecutionSink": "73bc4cfcc126c0a2b5d1f659ad1a4a214ba1fb9f687b46cbb0b750989c19709d",
-      "BoardInput": "7ce56897f81eeae2a1bc3a8d61df861d0a0405a1f221bc7aee614e16efbf3f94"
+      "NodePairing": "c458276f16154777502446f754b24b943d8aacabfd4b74c8f96b6183fd952864",
+      "NodeControl": "bab9d296af149fed53da8fe2d8d0597816be439172e4271ded0252445c1938de",
+      "NodeExecutionSink": "a70e13f9879a26b4bf743f7195bb2a3dc25266079b4bfb7a16f1a2d0c0ed5dc9",
+      "BoardInput": "ef7b2a985a69c0aa37585e22ba72a7440fc2ca539ca741ca7b4c4ff74930fe7d"
     },
     "payloadSha256": {
       "ENVELOPE_SPEC": "3c0ea1495b07e64e20e43d4fb7cfae1d27b7cf240be819d405c397edf67f4098",
       "CHUNK_SPEC": "04ab9a085987da78ce8c0daacda0b27795e2ae47490983764431df96a3bf228b",
       "HINT_SPEC": "b00b8d4493cf57b13888016476f412a940b3dc7f12dcc77a5a602ba886b1585b"
     },
-    "factsSha256": "38c62004c830910cb0d2e7a15ef078e2457b79e915c861d3e737950087144938"
+    "factsSha256": "310e62925e163f945bf16076a8e28233b3167379b86fa73314527b17c322f74c"
   }
 }

@@ -55,7 +55,7 @@ wheels = [
 
 [[package]]
 name = "hey-my-buddy"
-version = "0.86.12"
+version = "0.87.0"
 source = { editable = "." }
 dependencies = [
     { name = "c-two", extra = ["fastdb"] },
