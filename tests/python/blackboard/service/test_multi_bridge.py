@@ -327,6 +327,63 @@ class MultiBridgeTests(unittest.TestCase):
                                                   'name': 'hmb-board-input-' + self.peer_board})
         self.assertEqual(pull.call_args.args[1], token)
 
+    def test_pull_board_input_streams_without_fixed_total_timeout_and_honors_cancel(self):
+        from contextlib import nullcontext
+        from hashlib import sha256
+        from hey_my_buddy.protocol import node_client
+        from hey_my_buddy.protocol.node_control import encode_chunk
+
+        payload = b'0123456789' * 4
+        fact = {'boardId': self.board, 'nodeId': self.node, 'taskId': 't1', 'attemptId': 'a1', 'generation': 1,
+                'sha256': sha256(payload).hexdigest(), 'sizeBytes': len(payload)}
+        endpoint = {'address': 'http://127.0.0.1:2', 'ipcRoot': None, 'name': 'hmb-board-input-' + self.board}
+
+        class FakeStream:
+            def __init__(self, chunks):
+                self._chunks = chunks
+                self.closed = False
+
+            def __iter__(self):
+                return iter(self._chunks)
+
+            def close(self, timeout=2):
+                self.closed = True
+
+        stream = FakeStream([encode_chunk(0, payload[:20]), encode_chunk(1, payload[20:])])
+        client = Mock()
+        client.pull_input.return_value = stream
+        runtime = Mock()
+        runtime.connect.return_value = Mock()
+        destination = self.root / 'pulled-input.tar'
+        with (patch.object(node_client.cc, 'Runtime', return_value=runtime),
+              patch.object(node_client.cc, 'close'),
+              patch.object(node_client.cc, 'with_call_options', return_value=nullcontext(client)) as options):
+            node_client.pull_board_input(endpoint, 'a' * 64, fact, destination)
+        self.assertIsNone(options.call_args.kwargs['timeout'])
+        self.assertEqual(destination.read_bytes(), payload)
+        self.assertTrue(stream.closed)
+
+        # Cancellation aborts mid-stream without leaving staging files behind.
+        aborted = [False]
+
+        def chunk_iter():
+            yield encode_chunk(0, payload[:20])
+            aborted[0] = True
+            yield encode_chunk(1, payload[20:])
+
+        cancel_stream = FakeStream(chunk_iter())
+        client.pull_input.return_value = cancel_stream
+        cancel_dest = self.root / 'cancelled-input.tar'
+        with (patch.object(node_client.cc, 'Runtime', return_value=runtime),
+              patch.object(node_client.cc, 'close'),
+              patch.object(node_client.cc, 'with_call_options', return_value=nullcontext(client))):
+            with self.assertRaises(BoardError) as error:
+                node_client.pull_board_input(endpoint, 'a' * 64, fact, cancel_dest, cancelled=lambda: aborted[0])
+        self.assertEqual(error.exception.code, 'NODE_INPUT_CANCELLED')
+        self.assertFalse(cancel_dest.exists())
+        self.assertEqual(list(self.root.glob('.node-stream-*')), [])
+        self.assertTrue(cancel_stream.closed)
+
     def test_mesh_matching_conflict_precedes_add_and_in_use_blocks_remove(self):
         references = {}
         with patch('hey_my_buddy.blackboard.service.bridge_manager.C4RelaySupervisor', FakeRelay):

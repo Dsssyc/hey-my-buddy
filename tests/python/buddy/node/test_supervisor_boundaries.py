@@ -311,7 +311,7 @@ class SupervisorBoundaryTests(unittest.TestCase):
         preparing, release = Event(), Event()
         self.addCleanup(release.set)
         self.supervisor.archives = Archives(self.root, self.ledger)
-        self.supervisor.fetch_input = lambda *_: None
+        self.supervisor.fetch_input = lambda *_, **__: None
 
         def prepare(*_):
             preparing.set()

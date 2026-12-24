@@ -9,6 +9,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tarfile
 import uuid
@@ -58,6 +59,7 @@ class Supervisor:
         self._files = ThreadPoolExecutor(max_workers=min(4, ledger.capacity), thread_name_prefix="node-files")
         self._file_jobs = {}
         self._retry_at = {}
+        self._input_cancels = {}
         self.handles = {}
         self.members = {}
         self.source = identities._SystemSource()
@@ -70,6 +72,8 @@ class Supervisor:
             if job[0] not in working and future.done():
                 del self._file_jobs[job]
                 self._retry_at.pop(job, None)
+                if job[1] == "input":
+                    self._input_cancels.pop(job[0], None)
         for row in rows:
             key = Attempt.from_row(row)
             if row["status"] == "sealing":
@@ -79,6 +83,8 @@ class Supervisor:
             self._advance(key, row)
 
     def close(self):
+        for cancel in self._input_cancels.values():
+            cancel.set()
         self._files.shutdown(cancel_futures=True)
 
     def _file_job(self, key, operation, fn, *args):
@@ -107,11 +113,15 @@ class Supervisor:
         intent = directory / "spawn.intent"
         if not native_path(intent).exists():
             if row["cancel_requested"]:
+                cancel = self._input_cancels.get(key)
+                if cancel is not None:
+                    cancel.set()
                 future = self._file_jobs.get((key, "input"))
                 if future is not None and not (future.cancel() or future.done()):
                     return
                 self._file_jobs.pop((key, "input"), None)
                 self._retry_at.pop((key, "input"), None)
+                self._input_cancels.pop(key, None)
                 self.archives.observe_stop(key, "spawn-not-started", None)
             elif not self.draining.is_set():
                 self._spawn(key, self.ledger.get(key))
@@ -314,9 +324,11 @@ class Supervisor:
                     # Fetch, prepare and publish run as one background file job:
                     # a slow bundle unbundle must never keep this tick from
                     # observing stops or cancelling other attempts.
+                    cancel = self._input_cancels.setdefault(key, threading.Event())
                     if not self._file_job(key, "input", self._prepare_launch_input, key,
-                                          launch["executionInput"], download, startup_path):
+                                          launch["executionInput"], download, startup_path, cancel):
                         return
+                    self._input_cancels.pop(key, None)
                     if self.ledger.get(key)["stopped"]:
                         return
                 launch["command"] = [sys.executable, "-m", ENTRY_MODULES['hey_my_buddy']['execution'],
@@ -416,13 +428,13 @@ class Supervisor:
                     self.ledger.set_probe(key, True)
                     raise
 
-    def _prepare_launch_input(self, key, reference, download, startup_path):
+    def _prepare_launch_input(self, key, reference, download, startup_path, cancel):
         """Fetch, materialize and publish one launch input on a background thread.
 
         Transport failures on the fetch itself stay transient and are retried by
         the file job; unusable launch material settles the attempt for good.
         """
-        self.fetch_input(key, reference, download)
+        self.fetch_input(key, reference, download, cancelled=cancel.is_set)
         try:
             material = self._prepare_input(key, download)
             spec = material["claim"]["task"]["spec"]

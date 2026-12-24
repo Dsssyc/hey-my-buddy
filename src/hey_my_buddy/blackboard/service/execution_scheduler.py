@@ -630,7 +630,7 @@ class ExecutionScheduler:
         manifest = retained / "members.json"
         if row["archive_sha256"] is None:
             download = retained / "result.tar"
-            self.client.pull_archive(binding | {"archiveSha256": archive_sha}, download, timeout=60)
+            self.client.pull_archive(binding | {"archiveSha256": archive_sha}, download, timeout=None)
             try:
                 members = unpack_execution_archive(download, retained, binding=binding,
                                                    request_sha256=row["request_sha256"], receipt_sha256=receipt_sha,

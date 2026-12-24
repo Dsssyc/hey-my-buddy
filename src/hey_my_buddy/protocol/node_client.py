@@ -42,7 +42,7 @@ def dispatch_input_path(root, fact, *, portable=False):
     return attempt_directory(root, fact) / ("input.tar" if portable else "execution-input.json")
 
 
-def pull_board_input(endpoint, token, fact, destination):
+def pull_board_input(endpoint, token, fact, destination, *, timeout=None, cancelled=None):
     """Retain only a complete, verified input on the receiving node."""
     runtime = cc.Runtime(inherit_env=False)
     with ExitStack() as resources:
@@ -54,11 +54,11 @@ def pull_board_input(endpoint, token, fact, destination):
         resources.callback(cc.close, proxy)
         metadata = {BOARD_ID_METADATA: fact["boardId"], NODE_ID_METADATA: fact["nodeId"], "token": token,
                     INPUT_BINDING_METADATA: canonical_json(fact)}
-        with cc.with_call_options(proxy, metadata=metadata, timeout=30) as client, encode_envelope(fact) as request:
+        with cc.with_call_options(proxy, metadata=metadata, timeout=timeout) as client, encode_envelope(fact) as request:
             stream = client.pull_input(request)
             try:
                 return _download_chunks(stream, destination, fact["sha256"], size=fact["sizeBytes"],
-                                        error_prefix="NODE_INPUT")
+                                        error_prefix="NODE_INPUT", cancelled=cancelled)
             finally:
                 stream.close(timeout=2)
 
@@ -80,7 +80,7 @@ def private_node_path(root: Path, path: str) -> Path:
     return root / relative
 
 
-def _download_chunks(stream, destination, sha256, *, size=None, error_prefix):
+def _download_chunks(stream, destination, sha256, *, size=None, error_prefix, cancelled=None):
     digest = hashlib.sha256()
     count = 0
     output = native_path(Path(destination).absolute())
@@ -90,6 +90,8 @@ def _download_chunks(stream, destination, sha256, *, size=None, error_prefix):
             staging = native_path(Path(file.name))
             for expected, chunk in enumerate(stream):
                 with chunk:
+                    if cancelled is not None and cancelled():
+                        raise BoardError(f"{error_prefix}_CANCELLED", "Node stream was cancelled")
                     seq, data = decode_chunk(chunk)
                 count += len(data)
                 if seq != expected or not data:

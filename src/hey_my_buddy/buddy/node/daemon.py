@@ -676,7 +676,7 @@ class NodeRuntime:
         return Supervisor(self.root, self.ledger, self.archives, self._closing, board_state=self.board_state,
                           local_board_id=self.local_board_id, fetch_input=self.fetch_input, wake=self.wake.set)
 
-    def fetch_input(self, key, reference, destination):
+    def fetch_input(self, key, reference, destination, *, cancelled=None):
         from ...protocol.node_client import pull_board_input
 
         if self.is_local_board(key.board_id):
@@ -694,7 +694,7 @@ class NodeRuntime:
         token = entry if isinstance(entry, str) else entry.get("token") if isinstance(entry, dict) else None
         if token is None:
             raise BoardError("NODE_INPUT_UNAVAILABLE", "Execution node has no credential for this board")
-        pull_board_input(endpoint, token, key.fact() | reference, destination)
+        pull_board_input(endpoint, token, key.fact() | reference, destination, cancelled=cancelled)
 
     def prepare_harness(self, key, fact):
         material = attempt_material(self.root, key)
