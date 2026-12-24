@@ -172,6 +172,10 @@ for line in sys.stdin:
                   'toolName': snapshot_name})
             continue
         if case.startswith('snapshot-'):
+            send({'id':f'reply-language-{session}','method':'session/readReplyLanguage',
+                  'params':{'sessionId':f's-{session}'}})
+            lang_reply = json.loads(sys.stdin.readline())
+            assert lang_reply['error']['code'] == -32601
             seq = 1
             for call_id, args in (('page', {'limit': 5}), ('error', {'offset': 999})):
                 name = 'rogue_tool' if snapshot_fault == 'rogue' else snapshot_name

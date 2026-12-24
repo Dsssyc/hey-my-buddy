@@ -61,6 +61,16 @@ NATIVE_NOTIFICATION_METHODS = frozenset({
     "computer-use/operation-event", "v4/telemetry/event", "v4/telemetry/model-request-metrics",
     "v4/conversation/frame", "v4/conversation/contextCompositionChanged",
 })
+#: Non-interactive host queries ZCode's runtime emits unconditionally during
+#: session startup or turn setup even in a no-tool session (bundled official-
+#: plugin MCP auth headers since 0.17.1; reply-language preference read since
+#: 0.18.0). No Host answer exists (ADR-030), so both tool and no-tool runs
+#: refuse them with -32601 and retain unsupported evidence instead of a denied
+#: interaction.
+_UNSUPPORTED_NO_TOOL_REQUESTS = frozenset({
+    "interaction/requestOfficialMcpAuthHeaders",
+    "session/readReplyLanguage",
+})
 
 
 class NativeError(Exception):
@@ -727,11 +737,7 @@ class NativeConnection:
             if message["method"] == "session/requestRuntimePreferences":
                 self.answer_runtime_preferences(message)
                 return
-            if message["method"] == "interaction/requestOfficialMcpAuthHeaders":
-                # ZCode CLI 0.17.1 requests bundled official-plugin MCP auth
-                # headers during session/create even in a no-tool session. No
-                # Host answer exists (ADR-030), so refuse with -32601 and
-                # retain unsupported evidence instead of a denied interaction.
+            if message["method"] in _UNSUPPORTED_NO_TOOL_REQUESTS:
                 self.unsupported_request(message)
                 self.send({"id": message["id"], "error": {"code": -32601, "message": "This host does not support this request"}})
                 return
