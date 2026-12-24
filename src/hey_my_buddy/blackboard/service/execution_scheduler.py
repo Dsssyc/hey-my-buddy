@@ -57,9 +57,10 @@ class NodeScheduler:
     def wake(self, task_ids=None):
         self._wake.set()
         with self._lock:
-            for worker in self._workers.values():
-                worker.wake()
-                worker.request_stops()
+            workers = tuple(self._workers.values())
+        for worker in workers:
+            worker.wake()
+            worker.request_stops()
 
     def _run(self):
         while not self._stopping.is_set():
@@ -70,10 +71,11 @@ class NodeScheduler:
                     desired[node_id] = self.nodes.get(node_id, require_relay=False)
                 except BoardError:
                     continue
+            detaching = []
             with self._lock:
                 for node_id, worker in list(self._workers.items()):
-                    if desired.get(node_id) is not worker.node:
-                        worker.detach()
+                    if desired.get(node_id) is not worker.node and not worker.detached:
+                        detaching.append(worker)
                     if worker.detached and not worker.reconciling:
                         del self._workers[node_id]
                 for node_id, handle in desired.items():
@@ -81,6 +83,10 @@ class NodeScheduler:
                         worker = ExecutionScheduler(self.service, handle, live_registry=self.live_registry)
                         self._workers[node_id] = worker
                         worker.start()
+            for worker in detaching:
+                worker.detach()
+            if detaching:
+                self._wake.set()
             self._wake.wait(ExecutionScheduler.TICK_SECONDS)
 
     def request_catalog_sync(self, node_id=None):
@@ -117,8 +123,8 @@ class NodeScheduler:
             self._thread.join()
         with self._lock:
             workers = tuple(self._workers.values())
-            for worker in workers:
-                worker.detach()
+        for worker in workers:
+            worker.detach(clear_issue=False)
         # Workers can publish Board changes while leaving a tick. Joining
         # outside the pool lock lets those callbacks finish before teardown.
         for worker in workers:
@@ -178,12 +184,13 @@ class ExecutionScheduler:
     def reconciling(self):
         return self._thread.is_alive() or self._stops.is_alive()
 
-    def detach(self):
+    def detach(self, *, clear_issue: bool = True):
         self._auth_revoked.clear()
-        self.store.clear_service_issue(f"catalog-sync:{self.node.node_id}")
         self._stopping.set()
         self.wake()
         self._stop_wake.set()
+        if clear_issue:
+            self.store.clear_service_issue(f"catalog-sync:{self.node.node_id}")
 
     def join(self, *, timeout=None):
         """Wait for Board work to finish. The client owns hint-stream closure."""
