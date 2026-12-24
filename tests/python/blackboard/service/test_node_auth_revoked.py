@@ -82,12 +82,10 @@ class AuthRevokedTests(unittest.TestCase):
                 store.record_service_issue('catalog-sync:remote', BoardError('C4_UNAVAILABLE', 'timed out'))
                 node_a = SimpleNamespace(node_id='remote', is_local=False, client=Mock(),
                                          binding={'nodeId': 'remote', 'boardId': 'board'})
-                node_b = SimpleNamespace(node_id='remote', is_local=False, client=Mock(),
-                                         binding={'nodeId': 'remote', 'boardId': 'board'})
-                current = [node_a]
+                active = [True]
                 nodes = Mock()
-                nodes.active_ids.side_effect = lambda: ('remote',)
-                nodes.get.side_effect = lambda node_id, require_relay=False: current[0]
+                nodes.active_ids.side_effect = lambda: ('remote',) if active[0] else ()
+                nodes.get.side_effect = lambda node_id, require_relay=False: node_a
                 service = SimpleNamespace(store=store, control={})
                 pool = NodeScheduler(service, nodes, live_registry=Mock())
                 # Wire the real post-commit board notification path that daemon.py uses.
@@ -95,26 +93,30 @@ class AuthRevokedTests(unittest.TestCase):
                 worker = ExecutionScheduler(service, node_a, live_registry=Mock())
                 pool._workers['remote'] = worker
 
-                # Trigger handle replacement inside NodeScheduler._run() while a
+                # Trigger worker detachment inside NodeScheduler._run() while a
                 # real catalog-sync service issue exists: clear_service_issue()
                 # notifies store.on_change -> pool.wake() and must not deadlock.
-                replaced = threading.Event()
+                detached = threading.Event()
                 original_detach = worker.detach
 
                 def observed_detach(*args, **kwargs):
                     original_detach(*args, **kwargs)
-                    replaced.set()
+                    detached.set()
 
                 worker.detach = observed_detach
-                current[0] = node_b
+                active[0] = False
                 pool.start()
                 try:
-                    self.assertTrue(replaced.wait(timeout=3.0), 'NodeScheduler._run() deadlocked during detach')
+                    self.assertTrue(detached.wait(timeout=3.0), 'NodeScheduler._run() deadlocked during detach')
                     self.assertTrue(worker.detached)
                     with store.db.read() as db:
                         self.assertIsNone(db.execute(
                             "SELECT 1 FROM service_issues WHERE stage='catalog-sync:remote'").fetchone())
-                    # Re-insert an issue before stop() to verify shutdown detach also never deadlocks or writes.
+                    # Re-insert an issue and attach a matching worker before stop()
+                    # so only stop() detaches it (and must not deadlock or write).
+                    with pool._lock:
+                        active[0] = True
+                        pool._workers['remote'] = ExecutionScheduler(service, node_a, live_registry=Mock())
                     store.record_service_issue('catalog-sync:remote', BoardError('C4_UNAVAILABLE', 'again'))
                 finally:
                     stopped = threading.Event()
