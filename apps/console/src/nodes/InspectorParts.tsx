@@ -107,11 +107,11 @@ export function BridgePicker({ bridges, value, onChange, active = true }: {
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!active) {
+    if (!active || bridges.length < 2) {
       setOpen(false);
       setQuery("");
     }
-  }, [active]);
+  }, [active, bridges.length]);
 
   const selected = bridges.find(item => item.bridgeId === value) ?? bridges[0];
   const filtered = useMemo(() => {
@@ -167,7 +167,7 @@ export function BridgePicker({ bridges, value, onChange, active = true }: {
       {showSearch && <div className="border-b p-2">
         <Input type="search" value={query} autoFocus onChange={event => setQuery(event.target.value)}
           onKeyDown={event => {
-            if (event.key === "ArrowDown") {
+            if (event.key === "ArrowDown" && !event.nativeEvent.isComposing) {
               const first = listRef.current?.querySelector<HTMLButtonElement>('[role="option"]');
               if (first) { event.preventDefault(); first.focus(); }
             }

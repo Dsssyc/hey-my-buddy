@@ -164,7 +164,11 @@ class NodeReconciliationTests(BoardTestCase):
         observation = self.wire_node_owner_archive()
         self.client.query_attempt.return_value = observation
         self.scheduler._observe(self.row())
-        self.assertIsNone(self.client.pull_archive.call_args.kwargs['timeout'])
+        from hey_my_buddy.protocol.node_client import stream_transfer_timeout
+        self.assertAlmostEqual(
+            self.client.pull_archive.call_args.kwargs['timeout'],
+            stream_transfer_timeout(observation['archiveBytes'], base_seconds=60.0),
+        )
         with self.store.db.read() as connection:
             attempt = self.store._attempt_row(connection, self.attempt_id)
             result = json.loads(attempt['result_json'])

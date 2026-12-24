@@ -359,7 +359,11 @@ class MultiBridgeTests(unittest.TestCase):
               patch.object(node_client.cc, 'close'),
               patch.object(node_client.cc, 'with_call_options', return_value=nullcontext(client)) as options):
             node_client.pull_board_input(endpoint, 'a' * 64, fact, destination)
-        self.assertIsNone(options.call_args.kwargs['timeout'])
+        self.assertAlmostEqual(
+            options.call_args.kwargs['timeout'],
+            node_client.stream_transfer_timeout(len(payload)),
+        )
+        self.assertGreater(node_client.stream_transfer_timeout(112 * 1024 * 1024), 900.0)
         self.assertEqual(destination.read_bytes(), payload)
         self.assertTrue(stream.closed)
 

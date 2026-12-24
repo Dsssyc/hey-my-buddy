@@ -22,7 +22,7 @@ from ...protocol.execution import RECEIPT, fsync_json, read_execution_receipt
 from ...protocol.node_control import node_transport_failed
 from ...protocol.remote_redaction import redact_remote_report
 from ...protocol.node_client import (
-    private_node_path, publish_node_artifact, unpack_execution_archive,
+    private_node_path, publish_node_artifact, stream_transfer_timeout, unpack_execution_archive,
 )
 from ..tasks.interruption import attempt_private_adapter
 
@@ -630,7 +630,10 @@ class ExecutionScheduler:
         manifest = retained / "members.json"
         if row["archive_sha256"] is None:
             download = retained / "result.tar"
-            self.client.pull_archive(binding | {"archiveSha256": archive_sha}, download, timeout=None)
+            self.client.pull_archive(
+                binding | {"archiveSha256": archive_sha}, download,
+                timeout=stream_transfer_timeout(observation.get("archiveBytes"), base_seconds=60.0),
+            )
             try:
                 members = unpack_execution_archive(download, retained, binding=binding,
                                                    request_sha256=row["request_sha256"], receipt_sha256=receipt_sha,

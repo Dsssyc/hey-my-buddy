@@ -42,8 +42,20 @@ def dispatch_input_path(root, fact, *, portable=False):
     return attempt_directory(root, fact) / ("input.tar" if portable else "execution-input.json")
 
 
+STREAM_TIMEOUT_BASE_SECONDS = 30.0
+STREAM_MIN_BYTES_PER_SECOND = 128 * 1024
+
+
+def stream_transfer_timeout(size_bytes: int | None, *, base_seconds: float = STREAM_TIMEOUT_BASE_SECONDS) -> float:
+    """Derive a finite total stream deadline from the bound payload size."""
+    if isinstance(size_bytes, int) and not isinstance(size_bytes, bool) and size_bytes > 0:
+        return base_seconds + size_bytes / STREAM_MIN_BYTES_PER_SECOND
+    return base_seconds
+
+
 def pull_board_input(endpoint, token, fact, destination, *, timeout=None, cancelled=None):
     """Retain only a complete, verified input on the receiving node."""
+    effective_timeout = stream_transfer_timeout(fact.get("sizeBytes")) if timeout is None else timeout
     runtime = cc.Runtime(inherit_env=False)
     with ExitStack() as resources:
         resources.callback(runtime.shutdown, timeout=2)
@@ -54,7 +66,7 @@ def pull_board_input(endpoint, token, fact, destination, *, timeout=None, cancel
         resources.callback(cc.close, proxy)
         metadata = {BOARD_ID_METADATA: fact["boardId"], NODE_ID_METADATA: fact["nodeId"], "token": token,
                     INPUT_BINDING_METADATA: canonical_json(fact)}
-        with cc.with_call_options(proxy, metadata=metadata, timeout=timeout) as client, encode_envelope(fact) as request:
+        with cc.with_call_options(proxy, metadata=metadata, timeout=effective_timeout) as client, encode_envelope(fact) as request:
             stream = client.pull_input(request)
             try:
                 return _download_chunks(stream, destination, fact["sha256"], size=fact["sizeBytes"],
@@ -602,7 +614,8 @@ class NodeClient:
         return self.call("set_local_buddy_enabled", fact, timeout=timeout)
 
     def pull_archive(self, fact: dict, destination: Path, *, timeout=None) -> Path:
-        with self.archive_stream(fact, timeout=timeout) as stream:
+        effective_timeout = stream_transfer_timeout(fact.get("archiveBytes"), base_seconds=60.0) if timeout is None else timeout
+        with self.archive_stream(fact, timeout=effective_timeout) as stream:
             return _download_chunks(stream, destination, fact["archiveSha256"], error_prefix="NODE_ARCHIVE")
 
     def close(self) -> bool:
