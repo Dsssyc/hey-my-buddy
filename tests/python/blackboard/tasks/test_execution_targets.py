@@ -257,10 +257,18 @@ class ExecutionTargetTests(WorkflowTestCase):
         past = (datetime.fromisoformat(now) - timedelta(seconds=901)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         with self.store.db.write() as db:
             db.execute("UPDATE attempts SET started_at=? WHERE attempt_id=?", (past, attempt_id))
-            self.store.insert_attempt_dispatch(db, attempt_id, "a" * 64, {"location": "fixture"})
+            self.store.insert_attempt_dispatch(db, attempt_id, None, None)
             row = self.store.attempt_dispatch(db, attempt_id)
+            self.assertEqual(row["dispatch_state"], "preparing-input")
             self.assertEqual(row["node_id"], FIXTURE_NODE_ID)
             self.assertEqual(execution_target(db, row["node_id"]), run["executionTarget"])
+        self.assertIsNone(reminders.collect(self.store))
+        with self.store.db.write() as db:
+            db.execute(
+                "UPDATE attempt_dispatches SET request_sha256=?,input_ref_json=?,dispatch_state='pending-unstarted'"
+                " WHERE attempt_id=?",
+                ("a" * 64, '{"location":"fixture"}', attempt_id),
+            )
         self.assertIsNone(reminders.collect(self.store))
         with self.store.db.write() as db:
             self.store.update_attempt_dispatch(db, attempt_id, dispatch_state="busy-backoff", retry_after=now)

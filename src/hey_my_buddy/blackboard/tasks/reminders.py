@@ -84,7 +84,7 @@ def _scan(store, connection, now: str, instant: float, *, record: bool) -> tuple
         "SELECT a.attempt_id, a.task_id, a.adapter, a.started_at FROM attempts a JOIN tasks t ON t.task_id=a.task_id"
         " WHERE a.execution_state IN ('starting','executing','uncertain')"
         " AND NOT EXISTS (SELECT 1 FROM attempt_dispatches d WHERE d.attempt_id=a.attempt_id"
-        " AND d.dispatch_state IN ('pending-unstarted','busy-backoff'))"
+        " AND d.dispatch_state IN ('preparing-input','pending-unstarted','busy-backoff'))"
         " AND a.result_json IS NULL AND t.active_attempt_id=a.attempt_id"
     ).fetchall()
     for attempt in attempts:
@@ -137,7 +137,7 @@ def pending(connection, task):
         " AND json_extract(e.payload_json,'$.reminderId')=r.reminder_id"
         " WHERE t.task_id=? AND a.execution_state NOT IN ('finalizing','finished') AND a.result_json IS NULL"
         " AND NOT EXISTS (SELECT 1 FROM attempt_dispatches d WHERE d.attempt_id=a.attempt_id"
-        " AND d.dispatch_state IN ('pending-unstarted','busy-backoff'))"
+        " AND d.dispatch_state IN ('preparing-input','pending-unstarted','busy-backoff'))"
         ' AND r.delivery_id IS NULL ORDER BY r.reminder_id LIMIT 1',
         (task['task_id'],),
     ).fetchone()
