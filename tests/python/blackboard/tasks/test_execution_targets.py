@@ -249,7 +249,7 @@ class ExecutionTargetTests(WorkflowTestCase):
                         for row in self.store.model_capacity_rows(db, keys)}
         self.assertEqual(capacity, {FIXTURE_NODE_ID: (1, 1), REMOTE: (1, 1)})
 
-    def test_pending_dispatches_exclude_both_reminders(self):
+    def test_pending_dispatches_exclude_native_silence(self):
         run = self.submit_target(buddy=NAME, expectedSeconds=900)
         claim = self.claim(self.board_, run_id=run["runId"])
         attempt_id = claim["claim"]["attempt"]["attemptId"]
@@ -270,8 +270,8 @@ class ExecutionTargetTests(WorkflowTestCase):
             self.assertEqual(self.store.attempt_dispatch(db, attempt_id)["request_sha256"], "a" * 64)
         reminders.collect(self.store)
         with self.store.db.read() as db:
-            self.assertEqual({row[0] for row in db.execute("SELECT kind FROM attempt_reminders")},
-                             {"expected-duration", "native-silence"})
+            self.assertEqual([tuple(row) for row in db.execute(
+                "SELECT attempt_id,silence_started_at FROM attempt_reminders")], [(attempt_id, past)])
 
     def test_disconnected_remote_consumes_its_shared_quota_but_not_local_process_capacity(self):
         self.store.max_concurrent = 1

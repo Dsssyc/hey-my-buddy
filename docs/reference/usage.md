@@ -33,7 +33,7 @@ Use one macro task per user agenda, created separately with its title and goal. 
 
 Use `buddy: "route"` unless the user has named a buddy. A named buddy is written by its complete name `nodeAlias / harness / provider / model / effort`, as the console's Buddy page lists it, or by the alias the user gave it in the console, compared without regard to case. CLI replies, `get` with `{"buddies":true}` among them, write every buddy by its complete name followed by ` [alias]` when it has one, and that form is accepted too when both parts name the same buddy. `submit` defaults `executionTarget` to `"local"` and binds the local node independently of its display name before resolving buddy names or pins. For remote work, supply the alias or immutable ID of one active paired node in `executionTarget`. Use a remote `worktree` for Git work, or `checkout: "none"` with a path on that node. Routing reports its reasons on the micro task. The console owns model discovery, user preferences and concurrency groups and cooling groups. [Execution node operations](operations.md#execution-nodes-and-networking) covers pairing and the cross-machine verification boundary. [Decision](decision.md) owns routing; routing trouble does not authorize changing user settings.
 
-Supply `expectedSeconds` as an integer from 1 to 86400. It is a reminder and Router input, never a deadline and never a reason to stop the Worker. Include `fixes` only when repairing an accepted micro task, and grant `delegationAuthority` only at the user's explicit request ([Lead](#a-lead-for-a-large-macro-task)).
+Supply `expectedSeconds` as an integer from 1 to 86400. It records the Host’s estimate of task size for Router queue estimates and the console readout. Include `fixes` only when repairing an accepted micro task, and grant `delegationAuthority` only at the user's explicit request ([Lead](#a-lead-for-a-large-macro-task)).
 
 ### 4. Submit the micro task once
 
@@ -99,7 +99,7 @@ Observation and inquiry do not continue or cancel a turn. The service derives th
 
 ## When the wait ends before the task
 
-`wait-timeout` and `unavailable` end only that wait. Expected-duration and native-silence replies are reminders to inspect and wait again, not failure or shutdown evidence. A new execution or service issue ends the wait once with `issue`; tell the user when it needs them and wait again. Reconnect to the same `runId` and follow [host.md](host.md).
+`wait-timeout` and `unavailable` end only that wait. A `native-silence` reply asks the Host to inspect activity and wait again. A new execution or service issue ends the wait once with `issue`; tell the user when it needs them and wait again. Reconnect to the same `runId` and follow [host.md](host.md).
 
 ## Cancellation and stopping
 

@@ -632,6 +632,12 @@ class UpgradeFixtureTests(unittest.TestCase):
                     expected.append(tuple(values[column] for column in names))
                 self.assertEqual([tuple(row[actual_columns.index(column)] for column in names) for row in actual],
                                  expected)
+            elif name == 'attempt_reminders':
+                retained = ('rowid', 'reminder_id', 'attempt_id', 'silence_started_at',
+                            'last_native_event_at', 'tool_in_progress', 'created_at', 'delivery_id')
+                expected = [dict(zip(old_columns[name], row)) for row in original]
+                self.assertEqual(actual, [tuple(row[column] for column in retained)
+                                          for row in expected if row['kind'] == 'native-silence'])
             elif name == 'attempt_process_identities':
                 keep = [i for i, column in enumerate(identity_columns) if column != 'process_group_id']
                 self.assertEqual(actual, [tuple(row[i] for i in keep) for row in original])
@@ -1110,7 +1116,9 @@ class UpgradeFixtureTests(unittest.TestCase):
                       'attempt_reminders', 'workflow_routes', 'workflow_continuations', 'workspace_reservations',
                       'attempt_interruptions', 'attempt_shutdown_evidence', 'attempt_process_identities'):
             self.assertGreater(connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0], 0, table)
-        self.assertEqual({row[0] for row in connection.execute('SELECT kind FROM attempt_reminders')},
+        self.assertEqual([row[0] for row in connection.execute('SELECT reminder_id FROM attempt_reminders')], [2])
+        self.assertEqual({json.loads(row[0])['kind'] for row in connection.execute(
+            "SELECT payload_json FROM events WHERE kind='attempt.reminder'")},
                          {'expected-duration', 'native-silence'})
         self.assertEqual({row[0] is None for row in connection.execute('SELECT attempt_id FROM workflow_suggestions')},
                          {True, False})

@@ -616,9 +616,9 @@ def _delete_rows(store, connection, scope, deletion):
         ('router_dispatches',[('decision_id',d),('task_id',t)]),('router_requests',[('decision_id',d)]),
         ('decision_requests',[('decision_id',d),('task_id',t),('attempt_id',a)]),('evaluation_decisions',[('decision_id',d)])]:
         remove(table,*conditions)
-    for table in ('messages','artifacts','resource_claims','attempt_activity','attempt_reminders'):
+    for table in ('messages','artifacts','resource_claims','attempt_activity'):
         remove(table,('task_id',t),('attempt_id',a))
-    for table in ('attempt_process_identities','attempt_interruptions','attempt_shutdown_evidence','execution_issues','attempt_dispatches'):
+    for table in ('attempt_process_identities','attempt_interruptions','attempt_shutdown_evidence','execution_issues','attempt_dispatches','attempt_reminders'):
         remove(table,('attempt_id',a))
     connection.execute("DELETE FROM events WHERE task_id IN (SELECT value FROM json_each(?))"
                        " OR attempt_id IN (SELECT value FROM json_each(?)) OR seq IN (SELECT value FROM json_each(?))"

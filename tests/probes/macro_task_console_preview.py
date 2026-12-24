@@ -2241,9 +2241,9 @@ def attempt_view(entry: dict, item: dict) -> dict:
         **({"providerRejection": item["result"]["result"]["providerRejection"]}
            if item["result"] is not None and "providerRejection" in item["result"]["result"] else {}),
         "releaseReason": item["releaseReason"],
-        "reminders": ({"overdue": True, "possiblyStuck": True, "lastNativeEventAt": instant(9, 40), "toolInProgress": False}
+        "reminders": ({"possiblyStuck": True, "lastNativeEventAt": instant(9, 40), "toolInProgress": False}
                       if entry["runId"] == "preview-run-a3"
-                      else {"overdue": False, "possiblyStuck": False, "lastNativeEventAt": None, "toolInProgress": False}),
+                      else {"possiblyStuck": False, "lastNativeEventAt": None, "toolInProgress": False}),
         **({"result": item["result"]} if item["result"] is not None else {}),
     }
 
@@ -4464,9 +4464,9 @@ def validate_fixtures() -> list[str]:
                 problems.append(f"{span['spanId']}: execution buddy must not invent an unrecorded effort")
     live = next(span for span in timeline["spans"] if span["spanId"] == "execution:att-a3-1")
     if (live["expectedSeconds"] != 600 or live["reminders"] is None
-            or not live["reminders"]["overdue"] or not live["reminders"]["possiblyStuck"]
+            or not live["reminders"]["possiblyStuck"]
             or [item["inquiryId"] for item in live["inquiries"]] != ["inq-a3-1"]):
-        problems.append("preview-run-a3 must show a live overrun, silence reminder and Host inquiry")
+        problems.append("preview-run-a3 must show the expected duration, silence reminder and Host inquiry")
     if "测试跑了很久还没有结束" in json.dumps(live, ensure_ascii=False):
         problems.append("timeline inquiry must omit question body")
     historic = next(span for span in timeline["spans"] if span["spanId"] == "execution:att-a1-2")

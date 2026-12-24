@@ -98,10 +98,10 @@ describe("timeline drawings follow recorded facts", () => {
     expect(onSelect).toHaveBeenCalledWith(base.rows[0]!.runId, "span:e");
     expect(onOpen).toHaveBeenCalledWith(base.rows[0]!.runId, "span:e");
   });
-  it("draws silence only for the reminder and turns a passed expected mark orange", () => {
-    track([execution({ endAt: null, state: "executing", shutdownConfirmed: false, resultStatus: undefined, reminders: { overdue: true, possiblyStuck: true, lastNativeEventAt: at(20), toolInProgress: false } })]);
+  it("draws a silent tail without an elapsed-duration mark", () => {
+    track([execution({ endAt: null, state: "executing", shutdownConfirmed: false, resultStatus: undefined, reminders: { possiblyStuck: true, lastNativeEventAt: at(20), toolInProgress: false } })]);
     expect(slot("silent-tail")?.getAttribute("x")).toBe("400");
-    expect(slot("expected-mark")?.getAttribute("class")).toBe("stroke-hand-mark");
+    expect(slot("expected-mark")).toBeNull();
     expect(document.querySelectorAll('[data-slot=track-label]').length).toBeGreaterThan(0);
     cleanup(); track([execution({ reminders: null })]);
     expect(slot("silent-tail")).toBeNull(); expect(slot("expected-mark")).toBeNull();

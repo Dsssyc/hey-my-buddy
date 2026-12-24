@@ -31,7 +31,7 @@ ROUTER_SETTINGS_DDL = """CREATE TABLE router_settings (
 , exploration_every INTEGER DEFAULT 5 CHECK (exploration_every IS NULL OR exploration_every >= 2)
 , profile_buddy_id TEXT REFERENCES buddies(buddy_id) ON DELETE RESTRICT);"""
 
-SCHEMA_VERSION = 50
+SCHEMA_VERSION = 51
 DB_FILE = "board.sqlite3"
 SECRET_KEY = "capability_secret"
 AGENT_TOKEN_VERSION = 1
@@ -1417,26 +1417,15 @@ CREATE TABLE IF NOT EXISTS reminder_settings (
 );
 CREATE TABLE IF NOT EXISTS attempt_reminders (
     reminder_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    task_id TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE RESTRICT,
-    attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id) ON DELETE RESTRICT,
-    kind TEXT NOT NULL CHECK (kind IN ('expected-duration','native-silence')),
-    expected_multiple INTEGER,
-    silence_started_at TEXT,
+    attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id),
+    silence_started_at TEXT NOT NULL,
     last_native_event_at TEXT,
-    tool_in_progress INTEGER NOT NULL CHECK (tool_in_progress IN (0,1)),
+    tool_in_progress INTEGER NOT NULL CHECK (tool_in_progress IN (0, 1)),
     created_at TEXT NOT NULL,
-    delivered_at TEXT,
-    delivery_id TEXT UNIQUE,
-    CHECK ((delivered_at IS NULL AND delivery_id IS NULL)
-        OR (delivered_at IS NOT NULL AND delivery_id IS NOT NULL)),
-    CHECK ((kind = 'expected-duration' AND expected_multiple IS NOT NULL
-            AND expected_multiple >= 1 AND silence_started_at IS NULL)
-        OR (kind = 'native-silence' AND expected_multiple IS NULL AND silence_started_at IS NOT NULL))
+    delivery_id TEXT UNIQUE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS attempt_reminders_expected_idx
-    ON attempt_reminders(attempt_id, expected_multiple) WHERE kind = 'expected-duration';
 CREATE UNIQUE INDEX IF NOT EXISTS attempt_reminders_silence_idx
-    ON attempt_reminders(attempt_id, silence_started_at) WHERE kind = 'native-silence';
+    ON attempt_reminders(attempt_id, silence_started_at);
 
 CREATE TABLE IF NOT EXISTS issue_deliveries (
     task_id         TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE RESTRICT,

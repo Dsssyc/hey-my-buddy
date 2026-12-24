@@ -58,7 +58,6 @@ export function TurnPane({ step, ctx, tabs, session }: { step: Step; ctx: Contex
   const rejectionMessage = turn?.providerRejection?.message ?? ending?.rejectionMessage;
   const inputFailure = turn?.inputFailure ?? result?.inputFailure ?? (attempt ? ctx.view.inputFailure : undefined);
   const unknown = step.outcome === "unknown";
-  const reminders = { overdue: attempt?.overdue === true, possiblyStuck: attempt?.possiblyStuck === true };
   const expected = turn?.expectedSeconds ?? null;
   const buddy = turn?.buddy ?? span.buddy;
   const earliest = ctx.inquiries?.items[0] ? Date.parse(ctx.inquiries.items[0].createdAt) : null;
@@ -77,11 +76,11 @@ export function TurnPane({ step, ctx, tabs, session }: { step: Step; ctx: Contex
   const note = inputFailure && !contentPolicy ? t(`inputFailure.stage.${inputFailure.stage}`)
     : rejected && rejectionCode ? [t(`providerRejection.${rejectionCode}`), t("turn.rerouted")].join(" · ")
     : notes.length ? <Joined items={notes} /> : undefined;
-  return <Pane tabs={tabs} footer={running && !confirming ? <LiveActivity footer activity={attempt?.activity ?? null} stuck={reminders.possiblyStuck} nowMs={ctx.nowMs} /> : undefined} title={session ? null :
+  return <Pane tabs={tabs} footer={running && !confirming ? <LiveActivity footer activity={attempt?.activity ?? null} stuck={attempt?.possiblyStuck === true} nowMs={ctx.nowMs} /> : undefined} title={session ? null :
     <PaneTitle title={t("step.turn", { n: index })}
       state={confirming ? t("state.confirmingStop") : rejected ? t("turn.rejected") : running ? t("state.running") : failed ? t("state.failed") : unknown ? t("state.unknown") : t("state.ended")}
       tone={confirming ? "hand" : running ? "live" : rejected ? "past" : failed ? "fail" : unknown ? "hand" : "past"}
-      warnings={[...(reminders.overdue ? [shell("reminders.overdue")] : []), ...(reminders.possiblyStuck ? [shell("reminders.possiblyStuck")] : [])]}
+      warnings={attempt?.possiblyStuck ? [shell("reminders.possiblyStuck")] : []}
       note={note || undefined}>
       <MomentRange start={step.at} end={span.endAt} itemKey={step.key} label={t("step.turn", { n: index })}/>
       {expected !== null && <span className="tabular-nums text-ink3">{t("turn.expected", { time: formatDuration(expected * 1000) })}</span>}

@@ -344,13 +344,13 @@ for (const { locale, refresh, turn, delegate, acceptance, running, stuck, overdu
         await expectDetailWhole(page, { skipTitle: true });
       });
 
-      test("a running turn that is silent: its warnings, its inquiry and the row at the bottom", async ({ page }) => {
+      test("a silent running turn shows the warning, inquiry and live activity", async ({ page }) => {
         await open(page, `#tasks/${A}/preview-run-a3`);
         await expandDetailTimeline(page);
         await expect(chosen(page)).toHaveAccessibleName(new RegExp(turn(1)));
         const title = pane(page).locator("h3").first().locator("..");
         await expect(title).toContainText(running);
-        await expect(title).toContainText(overdue);
+        await expect(title).not.toContainText(overdue);
         await expect(title).toContainText(stuck);
         const warning = title.getByText(stuck, { exact: true });
         expect(await warning.evaluate(node => getComputedStyle(node).color)).toBe(await page.evaluate(() => {

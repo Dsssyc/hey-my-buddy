@@ -9,7 +9,7 @@ from ...errors import BoardError
 from . import (schema_30_31, schema_31_32, schema_32_33, schema_33_34, schema_34_35, schema_35_36,
                schema_36_37, schema_37_38, schema_38_39, schema_39_40, schema_40_41, schema_41_42,
                schema_42_43, schema_43_44, schema_44_45, schema_45_46, schema_46_47, schema_47_48,
-               schema_48_49, schema_49_50)
+               schema_48_49, schema_49_50, schema_50_51)
 from .db import SCHEMA_VERSION
 
 UPGRADE_FLOOR_SCHEMA = 30
@@ -20,7 +20,7 @@ STEPS = {30: schema_30_31.upgrade, 31: schema_31_32.upgrade, 32: schema_32_33.up
          39: schema_39_40.upgrade, 40: schema_40_41.upgrade, 41: schema_41_42.upgrade,
          42: schema_42_43.upgrade, 43: schema_43_44.upgrade, 44: schema_44_45.upgrade,
          45: schema_45_46.upgrade, 46: schema_46_47.upgrade, 47: schema_47_48.upgrade,
-         48: schema_48_49.upgrade, 49: schema_49_50.upgrade}
+         48: schema_48_49.upgrade, 49: schema_49_50.upgrade, 50: schema_50_51.upgrade}
 
 
 def supported_schema(value: str | None) -> int:

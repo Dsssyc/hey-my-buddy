@@ -639,21 +639,15 @@ class MacroTaskReadTests(WorkflowTestCase):
                 'lastNativeActivityAt': now, 'observedAt': now,
             })
             connection.execute(
-                'INSERT INTO attempt_reminders(task_id,attempt_id,kind,expected_multiple,'
-                ' tool_in_progress,created_at) VALUES(?,?,?,?,?,?)',
-                (run_id, attempt_id, 'expected-duration', 1, 0, now),
-            )
-            connection.execute(
-                'INSERT INTO attempt_reminders(task_id,attempt_id,kind,silence_started_at,'
-                ' last_native_event_at,tool_in_progress,created_at)'
-                ' VALUES(?,?,?,?,?,?,?)',
-                (run_id, attempt_id, 'native-silence', now, now, 1, now),
+                'INSERT INTO attempt_reminders(attempt_id,silence_started_at,last_native_event_at,'
+                ' tool_in_progress,created_at) VALUES(?,?,?,?,?)',
+                (attempt_id, now, now, 1, now),
             )
         timeline = board.call('macro_task_timeline', {'macroTaskId': f'run:{run_id}'})
         execution = next(span for span in timeline['spans'] if span['kind'] == 'execution')
         self.assertEqual(execution['expectedSeconds'], 37)
         self.assertEqual(execution['reminders'], {
-            'overdue': True, 'possiblyStuck': True, 'lastNativeEventAt': now, 'toolInProgress': True,
+            'possiblyStuck': True, 'lastNativeEventAt': now, 'toolInProgress': True,
         })
         self.assertEqual(execution['reminders'],
                          board.call('task_get', {'runId': run_id})['task']['selectedAttempt']['reminders'])

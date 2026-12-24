@@ -92,7 +92,6 @@ export function Header({ view, workflow, endMs, error, busy, onRefresh, onBack, 
   const leadOwner = view.task.lineage?.leadOwnership?.leadRunId ?? view.task.lineage?.rootLeadRunId;
   const modelService = view.task.lineage?.buddy ?? workflow?.buddy;
   const executionTarget = workflow?.executionTarget ?? view.task.lineage?.executionTarget;
-  const reminders = view.attempt ?? { overdue: false, possiblyStuck: false };
   const start = Date.parse(view.task.createdAt);
   // The bar shares the left column header's ground, height and bottom line. One
   // line whenever the facts fit beside a readable title; facts that do not fit
@@ -124,8 +123,7 @@ export function Header({ view, workflow, endMs, error, busy, onRefresh, onBack, 
           </button> : <span data-slot="detail-blocking-task" className="max-w-full truncate align-bottom text-ink">
             {blocker.title || (blocker.runId.length > 20 ? `${blocker.runId.slice(0, 16)}…` : blocker.runId)}
           </span>}</>}</span>}
-          {reminders.overdue && <span className="text-xs whitespace-nowrap text-hand">{shell("reminders.overdue")}</span>}
-          {reminders.possiblyStuck && <span className="text-xs whitespace-nowrap text-hand">{shell("reminders.possiblyStuck")}</span>}
+          {view.attempt?.possiblyStuck && <span className="text-xs whitespace-nowrap text-hand">{shell("reminders.possiblyStuck")}</span>}
           <Button variant="ghost" size="icon-sm" aria-label={t("refresh.label")} data-slot="detail-refresh" aria-busy={busy} disabled={refreshing} onClick={refresh}>
             <RefreshCw data-slot="detail-refresh-icon" aria-hidden="true"
               className={cn(turning && "detail-refresh-turn", busy && "motion-reduce:opacity-50")}

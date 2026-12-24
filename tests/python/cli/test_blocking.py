@@ -124,7 +124,7 @@ class AwaitTests(unittest.TestCase):
         self.assertTrue(answer["shutdownConfirmed"])
 
     def test_pending_reminder_ends_wait_without_starting_a_new_turn(self):
-        reminder = {"kind": "review-reminder", "reason": "review is waiting"}
+        reminder = {"kind": "native-silence", "elapsedSeconds": 900}
         run = {"runId": "run-1", "state": "running", "workflowState": "executing",
                "actions": ["await", "inquire", "interrupt", "get"], "reminder": reminder}
         calls = []
@@ -134,7 +134,7 @@ class AwaitTests(unittest.TestCase):
         answer = await_run({"runId": "run-1"}, self.state_dir, service=service, clock=self.clock)
         self.assertEqual(calls, ["task_observe", "workflow_get"])
         self.assertEqual(answer["reminder"], reminder)
-        self.assertEqual(answer["outcome"], "review-reminder")
+        self.assertEqual(answer["outcome"], "native-silence")
         self.assertEqual(answer["actions"], run["actions"])
 
     def test_running_reminders_and_issues_include_compact_activity(self):
@@ -145,7 +145,6 @@ class AwaitTests(unittest.TestCase):
                     "waitingReason": {"code": "native-authority-required", "params": {"kind": "permission"}}}
         native = {**activity, "eventSeq": 7, "nativeSessionId": "native-session"}
         for outcome, message in (
-            ("expected-duration", {"reminder": {"kind": "expected-duration"}}),
             ("native-silence", {"reminder": {"kind": "native-silence"}}),
             ("issue", {"issue": True}),
         ):

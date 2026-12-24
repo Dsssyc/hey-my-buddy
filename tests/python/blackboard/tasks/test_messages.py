@@ -67,6 +67,8 @@ class MessageTests(WorkflowTestCase):
         child = self.owned(board, claim, expectedSeconds=10)
         self.claim(board, 'w2', run_id=child['runId'])
         self.wait(board, claim)
+        with board.store.db.write() as db:
+            db.execute('UPDATE reminder_settings SET silence_seconds=10 WHERE id=1')
         clock.advance(10)
         reminders.collect(board.store)
         resumed = self.claim(board, run_id=lead['runId'], claim_request_id='first-reminder')['claim']
@@ -201,7 +203,7 @@ class MessageTests(WorkflowTestCase):
             for prefix, event_tables in (
                 ('SELECT * FROM events WHERE', ('events',)),
                 ('SELECT p.* FROM events p', ('p', 'd')),
-                ('SELECT r.*, a.started_at, e.seq AS event_seq', ('e',)),
+                ('SELECT r.*, a.task_id, a.started_at, e.seq AS event_seq', ('e',)),
             ):
                 with self.subTest(query=prefix):
                     [statement] = [sql for sql in statements if sql.startswith(prefix)]
@@ -325,10 +327,12 @@ class MessageTests(WorkflowTestCase):
         claim = self.claim(board, run_id=run['runId'])['claim']
         board.store.record_execution_issue(claim['attempt']['attemptId'], 'connection', RuntimeError('unknown'))
         self.assertTrue(self.receipt(board, run['runId'], 'issue-first')['issue'])
+        with board.store.db.write() as db:
+            db.execute('UPDATE reminder_settings SET silence_seconds=10 WHERE id=1')
         clock.advance(10)
         reminders.collect(board.store)
         self.assertTrue(self.receipt(board, run['runId'], 'issue-first')['issue'])
-        self.assertEqual(self.receipt(board, run['runId'])['reminder']['kind'], 'expected-duration')
+        self.assertEqual(self.receipt(board, run['runId'])['reminder']['kind'], 'native-silence')
 
     def test_concurrent_retries_claim_only_one_message(self):
         clock = FakeClock()
@@ -336,6 +340,8 @@ class MessageTests(WorkflowTestCase):
         run = self.submit(board, expectedSeconds=10)
         claim = self.claim(board, run_id=run['runId'])['claim']
         board.store.record_execution_issue(claim['attempt']['attemptId'], 'shutdown', RuntimeError('unknown'))
+        with board.store.db.write() as db:
+            db.execute('UPDATE reminder_settings SET silence_seconds=10 WHERE id=1')
         clock.advance(10)
         reminders.collect(board.store)
         write = board.store.db.write
@@ -434,19 +440,23 @@ class MessageTests(WorkflowTestCase):
                 self.assertEqual(trigger['runId'], child['runId'])
                 self.assertEqual(trigger['kind'], kind + '.issue')
 
-    def test_reminders_wake_the_lead_without_consuming_the_await_delivery(self):
-        for kind in ('expected-duration', 'native-silence'):
-            with self.subTest(kind=kind):
-                clock = FakeClock()
-                board = self.board(directory=self.directory / kind, max_concurrent=2, clock=clock)
-                lead, claim = self.lead(board, name='lead-' + kind)
-                child = self.owned(board, claim, expectedSeconds=10 if kind == 'expected-duration' else 600)
-                self.claim(board, 'w2', run_id=child['runId'])
-                with board.store.db.write() as connection:
-                    connection.execute('UPDATE reminder_settings SET silence_seconds=5 WHERE id=1')
-                self.wait(board, claim)
-                clock.advance(10 if kind == 'expected-duration' else 5)
-                reminders.collect(board.store)
-                self.assertEqual(self.current(board, lead)['state'], 'executing')
-                self.assertEqual(len(self.wakeups(board, lead)), 1)
-                self.assertEqual(self.observe(board, child['runId'])['outcome'], kind)
+    def test_only_native_silence_wakes_the_lead_and_await_claims_its_delivery(self):
+        clock = FakeClock()
+        board = self.board(max_concurrent=2, clock=clock)
+        lead, claim = self.lead(board)
+        child = self.owned(board, claim, expectedSeconds=2)
+        self.claim(board, 'w2', run_id=child['runId'])
+        with board.store.db.write() as connection:
+            connection.execute('UPDATE reminder_settings SET silence_seconds=5 WHERE id=1')
+        self.wait(board, claim)
+        clock.advance(3)
+        self.assertEqual(reminders.collect(board.store), 2)
+        self.assertEqual(self.current(board, lead)['state'], 'waiting-owned')
+        self.assertEqual(self.wakeups(board, lead), [])
+        self.assertEqual(self.observe(board, child['runId'])['outcome'], 'wait-timeout')
+        clock.advance(2)
+        reminders.collect(board.store)
+        self.assertEqual(self.current(board, lead)['state'], 'executing')
+        self.assertEqual(len(self.wakeups(board, lead)), 1)
+        self.assertEqual(self.observe(board, child['runId'])['outcome'], 'native-silence')
+        self.assertEqual(self.observe(board, child['runId'])['outcome'], 'wait-timeout')

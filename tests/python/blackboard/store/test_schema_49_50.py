@@ -37,7 +37,7 @@ class Schema50Tests(unittest.TestCase):
                 self.assertEqual({row['response_kind'] for row in artifacts if row['response_kind']},
                                  {'conclude', 'accept', 'continue'})
                 self.assertTrue({'failed', 'cancelled'} <= {row['execution_status'] for row in cancellations})
-                self.assertEqual(upgrade_state(state), {'sourceSchema': 49, 'targetSchema': 50})
+                self.assertEqual(upgrade_state(state), {'sourceSchema': 49, 'targetSchema': 51})
                 prior_run_states = {row['run_id']: row['state'] for row in runs}
                 for row in runs:
                     row['state'] = {'concluded': 'cancelled', 'cancelled': 'interrupted'}.get(row['state'], row['state'])

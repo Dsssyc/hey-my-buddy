@@ -600,7 +600,6 @@ function parseAttempt(task: Rec): Attempt | null {
     startedAt: strOrNull(attempt.startedAt, "task.selectedAttempt"), finishedAt: strOrNull(attempt.finishedAt, "task.selectedAttempt"),
     error: strOrNull(attempt.error, "task.selectedAttempt"),
     releaseReason: reasonOrNull(attempt.releaseReason, "task.selectedAttempt.releaseReason"),
-    overdue: active && bool(reminders.overdue, "task.selectedAttempt.reminders"),
     possiblyStuck: active && bool(reminders.possiblyStuck, "task.selectedAttempt.reminders"),
     activity: active ? parseActivity(task.activity) : null,
     ending,

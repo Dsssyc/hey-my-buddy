@@ -280,7 +280,6 @@ export type Attempt = {
   finishedAt: string | null;
   error: string | null;
   releaseReason: Reason | null;
-  overdue: boolean;
   possiblyStuck: boolean;
   activity: Activity | null;
   /** Null when it ended as it should. */

@@ -265,7 +265,6 @@ export default {
     refresh: "刷新",
   },
   reminders: {
-    overdue: "已超过预期",
     possiblyStuck: "疑似停滞",
   },
   macroWork: {

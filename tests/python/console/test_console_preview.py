@@ -434,7 +434,9 @@ class SessionPreviewTests(unittest.TestCase):
         self.assertFalse(self.thread.is_alive())
 
     def get(self, pair, query=""):
-        path = f"/api/tasks/{pair[0]}/attempts/{pair[1]}/session{query}"
+        return self.get_json(f"/api/tasks/{pair[0]}/attempts/{pair[1]}/session{query}")
+
+    def get_json(self, path):
         connection = http.client.HTTPConnection(*self.server.server_address, timeout=10)
         try:
             connection.request("GET", path)
@@ -444,6 +446,16 @@ class SessionPreviewTests(unittest.TestCase):
             return response.status, json.loads(response.read())
         finally:
             connection.close()
+
+    def test_task_and_timeline_expose_the_same_native_silence_facts(self):
+        status, task = self.get_json("/api/tasks/preview-run-a3")
+        self.assertEqual(status, 200)
+        status, timeline = self.get_json(f"/api/macro-tasks/{preview.MACRO_A}/timeline")
+        self.assertEqual(status, 200)
+        attempt = task["selectedAttempt"]
+        execution = next(span for span in timeline["spans"] if span["attemptId"] == attempt["attemptId"]
+                         and span["kind"] == "execution")
+        self.assertEqual(execution["reminders"], attempt["reminders"])
 
     def test_timeline_response_clock_does_not_advance_with_server_uptime(self):
         for request in range(2):

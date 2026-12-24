@@ -291,7 +291,7 @@ describe("the task view", () => {
     const view = parseTask(task(), "m1");
     expect(view.task.task).toContain("实现微任务详情");
     expect(view).toMatchObject({ updatedAt: "2026-09-26T11:00:00Z", lead: false });
-    expect(view.attempt).toMatchObject({ attemptId: "att-2", active: false, overdue: false, possiblyStuck: false, activity: null, ending: null });
+    expect(view.attempt).toMatchObject({ attemptId: "att-2", active: false, possiblyStuck: false, activity: null, ending: null });
     expect(() => parseTask(task({ runId: "other" }), "m1")).toThrow(ApiError);
     for (const key of ["task", "state", "cwd", "createdAt", "updatedAt", "lineage"]) {
       expect(() => parseTask({ ...task(), [key]: undefined }, "m1"), key).toThrow(ApiError);
@@ -314,13 +314,13 @@ describe("the task view", () => {
   });
 
   it("reads the reminders and the activity of the attempt that runs now, and of no other", () => {
-    const reminders = { overdue: true, possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false };
+    const reminders = { possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false };
     const activity = { phase: "tool-running", observedAt: "t", toolName: "bash", counts: { modelTurns: 4, toolCalls: 9 }, lastToolActivityAt: "t", lastNativeActivityAt: "t", eventSeq: 7 };
     const running = parseTask(task({ state: "running", activeAttemptId: "att-2", activity, selectedAttempt: attempt({ reminders }) }), "m1").attempt!;
-    expect(running).toMatchObject({ active: true, overdue: true, possiblyStuck: true });
+    expect(running).toMatchObject({ active: true, possiblyStuck: true });
     expect(running.activity).toEqual({ phase: "tool-running", observedAt: "t", toolName: "bash", modelTurns: 4, toolCalls: 9, basis: "tool" });
     const idle = parseTask(task({ state: "completed", activeAttemptId: null, activity, selectedAttempt: attempt({ reminders }) }), "m1").attempt!;
-    expect(idle).toMatchObject({ active: false, overdue: false, possiblyStuck: false, activity: null });
+    expect(idle).toMatchObject({ active: false, possiblyStuck: false, activity: null });
   });
 
   it("keeps only the activity's own keys: no prompt, no tool arguments", () => {

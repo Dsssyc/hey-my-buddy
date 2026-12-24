@@ -265,7 +265,6 @@ export default {
     refresh: "Refresh",
   },
   reminders: {
-    overdue: "Overdue",
     possiblyStuck: "Possibly stalled",
   },
   macroWork: {

@@ -66,12 +66,11 @@ for (const language of ["en", "zh"] as const) {
         expect(await page.locator('[data-slot=timeline-break]').count()).toBeGreaterThan(0);
         await expect(page.locator('[data-slot=timeline-rows] > [data-slot=timeline-now]')).toHaveCount(1);
         await expect(page.locator('[data-slot=timeline-track] [data-slot=timeline-now]')).toHaveCount(0);
-        await expect(page.locator('[data-slot=event-cluster]').first()).toBeVisible();
+        const tokenizer = page.locator('[data-slot=timeline-row][data-run-id="readme-tokenizer"]');
+        await expect(tokenizer.getByRole("button", { name: language === "zh" ? /^打回 ·/ : /^Rejected ·/ })).toBeVisible();
         await expect(page.locator('[data-slot=inquiry-mark]')).toBeVisible();
         await expect(page.locator('[data-slot=silent-tail]')).toBeVisible();
-        // A vertical SVG path has a zero-width box even when its stroke is drawn.
-        await expect(page.locator('[data-slot=expected-mark]')).toHaveAttribute("d", /v32$/);
-        await expect(page.locator('[data-slot=expected-mark]')).toHaveCSS("stroke-width", "2px");
+        await expect(page.locator('[data-slot=expected-mark]')).toHaveCount(0);
         await expect(page.locator('[data-key="span:host:readme-guide-location"] [data-slot=host-wait]')).toHaveAttribute("stroke-dasharray", "5 4");
         const last = await page.locator('[data-slot=timeline-row][data-run-id="readme-package"]').boundingBox();
         expect(last!.y + last!.height).toBeLessThan(page.viewportSize()!.height - 35);

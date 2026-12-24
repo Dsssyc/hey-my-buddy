@@ -14,9 +14,8 @@ def _seconds(value: str) -> float:
 
 def view(row) -> dict:
     return {
-        'reminderId': row['reminder_id'], 'kind': row['kind'],
+        'reminderId': row['reminder_id'], 'kind': 'native-silence',
         'attemptId': row['attempt_id'], 'runId': row['task_id'],
-        'expectedMultiple': row['expected_multiple'],
         'elapsedSeconds': max(0.0, _seconds(row['created_at']) - _seconds(row['started_at'])),
         'lastNativeEventAt': row['last_native_event_at'],
         'toolInProgress': bool(row['tool_in_progress']), 'createdAt': row['created_at'],
@@ -44,14 +43,12 @@ def status(connection, attempt, activity: dict | None) -> dict:
     native_at = _native_at(connection, attempt['attempt_id'], activity)
     active = attempt['execution_state'] not in ('finalizing', 'finished') and attempt['result_json'] is None
     silence_at = native_at or attempt['started_at']
-    row = connection.execute(
-        "SELECT EXISTS(SELECT 1 FROM attempt_reminders WHERE attempt_id=? AND kind='expected-duration'),"
-        " EXISTS(SELECT 1 FROM attempt_reminders WHERE attempt_id=? AND kind='native-silence' AND silence_started_at=?)",
-        (attempt['attempt_id'], attempt['attempt_id'], silence_at),
-    ).fetchone() if active else (False, False)
+    stuck = active and connection.execute(
+        'SELECT 1 FROM attempt_reminders WHERE attempt_id=? AND silence_started_at=?',
+        (attempt['attempt_id'], silence_at),
+    ).fetchone() is not None
     return {
-        'overdue': bool(row[0]),
-        'possiblyStuck': bool(row[1]),
+        'possiblyStuck': stuck,
         'lastNativeEventAt': native_at,
         'toolInProgress': (activity or {}).get('phase') == 'tool-running',
     }
@@ -60,7 +57,7 @@ def status(connection, attempt, activity: dict | None) -> dict:
 def collect(store) -> float | None:
     """Record all due reminders atomically; return seconds to the next deadline.
 
-    No active attempts means no deadline. Native activity, claims, results and
+    Only unreported native silence has a deadline. Native activity, claims, results and
     settings changes already notify the store condition and re-arm this schedule.
     """
     now = store.now()
@@ -84,66 +81,56 @@ def _scan(store, connection, now: str, instant: float, *, record: bool) -> tuple
     changed = False
     silence_seconds = connection.execute('SELECT silence_seconds FROM reminder_settings WHERE id=1').fetchone()[0]
     attempts = connection.execute(
-        "SELECT a.*, json_extract(t.spec_json,'$.expectedSeconds') AS expected_seconds FROM attempts a JOIN tasks t ON t.task_id=a.task_id"
+        "SELECT a.attempt_id, a.task_id, a.adapter, a.started_at FROM attempts a JOIN tasks t ON t.task_id=a.task_id"
         " WHERE a.execution_state IN ('starting','executing','uncertain')"
         " AND NOT EXISTS (SELECT 1 FROM attempt_dispatches d WHERE d.attempt_id=a.attempt_id"
         " AND d.dispatch_state IN ('pending-unstarted','busy-backoff'))"
-        " AND a.result_json IS NULL AND t.active_attempt_id=a.attempt_id AND t.adapter!='decision'"
+        " AND a.result_json IS NULL AND t.active_attempt_id=a.attempt_id"
     ).fetchall()
     for attempt in attempts:
-        started_at = attempt['started_at']
-        started = _seconds(started_at)
-        elapsed = max(0.0, instant - started)
-        activity = store._activity_latest(connection, attempt['attempt_id'])
-        native_at = _native_at(connection, attempt['attempt_id'], activity)
-        silence_at = native_at or started_at
+        if attempt['adapter'] not in CODING_HARNESSES:
+            continue
+        attempt_id = attempt['attempt_id']
+        activity = store._activity_latest(connection, attempt_id)
+        native_at = _native_at(connection, attempt_id, activity)
+        silence_at = native_at or attempt['started_at']
+        if connection.execute(
+            'SELECT 1 FROM attempt_reminders WHERE attempt_id=? AND silence_started_at=?',
+            (attempt_id, silence_at),
+        ).fetchone() is not None:
+            continue
+        remaining = _seconds(silence_at) + silence_seconds - instant
+        if remaining > 0:
+            delay = remaining if delay is None else min(delay, remaining)
+            continue
+        if not record:
+            return delay, True
+        changed = True
         tool = (activity or {}).get('phase') == 'tool-running'
-        previous = connection.execute(
-            "SELECT COALESCE(MAX(expected_multiple),0) FROM attempt_reminders WHERE attempt_id=? AND kind='expected-duration'",
-            (attempt['attempt_id'],),
+        cursor = connection.execute(
+            'INSERT INTO attempt_reminders(attempt_id,silence_started_at,last_native_event_at,'
+            'tool_in_progress,created_at) VALUES(?,?,?,?,?)',
+            (attempt_id, silence_at, native_at, int(tool), now),
+        )
+        row = connection.execute(
+            'SELECT r.*, a.task_id, a.started_at FROM attempt_reminders r'
+            ' JOIN attempts a ON a.attempt_id=r.attempt_id WHERE r.reminder_id=?',
+            (cursor.lastrowid,),
+        ).fetchone()
+        task_id = attempt['task_id']
+        revision = connection.execute(
+            'UPDATE tasks SET revision=revision+1,updated_at=? WHERE task_id=? RETURNING revision',
+            (now, task_id),
         ).fetchone()[0]
-        due = [('expected-duration', multiple, None)
-               for multiple in range(previous + 1, int(elapsed // attempt['expected_seconds']) + 1)]
-        next_expected = started + (max(previous, int(elapsed // attempt['expected_seconds'])) + 1) * attempt['expected_seconds']
-        deadlines = [next_expected]
-        if attempt['adapter'] in CODING_HARNESSES:
-            silent = connection.execute(
-                "SELECT 1 FROM attempt_reminders WHERE attempt_id=? AND kind='native-silence' AND silence_started_at=?",
-                (attempt['attempt_id'], silence_at),
-            ).fetchone()
-            if silent is None:
-                silence_deadline = _seconds(silence_at) + silence_seconds
-                if instant >= silence_deadline:
-                    due.append(('native-silence', None, silence_at))
-                else:
-                    deadlines.append(silence_deadline)
-        if due:
-            changed = True
-        if record:
-            for kind, multiple, silence in due:
-                cursor = connection.execute(
-                    'INSERT INTO attempt_reminders(task_id,attempt_id,kind,expected_multiple,silence_started_at,'
-                    'last_native_event_at,tool_in_progress,created_at) VALUES(?,?,?,?,?,?,?,?)',
-                    (attempt['task_id'], attempt['attempt_id'], kind, multiple, silence, native_at, int(tool), now),
-                )
-                row = connection.execute(
-                    'SELECT r.*, a.started_at FROM attempt_reminders r'
-                    ' JOIN attempts a ON a.attempt_id=r.attempt_id WHERE r.reminder_id=?',
-                    (cursor.lastrowid,),
-                ).fetchone()
-                connection.execute('UPDATE tasks SET revision=revision+1,updated_at=? WHERE task_id=?', (now, attempt['task_id']))
-                revision = connection.execute('SELECT revision FROM tasks WHERE task_id=?', (attempt['task_id'],)).fetchone()[0]
-                store._append_event(connection, 'attempt.reminder', task_id=attempt['task_id'],
-                                    attempt_id=attempt['attempt_id'], revision=revision, payload=view(row))
-        remaining = max(0.0, min(deadlines) - instant)
-        delay = remaining if delay is None else min(delay, remaining)
+        store._append_event(connection, 'attempt.reminder', task_id=task_id,
+                            attempt_id=attempt_id, revision=revision, payload=view(row))
     return delay, changed
 
 
 def pending(connection, task):
     """The selected execution's next undelivered reminder, for either observer."""
     return connection.execute(
-        'SELECT r.*, a.started_at, e.seq AS event_seq FROM tasks t'
+        'SELECT r.*, a.task_id, a.started_at, e.seq AS event_seq FROM tasks t'
         ' JOIN attempts a ON a.attempt_id=COALESCE(t.active_attempt_id,t.selected_attempt_id)'
         ' JOIN attempt_reminders r ON r.attempt_id=a.attempt_id'
         " JOIN events e ON e.task_id=t.task_id AND e.kind='attempt.reminder' AND e.attempt_id=r.attempt_id"
@@ -151,14 +138,14 @@ def pending(connection, task):
         " WHERE t.task_id=? AND a.execution_state NOT IN ('finalizing','finished') AND a.result_json IS NULL"
         " AND NOT EXISTS (SELECT 1 FROM attempt_dispatches d WHERE d.attempt_id=a.attempt_id"
         " AND d.dispatch_state IN ('pending-unstarted','busy-backoff'))"
-        ' AND r.delivered_at IS NULL ORDER BY r.reminder_id LIMIT 1',
+        ' AND r.delivery_id IS NULL ORDER BY r.reminder_id LIMIT 1',
         (task['task_id'],),
     ).fetchone()
 
 
 def receipt(connection, task_id: str, delivery_id: str) -> dict | None:
     delivered = connection.execute(
-        'SELECT r.*, a.started_at FROM attempt_reminders r'
+        'SELECT r.*, a.task_id, a.started_at FROM attempt_reminders r'
         ' JOIN attempts a ON a.attempt_id=r.attempt_id WHERE r.delivery_id=?',
         (delivery_id,),
     ).fetchone()
@@ -169,13 +156,13 @@ def receipt(connection, task_id: str, delivery_id: str) -> dict | None:
     return view(delivered)
 
 
-def consume(store, connection, task, delivery_id: str) -> dict | None:
+def consume(connection, task, delivery_id: str) -> dict | None:
     """Claim a pending reminder after checking receipts in the same transaction."""
     row = pending(connection, task)
     if row is None:
         return None
-    connection.execute('UPDATE attempt_reminders SET delivered_at=?,delivery_id=? WHERE reminder_id=?',
-                       (store.now(), delivery_id, row['reminder_id']))
+    connection.execute('UPDATE attempt_reminders SET delivery_id=? WHERE reminder_id=?',
+                       (delivery_id, row['reminder_id']))
     return view(row)
 
 

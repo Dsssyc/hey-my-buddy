@@ -762,6 +762,18 @@ class UpgradeChainTests(unittest.TestCase):
                           " FROM tasks WHERE task_id='schema31-maintenance-task'").fetchone()[:], (310,300,300))
         self.assert_current_structure()
 
+    def test_final_step_failure_rolls_back_every_earlier_step(self):
+        before = list(self.db.iterdump())
+        migrate = upgrade.STEPS[50]
+
+        def failing(db):
+            migrate(db)
+            raise RuntimeError('after-reminder-rebuild')
+
+        with mock.patch.dict(upgrade.STEPS, {50: failing}), self.assertRaisesRegex(RuntimeError, 'after-reminder-rebuild'):
+            upgrade.upgrade_state(self.state)
+        self.assertEqual(list(self.db.iterdump()), before)
+
     def test_second_step_failure_rolls_back_the_entire_chain_and_marker(self):
         before = list(self.db.iterdump())
         real = upgrade.STEPS[31]

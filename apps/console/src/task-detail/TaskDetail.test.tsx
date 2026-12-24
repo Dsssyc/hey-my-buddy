@@ -227,17 +227,17 @@ describe("the head of the detail", () => {
     }
   });
 
-  it("tells that a turn is past its expected time or silent only while it is the one running", async () => {
-    const reminders = { overdue: true, possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false };
+  it("shows a silence warning only on the running turn", async () => {
+    const reminders = { possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false };
     const running = task({ state: "running", activeAttemptId: "att-2", selectedAttempt: { attemptId: "att-2", reminders } });
     const live = timeline();
     Object.assign(live.spans.find(item => item.spanId === "e2")!, { endAt: null, state: "executing", shutdownConfirmed: false });
     open({ timeline: live, replies: { task: running, workflow: workflow({ state: "executing" }) } });
     await ready();
     const head = document.querySelector("[data-slot=detail-header]") as HTMLElement;
-    expect(head.textContent).toContain("已超过预期");
+    expect(head.textContent).not.toContain("已超过预期");
     expect(head.textContent).toContain("疑似停滞");
-    expect(pane().textContent).toContain("已超过预期");
+    expect(pane().textContent).not.toContain("已超过预期");
     cleanup();
     // The same record on a micro task whose attempt is no longer running warns of nothing.
     open({ replies: { task: task({ state: "completed", activeAttemptId: null, selectedAttempt: { attemptId: "att-2", reminders } }) } });
@@ -548,7 +548,7 @@ describe("a turn", () => {
 });
 
 describe("a turn that is running", () => {
-  function live(reminders = { overdue: true, possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false }, activity: unknown = { phase: "tool-running", observedAt: at("11:11"), toolName: "Bash", lastToolActivityAt: at("11:11"), counts: { modelTurns: 7, toolCalls: 23 } }) {
+  function live(reminders = { possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false }, activity: unknown = { phase: "tool-running", observedAt: at("11:11"), toolName: "Bash", lastToolActivityAt: at("11:11"), counts: { modelTurns: 7, toolCalls: 23 } }) {
     const running = timeline();
     Object.assign(running.spans.find(item => item.spanId === "e2")!, { endAt: null, state: "executing", shutdownConfirmed: false });
     const record = task({ state: "running", activeAttemptId: "att-2", selectedAttempt: { attemptId: "att-2", reminders }, activity });
@@ -571,7 +571,7 @@ describe("a turn that is running", () => {
   });
 
   it("calls a report of the phase alone unknown progress, and never an estimate of what is done", async () => {
-    live({ overdue: false, possiblyStuck: false, lastNativeEventAt: null, toolInProgress: false }, { phase: "waiting-model", observedAt: at("11:29") });
+    live({ possiblyStuck: false, lastNativeEventAt: null, toolInProgress: false }, { phase: "waiting-model", observedAt: at("11:29") });
     await ready();
     expect(pane().querySelector("[data-slot=detail-live]")!.textContent).toContain("进展未知");
     expect(pane().textContent).not.toMatch(/\d+\s*%/);

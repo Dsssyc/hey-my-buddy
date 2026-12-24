@@ -525,9 +525,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                 db.execute("INSERT INTO attempt_activity(attempt_id,task_id,activity_json,"
                            "updated_at) VALUES(?,?,?,?)",
                            (attempt_id, task_id, "{}", now))
-                db.execute("INSERT INTO attempt_reminders(task_id,attempt_id,kind,expected_multiple,"
-                           "tool_in_progress,created_at) VALUES(?,?,?,?,?,?)",
-                           (task_id, attempt_id, "expected-duration", 2, 0, now))
+                db.execute("INSERT INTO attempt_reminders(attempt_id,silence_started_at,tool_in_progress,created_at)"
+                           " VALUES(?,?,?,?)", (attempt_id, now, 0, now))
                 db.execute("INSERT INTO messages(message_id,task_id,attempt_id,inquiry_id,direction,"
                            "body,payload_hash,state,created_at,updated_at)"
                            " VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -553,12 +552,11 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                     self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table} WHERE " +
                                                 ("run_id=?" if table == "workflow_turns" else
                                                  "task_id=?" if table in ("attempts", "attempt_activity",
-                                                                           "attempt_reminders", "messages",
-                                                                           "artifacts", "resource_claims") else
+                                                                           "messages", "artifacts", "resource_claims") else
                                                  "attempt_id IN (?,?)"),
                                                 (task_id,) if table in ("attempts", "workflow_turns",
-                                                                        "attempt_activity", "attempt_reminders",
-                                                                        "messages", "artifacts", "resource_claims")
+                                                                        "attempt_activity", "messages",
+                                                                        "artifacts", "resource_claims")
                                                 else attempt_ids).fetchone()[0], 0)
             self.assertIsNotNone(db.execute("SELECT 1 FROM workflow_runs WHERE run_id=?", (other["runId"],)).fetchone())
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])

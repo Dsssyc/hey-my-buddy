@@ -151,7 +151,7 @@ export function macroTaskTimelineFixture(overrides: Partial<MacroTaskTimeline> =
     span("s-r4-q", "r4", "queue", "2026-09-26T06:38:00Z", "2026-09-26T06:40:00Z", { state: "admitted" }),
     span("s-r4-e", "r4", "execution", "2026-09-26T06:40:00Z", null,
       { state: "executing", turnIndex: 1, attemptId: "att-r4", buddy: SONNET, shutdownConfirmed: false,
-        reminders: { overdue: true, possiblyStuck: false, lastNativeEventAt: "2026-09-26T08:10:00Z", toolInProgress: true } }),
+        reminders: { possiblyStuck: false, lastNativeEventAt: "2026-09-26T08:10:00Z", toolInProgress: true } }),
     span("s-r6-e", "r6", "execution", "2026-09-26T07:05:00Z", "2026-09-26T07:38:00Z",
       { state: "uncertain", uncertain: true, turnIndex: 1, attemptId: "att-r6", buddy: GLM, shutdownConfirmed: false }),
   ];

@@ -359,7 +359,7 @@ type AttemptReceipt = {
   graceDeadline?: string | null;
   /** Native usage of exactly this execution; null or absent means unknown. */
   tokenUsage?: TokenUsage | null;
-  reminders?: { overdue: boolean; possiblyStuck: boolean; lastNativeEventAt: string | null; toolInProgress: boolean };
+  reminders?: { possiblyStuck: boolean; lastNativeEventAt: string | null; toolInProgress: boolean };
 };
 /** Phases the frozen ADR-010 activity projection allows; nothing else claims progress. */
 export type ActivityPhase =

@@ -642,6 +642,15 @@ class PreviewDeletionTest(unittest.TestCase):
                     raw.sendall(b"x" * preview.MAX_BODY_BYTES)
                     self.assertEqual(raw.recv(1), b"")
 
+    def test_active_preview_turn_keeps_expected_duration_and_silence_facts(self) -> None:
+        with self.server() as server:
+            status, timeline = self.call(server, "/api/macro-tasks/" + self.preview.MACRO_A + "/timeline")
+            self.assertEqual(status, 200)
+            execution = next(span for span in timeline["spans"] if span["spanId"] == "execution:att-a3-1")
+            self.assertEqual(execution["expectedSeconds"], 600)
+            self.assertEqual(set(execution["reminders"]), {"possiblyStuck", "lastNativeEventAt", "toolInProgress"})
+            self.assertTrue(execution["reminders"]["possiblyStuck"])
+
     def test_case_header_isolates_controls_and_default_state(self) -> None:
         preview = self.preview
         group = preview.MACRO_B

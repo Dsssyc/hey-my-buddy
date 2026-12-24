@@ -85,7 +85,7 @@ def consume(store, selector: dict) -> dict:
         receipt = _receipt(connection, task_id, wait_id)
         if receipt is not None:
             return receipt
-        reminder = reminders.consume(store, connection, task, wait_id)
+        reminder = reminders.consume(connection, task, wait_id)
         if reminder is not None:
             return {'reminder': reminder}
         issue = pending_issue(connection, task_id)

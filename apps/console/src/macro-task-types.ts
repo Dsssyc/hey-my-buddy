@@ -49,7 +49,7 @@ export type TimelineBuddy = {
   harness: string | null; provider: string | null; model: string | null; effort: string | null; alias?: string | null;
 };
 const timelineRemindersSchema = z.looseObject({
-  overdue: z.boolean(), possiblyStuck: z.boolean(), lastNativeEventAt: dateString.nullable(), toolInProgress: z.boolean(),
+  possiblyStuck: z.boolean(), lastNativeEventAt: dateString.nullable(), toolInProgress: z.boolean(),
 });
 const timelineInquirySchema = z.looseObject({ inquiryId: z.string().min(1), createdAt: dateString, state: z.string().min(1) });
 const timelineRowSchema = z.looseObject({

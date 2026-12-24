@@ -71,7 +71,7 @@ class Schema47To48Tests(BoardTestCase):
                     self.assertEqual([dict(row) for row in db.execute(_NODES)], expected)
                     self.assertEqual([dict(row) for row in db.execute("SELECT rowid,* FROM attempts ORDER BY rowid")], attempts)
                     self.assertEqual(resolve_execution_target(db, "local")["node_id"], local_id)
-                    self.assertEqual(upgrade_state(state), {"sourceSchema": 48, "targetSchema": 50})
+                    self.assertEqual(upgrade_state(state), {"sourceSchema": 48, "targetSchema": 51})
                     self.assertEqual(list(map(tuple, db.execute(_SCHEMA))), current_schema)
                     self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                     with db:

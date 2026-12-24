@@ -17,7 +17,7 @@ Ordinary Hosts hold no per-run control credential. Two Hosts may address the sam
 
 ### Writing the brief
 
-A brief names the inputs, outcome, checks, plan and boundaries in the user's language. Name a narrow Git `writeScope`, relevant definitions and the part of the macro task's goal the work serves; the goal itself is not injected into Worker input. Say explicitly that a Worker stops with attention when the cause lies outside scope or code disagrees with the agreed plan. The Host can change future scope with continuation input, but cannot retroactively authorize an already refused seal that way. An acceptance defect within scope returns to the same micro task with `continue`. Expected duration is required reminder and Router input, never an execution deadline.
+A brief names the inputs, outcome, checks, plan and boundaries in the user's language. Name a narrow Git `writeScope`, relevant definitions and the part of the macro task's goal the work serves; the goal itself is not injected into Worker input. Say explicitly that a Worker stops with attention when the cause lies outside scope or code disagrees with the agreed plan. The Host can change future scope with continuation input, but cannot retroactively authorize an already refused seal that way. An acceptance defect within scope returns to the same micro task with `continue`. The required `expectedSeconds` records the Host’s estimate of task size for Router queue estimates and the console readout. A native-silence reminder can return from `await` and wake a waiting Lead.
 
 ## Buddy and routing
 

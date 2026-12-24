@@ -26,7 +26,7 @@ function comparison(timeline: MacroTaskTimeline): MacroTaskTimeline {
     piece(2, "models", "execution", "06:46", "06:50"),
     piece(3, "queued", "queue", "09:04", "09:05", { state: "admitted" }),
     piece(3, "router", "routing", "09:05", "09:06", { routing: router.routing }),
-    piece(3, "live", "execution", "09:06", null, { reminders: { overdue: true, possiblyStuck: true, lastNativeEventAt: at("09:12"), toolInProgress: false } }),
+    piece(3, "live", "execution", "09:06", null, { reminders: { possiblyStuck: true, lastNativeEventAt: at("09:12"), toolInProgress: false } }),
     piece(4, "repair", "execution", "09:15", "09:22", { inquiries: [{ inquiryId: "comparison-question", createdAt: at("09:19"), state: "answered" }] })];
   const event = timeline.events[0]!;
   timeline.events = [{ ...event, seq: 1, runId: ids[0]!, kind: "accept", at: at("09:08"), verdict: "accepted", note: "Review passed" }];
@@ -53,7 +53,7 @@ async function expectSvgLabelsWholeAndApart(svg: Locator, slots: string): Promis
         overlaps.push(`${a.text} / ${b.text}`);
       else if (a.top < b.bottom - .5 && b.top < a.bottom - .5 && Math.max(b.left - a.right, a.left - b.right) < 11.5) overlaps.push(`${a.text} / ${b.text}: gap below 12px`);
     }
-    const marks = [...node.querySelectorAll('[data-slot="inquiry-mark"], [data-slot="expected-mark"], [data-slot="event-mark"], [data-slot="accept-mark"], [data-slot="waiting-diamond"], [data-slot="unconfirmed-end"]')].map(mark => mark.getBoundingClientRect());
+    const marks = [...node.querySelectorAll('[data-slot="inquiry-mark"], [data-slot="event-mark"], [data-slot="accept-mark"], [data-slot="waiting-diamond"], [data-slot="unconfirmed-end"]')].map(mark => mark.getBoundingClientRect());
     for (const a of labels) for (const b of marks) {
       if (a.left < b.right - .5 && b.left < a.right - .5 && a.top < b.bottom - .5 && b.top < a.bottom - .5)
         overlaps.push(`${a.text} / mark`);
@@ -97,10 +97,11 @@ for (const locale of ["zh-CN", "en-US"] as const) for (const theme of ["light", 
       await expect(page.locator('[data-slot="timeline-track"]')).toHaveCount(5);
 
       const drawing = page.locator('[data-slot="timeline-tracks"]');
-      for (const slot of ["axis-break-mark", "execution-bar", "routing-bar", "silent-tail", "expected-mark",
+      for (const slot of ["axis-break-mark", "execution-bar", "routing-bar", "silent-tail",
         "inquiry-mark", "waiting-diamond", "accept-mark"]) {
         expect(await drawing.locator(`[data-slot="${slot}"]`).count(), `${slot} is drawn`).toBeGreaterThan(0);
       }
+      await expect(drawing.locator('[data-slot="expected-mark"]')).toHaveCount(0);
       await expect(drawing.locator('[data-slot="track-label"]').filter({ hasText: locale === "zh-CN" ? /疑似停滞|无动静/ : /Possibly stalled|Silent/ })).toHaveCount(0);
       await expect(drawing.locator('[data-slot="gap-label"]')).toHaveText(locale === "zh-CN" ? ["35 分", "2 时 14 分"] : ["35 min", "2 h 14 min"]);
       await expect(page.locator('[data-slot="timeline-row-name"][data-run-id="preview-run-a1"]:visible [data-slot="fixed-by"]')).toHaveText("↩ 2");
@@ -184,14 +185,14 @@ test.describe("incomplete timeline drawing", () => {
 });
 
 
-test.describe("unreached expected duration", () => {
+test.describe("expected duration readout", () => {
   test.use({ locale: "en-US", viewport: { width: 1440, height: 1000 } });
   test("keeps the timeline at Now and the expectation in its readout", async ({ page }) => {
     await page.route(`**/api/macro-tasks/${macro}/timeline*`, async route => {
       const response = await route.fetch();
       const timeline = await response.json() as MacroTaskTimeline;
       const live = timeline.spans.find(span => span.spanId === "execution:att-a3-1")!;
-      live.expectedSeconds = 14400; live.reminders!.overdue = false;
+      live.expectedSeconds = 14400;
       await route.fulfill({ response, json: timeline });
     });
     await open(page, `#tasks/${macro}`);

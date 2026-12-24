@@ -242,10 +242,6 @@ const TrackView = memo(function Track({ row, spans, events, scale, nowMs, onOpen
     : t(item.span.kind === "queue" ? "drawing.queue" : "drawing.waiting", { kind: waitingKind(item.span), duration: duration(item) });
   const tails = positioned.filter(item => item.outcome === "running" && item.span.reminders?.possiblyStuck)
     .map(item => ({ item, x: scale.toX(instant(item.span.reminders!.lastNativeEventAt ?? item.span.startAt)!)! }));
-  const expected = positioned.filter(item => item.outcome === "running" && item.span.expectedSeconds !== null)
-    .map(item => ({ item, at: instant(item.span.startAt)! + item.span.expectedSeconds! * 1000 }))
-    .filter(entry => entry.at < nowMs)
-    .map(entry => ({ ...entry, x: scale.toX(entry.at)!, text: t("drawing.expected", { duration: formatDuration(entry.item.span.expectedSeconds! * 1000, "minutes") }) }));
   const owned = (ownedWaits ?? []).map(wait => ({ wait, start: scale.toX(wait.startMs)!, end: scale.toX(wait.endMs)!, duration: formatDuration(wait.endMs - wait.startMs, "minutes") }))
     .filter(entry => entry.end >= entry.start);
   const ownedLabel = (entry: { wait: OwnedWait; duration: string }) => t("drawing.waiting", { kind: i18n.t("console:waitingForOwnedMicroTasks"), duration: entry.duration });
@@ -253,7 +249,7 @@ const TrackView = memo(function Track({ row, spans, events, scale, nowMs, onOpen
   const candidates = [t("drawing.inquiry"), t("review"), ...positioned.flatMap(item => [`${modelLabel(item.span)} · ${fullLabel(item)}`, fullLabel(item), duration(item)!, waitingKind(item.span)]),
     ...owned.map(entry => ownedLabel(entry)),
     ...markerGroups.filter(group => group.length > 1).map(group => String(group.length)),
-    ...positioned.map(item => named(item.span.buddy)?.alias ?? ""), ...expected.map(entry => entry.text), ...markers.map(marker => eventName(marker.event)), acceptanceLabel, acceptance?.duration ?? ""];
+    ...positioned.map(item => named(item.span.buddy)?.alias ?? ""), ...markers.map(marker => eventName(marker.event)), acceptanceLabel, acceptance?.duration ?? ""];
   const { measure, ruler } = useTextMeasure(candidates);
   useImperativeHandle<Interval | null, Interval | null>(selectionRef, () => {
     const span = positioned.find(item => `span:${item.span.spanId}` === selectedKey);
@@ -278,7 +274,12 @@ const TrackView = memo(function Track({ row, spans, events, scale, nowMs, onOpen
     .map(item => ({ item, left: item.end - item.start >= 14 ? item.end - 10 : item.end + 8 }));
   const crossObstacles: Occupancy[] = crosses.map(cross => ({ kind: "obstacle", left: cross.left - 2.4, right: cross.left + 8.4 }));
   const labels: (Label & { alias?: string; aliasWidth?: number; aliasModel?: string })[] = [];
-  const occupied: Record<number, Occupancy[]> = { [topTextY]: [], [barTextY]: [...crossObstacles, ...[...markerGroups.map(group => ({ x: group.reduce((sum, mark) => sum + mark.x, 0) / group.length, radius: group.length > 1 ? clusterHalfWidth(group.length, measure(String(group.length))) + 3 : 8 })), ...expected.map(mark => ({ x: mark.x, radius: 8 }))].map(mark => ({ kind: "obstacle" as const, left: mark.x - mark.radius, right: mark.x + mark.radius }))] };
+  const markObstacles = markerGroups.map(group => {
+    const x = group.reduce((sum, mark) => sum + mark.x, 0) / group.length;
+    const radius = group.length > 1 ? clusterHalfWidth(group.length, measure(String(group.length))) + 3 : 8;
+    return { kind: "obstacle" as const, left: x - radius, right: x + radius };
+  });
+  const occupied: Record<number, Occupancy[]> = { [topTextY]: [], [barTextY]: [...crossObstacles, ...markObstacles] };
   const add = (texts: string[], left: number, right: number, y: number, className: string, preferred = left, blocks: Occupancy[] = [], alias?: string | null, aliasModel?: string) => {
     const aliasWidth = alias ? measure(alias) + 22 : 0;
     const hasName = (text: string) => texts.length > 1 && text === texts[0];
@@ -290,7 +291,6 @@ const TrackView = memo(function Track({ row, spans, events, scale, nowMs, onOpen
     const labelWidth = measure(t("drawing.inquiry"));
     add([t("drawing.inquiry")], x - labelWidth / 2, x + labelWidth / 2, topTextY, "fill-ink2");
   }
-  for (const entry of expected) add([entry.text], entry.item.start, entry.item.end, topTextY, "fill-hand", entry.x - measure(entry.text) - 4);
   const eventObstacles: Occupancy[] = [
     ...scale.breaks.map(gap => ({ kind: "obstacle" as const, left: gap.startX, right: gap.endX })),
     ...positioned.map(item => ({ kind: "obstacle" as const, left: item.start, right: item.end })),
@@ -372,7 +372,6 @@ const TrackView = memo(function Track({ row, spans, events, scale, nowMs, onOpen
     {tails.map(tail => <IsolatedStatusMark key={tail.item.span.spanId} slot="silent-tail-outline" d={`M${tail.x} ${middle - 10.25}h${Math.max(0, tail.item.end - tail.x)}v20.5h${-Math.max(0, tail.item.end - tail.x)}Z`} paper={paper} stroke="stroke-hand-mark" width={1.5}/>)}
     {acceptance && <WaitingDiamond x={acceptance.start} y={middle} kind="review"/>}
     {positioned.filter(item => item.span.kind === "host").map(item => <WaitingDiamond key={item.span.spanId} x={item.start} y={middle}/>)}
-    {expected.map(entry => <IsolatedStatusMark slot="expected-mark" key={entry.item.span.spanId} d={`M${entry.x} ${middle - 16}v32`} paper={paper} stroke="stroke-hand-mark"/>)}
     {singletonInquiries.map(marker => <g key={markerKey(marker)} role="button" tabIndex={itemLinks?.has(markerKey(marker)) || tabKey === markerKey(marker) ? 0 : -1} data-at={Date.parse(markerAt(marker))} data-key={markerKey(marker)} aria-pressed={selectedKey === markerKey(marker)} aria-label={markerReadout(marker)}
       onPointerEnter={() => focusMarker(marker, "hover")} onPointerLeave={() => focusMarker(null, "hover")} onFocus={() => focusMarker(marker, "focus")} onBlur={() => focusMarker(null, "focus")}
       onClick={event => { if (event.detail > 1) return; onSelect(row.runId, markerKey(marker)); onOpen(row.runId, markerKey(marker)); }} onKeyDown={key => { if ((key.key === "Enter" || key.key === " ")) { key.preventDefault(); onOpen(row.runId, markerKey(marker)); } }} className="group/fragment outline-none">

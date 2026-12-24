@@ -154,6 +154,13 @@ async function parseEntry(entry: ManifestEntry): Promise<Outcome> {
       outcome.facts = { totals: page.totals, cursor: page.cursor, changed: page.changed };
     } else if (entry.kind === "macro-task-timeline") {
       const { timeline } = await api.macroTaskTimeline(entry.request?.macroTaskId ?? "", {});
+      const silentTurn = timeline.spans.find(span => span.spanId === "execution:att-a3-1");
+      if (silentTurn) {
+        expect(silentTurn.expectedSeconds).toBe(600);
+        expect(silentTurn.reminders).toEqual({
+          possiblyStuck: true, lastNativeEventAt: expect.any(String), toolInProgress: false,
+        });
+      }
       for (const event of timeline.events) if (event.actor !== null) expect(parseActor(event.actor)).toEqual(event.actor);
       outcome.facts = {
         macroTaskId: timeline.macroTask.macroTaskId,

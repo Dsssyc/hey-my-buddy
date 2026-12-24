@@ -406,31 +406,28 @@ describe("the head", () => {
 });
 
 describe("the title of a turn that runs", () => {
-  function running(reminders: { overdue: boolean; possiblyStuck: boolean }) {
+  function running(reminders: { possiblyStuck: boolean }) {
     const live = timeline();
     Object.assign(live.spans.find(item => item.spanId === "e2")!, { endAt: null, state: "executing", shutdownConfirmed: false });
     return open({ timeline: live, replies: { task: task({ state: "running", activeAttemptId: "att-2", selectedAttempt: { reminders: { ...reminders, lastNativeEventAt: null, toolInProgress: false } },
       activity: { phase: "tool-running", observedAt: at("11:11"), toolName: "Bash" } }), workflow: workflow({ state: "executing" }) } });
   }
 
-  it("says possibly stuck in orange where it would say running, and past the expected time when only that is so", async () => {
-    running({ overdue: true, possiblyStuck: true });
+  it("uses running and possibly stalled wording for the live turn", async () => {
+    running({ possiblyStuck: true });
     await ready();
     expect(turnTitle().textContent).toContain("疑似停滞");
     expect(within(turnTitle()).getByText("疑似停滞").className).toContain("text-hand");
     cleanup();
-    running({ overdue: true, possiblyStuck: false });
+    running({ possiblyStuck: false });
     await ready();
-    expect(turnTitle().textContent).toContain("已超过预期");
+    expect(turnTitle().textContent).not.toContain("已超过预期");
     expect(within(turnTitle()).queryByText("疑似停滞")).toBeNull();
-    cleanup();
-    running({ overdue: false, possiblyStuck: false });
-    await ready();
     expect(within(turnTitle()).getByText("进行中").className).toContain("state-breathe");
   });
 
   it("shows the running phase without an explanatory hover", async () => {
-    const f = running({ overdue: false, possiblyStuck: false });
+    const f = running({ possiblyStuck: false });
     await ready();
     await f.user.hover(within(pane().querySelector("[data-slot=detail-live]") as HTMLElement).getByText("工具执行中"));
     expect(screen.queryByText(/收到工具活动/)).toBeNull();
