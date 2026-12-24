@@ -287,8 +287,16 @@ describe("multi-node evaluation scope and provenance", () => {
     expect(within(dialog).queryByText("gemini-4-neon")).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
 
-    // Checking All reveals remote-only entry with its quiet node label and English parity
+    // Checking All reveals remote-only entry with its quiet node label and English parity,
+    // without pulling hidden remote-only models into profileCount or batch build.
+    const countBeforeAll = within(list()).getByText(/已建画像 \d+ \/ \d+/).textContent;
     await userEvent.click(within(list()).getByRole("checkbox", { name: "全部" }));
+    expect(within(list()).getByText(/已建画像 \d+ \/ \d+/).textContent).toBe(countBeforeAll);
+    await userEvent.click(within(list()).getByRole("button", { name: "批量构建" }));
+    const dialogAfterAll = screen.getByRole("dialog", { name: "确认构建画像" });
+    expect(within(dialogAfterAll).queryByText("gemini-4-neon")).toBeNull();
+    await userEvent.click(within(dialogAfterAll).getByRole("button", { name: "取消" }));
+
     const remoteLink = links().find(link => link.textContent?.includes("gemini-4-neon"))!;
     expect(remoteLink).toBeTruthy();
     expect(within(remoteLink).getByText("仅 mac-aebb")).toBeTruthy();
@@ -298,6 +306,11 @@ describe("multi-node evaluation scope and provenance", () => {
     act(() => setLanguageChoice("en"));
     expect(within(remoteLink).getByText("mac-aebb only")).toBeTruthy();
     expect(within(detail()).getByText("Nodes: mac-aebb")).toBeTruthy();
+
+    // Search filtering also leaves profileCount anchored to the default scope.
+    act(() => setLanguageChoice("zh"));
+    await userEvent.type(within(list()).getByRole("searchbox"), "gemini-4-neon");
+    expect(within(list()).getByText(/已建画像 \d+ \/ \d+/).textContent).toBe(countBeforeAll);
   });
 
   it("surfaces a remote-only enabled kind in the default list once it has local samples or a built profile, without surfacing disabled local efforts", async () => {

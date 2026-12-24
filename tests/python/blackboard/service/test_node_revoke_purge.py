@@ -1,4 +1,5 @@
 """Revoking a node purges live configuration and keeps only referenced history."""
+import json
 import uuid
 
 from blackboard.catalog.test_catalog_trust import reading
@@ -110,8 +111,16 @@ class NodeRevokePurgeTests(WorkflowTestCase):
                                for member in group["members"]})
         self.assertEqual(self.b.call("node_list", {})["bridges"], [])
 
-        self.store.record_service_issue(f"catalog-sync:{remote}", BoardError("C4_UNAVAILABLE", "stale sync"))
-        self.store.record_service_issue(f"reconnection:{remote}", BoardError("C4_UNAVAILABLE", "stale link"))
+        expected_cleared = (
+            f"catalog-sync:{remote}",
+            f"reconnection:{remote}",
+            f"node-stop:{remote}",
+            f"harness-discovery:{remote}:codex",
+            f"harness-catalog:{remote}:codex",
+        )
+        for stage in expected_cleared:
+            self.store.record_service_issue(stage, BoardError("C4_UNAVAILABLE", f"stale {stage}"))
+        self.store.record_service_issue("catalog-sync:other-node", BoardError("C4_UNAVAILABLE", "other"))
         revoked_drop = self.store.revoke_node(drop)
         self.assertEqual(revoked_drop["trustState"], "revoked")
         revoked_remote = self.store.revoke_node(remote)
@@ -120,9 +129,16 @@ class NodeRevokePurgeTests(WorkflowTestCase):
                          ("revoked", None, None, "remote-host"))
 
         with self.store.db.read() as db:
-            for stage in (f"catalog-sync:{remote}", f"reconnection:{remote}"):
+            for stage in expected_cleared:
                 self.assertIsNone(db.execute(
                     "SELECT 1 FROM service_issues WHERE stage=?", (stage,)).fetchone())
+            self.assertIsNotNone(db.execute(
+                "SELECT 1 FROM service_issues WHERE stage='catalog-sync:other-node'").fetchone())
+            resolved_stages = {
+                json.loads(r["payload_json"])["stage"]
+                for r in db.execute("SELECT payload_json FROM events WHERE kind='service.issue_resolved'")
+            }
+            self.assertTrue(set(expected_cleared).issubset(resolved_stages))
             self.assertIsNone(db.execute(
                 "SELECT 1 FROM execution_nodes WHERE node_id=?", (drop,)).fetchone())
             for table in ("buddies", "model_services", "model_correspondences", "catalog_current",

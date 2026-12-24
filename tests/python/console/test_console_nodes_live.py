@@ -48,13 +48,14 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
                     {"lane": "control", "side": "initiator",
                      "stats": {"udp_tx_bytes": 50, "udp_rx_bytes": 60},
                      "paths": [
-                         {"path_id": 0, "kind": "bridge", "selected": True, "rtt_ms": 48.0, "sent_bytes": 40},
+                         {"path_id": 0, "kind": "direct_ipv4", "selected": True, "rtt_ms": 5.0, "sent_bytes": 40},
                      ]},
                     {"lane": "data", "side": "initiator",
                      "stats": {"udp_tx_bytes": 100, "udp_rx_bytes": 200},
                      "paths": [
-                         {"path_id": 0, "kind": "direct_ipv4", "selected": True, "rtt_ms": 12.5, "sent_bytes": 80},
-                         {"path_id": 1, "kind": "bridge", "selected": False, "rtt_ms": 140.0, "sent_bytes": 20},
+                         {"path_id": 0, "kind": "direct_ipv4", "selected": False, "rtt_ms": 1.0, "sent_bytes": 999},
+                         {"path_id": 1, "kind": "direct_ipv4", "selected": True, "rtt_ms": 12.5, "sent_bytes": 80},
+                         {"path_id": 2, "kind": "bridge", "selected": False, "rtt_ms": 140.0, "sent_bytes": 20},
                      ]},
                 ],
                 "address": {"iroh": {"endpoint_id": "peer-seed-secret"}},

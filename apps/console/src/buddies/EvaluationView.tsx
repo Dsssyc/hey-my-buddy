@@ -88,12 +88,14 @@ export function EvaluationView({ snapshot, editor, api, refresh, mutationsAvaila
   const modelsById = new Map(data.models.map(model => [model.modelId, model]));
   const previous = new Set([...evaluations.values()].flatMap(row => row.previousGroups.map(group => key({ ...row, modelId: group.modelId }))));
   const current = [...evaluations.values()].filter(row => !previous.has(key(row)));
+  const defaultRows = current.filter(row => inDefaultScope(row, using.get(key(row)) ?? [], modelsById.get(row.modelId)));
+  const defaultKeys = new Set(defaultRows.map(key));
   const rows = current.filter(row => {
     const buddies = using.get(key(row)) ?? [];
     const recordedNames = row.modelNames.filter(name => name.harness === row.harness).map(name => name.model);
     const nodeNames = nodeNamesOf(buddies, data.executionNodes);
     const text = [row.harness, row.modelDisplayName, row.effort, ...recordedNames, ...nodeNames].join(" ").toLowerCase();
-    return (all || inDefaultScope(row, buddies, modelsById.get(row.modelId)))
+    return (all || defaultKeys.has(key(row)))
       && (text.includes(query.trim().toLowerCase()) || buddies.some(buddy => matchesModelService(buddy, query)));
   });
   const explicit = location.view === "evaluation" ? location.evaluation : undefined;
@@ -101,7 +103,7 @@ export function EvaluationView({ snapshot, editor, api, refresh, mutationsAvaila
   const selectedModel = data.models.find(row => row.modelId === selected?.modelId);
   const blocks = harnessBlocks({ listed: modelServices(data.buddies), data, recorded: snapshot, harnesses: snapshot.harnesses ?? [], folded: {}, fresh: new Set() });
   const harnesses = [...new Set([...blocks.map(block => block.harness), ...rows.map(row => row.harness)])];
-  const models = data.models.filter(model => rows.some(row => row.modelId === model.modelId));
+  const models = data.models.filter(model => defaultRows.some(row => row.modelId === model.modelId));
   const missing = models.filter(model => !model.profile && model.latestProfileRun?.state !== "running");
   const profileBuddy = snapshot.buddies.find(row => row.buddyId === snapshot.configuration?.profileBuddyId);
   const inProfile = location.view === "evaluation" && location.profile;

@@ -33,13 +33,19 @@ _UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 
 def _selected_path(peer: dict) -> dict | None:
     """Extract the active transport path from real c4 0.9.0-rc.8 /_peers connection telemetry."""
+    connections = peer.get("connections")
+    if not isinstance(connections, list):
+        return None
     candidates = []
-    for connection in peer.get("connections") or ():
+    for connection in connections:
         if not isinstance(connection, dict):
+            continue
+        paths = connection.get("paths")
+        if not isinstance(paths, list):
             continue
         lane = connection.get("lane")
         stats = connection.get("stats") if isinstance(connection.get("stats"), dict) else {}
-        for path in connection.get("paths") or ():
+        for path in paths:
             if isinstance(path, dict) and path.get("selected") is True:
                 candidates.append((lane, path, stats))
     if not candidates:
@@ -47,8 +53,9 @@ def _selected_path(peer: dict) -> dict | None:
 
     def number(raw: dict, name: str):
         value = raw.get(name)
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
-            return value
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if value >= 0 and (isinstance(value, int) or math.isfinite(value)):
+                return value
         return None
 
     def priority(item: tuple[str | None, dict, dict]):

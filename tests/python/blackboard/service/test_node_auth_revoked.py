@@ -113,13 +113,32 @@ class AuthRevokedTests(unittest.TestCase):
                         self.assertIsNone(db.execute(
                             "SELECT 1 FROM service_issues WHERE stage='catalog-sync:remote'").fetchone())
                 finally:
-                    pool.stop()
+                    pool_stopped = threading.Event()
+
+                    def stop_run_pool():
+                        pool.stop()
+                        pool_stopped.set()
+
+                    cleanup = threading.Thread(target=stop_run_pool, daemon=True)
+                    cleanup.start()
+                    pool_stopped.wait(timeout=2.0)
 
                 # Verify stop() detaches workers outside _lock without deadlocking or clearing issues.
                 store.record_service_issue('catalog-sync:remote', BoardError('C4_UNAVAILABLE', 'again'))
                 stop_pool = NodeScheduler(service, nodes, live_registry=Mock())
                 store.on_change = lambda task_ids: stop_pool.wake(task_ids)
                 stop_worker = ExecutionScheduler(service, node_a, live_registry=Mock())
+                lock_held_during_stop_detach = []
+                original_stop_detach = stop_worker.detach
+
+                def observed_stop_detach(*args, **kwargs):
+                    acquired = stop_pool._lock.acquire(blocking=False)
+                    if acquired:
+                        stop_pool._lock.release()
+                    lock_held_during_stop_detach.append(not acquired)
+                    original_stop_detach(*args, **kwargs)
+
+                stop_worker.detach = observed_stop_detach
                 stop_pool._workers['remote'] = stop_worker
                 stopped = threading.Event()
 
@@ -131,6 +150,7 @@ class AuthRevokedTests(unittest.TestCase):
                 stopper.start()
                 self.assertTrue(stopped.wait(timeout=5.0), 'NodeScheduler.stop() deadlocked during detach')
                 self.assertTrue(stop_worker.detached)
+                self.assertEqual(lock_held_during_stop_detach, [False])
                 with store.db.read() as db:
                     self.assertIsNotNone(db.execute(
                         "SELECT 1 FROM service_issues WHERE stage='catalog-sync:remote'").fetchone())
