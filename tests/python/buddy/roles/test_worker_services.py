@@ -46,11 +46,8 @@ class WorkerServicesCase(unittest.TestCase):
 
     @staticmethod
     def outcome(disposition: str) -> dict:
-        request = None if disposition in ("completed", "waiting") else {
-            "summary": "help", "attempted": "tried", "neededWork": "decide",
-            "expectedArtifacts": [], "acceptance": "decided"}
-        return {"disposition": disposition, "summary": "fixture", "remaining": [], "decisions": [],
-                "artifacts": [], "request": request}
+        needed = None if disposition in ("completed", "waiting") else "Host must decide"
+        return {"disposition": disposition, "summary": "fixture", "needed": needed}
 
     def call(self, name: str, arguments: object) -> dict:
         result = worker_services.call_session_tool(name, arguments, self.configuration)
@@ -206,16 +203,13 @@ class RoleBoundaryTests(unittest.TestCase):
         self.assertEqual(harness_free, "False")
         self.assertEqual(callables, "True True")
 
-    def test_the_three_session_tools_carry_the_six_field_contract(self):
+    def test_the_three_session_tools_carry_the_three_field_contract(self):
         tools = {tool["name"]: tool for tool in worker_services.session_tools()}
         self.assertEqual(set(tools), {"hey_my_buddy_checkpoint", "hey_my_buddy_answer_inquiry", "hey_my_buddy_finish_turn"})
         schema = tools["hey_my_buddy_finish_turn"]["inputSchema"]
-        self.assertEqual(schema["required"], ["disposition", "summary", "remaining", "decisions",
-                                              "artifacts", "request"])
+        self.assertEqual(schema["required"], ["disposition", "summary", "needed"])
         self.assertEqual(schema["properties"]["disposition"]["enum"], ["completed", "attention"])
-        request = schema["properties"]["request"]["anyOf"][1]
-        self.assertEqual(set(request["required"]), set(request["properties"]))
-        self.assertNotIn("suggestedBuddyId", request["properties"])
+        self.assertEqual(schema["properties"]["needed"]["type"], ["string", "null"])
         self.assertIn("After success, end the turn", tools["hey_my_buddy_finish_turn"]["description"])
         self.assertNotIn("all six fields", tools["hey_my_buddy_finish_turn"]["description"])
         wrap_up_tools = worker_services.session_tools(checkpoint=False, inquiry=False)
@@ -236,20 +230,20 @@ class FinishBoundaryTests(WorkerServicesCase):
         self.assertEqual(self.envelope(self.call("hey_my_buddy_finish_turn", self.outcome("completed")),
                                        "hey_my_buddy_finish_turn")["reason"], "attention-outstanding")
 
-    def test_waiting_finish_requires_delegation_authority_and_null_request(self):
+    def test_waiting_finish_requires_delegation_authority_and_null_needed(self):
         waiting = self.outcome("waiting")
         refused = self.envelope(self.call("hey_my_buddy_finish_turn", waiting), "hey_my_buddy_finish_turn")
         self.assertEqual(refused["reason"], "invalid-arguments")
         self.configuration["delegationAuthority"] = True
         receipt = self.receipt(self.call("hey_my_buddy_finish_turn", waiting))
         self.assertEqual(receipt["outcome"], waiting)
-        waiting["request"] = self.outcome("attention")["request"]
+        waiting["needed"] = self.outcome("attention")["needed"]
         refused = self.envelope(self.call("hey_my_buddy_finish_turn", waiting), "hey_my_buddy_finish_turn")
         self.assertEqual(refused["reason"], "invalid-arguments")
 
     def test_an_accepted_finish_mints_a_receipt_bound_to_this_attempt_and_input(self):
         receipt = self.receipt(self.call("hey_my_buddy_finish_turn", self.outcome("completed")))
-        self.assertEqual(receipt["version"], 2)
+        self.assertEqual(receipt["version"], 3)
         self.assertEqual(receipt["identity"], IDENTITY)
         self.assertEqual(receipt["inputSha256"], "a" * 64)
         self.assertEqual(receipt["outcome"]["disposition"], "completed")

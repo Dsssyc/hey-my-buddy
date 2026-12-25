@@ -4,7 +4,7 @@ This module is only the native carrier of the Worker role's session tools: it
 frames the session's stdio JSON-RPC (``initialize``, ``tools/list``,
 ``tools/call``, ``ping``) and hands every tool call to
 :func:`hey_my_buddy.buddy.roles.worker_services.call_session_tool`, which owns
-the six-field finish contract, the turn-ended, attention-outstanding and
+the three-field finish contract, the turn-ended, attention-outstanding and
 inquiry-pending completion refusals, the journal replay and the signed
 receipts and refusal envelopes. Nothing here decides an outcome, reads the
 board or mutates state, and the journal stays read-only from this process.

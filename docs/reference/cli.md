@@ -33,7 +33,7 @@ JSON replies carry `contractVersion`. A successful service reply proves that ope
 
 ## Output views
 
-Most commands accept the CLI-only `output: "brief"` (default) or `"full"`; it is removed before service validation. Brief action receipts carry ids, current state and `actions`. `get` reads the current run or collection; a full run view retains the brief and inquiries, while `includeAudit: true` requests persisted audit detail. Console lifecycle has its own reply. An action's advertised legality is a fact at that moment; re-read after a conflict rather than guessing another id.
+Most commands accept the CLI-only `output: "brief"` (default) or `"full"`; it is removed before service validation. Brief action receipts carry ids, current state and `actions`. `get` reads the current run or collection; a full run view retains the brief and inquiries, while `includeAudit: true` requests persisted audit detail. A returned `currentTurn` gives the Worker report in `summary` and the requested Host action in `needed`, if any. For a Worker boundary, `activeRequest.summary` gives that request's action. Audit carries the sealed outcome in the form in which it was recorded. Console lifecycle has its own reply. An action's advertised legality is a fact at that moment; re-read after a conflict rather than guessing another id.
 
 ## Host commands
 

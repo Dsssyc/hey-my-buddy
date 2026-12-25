@@ -182,7 +182,7 @@ class RemotePathRedactionTests(WorkflowTestCase):
         log = evidence / "execution.stdout.log"
         native_path(log).write_text(f"git cache {bare} checkout {checkout}\n")
         outcome = {"disposition": "completed", "summary": f"Edited {checkout / 'output.txt'} using {bare}",
-                   "remaining": [], "request": None, "artifacts": [], "decisions": []}
+                   "needed": None}
 
         def deliver(*_):
             output = workspace.seal(state, materialized, key.task_id, key.attempt_id, portable=True)

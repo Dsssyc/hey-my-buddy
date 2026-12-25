@@ -435,6 +435,13 @@ class UpgradeChainTests(unittest.TestCase):
             30: step_with_new_form, 44: step_with_remote_stock, 45: step_with_cooling_stock,
         }):
             self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 30, 'targetSchema': SCHEMA_VERSION})
+        worker_actions = self.db.execute(
+            "SELECT summary,payload_json FROM workflow_requests WHERE summary IS NOT NULL"
+        ).fetchall()
+        self.assertEqual(len(worker_actions), 2)
+        for action, payload in worker_actions:
+            self.assertIn("Review the fixture task", action)
+            self.assertEqual(payload, "{}")
         self.assertIsNone(self.db.execute(
             "SELECT 1 FROM execution_nodes WHERE is_local=0").fetchone())
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM maintenance_runs').fetchone()[0], 1)

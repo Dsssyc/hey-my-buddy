@@ -10,6 +10,7 @@ from ...protocol.task_types import TASK_TYPES
 from ...protocol.snapshot_query import MAINTENANCE_SECTIONS, MaintenanceCoverage, kind_id
 from ...errors import BoardError
 from ...protocol.turn_input import turn_buddy
+from ...protocol.turn_output import checkpoint_summary
 from .evidence import kind_domain_statistics
 from ..evaluation.models import model_view
 from .statistics import NEITHER, NON_ABILITY_PROVIDER_REJECTIONS, accumulate_cell, round_classification
@@ -146,9 +147,14 @@ def build_packet(connection) -> dict | None:
         receipt = json.loads(row["result_json"]) if row["result_json"] else None
         category = round_classification(receipt) if row["state"] in _ENDED_TURNS else None
         result = (receipt or {}).get("result") or {}
+        turn = None if result.get("microTaskError") or result.get("receiptRejection") else result.get("turn")
+        outcome = turn["outcome"] if turn else None
         turns[row["run_id"]].append({
             "turnIndex": row["turn_index"], "state": row["state"], "kind": kind,
-            "outcome": (result.get("turn") or {}).get("outcome"),
+            "outcome": {
+                "disposition": outcome["disposition"],
+                "summary": checkpoint_summary(turn["version"], outcome),
+            } if outcome is not None else None,
             "failureCategory": category,
             "terminationReason": (receipt or {}).get("terminationReason"),
             "failureReason": result.get("code"),
@@ -162,7 +168,9 @@ def build_packet(connection) -> dict | None:
         " ORDER BY created_at,request_id", run_ids):
         boundaries[row["run_id"]].append({
             "requestId": row["request_id"], "state": row["state"],
-            "reasonCode": row["reason_code"], "summary": row["summary"],
+            "reasonCode": row["reason_code"],
+            # Worker requests carry the action for the Host. The turn section carries the report.
+            "summary": row["summary"],
             "createdAt": row["created_at"], "decidedAt": row["decided_at"],
         })
     continuations = defaultdict(list)

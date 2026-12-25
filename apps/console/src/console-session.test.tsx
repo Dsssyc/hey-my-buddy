@@ -55,7 +55,7 @@ function workflow(task: Task, overrides: Workflow = {}): Workflow {
     routing: null, turns: [], currentTurn: null, requests: [], counts: { turns: 0, openRequests: 1 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [],
     finalArtifactId: null, cancellation: null, interruption: null, shutdown: null, workspace: { path: task.cwd },
     activeRequest: { requestId: `request-${task.runId}`, state: "open", createdAt: "2026-09-25T10:00:00Z", decidedAt: null, routing: false,
-      summary: `协助 ${task.runId}`, attempted: "已有检查", neededWork: ["补充测试"], expectedArtifacts: [], acceptance: "检查通过" },
+      summary: `补充测试 ${task.runId}` },
     task: { runId: task.runId, revision: task.revision, state: task.state, lineage: task.lineage },
     ...overrides };
 }
@@ -467,7 +467,7 @@ describe("invalid login session (0.16 multi-window: no handoff UX)", () => {
       render(<App suppliedApi={f.api} />);
       const detail = await screen.findByRole("region", { name: "微任务详情" });
       await screen.findByRole("group", { name: "微任务步骤" });
-      expect(await within(detail).findByText("协助 browse-task")).toBeTruthy();
+      expect(await within(detail).findByText("补充测试 browse-task")).toBeTruthy();
       expect(within(detail).queryByRole("group", { name: "用户决定" })).toBeNull();
       expect(within(detail).queryByRole("group", { name: "手工接续" })).toBeNull();
       expect(detail.querySelectorAll("input, textarea, select, form, fieldset.workflow-controls")).toHaveLength(0);

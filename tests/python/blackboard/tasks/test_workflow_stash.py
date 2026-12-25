@@ -78,8 +78,7 @@ class WorkflowStashTestCase(BoardTestCase):
     def finish(self, board, claimed, *, disposition="completed", result_extra=None):
         claim = claimed["claim"]
         attempt = claim["attempt"]
-        outcome = {"disposition": disposition, "summary": "did the work", "remaining": [], "decisions": [],
-                   "artifacts": [], "request": None}
+        outcome = {"disposition": disposition, "summary": "did the work", "needed": None}
         from protocol.fixtures import native_turn
         record = native_turn.claim_record(claim, outcome=outcome, session_id="sess-1")
         result = {"status": "ok", "processState": {"shutdownConfirmed": True}, "turn": record,
@@ -370,8 +369,7 @@ class SealFactPinningTests(WorkflowStashTestCase):
         # An invalid turn record forces the honest failed import path.
         from protocol.fixtures import native_turn
         record = native_turn.claim_record(claim, outcome={
-            "disposition": "completed", "summary": "broken", "remaining": [], "decisions": [], "artifacts": [],
-            "request": None}, session_id="sess-1")
+            "disposition": "completed", "summary": "broken", "needed": None}, session_id="sess-1")
         record["inputSha256"] = "0" * 64
         manifest = turn_manifest(self.directory, claim["turn"]["input"])
         result = {"status": "ok", "processState": {"shutdownConfirmed": True}, "turn": record,

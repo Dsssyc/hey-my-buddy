@@ -80,15 +80,14 @@ async function fixture(page: Page) {
     const history = data.result.audit;
     if (history) {
       const first = history.turns.find((turn: { turnIndex: number }) => turn.turnIndex === 1);
-      first.disposition = "assistance";
-      first.summary = "Worker 请求的摘要原文不应重复出现在回合结果里";
+      first.disposition = "attention";
+      first.summary = "## Worker 检查报告\n\n已读取 `sample/`，需要 Host 决定路径边界。";
+      first.needed = "请核对 `sample/` 的边界";
+      delete first.remaining;
       const request = history.requests.find((request: { requestId: string }) => request.requestId === "req-a1-1");
       request.reason = null;
-      request.summary = "## Worker 请求\n\n需要核对 `sample/` 的边界。";
-      request.attempted = "已读取 **工作树**。";
-      request.neededWork = ["核对 `sample/`"];
-      request.acceptance = "完成 **路径核对**。";
-      request.expectedArtifacts = ["`boundary.md` 与检查结果"];
+      request.summary = "## Worker 请求\n\n请核对 `sample/` 的边界。";
+      for (const key of ["attempted", "neededWork", "expectedArtifacts", "acceptance"]) delete request[key];
     }
     await route.fulfill({ response, json: data });
   });
@@ -130,8 +129,10 @@ for (const width of [1280, 390]) test.describe(`common step content dark zh ${wi
         await expect(pane(page)).not.toContainText("当前负责方");
       }
       if (index === 2) {
-        await expect(pane(page)).toContainText("已向 Host 提交请求，见下一步。");
-        await expect(pane(page)).not.toContainText("Worker 请求的摘要原文");
+        await expect(pane(page).getByRole("heading", { name: "Worker 检查报告" })).toBeVisible();
+        await expect(pane(page).locator("code")).toContainText("sample/");
+        await expect(pane(page)).toContainText("需要 Host 决定路径边界");
+        await expect(pane(page)).not.toContainText("请核对");
         await expect(pane(page)).not.toContainText("任务书的 Markdown");
         await expect(pane(page).locator('[data-slot=request-quote]').first()).toHaveCSS("border-left-width", "2px");
       }
@@ -213,11 +214,12 @@ for (const width of [1280, 390]) test.describe(`common step content dark zh ${wi
     await open(page, `#tasks/${macro}/${run}/4`);
     const quote = pane(page).locator('[data-slot=request-quote]');
     await expect(quote.locator("h2")).toHaveText("Worker 请求");
+    await expect(quote).toContainText("请核对 sample/ 的边界");
+    await expect(quote).not.toContainText("已读取");
     await expect(quote).toHaveCSS("border-left-width", "2px");
     const kind = quote.locator('[data-slot=request-kind]');
     await expect(kind).toHaveText("需要决定");
-    const colors = await kind.evaluate(node => ({ kind: getComputedStyle(node).color, label: getComputedStyle(node.closest("blockquote")!.querySelector("dt")!).color }));
-    expect(colors.kind).toBe(colors.label);
+    await expect(kind).toHaveClass(/text-ink3/);
     expect(await contrastOf(kind)).toBeGreaterThanOrEqual(4.5);
     const response = pane(page).locator('[data-slot=workspace-resolution]');
     await expect(response).toContainText("已恢复");

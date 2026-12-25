@@ -58,7 +58,7 @@ describe("session rows", () => {
     expect(taskExcerpt("# Title\n\nFirst\nSecond\nThird")).toEqual({ title: "Title", opening: "First\nSecond" });
   });
   it("uses native StructuredOutput outcome as the answer instead of the interim note", () => {
-    const outcome = { summary: "Complete", remaining: [], request: null };
+    const outcome = { disposition: "completed", summary: "Complete", needed: null };
     const result = rows([message("I found the source"), tool("finish", "other", { title: "StructuredOutput", rawInput: { outcome } }), { sessionUpdate: "tool_call_update", toolCallId: "finish", status: "in_progress" }, { sessionUpdate: "tool_call_update", toolCallId: "finish", status: "completed" }]);
     expect(result.map(row => row.type)).toEqual(["note", "answer"]);
     expect(result[1]).toMatchObject({ content: { format: "fields", value: outcome } });

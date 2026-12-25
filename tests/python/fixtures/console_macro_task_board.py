@@ -228,13 +228,17 @@ class SyntheticBoard:
         from protocol.fixtures.native_turn import claim_record
         claim = claim or self.board.service.admit_execution(NONCE, task_id=run_id)["claim"]
         attempt = claim["attempt"]
-        outcome = {"disposition": disposition, "summary": "Fictional short display summary.",
-                   "decisions": [], "remaining": [], "artifacts": [], "request": None}
-        if disposition in ("attention", "assistance"):
-            outcome.update(remaining=["Fictional Host review"], request={
-                "summary": "Fictional review", "attempted": "Synthetic implementation",
-                "neededWork": "Inspect fictional output", "acceptance": "Fictional review recorded",
-                "expectedArtifacts": []})
+        if historical:
+            outcome = {"disposition": disposition, "summary": "Fictional short display summary.",
+                       "decisions": [], "remaining": [], "artifacts": [], "request": None}
+            if disposition in ("attention", "assistance"):
+                outcome.update(remaining=["Fictional Host review"], request={
+                    "summary": "Fictional review", "attempted": "Synthetic implementation",
+                    "neededWork": "Inspect fictional output", "acceptance": "Fictional review recorded",
+                    "expectedArtifacts": []})
+        else:
+            outcome = {"disposition": disposition, "summary": "Fictional short display summary.",
+                       "needed": "Inspect fictional output" if disposition == "attention" else None}
         if historical:
             from hey_my_buddy.blackboard.tasks.workflow import WorkflowCoordinator
             from hey_my_buddy.protocol.turn_output import HISTORICAL_TURN_OUTPUT_VERSION

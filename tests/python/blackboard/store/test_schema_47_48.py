@@ -3,7 +3,7 @@ from contextlib import closing
 import sqlite3
 
 from blackboard.store.upgrade_fixture import add_schema45_node_stock, load_fixture
-from hey_my_buddy.blackboard.store.db import Database, resolve_execution_target
+from hey_my_buddy.blackboard.store.db import Database, SCHEMA_VERSION, resolve_execution_target
 from hey_my_buddy.blackboard.store.upgrade import STEPS, upgrade_state
 from unittest.mock import patch
 
@@ -71,7 +71,7 @@ class Schema47To48Tests(BoardTestCase):
                     self.assertEqual([dict(row) for row in db.execute(_NODES)], expected)
                     self.assertEqual([dict(row) for row in db.execute("SELECT rowid,* FROM attempts ORDER BY rowid")], attempts)
                     self.assertEqual(resolve_execution_target(db, "local")["node_id"], local_id)
-                    self.assertEqual(upgrade_state(state), {"sourceSchema": 48, "targetSchema": 51})
+                    self.assertEqual(upgrade_state(state), {"sourceSchema": 48, "targetSchema": SCHEMA_VERSION})
                     self.assertEqual(list(map(tuple, db.execute(_SCHEMA))), current_schema)
                     self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                     with db:

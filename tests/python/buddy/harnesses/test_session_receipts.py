@@ -36,7 +36,7 @@ class ReceiptTests(unittest.TestCase):
                        "inputSha256": "a" * 64, "key": "b" * 64,
                        "attentionPath": str(Path(temporary.name) / "absent-attention.json"),
                        "finishAcceptedPath": str(Path(temporary.name) / "finish-accepted.json")}
-        self.outcome = {"disposition": "completed", "summary": "done", "remaining": [], "decisions": [], "artifacts": [], "request": None}
+        self.outcome = {"disposition": "completed", "summary": "done", "needed": None}
 
     def receipt(self):
         result = respond({"id": 1, "method": "tools/call", "params": {"name": "hey_my_buddy_finish_turn", "arguments": self.outcome}}, self.bridge)
@@ -290,8 +290,7 @@ class ToolRefusalEnvelopeTests(unittest.TestCase):
             verify_tool_refusal("x" * 70001, self.bridge, self.names["hey_my_buddy_finish_turn"], MOUNTED_TOOLS)
 
     def test_dispatch_never_treats_a_receipt_or_prose_as_a_refusal(self):
-        outcome = {"disposition": "completed", "summary": "done", "remaining": [], "decisions": [],
-                   "artifacts": [], "request": None}
+        outcome = {"disposition": "completed", "summary": "done", "needed": None}
         result = respond({"id": 1, "method": "tools/call", "params": {"name": "hey_my_buddy_finish_turn",
                                                                       "arguments": outcome}}, self.bridge)["result"]
         self.assertFalse(refusal_shaped(result["content"][0]["text"]))

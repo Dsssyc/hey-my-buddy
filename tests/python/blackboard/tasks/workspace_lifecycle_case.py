@@ -108,12 +108,8 @@ class LifecycleTestCase(RealWorkspaceTestCase):
         The record passes the board's real import validator; no harness ran, so
         it is not real native verification (``protocol.fixtures.native_turn``).
         """
-        outcome = {"disposition": disposition, "summary": "did the work", "remaining": [], "decisions": [],
-                   "artifacts": [], "request": None}
-        if disposition == "attention":
-            outcome["request"] = {"summary": "please review", "attempted": "tried the obvious fix",
-                                  "neededWork": "decide the schema", "expectedArtifacts": ["a reviewed design"],
-                                  "acceptance": "the design is approved"}
+        outcome = {"disposition": disposition, "summary": "did the work",
+                   "needed": "Decide the schema." if disposition == "attention" else None}
         return native_turn.claim_record(claim, outcome=outcome)
 
     def finish_turn(self, board, claimed, seal, *, disposition="completed", nonce="n" * 16, worker_id=None):

@@ -7,7 +7,7 @@ import { ReasonMessage } from "../i18n/ReasonMessage";
 import { formatDuration } from "../i18n/format";
 import { Ask } from "./ask";
 import { BasisFold, endingText } from "./facts";
-import { Band, Facts, Fold, Section, Lines, MomentRange, Pane, PaneTitle } from "./parts";
+import { Band, Facts, Fold, Section, MomentRange, Pane, PaneTitle } from "./parts";
 import { completeBuddyName } from "../buddy-name";
 import type { ContentTabs } from "./parts";
 import type { Step } from "./steps";
@@ -63,7 +63,6 @@ export function TurnPane({ step, ctx, tabs, session }: { step: Step; ctx: Contex
   const earliest = ctx.inquiries?.items[0] ? Date.parse(ctx.inquiries.items[0].createdAt) : null;
   const cut = ctx.inquiries?.more === true && earliest !== null && step.at !== null && step.at < earliest;
   const basis = turn?.routing ? basisOf(ctx, attemptId, turn.routing.decisionId) : null;
-  const request = ["assistance", "attention"].includes(result?.disposition ?? "");
   const second = running && attempt?.activity
     ? <span className="inline-flex gap-x-3.5">
       <span>{t("activity.modelTurns", { n: attempt.activity.modelTurns ?? t("unknown") })}</span>
@@ -114,11 +113,9 @@ export function TurnPane({ step, ctx, tabs, session }: { step: Step; ctx: Contex
       {asked.map(inquiry => <Ask key={inquiry.messageId} inquiry={inquiry} />)}
     </Section>}
     {!none && !running && <Section name={t("result.name")}>
-      {rejected ? <p className="text-ink2">{t("turn.rerouted")}</p> : request
-        ? <p>{t("turn.requestNext")}</p> : result === null || result.summary === null
+      {rejected ? <p className="text-ink2">{t("turn.rerouted")}</p> : result === null || result.summary === null
           ? <p className="text-ink3">{ctx.audit ? t("unrecorded") : t("loading")}</p>
           : <Fold text={result.summary || t("unrecorded")} />}
-      {!request && result && result.remaining.length > 0 && <Lines items={result.remaining} className="mt-2 text-ink2" />}
       {basis && <BasisFold basis={basis} />}
     </Section>}
     {sealed.map(artifact => <DeliveryEvidence key={artifact.artifactId} artifact={artifact} />)}
@@ -131,7 +128,6 @@ export function TurnPane({ step, ctx, tabs, session }: { step: Step; ctx: Contex
     </Collapsible></Section>}
     {none && !running && <Section name={t("delivery.content")}>
       {result?.summary === null || !result ? <p className="text-ink3">{ctx.audit ? t("unrecorded") : t("loading")}</p> : <Fold text={result.summary || t("unrecorded")} />}
-      {result && result.remaining.length > 0 && <Lines items={result.remaining} className="mt-2 text-ink2" />}
     </Section>}
   </Pane>;
 }

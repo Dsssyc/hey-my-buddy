@@ -56,7 +56,7 @@ describe("the compact collaboration record", () => {
       artifactId: null, attemptId: null, actor: HOST, createdAt: "t" };
     const interruption = { eventId: 4, actor: null, note: null };
     const parsed = parseWorkflow(reply({ activeRequest: { requestId: "r", kind: "attention", state: "open", createdAt: "t", decidedAt: null,
-      routing: false, summary: null, reason, attempted: null, neededWork: [], expectedArtifacts: [], acceptance: null, preparationError: null },
+      routing: false, summary: null, reason, preparationError: null },
       cancellation, interruption }), "m1");
     expect(parsed.activeRequest).toMatchObject({ summary: null, reason });
     expect(parsed.cancellation).toEqual({ ...cancellation, actor: { role: "host" } });
@@ -103,9 +103,18 @@ describe("the compact collaboration record", () => {
   it("reads a current turn that has returned nothing yet, and the routing bounds of the current route", () => {
     const parsed = parseWorkflow(reply({ currentTurn: turn, routing: { status: "completed", decisionId: "d1", source: "single-candidate",
       constraints: { harness: "dsh" }, requiredCapabilities: ["execution:dsh"], routingBasis: { candidateCount: 1, excludedBuddies: [{ harness: "dsh", provider: "p", model: "m", effort: "off", note: "排除低强度" }], overloadedModelServices: [], coolingBuddies: [] } } }), "m1");
-    expect(parsed.currentTurn).toMatchObject({ summary: null, remaining: [] });
+    expect(parsed.currentTurn).toMatchObject({ summary: null, needed: null });
     expect(parsed.routing?.basis).toEqual({ constraints: { harness: "dsh" }, requiredCapabilities: ["execution:dsh"], candidateCount: 1,
       excluded: [{ buddy: { harness: "dsh", provider: "p", model: "m", effort: "off" }, note: "排除低强度" }], overloadedModelServices: [], cooling: [], preferences: [] });
+  });
+
+  it("reads an attention report and the separate Host action from the current turn", () => {
+    const report = { ...turn, disposition: "attention", summary: "## 检查\n\n已核对范围。", needed: "请决定是否扩大范围" };
+    const parsed = parseWorkflow(reply({ currentTurn: report, activeRequest: { requestId: "r", state: "open", createdAt: "t",
+      decidedAt: null, routing: false, summary: report.needed, reason: null, preparationError: null } }), "m1");
+    expect(parsed.currentTurn).toMatchObject({ disposition: "attention", summary: report.summary, needed: report.needed });
+    expect(parsed.activeRequest?.summary).toBe(report.needed);
+    expect(parsed.activeRequest).not.toHaveProperty("neededWork");
   });
 
   it("refuses a cancellation without its actor, and an actor that is not one", () => {
@@ -130,14 +139,14 @@ describe("the compact collaboration record", () => {
 });
 
 describe("the audit", () => {
-  const result = { ...turn, summary: "结果", remaining: ["还差一项"] };
+  const result = { ...turn, summary: "结果\n\n还差一项", needed: null };
   const entry = { decisionId: "d1", status: "completed", source: "single-candidate", selectedBuddy: { nodeId: "node-local", nodeAlias: "local", harness: "dsh", provider: "p", model: "m", effort: "off", alias: "研究员" },
     routerBuddy: null, routerIndex: null, exploration: { quota: false, reselected: false, preferredBuddyId: null }, routingMode: "review", reason: null, note: null };
   const audit = { runId: "m1", audit: { turns: [result], continuations: [], requests: [], cancellations: [], cancellationsTruncated: false }, routingHistory: { entries: [entry], nextCursor: 12, total: 40 } };
 
   it("carries every turn with its result, the Host's inputs, the requests and the first page of the routes", () => {
     const parsed = parseAudit(audit, "m1");
-    expect(parsed.audit.turns[0]).toMatchObject({ turnId: "t1", attemptId: "a1", summary: "结果", remaining: ["还差一项"] });
+    expect(parsed.audit.turns[0]).toMatchObject({ turnId: "t1", attemptId: "a1", summary: "结果\n\n还差一项", needed: null });
     expect(parsed.routing.entries).toEqual([{ decisionId: "d1", status: "completed", source: "single-candidate", routerBuddy: null, routerIndex: null, exploration: { quota: false, reselected: false, preferredBuddyId: null }, routingMode: "review", reason: null, note: null,
       selectedBuddy: { nodeId: "node-local", nodeAlias: "local", harness: "dsh", provider: "p", model: "m", effort: "off", alias: "研究员" } }]);
     expect(parsed.routing.nextCursor).toBe(12);
@@ -153,8 +162,8 @@ describe("the audit", () => {
   });
 
   it("reads a turn that has returned nothing as one with no result yet", () => {
-    const { summary: _summary, remaining: _remaining, ...bare } = result;
-    expect(parseAudit({ ...audit, audit: { ...audit.audit, turns: [bare] } }, "m1").audit.turns[0]).toMatchObject({ summary: null, remaining: [] });
+    const { summary: _summary, needed: _needed, ...bare } = result;
+    expect(parseAudit({ ...audit, audit: { ...audit.audit, turns: [bare] } }, "m1").audit.turns[0]).toMatchObject({ summary: null, needed: null });
   });
 
   it("reads legacy, standalone and combined workspace resolutions", () => {

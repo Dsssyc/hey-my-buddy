@@ -123,8 +123,10 @@ class WorkerPermissionTests(NativeRunCase):
                 self.assertLessEqual(len(summary.encode("utf-8")), 512)
                 self.assertTrue(summary.startswith(expected))
                 self.assertEqual(outcome["disposition"], "attention")
-                self.assertEqual(outcome["request"]["attempted"],
-                                 "The owned controller denied the correlated native permission request without granting access: " + summary)
+                self.assertIn(
+                    "The owned controller denied the correlated native permission request without granting access: " + summary,
+                    outcome["summary"])
+                self.assertIn("Host", outcome["needed"])
                 self.assertNotIn("not an input summary", summary)
 
     def test_router_review_uses_worker_read_posture(self):

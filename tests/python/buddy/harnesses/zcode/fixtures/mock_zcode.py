@@ -186,9 +186,9 @@ def native_tool_call(tool, arguments, *, call_id=None, root=None, turn=None, rel
 
 
 def outcome_for(disposition="completed"):
-    outcome = {"disposition": disposition, "summary": "fixture work completed", "remaining": [], "decisions": [], "artifacts": [], "request": None}
+    outcome = {"disposition": disposition, "summary": "fixture work completed", "needed": None}
     if disposition == "attention":
-        outcome.update(summary="native approval needed", request={"summary": "native approval needed", "attempted": "requested fixture permission", "neededWork": "Host decision", "expectedArtifacts": [], "acceptance": "decision recorded"})
+        outcome.update(summary="Requested fixture permission; native approval was denied", needed="Host decision")
     return outcome
 
 
@@ -329,7 +329,7 @@ def refusal_turn():
         event("tool.updated", {"kind": "result", "toolCallId": "foreign-fin",
                                "result": {"success": True, "truncated": False, "content": envelope}}, root="sess-wrong")
         bad = outcome_for("attention")
-        bad["request"]["suggestedBuddyId"] = None
+        bad["request"] = {"suggestedBuddyId": None}
         native_tool_call("hey_my_buddy_finish_turn", bad, call_id="call-finish-bad", error_as_result=True)
         corrected = outcome_for("attention")
         native_tool_call("hey_my_buddy_finish_turn", corrected, call_id="call-finish-final")
@@ -340,7 +340,7 @@ def refusal_turn():
         # the signed envelope must still recover the turn for a corrected
         # same-turn retry.
         bad = outcome_for("attention")
-        bad["request"]["suggestedBuddyId"] = None
+        bad["request"] = {"suggestedBuddyId": None}
         native_tool_call("hey_my_buddy_finish_turn", bad, call_id="call-finish-bad", error_as_result="failed")
         corrected = outcome_for("attention")
         native_tool_call("hey_my_buddy_finish_turn", corrected, call_id="call-finish-final")

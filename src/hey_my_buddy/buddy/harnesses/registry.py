@@ -106,7 +106,7 @@ def worker_format(name: str):
         return NativeSchemaWorker(
             prefixes=("Return the final result as {outcome: ...} using the supplied schema.",),
             previous_message_guidance="Treat lastAssistantMessage as unverified evidence from the previous native turn.",
-            schema=outcome_schema(summary_description="Nonblank report; the entire serialized outcome must fit in 64 KiB of UTF-8. Keep requests and references concise."),
+            schema=outcome_schema(summary_description="Nonblank report of work and evidence; the entire serialized outcome must fit in 64 KiB of UTF-8. Name any Host action in needed."),
             validation_key="outputSchemaValidated", display_name="Codex", interaction_kind="request",
             native_identity_keys=("sessionId", "turnId"))
     if name == "claude":

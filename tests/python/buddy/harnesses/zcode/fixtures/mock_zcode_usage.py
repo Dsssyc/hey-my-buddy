@@ -97,8 +97,7 @@ def mcp_call(tool, arguments):
 
 def finish_turn():
     tool = "mcp__" + mcp[0]["name"] + "__hey_my_buddy_finish_turn"
-    outcome = {"disposition": "completed", "summary": "fixture work completed", "remaining": [],
-               "decisions": [], "artifacts": [], "request": None}
+    outcome = {"disposition": "completed", "summary": "fixture work completed", "needed": None}
     content, error = mcp_call("hey_my_buddy_finish_turn", outcome)
     event("tool.updated", {"kind": "scheduled", "toolName": tool, "toolCallId": "root-call"})
     event("tool.updated", {"kind": "result", "toolCallId": "root-call",

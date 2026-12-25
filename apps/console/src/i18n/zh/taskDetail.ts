@@ -48,7 +48,7 @@ export default {
   },
   fold: { more: "展开", less: "收起" },
   result: { name: "结果" },
-  turn: { requestNext: "已向 Host 提交请求，见下一步。", expected: "预期 {{time}}", rejected: "模型开始前被拒绝", rerouted: "已改派" },
+  turn: { expected: "预期 {{time}}", rejected: "模型开始前被拒绝", rerouted: "已改派" },
   origin: { host: "Host 指定", single: "唯一候选", unrecorded: "未记录路由" },
   usage: {
     name: "用量",
@@ -167,7 +167,6 @@ export default {
     kind: {
       attention: "需要决定", routing: "路由边界", workspace: "工作区冲突",
     },
-    attempted: "已尝试", needed: "需要完成", acceptance: "验收条件", expected: "期望的产物",
     more: "另有 {{n}} 项待决定",
     state: { resolved: "已记录处置", superseded: "已被取代", cancelled: "已取消" },
     resolution: {

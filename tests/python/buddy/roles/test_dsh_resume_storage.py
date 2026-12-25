@@ -206,11 +206,8 @@ class DshNativeStorageRulesTests(WorkflowTestCase):
         # and the unknown-owner micro task beside it is never a reclaim candidate.
         first = self.claim(board)
         self.finish_turn(board, first, session_id="dsh-native-1", outcome={
-            "disposition": "attention", "summary": "Awaiting a scope decision", "remaining": [],
-            "decisions": [], "artifacts": [],
-            "request": {"summary": "Review the scope", "attempted": "Read the current scope",
-                        "neededWork": "Confirm the scope", "expectedArtifacts": [],
-                        "acceptance": "The authorized scope is clear"},
+            "disposition": "attention", "summary": "Read the current scope; a scope decision remains.",
+            "needed": "Confirm the authorized scope.",
         })
         view = board.call("workflow_get", {"runId": run_id})
         self.assertEqual(view["state"], "awaiting-host")

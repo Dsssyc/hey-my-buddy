@@ -96,7 +96,8 @@ class WorkerPermissionTests(NativeRunCase):
                 self.assertEqual(result.end.status, "ok", result.end.message)
                 outcome = result.value.parsed.value
                 self.assertEqual(outcome["disposition"], "attention")
-                self.assertEqual(outcome["request"]["attempted"], "the bounded fixture work")
+                self.assertIn("bounded fixture work", outcome["summary"])
+                self.assertIn("Host decision", outcome["needed"])
                 attention = json.loads(native_path(Path(mount.bridge["attentionPath"])).read_text(encoding="utf-8"))["requests"][0]
                 ref = next(ref for ref in result.evidence_refs if ref.kind == "acp-connection-facts")
                 decision = next(json.loads(line) for line in native_path(Path(ref.location)).read_text(encoding="utf-8").splitlines()

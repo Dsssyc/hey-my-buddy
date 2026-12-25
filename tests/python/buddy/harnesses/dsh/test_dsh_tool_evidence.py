@@ -201,7 +201,7 @@ class DshReceiptSeamTests(unittest.TestCase):
                        "inputSha256": "a" * 64, "key": "b" * 64,
                        "attentionPath": str(Path(temporary.name) / "absent-attention.json"),
                        "finishAcceptedPath": str(Path(temporary.name) / "finish-accepted.json")}
-        self.outcome = {"disposition": "completed", "summary": "done", "remaining": [], "decisions": [], "artifacts": [], "request": None}
+        self.outcome = {"disposition": "completed", "summary": "done", "needed": None}
         self.native = "mcp__buddy_x__hey_my_buddy_finish_turn"
 
     def test_the_finish_receipt_verifies_and_binds_identity_through_the_dsh_name(self):

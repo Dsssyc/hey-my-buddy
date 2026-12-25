@@ -21,6 +21,8 @@ from protocol.fixtures import native_turn
 from blackboard.tasks.test_workflow_real import BUDDY, GIT_ENV, RealWorkspaceTestCase
 
 from hey_my_buddy.blackboard.tasks import workflow as workflow_module
+from hey_my_buddy.blackboard.store.schema_51_52 import upgrade as upgrade_to_schema_52
+from hey_my_buddy.protocol.turn_output import SEALED_V2_TURN_OUTPUT_VERSION
 from hey_my_buddy import workspace as workspace_module
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
@@ -93,16 +95,8 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         The record passes the board's real import validator; no harness ran, so
         it is not real native verification (``protocol.fixtures.native_turn``).
         """
-        outcome = {"disposition": disposition, "summary": "did the work", "remaining": [], "decisions": [],
-                   "artifacts": [], "request": None}
-        if disposition == "attention":
-            outcome["request"] = {
-                "summary": "please review the failed seal",
-                "attempted": "tried the obvious fix",
-                "neededWork": "decide the scope",
-                "expectedArtifacts": ["a reviewed decision"],
-                "acceptance": "the scope decision is recorded",
-            }
+        outcome = {"disposition": disposition, "summary": "Tried the obvious fix.",
+                   "needed": "Decide the scope." if disposition == "attention" else None}
         return native_turn.claim_record(claim, outcome=outcome)
 
     def finish_turn(self, board, claimed, seal, *, disposition="completed", worker_id=None):
@@ -1059,8 +1053,7 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         self.assertEqual(resolved["state"], "awaiting-host")
         self.assertIsNotNone(resolved["nextBoundaryRequestId"])
         self.assertEqual(resolved["activeRequest"]["requestId"], resolved["nextBoundaryRequestId"])
-        self.assertEqual(resolved["activeRequest"]["neededWork"], ["decide the scope"])
-        self.assertEqual(resolved["activeRequest"]["summary"], "please review the failed seal")
+        self.assertEqual(resolved["activeRequest"]["summary"], "Decide the scope.")
         self.assertEqual(resolved["activeRequest"]["attemptId"], claimed["claim"]["attempt"]["attemptId"])
         with board.store.db.read() as connection:
             delivery = connection.execute(
@@ -1068,6 +1061,44 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
                 (conflict["conflictId"],),
             ).fetchone()["delivery_json"]
         self.assertIsNone(delivery)
+
+    def test_scope_resolution_rebuilds_a_worker_request_from_a_sealed_v2_turn(self):
+        board, submitted, claimed, _, _ = self.native_scope_failure(
+            request_id="sealed-v2-attention", disposition="attention")
+        run_id = submitted["runId"]
+        attempt_id = claimed["claim"]["attempt"]["attemptId"]
+        with board.store.db.write() as connection:
+            report = json.loads(connection.execute(
+                "SELECT result_json FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()[0])
+            report["result"]["turn"].update(version=SEALED_V2_TURN_OUTPUT_VERSION, outcome={
+                "disposition": "attention", "summary": "The draft is ready.",
+                "remaining": [], "decisions": [], "artifacts": [],
+                "request": {"summary": "Review the proposed scope.", "attempted": "Prepared a draft.",
+                            "neededWork": "Decide which files to authorize.",
+                            "expectedArtifacts": ["An approved file list."],
+                            "acceptance": "Record the decision."},
+            })
+            retained = json.dumps(report)
+            connection.execute("UPDATE attempts SET result_json=? WHERE attempt_id=?", (retained, attempt_id))
+            connection.execute("UPDATE meta SET value='51' WHERE key='schema_version'")
+            upgrade_to_schema_52(connection)
+        view = self.view(board, run_id)
+        resolved = self.resolve(board, view, view["workspaceConflicts"][0], "restore",
+                                paths=["outside.txt", "tracked.txt"], note="Restore the affected files.")
+        self.assertTrue(resolved["resolved"])
+        self.assertFalse(resolved["delivered"])
+        request = resolved["activeRequest"]
+        self.assertEqual(request["requestId"], resolved["nextBoundaryRequestId"])
+        self.assertEqual(request["attemptId"], attempt_id)
+        for fact in ("Review the proposed scope.", "Prepared a draft.", "Decide which files to authorize.",
+                     "An approved file list.", "Record the decision."):
+            self.assertIn(fact, request["summary"])
+        with board.store.db.read() as connection:
+            self.assertEqual(connection.execute(
+                "SELECT payload_json FROM workflow_requests WHERE request_id=?",
+                (request["requestId"],)).fetchone()[0], "{}")
+            self.assertEqual(connection.execute(
+                "SELECT result_json FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()[0], retained)
 
     # -- scope v1 rows for every creation path --------------------------------
     def test_current_contract_runs_require_a_real_scope_v1_row(self):

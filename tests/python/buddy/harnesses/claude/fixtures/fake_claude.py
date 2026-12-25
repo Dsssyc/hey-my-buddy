@@ -63,17 +63,14 @@ def argv_value(flag):
 
 
 def outcome(case):
-    request = None
+    needed = None
     disposition = "completed"
     if case == "attention":
         disposition = "attention"
-        request = {"summary": "Need help", "attempted": "Inspected source", "neededWork": "Check dependency",
-                   "expectedArtifacts": [], "acceptance": "Dependency verified"}
+        needed = "Host must check the dependency"
     if case == "completed-request":
-        request = {"summary": "Contradictory request", "attempted": "Finished", "neededWork": "None",
-                   "expectedArtifacts": [], "acceptance": "Already complete"}
-    return {"disposition": disposition, "summary": "fixture work completed", "remaining": [],
-            "decisions": [], "artifacts": [], "request": request}
+        needed = "Contradictory request"
+    return {"disposition": disposition, "summary": "fixture work completed", "needed": needed}
 
 
 def initialize_response(case):

@@ -63,7 +63,7 @@ function turn(index: number, overrides: Partial<Turn> = {}): Turn {
   };
 }
 
-export const result = (index: number, summary: string, remaining: string[] = []): ResultTurn => ({ ...turn(index), summary, remaining });
+export const result = (index: number, summary: string, needed: string | null = null): ResultTurn => ({ ...turn(index), summary, needed });
 
 export const NO_BASIS: Basis = { constraints: {}, requiredCapabilities: [], candidateCount: null, excluded: [], overloadedModelServices: [], cooling: [], preferences: [] };
 
@@ -72,7 +72,7 @@ export function workflow(overrides: Partial<Workflow> = {}): Workflow {
   return {
     executionTarget: LOCAL_TARGET, runId: "m1", taskRevision: 9, state: "delivered", checkout: "worktree", projectKind: "git", unsealedChanges: false, buddy: OPUS, delegationAuthority: false,
     routing: { status: "completed", decisionId: "decision-1", source: "model-selection", basis: NO_BASIS },
-    turns, currentTurn: result(2, "第二轮：详情页已经按回合重做。", ["浏览器检查还要补两项"]),
+    turns, currentTurn: result(2, "第二轮：详情页已经按回合重做。\n\n浏览器检查还要补两项。"),
     activeRequest: null,
     requests: [{ requestId: "req-1", state: "resolved", createdAt: at("10:30"), decidedAt: at("10:40"), decisionId: null, routing: false }],
     counts: { turns: 2, openRequests: 0 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [], finalArtifactId: null, cancellation: null, interruption: null, cwd: "/work/m1",
@@ -83,11 +83,11 @@ export function workflow(overrides: Partial<Workflow> = {}): Workflow {
 
 export function audit(overrides: Partial<Audit> = {}): Audit {
   return {
-    turns: [result(1, "第一轮：读完了旧的详情，列出了要删的部分。"), result(2, "第二轮：详情页已经按回合重做。", ["浏览器检查还要补两项"])],
+    turns: [result(1, "第一轮：读完了旧的详情，列出了要删的部分。"), result(2, "第二轮：详情页已经按回合重做。\n\n浏览器检查还要补两项。")],
     continuations: [{ continuationId: "cont-1", requestId: "req-1", turnId: "turn-2", kind: "manual", note: "恢复后继续", createdAt: at("10:41"),
       input: "继续。工作区已恢复；顺带核对路径边界。" }],
     requests: [{ requestId: "req-1", state: "resolved", createdAt: at("10:30"), decidedAt: at("10:40"), decisionId: null, routing: false,
-      summary: "需要读取样例目录", reason: null, attempted: "已读完工作树", neededWork: ["核对样例目录"], expectedArtifacts: [], acceptance: "读取后继续",
+      summary: "核对样例目录后继续", reason: null,
       preparationError: null, turnId: "turn-1", resolution: { conflictId: "conflict-1", state: "restored", action: "restore", note: "已恢复授权范围", actor: HOST, continuationBlocked: false } }],
     cancellations: [],
     cancellationsTruncated: false,

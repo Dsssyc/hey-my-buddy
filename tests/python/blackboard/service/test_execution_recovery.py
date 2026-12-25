@@ -319,7 +319,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
             "spec.loader.exec_module(module)\n"
             "class GatedAgent(module.WorkflowAgent):\n"
             "    def run_micro_task_prompt(self, message):\n"
-            "        if self.turn_input(message):\n"
+            "        if self.prompt_sections(message)[0]:\n"
             f"            root=Path({str(self.directory)!r})\n"
             "            (root/'worker.started').touch()\n"
             "            while not (root/'worker.release').exists(): time.sleep(.05)\n"

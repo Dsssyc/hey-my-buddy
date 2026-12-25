@@ -67,8 +67,7 @@ def initialize_response():
 
 
 def outcome_frame():
-    return {"disposition": "completed", "summary": "fixture work completed", "remaining": [],
-            "decisions": [], "artifacts": [], "request": None}
+    return {"disposition": "completed", "summary": "fixture work completed", "needed": None}
 
 
 def result_frame(case, session_id):

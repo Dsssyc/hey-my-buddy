@@ -268,7 +268,7 @@ class LeadOwnedTests(WorkflowTestCase):
         child = self.owned(board, claim)
         original = child["leadOwnership"]
         self.finish_turn(board, {"claim": claim}, outcome={"disposition":"waiting", "summary":"Wait for child",
-                        "remaining":[], "decisions":[], "artifacts":[], "request":None})
+                        "needed": None})
         with self.assertRaises(BoardError) as caught:
             board.call("workflow_get", {"runId": child["runId"], "credential": claim["agentCredential"]})
         self.assertEqual(caught.exception.code, "UNAUTHORIZED")

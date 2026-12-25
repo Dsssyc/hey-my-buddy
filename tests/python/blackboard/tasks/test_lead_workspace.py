@@ -84,7 +84,7 @@ class LeadWorkspaceTests(RealWorkspaceTestCase):
             result.update(status="ok", processState={"shutdownConfirmed": True},
                           turn=native_turn.claim_record(claim, outcome={
                               "disposition": "completed", "summary": "completed the child task",
-                              "remaining": [], "decisions": [], "artifacts": [], "request": None,
+                              "needed": None,
                           }), workspaceSeal=record_reference(self.directory, seal))
         board.call('execution_result', {'attemptId': attempt['attemptId'], 'generation': attempt['generation'], 'nonce': 'c' * 16, 'status': 'failed' if scope_failure else 'ok', 'result': result, 'shutdownConfirmed': True, 'exitCode': 1 if scope_failure else 0, **({'error': result['workspaceSealError']} if scope_failure else {})})
 

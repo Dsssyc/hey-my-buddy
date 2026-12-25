@@ -52,7 +52,7 @@ class ReceiptStopTests(WorkflowTestCase):
         board = self.board()
         self.register(board)
         run = self.submit(board)
-        outcome = {"disposition": "completed", "summary": "s" * 6000, "remaining": [], "decisions": [], "artifacts": [], "request": None}
+        outcome = {"disposition": "completed", "summary": "s" * 6000, "needed": None}
         self.finish_turn(board, self.claim(board), outcome=outcome)
         view = board.call("workflow_get", {"runId": run["runId"], "includeAudit": True})
         self.assertEqual(view["currentTurn"]["summary"], outcome["summary"])
@@ -79,7 +79,7 @@ class MicroTaskStopWaitTests(unittest.TestCase):
                 return {"state": "cancelled", "actions": run["actions"],
                         "finalArtifactId": None, "activeRequest": None}
             if method == "task_result":
-                return {**run, "result": {"status": "ok", "turn": {"outcome": {"disposition": "completed", "summary": "done", "remaining": []}}}}
+                return {**run, "result": {"status": "ok", "turn": {"outcome": {"disposition": "completed", "summary": "done", "needed": None}}}}
             if method == "workflow_get" and params.get("includeUnsettled"):
                 return {}
             raise AssertionError(f"unexpected operation {method}")

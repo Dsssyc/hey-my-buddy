@@ -101,7 +101,7 @@ def verify_receipt(raw: object, configuration: dict,
     receipt is a success — but the bounded message distinguishes an unusable
     payload (no bounded JSON, wrong object shape) from a signature, attempt-
     identity or outcome failure, without ever quoting the raw content. The
-    six-field outcome rule itself belongs to the Worker role: the current
+    three-field outcome rule itself belongs to the Worker role: the current
     caller injects its narrow validator, so this verification checks the
     receipt with it instead of re-deciding what a legal outcome is, and a
     role-signed receipt still never skips the signature, binding or order

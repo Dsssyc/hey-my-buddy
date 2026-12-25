@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from blackboard.store.upgrade_fixture import add_schema49_stop_stock, load_fixture
-from hey_my_buddy.blackboard.store.db import Database
+from hey_my_buddy.blackboard.store.db import Database, SCHEMA_VERSION
 from hey_my_buddy.blackboard.store.upgrade import STEPS, upgrade_state
 
 
@@ -37,7 +37,7 @@ class Schema50Tests(unittest.TestCase):
                 self.assertEqual({row['response_kind'] for row in artifacts if row['response_kind']},
                                  {'conclude', 'accept', 'continue'})
                 self.assertTrue({'failed', 'cancelled'} <= {row['execution_status'] for row in cancellations})
-                self.assertEqual(upgrade_state(state), {'sourceSchema': 49, 'targetSchema': 51})
+                self.assertEqual(upgrade_state(state), {'sourceSchema': 49, 'targetSchema': SCHEMA_VERSION})
                 prior_run_states = {row['run_id']: row['state'] for row in runs}
                 for row in runs:
                     row['state'] = {'concluded': 'cancelled', 'cancelled': 'interrupted'}.get(row['state'], row['state'])

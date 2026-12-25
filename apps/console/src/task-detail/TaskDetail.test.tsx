@@ -102,7 +102,7 @@ describe("opening the detail of a micro task", () => {
     cleanup();
     const fromWait = open({ origin: "span:h1" });
     await ready();
-    expect(pane().textContent).toContain("需要读取样例目录");
+    expect(pane().textContent).toContain("核对样例目录后继续");
     cleanup();
     open({ origin: "settle:m1" });
     await ready();
@@ -203,7 +203,7 @@ describe("the head of the detail", () => {
 
   it("writes a wait for a Lead's decision as a wait for the Lead, in the head and on the rail", async () => {
     const awaiting = workflow({ state: "awaiting-host", activeRequest: { requestId: "req-2", state: "open", createdAt: at("11:00"), decidedAt: null, decisionId: null,
-      routing: false, summary: "要不要改范围", reason: null, attempted: null, neededWork: [], expectedArtifacts: [], acceptance: null, preparationError: null },
+      routing: false, summary: "要不要改范围", reason: null, preparationError: null },
     counts: { turns: 2, openRequests: 1 } });
     const leadTimeline = timeline();
     leadTimeline.rows = [row({ state: "awaiting-host", rootLeadRunId: "lead-1" })];
@@ -584,10 +584,7 @@ describe("a Host's decision", () => {
     await ready();
     expect(within(pane()).getByRole("heading", { name: "决定" })).toBeTruthy();
     const text = pane().textContent!;
-    expect(text).toContain("需要读取样例目录");
-    expect(text).toContain("已读完工作树");
-    expect(text).toContain("核对样例目录");
-    expect(text).toContain("读取后继续");
+    expect(text).toContain("核对样例目录后继续");
     expect(text).toContain("已记录处置");
     expect(text).toContain("Host");
     expect(text).toContain("已恢复授权范围");
@@ -597,7 +594,7 @@ describe("a Host's decision", () => {
 
   it("names a request still open, with another count when several wait, and offers no way to decide", async () => {
     const open2 = { requestId: "req-2", state: "open", createdAt: at("11:00"), decidedAt: null, routing: false,
-      summary: "要不要扩大范围", reason: null, attempted: "已试过窄范围", neededWork: ["选一个范围"], expectedArtifacts: ["docs/x.md"], acceptance: "范围确定", preparationError: { code: "WORKSPACE_INVALID", message: "检出准备失败" } };
+      summary: "请决定是否扩大到 `docs/x.md`", reason: null, preparationError: { code: "WORKSPACE_INVALID", message: "检出准备失败" } };
     const live = timeline();
     live.spans = live.spans.filter(item => !["e2", "q2"].includes(item.spanId));
     live.spans.push(span("h2", "host", at("11:00"), null, { state: "open", requestId: "req-2" }));
@@ -606,7 +603,7 @@ describe("a Host's decision", () => {
     open({ timeline: live, replies: { workflow: workflow({ state: "awaiting-host", activeRequest: open2 as never, counts: { turns: 2, openRequests: 3 } }) } });
     await ready();
     const text = pane().textContent!;
-    expect(text).toContain("要不要扩大范围");
+    expect(text).toContain("请决定是否扩大到 docs/x.md");
     expect(text).toContain("另有 2 项待决定");
     expect(text).toContain("WORKSPACE_INVALID");
     expect(text).toContain("检出准备失败");
@@ -617,7 +614,7 @@ describe("a Host's decision", () => {
 
   it("is a routing boundary for a request about routing: read, and nothing to fill in or to try again", async () => {
     const boundary = { requestId: "req-3", state: "open", createdAt: at("11:00"), decidedAt: null, routing: true,
-      summary: "路由需要 Host 指定 buddy", reason: null, attempted: null, neededWork: [], expectedArtifacts: [], acceptance: null, preparationError: null };
+      summary: "路由需要 Host 指定 buddy", reason: null, preparationError: null };
     const live = timeline();
     live.spans = live.spans.filter(item => !["e2", "q2"].includes(item.spanId));
     live.spans.push(span("h3", "host", at("11:00"), null, { state: "open", requestId: "req-3" }));

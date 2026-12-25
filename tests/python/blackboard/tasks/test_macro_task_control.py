@@ -140,7 +140,7 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
                 self.control(board, 'resume', target)
                 second = self.claim(board, run_id=run['runId'])['claim']['turn']['input']
                 self.assertEqual(second['resumeMode'], expected)
-                self.assertIn('Continue the original task', second['context']['continuation']['input'])
+                self.assertIn('Continue within the original scope', second['context']['continuation']['input'])
                 with board.store.db.read() as connection:
                     records = connection.execute('SELECT * FROM workflow_continuations WHERE run_id=?', (run['runId'],)).fetchall()
                     self.assertEqual(len(records), 1)
@@ -363,7 +363,7 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         child = self.owned(board, claim)
         self.finish_turn(board, {'claim': claim}, outcome={
             'disposition': 'waiting', 'summary': 'Waiting for owned work',
-            'remaining': [], 'decisions': [], 'artifacts': [], 'request': None})
+            'needed': None})
         self.register(board, 'w2')
         child_claim = self.claim(board, 'w2', run_id=child['runId'])
         self.assertEqual(board.call('workflow_get', {'runId': lead['runId']})['state'], 'waiting-owned')
@@ -488,7 +488,7 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         self.finish_owned(board, failed, worker='w3', runner_status='failed', seal=False)
         self.finish_owned(board, cancelled, worker='w4', runner_status='cancelled', seal=False)
         self.finish_turn(board, {'claim':claim}, outcome={
-            'disposition':'waiting','summary':'Wait for owned work','remaining':[], 'decisions':[], 'artifacts':[], 'request':None})
+            'disposition': 'waiting', 'summary': 'Wait for owned work', 'needed': None})
         counts = board.call('workflow_get', {'macroTaskId':lead['macroTaskId']})['counts']
         self.assertEqual(counts['unfinished'], 4)
         self.assertEqual(counts['delivered'], 1)

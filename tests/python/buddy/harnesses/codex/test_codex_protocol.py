@@ -44,7 +44,7 @@ class StructuredOutcomeTests(unittest.TestCase):
 
     def outcome(self, summary):
         return {"outcome": {"disposition": "completed", "summary": summary,
-                            "remaining": [], "decisions": [], "artifacts": [], "request": None}}
+                            "needed": None}}
 
     def test_long_utf8_report_with_memory_citation_is_preserved(self):
         # The reported incident was valid JSON: 8,848 UTF-8 bytes in summary,
@@ -64,7 +64,7 @@ class StructuredOutcomeTests(unittest.TestCase):
         value = json.dumps(self.outcome("valid summary"))
         for raw in (value + "<oai-mem-citation>extra</oai-mem-citation>",
                     value.replace('"summary":', '"summary":"duplicate", "summary":'),
-                    value.replace('"request": null', '"request": {}')):
+                    value.replace('"needed": null', '"needed": {}')):
             with self.subTest(raw=raw), self.assertRaises(BoardError):
                 self.deliver(raw)
 

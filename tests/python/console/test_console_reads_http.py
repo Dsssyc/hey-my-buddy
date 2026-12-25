@@ -258,9 +258,7 @@ class ConsoleReadCacheTests(ConsoleTestCase, WorkflowTestCase):
         root = self.submit(board, request_id="pending-root", cwd=str(self.workdir("pending-root")))
         first = self.claim(board, claim_request_id="pending-c1")
         self.finish_turn(board, first, outcome={
-            "disposition": "attention", "summary": "Need the Host", "remaining": [], "decisions": [], "artifacts": [],
-            "request": {"summary": "Review the approach", "attempted": "Proposed a schema",
-                        "neededWork": "Decide the schema", "expectedArtifacts": [], "acceptance": "Record the decision"},
+            "disposition": "attention", "summary": "Proposed a schema.", "needed": "Decide the schema.",
         })
         # A second root still queued does not count.
         self.submit(board, request_id="pending-running", cwd=str(self.workdir("pending-running")))
@@ -268,8 +266,8 @@ class ConsoleReadCacheTests(ConsoleTestCase, WorkflowTestCase):
         self.assertEqual(json.loads(body)["tasks"], {"pendingCount": 1})
         view = board.call("workflow_get", {"runId": root["runId"]})
         self.assertTrue(view["awaitingHost"])
-        self.assertEqual(view["activeRequest"]["neededWork"], ["Decide the schema"])
-        for field in ("kind", "childTaskId"):
+        self.assertEqual(view["activeRequest"]["summary"], "Decide the schema.")
+        for field in ("kind", "childTaskId", "neededWork"):
             self.assertNotIn(field, view["activeRequest"])
 
     # -- R03: negotiation ------------------------------------------------------

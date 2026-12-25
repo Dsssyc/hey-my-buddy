@@ -379,10 +379,9 @@ class MacroTaskReadTests(WorkflowTestCase):
         submitted = self.submit(board, kind="worktree")
         claimed = self.claim(board, run_id=submitted["runId"])
         summary = "  " + "报告" * 1500 + "\n最后一段  "
-        request_summary = "请求" * 400 + "\n最后的条件"
+        needed = "请求" * 400 + "\n最后的条件"
         outcome = self.turn_record(claimed, disposition="attention")["outcome"]
-        outcome.update(summary=summary)
-        outcome["request"]["summary"] = request_summary
+        outcome.update(summary=summary, needed=needed)
         self.finish_turn(board, claimed, outcome=outcome)
         group = macro_summaries(self.list_(board))[0]
         self.assertNotIn("summary", group)
@@ -393,7 +392,8 @@ class MacroTaskReadTests(WorkflowTestCase):
         self.assertNotIn("summary", host_span)
         detail = board.call("workflow_get", {"runId": submitted["runId"]})
         self.assertEqual(detail["currentTurn"]["summary"], summary)
-        self.assertEqual(detail["activeRequest"]["summary"], request_summary)
+        self.assertEqual(detail["currentTurn"]["needed"], needed)
+        self.assertEqual(detail["activeRequest"]["summary"], needed)
         self.assertNotIn("resultSummary", detail["task"]["workflow"])
         listed = board.call("task_list", {"limit": 10})["runs"]
         self.assertTrue(all("resultSummary" not in row["workflow"] for row in listed))
@@ -845,7 +845,7 @@ class MacroTaskReadTests(WorkflowTestCase):
         system = next(span for span in spans if span['runId'] == second['runId'] and span['kind'] == 'host')
         self.assertNotIn('summary', content)
         detail = board.call('workflow_get', {'runId': first['runId']})
-        self.assertEqual(detail['activeRequest']['summary'], 'please review the approach')
+        self.assertEqual(detail['activeRequest']['summary'], 'Decide the schema.')
         self.assertNotIn('reason', content)
         self.assertNotIn('summary', system)
         self.assertEqual(system['reason'], {'code': 'SHUTDOWN_UNCONFIRMED', 'params': {}})

@@ -16,30 +16,20 @@ from .prompts import worker_prompt
 
 
 def outcome_schema(*, summary_description: str | None = None) -> dict:
-    request = {
-        "type": "object", "additionalProperties": False,
-        "required": ["summary", "attempted", "neededWork", "expectedArtifacts", "acceptance"],
-        "properties": {"summary": {"type": "string"}, "attempted": {"type": "string"},
-                       "neededWork": {"type": "string"},
-                       "expectedArtifacts": {"type": "array", "items": {"type": "string"}},
-                       "acceptance": {"type": "string"}},
-    }
     summary = {"type": "string"}
     if summary_description is not None:
         summary["description"] = summary_description
 
-    def branch(dispositions, request_schema):
+    def branch(dispositions, needed_schema):
         return {
             "type": "object", "additionalProperties": False,
-            "required": ["disposition", "summary", "remaining", "decisions", "artifacts", "request"],
+            "required": ["disposition", "summary", "needed"],
             "properties": {"disposition": {"type": "string", "enum": dispositions}, "summary": summary,
-                           **{key: {"type": "array", "items": {"type": "string"}}
-                              for key in ("remaining", "decisions", "artifacts")},
-                           "request": request_schema},
+                           "needed": needed_schema},
         }
     return {"type": "object", "additionalProperties": False, "required": ["outcome"],
             "properties": {"outcome": {"anyOf": [branch(["completed"], {"type": "null"}),
-                                                 branch(["attention"], request)]}}}
+                                                 branch(["attention"], {"type": "string", "minLength": 1})]}}}
 
 
 @dataclass(frozen=True)
@@ -122,13 +112,10 @@ class NativeSchemaWorker:
 
     def attention_outcome(self, facts: dict) -> dict:
         if facts.get("unansweredDeliveredInquiries"):
-            summary = f"{self.display_name} ended its turn with delivered Host inquiries still unanswered"
-            return {"disposition": "attention", "summary": summary, "remaining": [], "decisions": [],
-                    "artifacts": [], "request": {"summary": summary,
-                        "attempted": "The native turn received the questions but supplied no verified answer tool receipt",
-                        "neededWork": "Host must review the unanswered questions and choose a continuation",
-                        "expectedArtifacts": [],
-                        "acceptance": "The Host resolves the unanswered inquiries"}}
+            summary = (f"{self.display_name} ended its turn with delivered Host inquiries still unanswered. "
+                       "The native turn received the questions but supplied no verified answer tool receipt.")
+            return {"disposition": "attention", "summary": summary,
+                    "needed": "Host must review the unanswered questions and choose a continuation."}
         if self.interaction_kind == "request":
             summary = f"{self.display_name} requested Host interaction through {facts['nativeRequestMethod']}"
             attempted = "The owned controller declined the correlated native request without granting access"
@@ -142,8 +129,5 @@ class NativeSchemaWorker:
             attempted = "The owned controller denied the correlated native permission request without granting access"
             if facts.get("deniedOperationSummary"):
                 attempted += ": " + facts["deniedOperationSummary"]
-        return {"disposition": "attention", "summary": summary, "remaining": [], "decisions": [],
-                "artifacts": [], "request": {"summary": summary, "attempted": attempted,
-                    "neededWork": "Host must review the requested action and choose a permitted continuation",
-                    "expectedArtifacts": [],
-                    "acceptance": "The Host resolves this boundary and starts an authorized continuation"}}
+        return {"disposition": "attention", "summary": f"{summary}. {attempted}.",
+                "needed": "Host must review the requested action and choose a permitted continuation."}

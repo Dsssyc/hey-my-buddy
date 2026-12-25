@@ -17,6 +17,7 @@ from blackboard.store.upgrade_fixture import (
 )
 from hey_my_buddy.private_dirs import session_record_path
 from hey_my_buddy.protocol.session_content import SessionFormat, SessionNotification
+from hey_my_buddy.protocol.turn_output import TURN_OUTPUT_VERSION, legacy_request_needed
 from hey_my_buddy.protocol.workspace_manifest import artifact_manifest, record_reference, turn_manifest
 from hey_my_buddy.blackboard.store.store import BoardStore
 from hey_my_buddy.blackboard.routing import router_sequence
@@ -33,6 +34,7 @@ from support import write_runtime_entries
 
 FROZEN_GENERATOR_SHA256 = 'e6eec5e82d9b8f82aa7ff93c76940a43280973de1ed35e35d3aa23c639a99fd9'
 SCHEMA_39_GENERATOR_SHA256 = '51f1b6efb15c0008cacd2f4920b203f150515fe637f33f9825716c8cbefcd051'
+SCHEMA_41_GENERATOR_SHA256 = '6b24d8c167560b0c9d0424397ef3e7708f683729f0f7ddc93f41dff103be7e2d'
 
 
 class UpgradeFixtureTests(unittest.TestCase):
@@ -247,14 +249,13 @@ class UpgradeFixtureTests(unittest.TestCase):
         session_id = (turn['input']['previousSessionId'] if turn['resumeMode'] == 'native-session'
                       else 'fixture-schema33-continued')
         record = {
-            'version': 2, 'taskId': run_id, 'attemptId': attempt['attemptId'],
+            'version': TURN_OUTPUT_VERSION, 'taskId': run_id, 'attemptId': attempt['attemptId'],
             'generation': attempt['generation'], 'turnId': turn['turnId'],
             'resumeMode': turn['resumeMode'],
             'previousSessionId': turn['input']['previousSessionId'],
             'sessionId': session_id, 'promptSha256': 'a' * 64,
             'inputSha256': turn['inputSha256'],
-            'outcome': {'disposition': 'completed', 'summary': 'Review completed',
-                        'remaining': [], 'decisions': [], 'artifacts': [], 'request': None},
+            'outcome': {'disposition': 'completed', 'summary': 'Review completed', 'needed': None},
             'provenance': {'harness': 'codex', 'turnEnd': 'completed',
                            'outputSchemaValidated': True, 'finalMessageCompleted': True,
                            'nativeTurnStarted': True, 'nativeTurnCompleted': True,
@@ -720,6 +721,10 @@ class UpgradeFixtureTests(unittest.TestCase):
                     self.assertEqual((current['rowid'], current['run_id']), (request['rowid'], request['run_id']))
                     payload = json.loads(request['payload_json'])
                     payload.pop('suggestedBuddyId', None)
+                    if request['summary'] is not None:
+                        self.assertEqual(current['summary'], legacy_request_needed(request['summary'], payload))
+                        for field in ('summary', 'attempted', 'neededWork', 'expectedArtifacts', 'acceptance'):
+                            payload.pop(field, None)
                     self.assertEqual(json.loads(current['payload_json']), payload)
                     decision = json.loads(request['decision_json']) if request['decision_json'] else None
                     if decision and 'resolution' in decision:
@@ -1950,10 +1955,7 @@ class UpgradeFixtureTests(unittest.TestCase):
 
     def test_stock_provenance_pins_each_generated_supplement(self):
         metadata = json.loads((FIXTURE / 'metadata.json').read_text(encoding='utf-8'))
-        root = Path(__file__).resolve().parents[4]
-        current_generator = _sha((root / 'packaging/generate-upgrade-fixture.py').read_bytes())
-        # The floor and older supplements retain the source digest from their
-        # actual generation. The Schema 41 supplement uses the current source.
+        # Each earlier supplement retains the source digest from its actual generation.
         self.assertEqual(metadata['generatorSha256'], FROZEN_GENERATOR_SHA256)
         alias = metadata['aliasStock']
         self.assertEqual(alias['schemaVersion'], 39)
@@ -1977,7 +1979,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         self.assertEqual(helper['schemaVersion'], 41)
         self.assertEqual(helper['writerCommit'], '64cf3f323918407a67746ea8ccda69c0fdd6a91c')
         self.assertEqual(helper['writerVersion'], '0.69.11')
-        self.assertEqual(helper['generatorSha256'], current_generator)
+        self.assertEqual(helper['generatorSha256'], SCHEMA_41_GENERATOR_SHA256)
         self.assertIn('--helper-retirement-stock-for tests/fixtures/upgrade-floor', helper['generationCommand'])
         for key, name in (
             ('baseSha256', 'board.sql'),

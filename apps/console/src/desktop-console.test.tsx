@@ -43,7 +43,7 @@ function workflow(task: Task): Workflow {
     routing: null, turns: [], currentTurn: null, requests: [], counts: { turns: 0, openRequests: 1 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [],
     finalArtifactId: null, cancellation: null, interruption: null, shutdown: null, workspace: { path: task.cwd },
     activeRequest: { requestId: `request-${task.runId}`, state: "open", createdAt: "2026-09-24T10:00:00Z", decidedAt: null, routing: false,
-      summary: `协助 ${task.runId}`, attempted: "已有检查", neededWork: ["补充测试"], expectedArtifacts: [], acceptance: "检查通过" },
+      summary: `补充测试 ${task.runId}` },
     task: { runId: task.runId, revision: task.revision, state: task.state, lineage: task.lineage } };
 }
 function fixture(records: Task[] = []) {

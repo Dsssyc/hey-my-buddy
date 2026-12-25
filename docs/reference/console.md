@@ -114,6 +114,8 @@ A kind's detail is titled by harness, model and effort with the providers whose 
 
 ## Host workflow and native observations
 
+Every returned Worker turn has an expandable Markdown report, including an attention turn from a Git checkout. The Worker request step shows the action the Host needs to take. Routing, input failures and workspace conflicts still show their recorded evidence and any resolution.
+
 Micro task records expose `cancellation`, sealed `partial-output` flags, per-round patches and each artifact's `cumulativePatch`. A Git delivery separates sealed evidence from its integration source; a no-checkout turn exposes its fixed result and unsealed directory changes. Terminal `cancelled` retains the prior execution status in its cancellation record. Cancellation and partial output never establish acceptance. The existing frontend still expects the previous lifecycle fields; rendering the new lifecycle and its compatibility with this backend require frontend integration and verification.
 
 Micro task details show the selected attempt’s recorded execution issues in its turn or routing step, with the observation time and stage. A known error code uses the same localized short explanation as API errors and retains the recorded diagnostic when it differs; other codes show the recorded message. If the selected attempt has no drawn execution step, its issues appear below the detail header. An attempt in `finalizing` whose native shutdown is not confirmed reads “正在确认停止 / Confirming stop” in the detail header and its step, in the attention colour; this describes stop verification without claiming that the native process ended.

@@ -71,6 +71,21 @@ for (const { locale, language, tasks } of [
 
     test("keeps both waiting states readable and opens their recorded facts with the keyboard", async ({ page }) => {
       const errors = observeErrors(page);
+      await page.route("**/api/command", async route => {
+        const command = route.request().postDataJSON();
+        if (command.operation !== "workflow_get" || command.params.runId !== WAITING) return route.continue();
+        const response = await route.fetch();
+        const data = await response.json();
+        const current = data.result.activeRequest;
+        current.summary = "请由 Lead 确定后续核对范围";
+        for (const key of ["attempted", "neededWork", "expectedArtifacts", "acceptance"]) delete current[key];
+        for (const request of data.result.audit?.requests ?? []) {
+          if (request.requestId !== current.requestId) continue;
+          request.summary = current.summary;
+          for (const key of ["attempted", "neededWork", "expectedArtifacts", "acceptance"]) delete request[key];
+        }
+        await route.fulfill({ response, json: data });
+      });
       const { timeline } = await openLeadMacro(page, language, tasks);
       const zh = language === "zh-CN";
       const ownedState = zh ? "等待名下的微任务" : "Waiting for owned micro tasks";
@@ -97,8 +112,7 @@ for (const { locale, language, tasks } of [
       await expandDetailTimeline(page);
       await expect(page.locator("[data-slot=detail-strip] [aria-pressed=true]")).toHaveAccessibleName(new RegExp(zh ? "等待 Lead" : "Waiting for Lead"));
       const request = detail.locator("[data-slot=detail-pane]");
-      await expect(request).toContainText("需要 Lead 决定路径样例的核对范围");
-      await expect(request).toContainText("由 Lead 确定后续核对范围");
+      await expect(request).toContainText("请由 Lead 确定后续核对范围");
       await expectTextUncut(request.locator("h3, dt, dd, p"));
       await expectNoSidewaysScroll(page);
       expect(errors).toEqual({ page: [], console: [] });

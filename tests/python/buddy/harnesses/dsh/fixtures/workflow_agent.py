@@ -15,8 +15,8 @@ MCP server's name and the ``--config`` bridge path of the session-MCP command).
 It never reads the controller's control files and never hardcodes a tool name.
 
 Modes: the micro task carrier is always the shared agent's; the workflow behavior
-follows the turn itself. Every turn of index 2 or later captures the rebuilt
-continuation context and completes through the micro task finish. Turn 1 dies the
+follows the projected turn context. A continuation captures the rebuilt
+context and completes through the micro task finish. The initial turn dies the
 offline provider rejection (real edit, one message chunk, no finish call, ``refusal``
 stop, machine ``QUOTA`` turn end in this run's private session record) exactly
 when the task is the provider rejection fixture's; any other turn 1 completes.
@@ -135,17 +135,14 @@ class WorkflowAgent(fake_agent.FakeAgent):
         super().run_final_prompt(message)
 
     def run_micro_task_prompt(self, message: dict) -> None:
-        turn_input = self.turn_input(message)
-        index = (turn_input.get("context") or {}).get("turnIndex")
-        # The task is the plain section before the final turn-context JSON.
-        task_section = self.prompt_text(message.get("params") or {}).rpartition("\n\n")[0]
+        turn_input, task_section = self.prompt_sections(message)
+        initial = not (turn_input.get("context") or {}).get("continuation")
         quota = self.workflow_mode == "quota" or (
-            self.workflow_mode == "auto" and index == 1
-            and task_section.endswith("\n\n" + QUOTA_TASK))
-        if quota and index == 1:
+            self.workflow_mode == "auto" and task_section.endswith(QUOTA_TASK))
+        if quota and initial:
             self.run_quota_turn(message)
             return
-        if self.workflow_mode == "auto" and index == 1 and task_section.endswith("\n\n" + NETWORK_TASK):
+        if self.workflow_mode == "auto" and initial and task_section.endswith(NETWORK_TASK):
             self.run_quota_turn(message, code="NETWORK_UNAVAILABLE",
                                 edit=NETWORK_EDIT, message_text=NETWORK_MESSAGE)
             return
@@ -157,11 +154,10 @@ class WorkflowAgent(fake_agent.FakeAgent):
         if not cwd:
             return
         root = Path(cwd)
-        index = (turn_input.get("context") or {}).get("turnIndex")
-        if type(index) is int and index >= 2:
+        if (turn_input.get("context") or {}).get("continuation"):
             # The continuation captures exactly the context the service rebuilt.
             native_path(root / CONTEXT_FILE).write_text(json.dumps(turn_input.get("context") or {}), encoding="utf-8", newline="\n")
-        native_path(root / OUTPUT_FILE).write_text(f"output for turn {turn_input.get('turnId')}\n", encoding="utf-8", newline="\n")
+        native_path(root / OUTPUT_FILE).write_text("output for continuation\n", encoding="utf-8", newline="\n")
 
     def run_quota_turn(self, message: dict, *, code: str | None = None,
                        edit: str = QUOTA_EDIT, message_text: str = QUOTA_MESSAGE) -> None:
@@ -225,20 +221,20 @@ class WorkflowAgent(fake_agent.FakeAgent):
         fake_agent.log(self.log_path, {"event": "quota-record-written", "path": str(path)})
 
     @staticmethod
-    def turn_input(message: dict) -> dict:
-        """The prompt's complete final turn-input JSON: identity and context."""
+    def prompt_sections(message: dict) -> tuple[dict, str]:
+        """Read the projected workspace JSON and the preceding plain task text."""
         text = fake_agent.FakeAgent.prompt_text(message.get("params") or {})
-        for line in reversed(text.splitlines()):
-            line = line.strip()
-            if not line.startswith("{"):
+        decoder = json.JSONDecoder()
+        for start, character in enumerate(text):
+            if character != "{":
                 continue
             try:
-                value = json.loads(line)
+                value, _end = decoder.raw_decode(text[start:])
             except ValueError:
                 continue
-            if isinstance(value, dict) and "turnId" in value and "context" in value:
-                return value
-        return {}
+            if isinstance(value, dict) and "executionWorkspace" in value:
+                return value, text[:start].rstrip()
+        return {}, text
 
 
 def main() -> int:

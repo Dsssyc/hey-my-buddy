@@ -166,7 +166,7 @@ function parseTurn(value: unknown): Turn {
 /** A turn with its result; a turn that has returned nothing has no `summary` yet. */
 function parseResultTurn(value: unknown): ResultTurn {
   const turn = rec(value, "turn");
-  return { ...parseTurn(value), summary: strOrNull(turn.summary, "turn.summary"), remaining: strings(turn.remaining, "turn.remaining") };
+  return { ...parseTurn(value), summary: strOrNull(turn.summary, "turn.summary"), needed: strOrNull(turn.needed, "turn.needed") };
 }
 
 function parseCompactRequest(value: unknown): CompactRequest {
@@ -188,10 +188,6 @@ function parseOpenRequest(value: unknown): OpenRequest {
     ...parseCompactRequest(value),
     summary: strOrNull(request.summary, "request.summary"),
     reason: reasonOrNull(request.reason, "request.reason"),
-    attempted: strOrNull(request.attempted, "request.attempted"),
-    neededWork: strings(request.neededWork, "request.neededWork"),
-    expectedArtifacts: strings(request.expectedArtifacts, "request.expectedArtifacts"),
-    acceptance: strOrNull(request.acceptance, "request.acceptance"),
     preparationError: problem && { code: str(problem.code, "request.preparationError"), message: str(problem.message, "request.preparationError") },
   };
 }

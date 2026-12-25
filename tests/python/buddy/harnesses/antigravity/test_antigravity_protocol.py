@@ -32,11 +32,9 @@ ANSWER = f"mcp_{SERVER}_hey_my_buddy_answer_inquiry"
 
 ALLOWED_OUTCOME = {"outcome": "selected", "optionId": "allow"}
 
-#: A completed outcome that carries a request: the finish tool's signed refusal.
-INVALID_OUTCOME = {"disposition": "completed", "summary": "done", "remaining": [], "decisions": [],
-                   "artifacts": [], "request": {"summary": "a completed turn carries no request"}}
-COMPLETED_OUTCOME = {"disposition": "completed", "summary": "done", "remaining": [], "decisions": [],
-                     "artifacts": [], "request": None}
+#: A completed outcome that carries a Host action: the finish tool's signed refusal.
+INVALID_OUTCOME = {"disposition": "completed", "summary": "done", "needed": "a completed turn needs no action"}
+COMPLETED_OUTCOME = {"disposition": "completed", "summary": "done", "needed": None}
 
 
 def update(session_update, **fields):

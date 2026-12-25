@@ -334,8 +334,7 @@ class RealBoardClaimStashTests(StashInventoryTestCase):
 
     def turn_record(self, claim):
         from protocol.fixtures import native_turn
-        outcome = {"disposition": "completed", "summary": "did the work", "remaining": [], "decisions": [],
-                   "artifacts": [], "request": None}
+        outcome = {"disposition": "completed", "summary": "did the work", "needed": None}
         return native_turn.claim_record(claim, outcome=outcome)
 
     def test_claim_and_result_freeze_real_shared_stash_facts_end_to_end(self):

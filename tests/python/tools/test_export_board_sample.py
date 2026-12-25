@@ -495,7 +495,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(dict(sample.execute("SELECT key,value FROM meta"))["schema_version"], "44")
             self.assertEqual(sample.execute("PRAGMA foreign_key_check").fetchall(), [])
 
-    def test_schema51_exports_keep_node_identity_and_clear_bridge_assignments(self):
+    def test_current_schema_exports_keep_node_identity_and_clear_bridge_assignments(self):
         from hey_my_buddy.protocol.c4_relay import write_private_json
 
         board = self.source_board()
@@ -549,11 +549,11 @@ class ExportBoardSampleTests(WorkflowTestCase):
         for filename, contents in private_files.items():
             write_private_json(board.directory / filename, contents)
         before = files(board.directory)
-        output51 = export_sample(board.directory, self.directory / 'sample51')
-        self.assertFalse((output51 / 'local-node').exists())
+        output = export_sample(board.directory, self.directory / 'current-sample')
+        self.assertFalse((output / 'local-node').exists())
         for filename in private_files:
-            self.assertFalse((output51 / filename).exists())
-        with closing(sqlite3.connect(output51 / DB_FILE)) as sample:
+            self.assertFalse((output / filename).exists())
+        with closing(sqlite3.connect(output / DB_FILE)) as sample:
             meta = dict(sample.execute('SELECT key,value FROM meta'))
             self.assertEqual(meta['schema_version'], str(SCHEMA_VERSION))
             self.assertNotEqual(meta[SECRET_KEY], source_secret)
@@ -618,9 +618,9 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertTrue(db.execute("SELECT 1 FROM workflow_runs WHERE state='accepted'").fetchone())
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='workflow_cancellations'").fetchone())
             self.assertEqual(db.execute("SELECT COUNT(*) FROM workflow_fixes").fetchone()[0], 1)
-        self.assertEqual(upgrade_state(output), {'sourceSchema': 49, 'targetSchema': 51})
+        self.assertEqual(upgrade_state(output), {'sourceSchema': 49, 'targetSchema': SCHEMA_VERSION})
 
-    def test_schema50_sample_upgrades_reminders_and_exports_again_on_schema51(self):
+    def test_schema50_sample_upgrades_reminders_and_exports_again_on_current_schema(self):
         from hey_my_buddy.blackboard.store.upgrade import STEPS
 
         source = self.directory / 'schema50-source'
@@ -653,10 +653,10 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(db.execute(
                 "SELECT kind FROM attempt_reminders WHERE attempt_id=? ORDER BY reminder_id", (attempt_id,)
             ).fetchall(), [('native-silence',), ('expected-duration',)])
-        self.assertEqual(upgrade_state(sample50), {'sourceSchema': 50, 'targetSchema': 51})
-        sample51 = export_sample(sample50, self.directory / 'reminder-sample51')
-        with closing(sqlite3.connect(sample51 / DB_FILE)) as db:
-            self.assertEqual(dict(db.execute('SELECT key,value FROM meta'))['schema_version'], '51')
+        self.assertEqual(upgrade_state(sample50), {'sourceSchema': 50, 'targetSchema': SCHEMA_VERSION})
+        current_sample = export_sample(sample50, self.directory / 'reminder-current-sample')
+        with closing(sqlite3.connect(current_sample / DB_FILE)) as db:
+            self.assertEqual(dict(db.execute('SELECT key,value FROM meta'))['schema_version'], str(SCHEMA_VERSION))
             self.assertEqual(db.execute(
                 "SELECT reminder_id,delivery_id FROM attempt_reminders WHERE attempt_id=?", (attempt_id,)
             ).fetchall(), [(silence, 'sample-delivery')])

@@ -814,8 +814,7 @@ class FakeAgent:
         if self.no_finish:
             self.send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "end_turn"}})
             return
-        completed_outcome = {"disposition": "completed", "summary": "the fixture turn is done",
-                             "remaining": [], "decisions": [], "artifacts": [], "request": None}
+        completed_outcome = {"disposition": "completed", "summary": "the fixture turn is done", "needed": None}
         text = finish(completed_outcome, "call_finish_1", fail_first=self.finish_fail_then_retry)
         if self.finish_fail_then_retry:
             text = finish(completed_outcome, "call_finish_2")
@@ -831,13 +830,8 @@ class FakeAgent:
                 text = finish(completed_outcome, "call_finish_2")
             if "tool-refusal" in text:
                 attention_outcome = {"disposition": "attention",
-                                     "summary": "the fixture turn needs a Host decision",
-                                     "remaining": [], "decisions": [], "artifacts": [],
-                                     "request": {"summary": "the refused native upgrade request",
-                                                 "attempted": "the bounded fixture work",
-                                                 "neededWork": "a Host decision on the refused request",
-                                                 "expectedArtifacts": [],
-                                                 "acceptance": "the Host accepts the attention receipt"}}
+                                     "summary": "The bounded fixture work triggered a refused native upgrade request.",
+                                     "needed": "A Host decision on the refused request."}
                 finish(attention_outcome, "call_finish_3")
         if self.finish_again and "tool-refusal" not in text:
             # The root calls the finish tool again after its accepted receipt.

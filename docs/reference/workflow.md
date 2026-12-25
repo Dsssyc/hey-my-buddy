@@ -33,9 +33,11 @@ An exhausted Router list opens an attention request on the same run, retaining i
 
 ## Turns and structured results
 
-Each admitted Worker turn has a fresh attempt and turn identity, frozen input and a validated version 2 outcome. When execution enters `executing`, `currentTurn.state` transitions from `prepared` to `running` and advances `currentTurn.updatedAt` and the run's top-level `updatedAt`; while that attempt is active, `currentTurn.activity` and non-terminal `await` replies project compact live progress (`phase`, `observedAt`, `lastNativeActivityAt`, `lastToolActivityAt`, `toolName`, `counts`, `waitingReason`) from the recorded native activity. A Worker returns `completed` or `attention`; a Lead can also return `waiting`. Delivery requires the native result and process evidence for the harness. The Host reviews the fixed result before acceptance. A failed attempt’s partial work remains unverified.
+Each admitted Worker turn has a fresh attempt and turn identity, frozen input and a validated version 3 outcome. When execution enters `executing`, `currentTurn.state` transitions from `prepared` to `running` and advances `currentTurn.updatedAt` and the run's top-level `updatedAt`; while that attempt is active, `currentTurn.activity` and non-terminal `await` replies project compact live progress (`phase`, `observedAt`, `lastNativeActivityAt`, `lastToolActivityAt`, `toolName`, `counts`, `waitingReason`) from the recorded native activity. A Worker returns `completed` or `attention`; a Lead can also return `waiting`. Delivery requires the native result and process evidence for the harness. The Host reviews the fixed result before acceptance. A failed attempt’s partial work remains unverified.
 
 Native continuation requires the harness's exact task, session, buddy and input bindings. Otherwise the service explicitly reconstructs a new session from durable context; it never invents earlier native history. [Workers](workers.md) owns each harness's delivery and resume facts.
+
+A returned turn includes the Worker's Markdown report in `summary`. An attention turn also carries the Host action in `needed`. The new turn input's `lastCheckpoint` carries the prior turn id, disposition, report and action. For a sealed version 1 or 2 turn, the checkpoint adds any separately recorded remaining work to its report. When workspace resolution reopens a request from an older sealed attention turn, the blackboard projects its distinct request details into one action. Audit reads preserve the sealed outcome in its original shape.
 
 ## Provider rejections
 
@@ -43,7 +45,7 @@ Native continuation requires the harness's exact task, session, buddy and input 
 
 ## Host boundaries and requests
 
-At a Host boundary, `await` returns `waiting-host` and its `requestId`. The default `get` reply gives the selected boundary in `activeRequest`; `counts.openRequests` includes it. The full view, requested with `"output":"full"`, includes it in `pendingRequests` and reports any truncation.
+At a Host boundary, `await` returns `waiting-host` and its `requestId`. The default `get` reply gives the selected boundary in `activeRequest`. Its `summary` carries the Host action for a Worker request. System boundaries carry their own structured reason and evidence. `counts.openRequests` includes it. The full view, requested with `"output":"full"`, includes it in `pendingRequests` and reports any truncation.
 
 Use `continue` with the returned `requestId` and nonempty `input` to answer the boundary and start another turn on that micro task. For a workspace conflict, give `resolution` and `observedFingerprint`; add `input` if the task should continue after resolution. Use `cancel` with a note to close stopped work that will not be accepted or continued. If additional work is needed, the Host can submit an independent micro task under the same macro task. [ADR-034](../decisions/034-retire-helpers.md) defines the response contract.
 

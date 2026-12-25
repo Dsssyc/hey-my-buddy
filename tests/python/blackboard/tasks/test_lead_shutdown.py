@@ -66,8 +66,7 @@ class LeadShutdownTests(WorkflowTestCase):
         child = self.owned(board, claim)
         self.register(board, "w2")
         child_claim = self.claim(board, "w2", claim_request_id="waiting-child", run_id=child["runId"])
-        waiting = {"disposition": "waiting", "summary": "Waiting for owned work", "remaining": [],
-                   "decisions": [], "artifacts": [], "request": None}
+        waiting = {"disposition": "waiting", "summary": "Waiting for owned work", "needed": None}
         self.finish_turn(board, {"claim": claim}, outcome=waiting)
         self.assertEqual(self.get(board, lead)["state"], "waiting-owned")
         board.call("workflow_interrupt", {"runId": lead["runId"]})
@@ -134,7 +133,7 @@ class LeadShutdownTests(WorkflowTestCase):
         lead, claim = self.lead(board)
         child = self.owned(board, claim)
         self.finish_turn(board, {"claim": claim}, outcome={
-            "disposition": "waiting", "summary": "Waiting", "remaining": [], "decisions": [], "artifacts": [], "request": None})
+            "disposition": "waiting", "summary": "Waiting", "needed": None})
         self.register(board, "w2")
         self.claim(board, "w2", claim_request_id="child-running", run_id=child["runId"])
         board.store.workflow.cancel_for_service_stop("service is stopping")

@@ -77,8 +77,7 @@ class ClaimStashTestCase(BoardTestCase):
         from protocol.fixtures import native_turn
         claim = claimed["claim"]
         attempt = claim["attempt"]
-        outcome = {"disposition": "completed", "summary": "did the work", "remaining": [], "decisions": [],
-                   "artifacts": [], "request": None}
+        outcome = {"disposition": "completed", "summary": "did the work", "needed": None}
         manifest = turn_manifest(self.directory, claim["turn"]["input"])
         result = {"status": "ok", "processState": {"shutdownConfirmed": True},
                   "turn": native_turn.claim_record(claim, outcome=outcome, session_id=session_id),

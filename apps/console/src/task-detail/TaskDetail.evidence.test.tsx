@@ -247,7 +247,7 @@ describe("a Host wait that ends in a continuation", () => {
     open({ timeline: found, origin: "span:h1", replies: { audit: history } });
     await ready();
     expect(within(pane()).getByRole("heading", { name: "继续" })).toBeTruthy();
-    expect(pane().textContent).toContain("需要读取样例目录");
+    expect(pane().textContent).toContain("核对样例目录后继续");
     expect(pane().textContent).toContain("核对样例目录");
   });
 
@@ -277,7 +277,7 @@ describe("a Host wait that ends in a continuation", () => {
       found.spans[5]!];
     found.events = [event(1, "dispatch", at("10:00")), event(2, "continue", at("10:40"), { continuationId: "c-A" }), event(3, "continue", at("10:40"), { continuationId: "c-B" })];
     const full = (id: string, summary: string) => ({ requestId: id, state: "superseded" as const, createdAt: at("10:30"), decidedAt: at("10:40"),
-      routing: false, summary, reason: null, attempted: null, neededWork: [], expectedArtifacts: [], acceptance: null, preparationError: null, turnId: "turn-1", decisionId: null, resolution: null });
+      routing: false, summary, reason: null, preparationError: null, turnId: "turn-1", decisionId: null, resolution: null });
     const continuation = audit().continuations[0]!;
     const audited = audit({
       requests: [full("req-A", "第一个请求"), full("req-B", "第二个请求")],

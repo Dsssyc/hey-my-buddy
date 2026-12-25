@@ -102,8 +102,7 @@ def structured_use(call_id, value, session=None, parent=None):
 
 
 def result_frame(session_id):
-    structured = {"outcome": {"disposition": "completed", "summary": "stream fixture", "remaining": [],
-                              "decisions": [], "artifacts": [], "request": None}}
+    structured = {"outcome": {"disposition": "completed", "summary": "stream fixture", "needed": None}}
     if "--json-schema" in sys.argv:
         structured = {"domainNodeId": None, "taskType": "change", "buddyId": "legal", "note": "Read-only stream fixture", "evidence": []}
     return {"type": "result", "subtype": "success", "is_error": False, "session_id": session_id,

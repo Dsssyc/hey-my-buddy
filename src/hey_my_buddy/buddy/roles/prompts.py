@@ -96,7 +96,7 @@ def _prompt_turn_input(turn_input: dict) -> dict:
     for key, members in (
         ("continuation", ("kind", "trigger", "input", "note")),
         ("interruptedTurn", ("terminationReason", "evidence", "partialOutput")),
-        ("lastCheckpoint", ("disposition", "summary", "remaining")),
+        ("lastCheckpoint", ("disposition", "summary", "needed")),
         ("latestHandoff", ("kind", "artifactId", "snapshotSha256", "commit", "tree")),
     ):
         if value := _present(source.get(key) or {}, members):

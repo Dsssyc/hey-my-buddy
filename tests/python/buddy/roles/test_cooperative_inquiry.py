@@ -38,11 +38,8 @@ class FinishToolTests(unittest.TestCase):
 
     @staticmethod
     def outcome(disposition: str) -> dict:
-        request = None if disposition == "completed" else {
-            "summary": "help", "attempted": "tried", "neededWork": "decide",
-            "expectedArtifacts": [], "acceptance": "decided"}
-        return {"disposition": disposition, "summary": "fixture", "remaining": [], "decisions": [],
-                "artifacts": [], "request": request}
+        needed = None if disposition == "completed" else "Host must decide"
+        return {"disposition": disposition, "summary": "fixture", "needed": needed}
 
     def queue(self, inquiry_id="q-1", question="what is the deployment word?", *, identity=IDENTITY) -> None:
         import hashlib
@@ -267,7 +264,7 @@ class FinishToolTests(unittest.TestCase):
     def test_retired_finish_fields_receive_signed_refusals(self):
         attention = self.outcome("attention")
         for bad in ({**attention, "disposition": "assistance"},
-                    {**attention, "request": {**attention["request"], "suggestedBuddyId": None}}):
+                    {**attention, "request": {"suggestedBuddyId": None}}):
             with self.subTest(arguments=bad):
                 envelope = self.refusal(self.call("hey_my_buddy_finish_turn", bad), "hey_my_buddy_finish_turn")
                 self.assertEqual(envelope["reason"], "invalid-arguments")

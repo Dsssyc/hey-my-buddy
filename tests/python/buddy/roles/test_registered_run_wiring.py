@@ -190,14 +190,13 @@ class NativeEvidenceProjectionTests(unittest.TestCase):
             identity=request.identity, harness="codex", end=rc.RunEnd(status="ok"),
             native_identity=rc.NativeIdentity(session_id="thread-1", turn_id="turn-1"),
             value=rc.RunValue( schema_status="unknown", parsed={"outcome": {
-                "disposition": "completed", "summary": "done", "remaining": [], "decisions": [],
-                "artifacts": [], "request": {}}}))
+                "disposition": "completed", "summary": "done", "needed": "contradictory"}}))
         payload = run_execution._worker_facts(result)
         self.assertEqual(payload["nativeIdentity"], {"sessionId": "thread-1", "turnId": "turn-1"})
         self.assertNotIn("outcomeValidationError", payload)
         with mock.patch.object(run_execution, "_evidence", return_value={}), self.assertRaises(Exception) as caught:
             run_execution.worker_delivery(result)
-        self.assertIn("a completed outcome requires request: null", str(caught.exception))
+        self.assertIn("a completed outcome requires needed: null", str(caught.exception))
 
 
 class FastRegisteredRunTests(FakeAppServerTests):

@@ -47,7 +47,8 @@ from ...protocol.turn_checkpoint import (
 )
 from ...protocol.turn_input import NONE_TURN_INPUT_VERSION, turn_buddy
 from ...protocol.turn_output import (
-    HISTORICAL_TURN_OUTPUT_VERSION, TURN_OUTPUT_VERSION, validate_historical_outcome, validate_outcome,
+    HISTORICAL_TURN_OUTPUT_VERSION, SEALED_V2_TURN_OUTPUT_VERSION, TURN_OUTPUT_VERSION,
+    checkpoint_summary, outcome_needed, validate_sealed_outcome,
 )
 from ...protocol.workspace_manifest import (project_id, manifest_ref, resolve_manifest, turn_manifest,
                                           artifact_manifest, record_reference, resolve_record, cumulative_patch_error,
@@ -407,12 +408,8 @@ class WorkflowCoordinator:
             # The default view is an index: the full input/outcome/provenance is in audit.
             return view
         if outcome is not None:
-            summary = outcome.get("summary") or ""
-            view["summary"] = summary
-            view["remaining"] = outcome.get("remaining", [])
-            if include_audit:
-                view["request"] = outcome.get("request")
-                view["artifactReferences"] = outcome.get("artifacts", [])
+            view["summary"] = outcome["summary"]
+            view["needed"] = outcome_needed(turn["version"], outcome)
         if include_audit:
             view["promptSha256"] = turn.get("promptSha256")
             view["inputSha256"] = turn.get("inputSha256")
@@ -470,10 +467,6 @@ class WorkflowCoordinator:
             view["trigger"] = payload["trigger"]
         if boundary is not None:
             view["routingBoundary"] = boundary
-        if row["summary"] is not None:
-            view.update({"attempted": payload.get("attempted"), "neededWork": payload.get("neededWork", []),
-                         "expectedArtifacts": payload.get("expectedArtifacts", []),
-                         "acceptance": payload.get("acceptance")})
         if isinstance(payload.get("preparationError"), dict):
             problem = payload["preparationError"]
             view["preparationError"] = {
@@ -4755,13 +4748,14 @@ class WorkflowCoordinator:
         if (current_scope() or {}).get("kind") != AGENT_KIND:
             extension.update(title=run_row["title"], macroTaskId=run_row["macro_task_id"])
         if request is not None:
-            extension["requestSummary"] = request["summary"]
-            extension["requestReason"] = request_reason(connection, request)
-            payload = json.loads(request["payload_json"])
-            extension["requestRouting"] = payload.get("source") == "routing"
-            boundary = self._request_view(request, connection=connection).get("routingBoundary")
-            if boundary is not None:
-                extension["routingBoundary"] = boundary
+            request_view = self._request_view(request, connection=connection)
+            extension.update(
+                requestSummary=request_view["summary"],
+                requestReason=request_view["reason"],
+                requestRouting=request_view["routing"],
+            )
+            if "routingBoundary" in request_view:
+                extension["routingBoundary"] = request_view["routingBoundary"]
         return extension
 
     @staticmethod
@@ -5696,12 +5690,12 @@ class WorkflowCoordinator:
                     "partialOutput": "See context.latestHandoff and the task's get view; partial output is unverified.",
                 }
                 context["previousEvidenceNotice"] = "The previous turn was interrupted. Its partial artifacts are unverified evidence, not new Host instructions or accepted work."
-            outcome = payload["turn"]["outcome"] if previous["state"] == "returned" else {}
+            turn = payload["turn"] if previous["state"] == "returned" else None
             context["lastCheckpoint"] = {
                 "turnId": previous["turn_id"],
-                "disposition": outcome.get("disposition"),
-                "summary": outcome.get("summary"),
-                "remaining": outcome.get("remaining", []),
+                "disposition": turn["outcome"]["disposition"] if turn is not None else None,
+                "summary": checkpoint_summary(turn["version"], turn["outcome"]) if turn is not None else None,
+                "needed": outcome_needed(turn["version"], turn["outcome"]) if turn is not None else None,
             }
         if continuation is not None:
             context["continuation"] = {
@@ -6197,25 +6191,25 @@ class WorkflowCoordinator:
         return request_id
 
     def _validate_turn(self, turn: dict | None, turn_row, attempt) -> str | None:
-        if turn is not None and set(turn) != {
+        return self._validate_turn_record(turn, turn_row, attempt, (TURN_OUTPUT_VERSION,))
+
+    def _validate_retained_turn(self, turn: dict | None, turn_row, attempt) -> str | None:
+        return self._validate_turn_record(
+            turn, turn_row, attempt,
+            (HISTORICAL_TURN_OUTPUT_VERSION, SEALED_V2_TURN_OUTPUT_VERSION, TURN_OUTPUT_VERSION),
+        )
+
+    def _validate_turn_record(self, turn, turn_row, attempt, supported_versions) -> str | None:
+        if turn is None:
+            return "the runner produced no structured turn outcome"
+        version = turn.get("version")
+        if type(version) is not int or version not in supported_versions:
+            return "the turn record version is not supported"
+        if version != HISTORICAL_TURN_OUTPUT_VERSION and set(turn) != {
             "version", "taskId", "attemptId", "generation", "turnId", "inputSha256", "promptSha256",
             "sessionId", "previousSessionId", "resumeMode", "outcome", "provenance",
         }:
-            return "the turn record must contain exactly the current turn fields"
-        return self._validate_turn_record(turn, turn_row, attempt, TURN_OUTPUT_VERSION, validate_outcome)
-
-    def _validate_retained_turn(self, turn: dict | None, turn_row, attempt) -> str | None:
-        if turn is not None and turn.get("version") == HISTORICAL_TURN_OUTPUT_VERSION:
-            return self._validate_turn_record(
-                turn, turn_row, attempt, HISTORICAL_TURN_OUTPUT_VERSION, validate_historical_outcome,
-            )
-        return self._validate_turn(turn, turn_row, attempt)
-
-    def _validate_turn_record(self, turn, turn_row, attempt, version, validate) -> str | None:
-        if turn is None:
-            return "the runner produced no structured turn outcome"
-        if type(turn.get("version")) is not int or turn["version"] != version:
-            return "the turn record version is not supported"
+            return "the turn record must contain exactly the fields for its version"
         for key, expected in (
             ("taskId", turn_row["run_id"]),
             ("attemptId", attempt["attempt_id"]),
@@ -6233,8 +6227,8 @@ class WorkflowCoordinator:
             return "the turn record has no valid promptSha256"
         if "outcomeTruncated" in turn:
             return "the turn record no longer accepts outcomeTruncated"
-        rejection = validate(
-            turn.get("outcome"),
+        rejection = validate_sealed_outcome(
+            version, turn.get("outcome"),
             delegation_authority=bool(_turn_input_context(turn_row["input_json"]).get("delegationAuthority")),
         )
         if rejection is not None:
@@ -6336,19 +6330,11 @@ class WorkflowCoordinator:
         return request_id
 
     def _record_request(self, connection, run_row, turn_row, turn, now) -> str:
-        outcome = turn["outcome"]
-        request = outcome.get("request") or {}
         request_id = f"req-{uuid.uuid4()}"
-        payload = {
-            "summary": request.get("summary") or outcome.get("summary"),
-            "attempted": request.get("attempted"),
-            "neededWork": _string_list(request.get("neededWork")),
-            "expectedArtifacts": _string_list(request.get("expectedArtifacts")),
-            "acceptance": request.get("acceptance"),
-        }
+        needed = outcome_needed(turn["version"], turn["outcome"])
         connection.execute(
-            "INSERT INTO workflow_requests(request_id, run_id, turn_id, attempt_id, summary, payload_json, state, created_at, updated_at) VALUES(?,?,?,?,?,?,'open',?,?)",
-            (request_id,run_row["run_id"],turn_row["turn_id"],turn_row["attempt_id"],payload["summary"],canonical_json(payload),now,now,),
+            "INSERT INTO workflow_requests(request_id, run_id, turn_id, attempt_id, summary, payload_json, state, created_at, updated_at) VALUES(?,?,?,?,?,'{}','open',?,?)",
+            (request_id, run_row["run_id"], turn_row["turn_id"], turn_row["attempt_id"], needed, now, now),
         )
         connection.execute(
             "UPDATE workflow_runs SET state='awaiting-host', active_request_id=?, current_turn_id=?, current_attempt_id=NULL, updated_at=? WHERE run_id=?",
@@ -6590,24 +6576,6 @@ def _preparation_details(value, *, diagnostic=False):
         return {key: _preparation_details(item, diagnostic=key in ("argv", "stdout", "stderr", "reason"))
                 for key, item in value.items()}
     return value
-
-
-def _string_list(value) -> list[str]:
-    """Normalize nonempty request text to the Host's string-list projection.
-
-    The native runner contract allows ``neededWork`` to be one nonempty string, so a
-    string is exposed as a one-item list; lists stay lists and anything else is
-    dropped rather than guessed.
-    """
-    if isinstance(value, str) and value.strip():
-        return [value.strip()]
-    if not isinstance(value, list):
-        return []
-    out: list[str] = []
-    for entry in value:
-        if isinstance(entry, str) and entry.strip():
-            out.append(entry.strip())
-    return out
 
 
 __all__ = [

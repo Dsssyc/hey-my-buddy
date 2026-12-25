@@ -30,7 +30,7 @@ export type Turn = {
 };
 
 /** A turn with its result; `summary` is null while the turn has returned nothing. */
-export type ResultTurn = Turn & { summary: string | null; remaining: string[] };
+export type ResultTurn = Turn & { summary: string | null; needed: string | null };
 
 export type CompactRequest = {
   reason?: Reason | null;
@@ -46,10 +46,6 @@ export type CompactRequest = {
 export type OpenRequest = CompactRequest & {
   summary: string | null;
   reason: Reason | null;
-  attempted: string | null;
-  neededWork: string[];
-  expectedArtifacts: string[];
-  acceptance: string | null;
   preparationError: { code: string; message: string } | null;
 };
 

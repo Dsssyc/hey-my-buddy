@@ -3594,6 +3594,36 @@ def _derive_helper_retirement_stock(fixed, scratch):
         json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def generate_worker_request_stock(floor: Path, output: Path) -> None:
+    """Derive schema-51 request variants from a floor-written Worker row."""
+    base = (floor / "board.sql").read_bytes()
+    metadata = json.loads((floor / "metadata.json").read_text(encoding="utf-8"))
+    base_sha = digest(base)
+    if base_sha != metadata["sqlSha256"]:
+        raise ValueError("Fixed floor board digest changed")
+    sql = f"""-- Derived on the private schema-51 upgrade of floor board.sql ({base_sha}).
+-- The floor already supplies an answered Worker request with a single-action
+-- list and system boundaries. Derive an open request with a multi-action list
+-- and a request with a string action from a floor-written Worker row.
+UPDATE workflow_requests SET
+    payload_json=json_set(payload_json,
+        '$.neededWork[#]','Ask Host to select scope',
+        '$.expectedArtifacts[#]','Review the fixture task'),
+    state='open',decided_at=NULL,resolution_json=NULL,response_kind=NULL,response_id=NULL
+WHERE request_id=(
+    SELECT request_id FROM workflow_requests WHERE summary IS NOT NULL ORDER BY rowid LIMIT 1
+);
+INSERT INTO workflow_requests(request_id,run_id,summary,payload_json,state,created_at,updated_at)
+SELECT 'fixture-schema-51-string-needed',run_id,summary,
+       json_set(payload_json,'$.neededWork',json_extract(payload_json,'$.neededWork[0]'),
+                '$.trigger',json('{{"kind":"retained-fact"}}')),
+       'open',created_at,updated_at
+FROM workflow_requests WHERE summary IS NOT NULL ORDER BY rowid LIMIT 1;
+"""
+    with (output / "schema-51-worker-request-stock.sql").open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(sql)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path)
@@ -3608,6 +3638,7 @@ def main():
     parser.add_argument("--model-stock-for", type=Path, help="Generate schema-36 model stock through historical catalog, policy and maintenance writers")
     parser.add_argument("--alias-stock-for", type=Path, help="Derive schema-39 alias migration cases from the fixed floor stock")
     parser.add_argument("--helper-retirement-stock-for", type=Path, help="Generate Schema 41 helper-retirement stock through the pinned 0.69.11 writers")
+    parser.add_argument("--worker-request-stock-for", type=Path, help="Derive schema-51 Worker request stock from the fixed floor")
     parser.add_argument("--populate-helper-retirement", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--populate-model-floor", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--populate-model-maintenance", action="store_true", help=argparse.SUPPRESS)
@@ -3615,6 +3646,11 @@ def main():
     parser.add_argument("--populate", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--verify", action="store_true", help="Only restore and validate; no old-source imports")
     args = parser.parse_args()
+    if args.worker_request_stock_for:
+        if args.output_dir is None or args.output_dir.resolve() == args.worker_request_stock_for.resolve():
+            parser.error("Worker request stock requires an existing output-dir separate from the fixed floor")
+        generate_worker_request_stock(args.worker_request_stock_for, args.output_dir)
+        return
     if args.work_dir is None:
         parser.error("--work-dir is required for this mode")
     if args.output_dir is None:

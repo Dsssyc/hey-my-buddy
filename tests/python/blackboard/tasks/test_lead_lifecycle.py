@@ -20,8 +20,7 @@ class LeadLifecycleTests(WorkflowTestCase):
 
     def wait(self, board, claim):
         return self.finish_turn(board, {"claim": claim}, outcome={
-            "disposition": "waiting", "summary": "Waiting for owned work", "remaining": [],
-            "decisions": [], "artifacts": [], "request": None,
+            "disposition": "waiting", "summary": "Waiting for owned work", "needed": None,
         })
 
     def current(self, board, run):
@@ -180,8 +179,7 @@ class LeadLifecycleTests(WorkflowTestCase):
         lead, claim = self.lead(board)
         child = self.owned(board, claim)
         self.finish_turn(board, {"claim": claim}, outcome={
-            "disposition": "waiting", "summary": "Waiting for owned work", "remaining": [],
-            "decisions": [], "artifacts": [], "request": None,
+            "disposition": "waiting", "summary": "Waiting for owned work", "needed": None,
         }, result_mutator=lambda result: result.update(nativeSession={"storageOwner": "hey-my-buddy-micro-task"}))
         self.finish_owned(board, child)
         second = self.claim(board, claim_request_id="lead-native", run_id=lead["runId"])

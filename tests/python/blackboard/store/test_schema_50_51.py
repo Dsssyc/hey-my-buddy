@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from blackboard.store.upgrade_fixture import load_fixture
-from hey_my_buddy.blackboard.store.db import Database
+from hey_my_buddy.blackboard.store.db import Database, SCHEMA_VERSION
 from hey_my_buddy.blackboard.store.upgrade import STEPS, upgrade_state
 
 
@@ -46,7 +46,7 @@ class Schema51Tests(unittest.TestCase):
         self.assertEqual([row[-1] for row in retained], ['claimed-silence'])
         self.assertGreater(self.highest, retained[0][0])
 
-        self.assertEqual(upgrade_state(self.state), {'sourceSchema': 50, 'targetSchema': 51})
+        self.assertEqual(upgrade_state(self.state), {'sourceSchema': 50, 'targetSchema': SCHEMA_VERSION})
         self.assertEqual(self.rows('SELECT * FROM attempt_reminders'), retained)
         self.assertEqual(self.rows('SELECT * FROM events ORDER BY seq'), events)
         self.assertEqual(self.rows('SELECT * FROM workflow_turns ORDER BY rowid'), sealed)

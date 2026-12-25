@@ -49,7 +49,7 @@ export default {
   },
   fold: { more: "Show more", less: "Show less" },
   result: { name: "Result" },
-  turn: { requestNext: "A request was returned to the Host; see the next step.", expected: "Expected {{time}}", rejected: "Rejected before the model started", rerouted: "Rerouted" },
+  turn: { expected: "Expected {{time}}", rejected: "Rejected before the model started", rerouted: "Rerouted" },
   origin: { host: "Chosen by Host", single: "Only candidate", unrecorded: "Route not recorded" },
   usage: {
     name: "Usage",
@@ -168,7 +168,6 @@ export default {
     kind: {
       attention: "Decision needed", routing: "Routing bounds", workspace: "Workspace conflict",
     },
-    attempted: "Attempted", needed: "Needed", acceptance: "Acceptance criteria", expected: "Expected artifacts",
     more: "Other open requests: {{n}}",
     state: { resolved: "Resolution recorded", superseded: "Superseded", cancelled: "Cancelled" },
     resolution: {

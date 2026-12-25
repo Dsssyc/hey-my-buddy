@@ -4,4 +4,4 @@ Use `hey-my-buddy help role <method>` for command fields. On `submit`, use the f
 
 The input lists recent changes in `ownedMicroTasks` and the total in `ownedMicroTasksTotal`. Use `list` with `limit` of 1–100 and pass each `nextCursor` as `before` until null. Read a task with `get`, adding `includeAudit:true` when needed. Use `interrupt` for active work and `cancel` after it stops. Accept or cancel every owned task before returning `completed`.
 
-If you need results from an owned task that is queued, running or stopping, return `waiting` with request null and a summary. The blackboard resumes you when an owned task needs attention.
+If you need results from an owned task that is queued, running or stopping, return `waiting` with needed null and a summary. The blackboard resumes you when an owned task needs attention.

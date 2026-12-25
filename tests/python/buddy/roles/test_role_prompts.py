@@ -366,7 +366,7 @@ class RolePromptTests(unittest.TestCase):
         turn["context"].update(
             ownedMicroTasks=[{"runId": "owned"}], ownedMicroTasksTotal=1,
             ownedFactsCursor=8, ownedAwaitStates={"owned": "running"},
-            lastCheckpoint={"summary": "Finished half", "remaining": ["Check output"], "turnId": "old"},
+            lastCheckpoint={"summary": "Finished half", "needed": "Check output", "turnId": "old"},
             latestHandoff={"artifactId": "artifact-ref", "commit": "a" * 40, "attemptId": "private-attempt"},
             previousArtifacts=[], retainedArtifacts=[{"artifactId": "old-artifact"}],
             continuation={"input": "Review output", "note": None, "futureField": "private"},
@@ -376,7 +376,7 @@ class RolePromptTests(unittest.TestCase):
             turn["context"]["delegationAuthority"] = lead
             projection = prompts._prompt_turn_input(turn)
             expected_context = {
-                "lastCheckpoint": {"summary": "Finished half", "remaining": ["Check output"]},
+                "lastCheckpoint": {"summary": "Finished half", "needed": "Check output"},
                 "latestHandoff": {"artifactId": "artifact-ref", "commit": "a" * 40},
                 "retainedArtifacts": [{"artifactId": "old-artifact"}],
                 "continuation": {"input": "Review output"},

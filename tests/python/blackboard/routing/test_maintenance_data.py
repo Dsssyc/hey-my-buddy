@@ -720,6 +720,24 @@ class MaintenanceDataTests(WorkflowTestCase):
         self.assertEqual(item["result"]["hostBoundaries"], 1)
         self.assertEqual(item["result"]["hostBoundaryFacts"][0]["requestId"], "host-boundary-test")
 
+    def test_worker_action_and_turn_report_occupy_separate_maintenance_sections(self):
+        board = self.board_
+        run = self.submit(board, request_id="worker-boundary", cwd=str(self.workdir("boundary")))
+        run_id = run["runId"]
+        outcome = {"disposition": "attention", "summary": "Tested the current design.",
+                   "needed": "Approve the new schema."}
+        self.finish_turn(board, self.claim(board, run_id=run_id), outcome=outcome)
+        waiting = board.call("workflow_get", {"runId": run_id})
+        with board.store.db.write() as db:
+            # Give the retained turn the same sampling state as the other packet fixtures.
+            db.execute("UPDATE workflow_runs SET state='cancelled', workspace_id=NULL,"
+                       " workspace_manifest_sha256=NULL WHERE run_id=?", (run_id,))
+        result = next(item["result"] for item in self.packet()["microTasks"] if item["runId"] == run_id)
+        self.assertEqual(result["turns"][0]["outcome"],
+                         {"disposition": "attention", "summary": outcome["summary"]})
+        self.assertEqual(result["hostBoundaryFacts"][0]["requestId"], waiting["activeRequest"]["requestId"])
+        self.assertEqual(result["hostBoundaryFacts"][0]["summary"], outcome["needed"])
+
     def test_deleted_packet_run_is_skipped_and_affected_summary_is_rejected(self):
         packet = deepcopy(self.packet())
         packet["microTasks"][0]["runId"] = "deleted-after-packet"
