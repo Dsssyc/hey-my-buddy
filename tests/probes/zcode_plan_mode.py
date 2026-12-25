@@ -141,8 +141,7 @@ class ModeProbe(InstalledZcodeTests):
             ("read", "Read", {"file_path": str(self.read_target)}),
             ("read_command", "Bash", {"command": "ls " + shlex.quote(str(self.cwd)),
                                        "description": "List the probe directory without writing"}),
-            ("finish", finish, {"disposition": "completed", "summary": "Local mode probe completed",
-                                "remaining": [], "decisions": [], "artifacts": [], "request": None}),
+            ("finish", finish, {"disposition": "completed", "summary": "Local mode probe completed", "needed": None}),
         ]
         if previous and mode == "yolo":
             self.operations = [self.operations[0], self.operations[-1]]

@@ -621,17 +621,13 @@ ACTIVE_REQUEST = {
     "requestId": "req-a2-2", "decisionId": None, "routing": False, "state": "open",
     "createdAt": instant(9, 20), "decidedAt": None,
     "summary": "需要 Host 决定是否允许在合成预览中访问外部样例仓库（等待中）",
-    "attempted": "合成预览请求已执行到需要 Host 决定的位置",
-    "neededWork": ["由 Host 确认合成预览范围"], "expectedArtifacts": [],
-    "acceptance": "合成预览：仅检查渲染分支，不产生真实验收", "reason": None,
+    "reason": None,
 }
 LEAD_REQUEST = {
     "requestId": "req-b4-1", "decisionId": None, "routing": False, "state": "open",
     "createdAt": instant(7, 25), "decidedAt": None,
-    "summary": "需要 Lead 决定路径样例的核对范围",
-    "attempted": "已核对合成路径样例，等待 Lead 处理差异",
-    "neededWork": ["由 Lead 确定后续核对范围"], "expectedArtifacts": [],
-    "acceptance": "合成预览：只展示等待 Lead 的请求", "reason": None,
+    "summary": "请由 Lead 确定后续核对范围",
+    "reason": None,
 }
 def routing(decision_id: str, task_id: str, status: str, selected: dict | None, note: str,
             constraints: dict, *,
@@ -924,7 +920,6 @@ def input_rejection_runs() -> list[dict]:
             state="awaiting-host", status="failed", category="host", buddy=buddy, result=True,
             active_request={"requestId": request_id, "decisionId": None, "routing": False, "state": "open",
                             "summary": "Synthetic input rejection", "reason": explanation, "inputFailure": failure,
-                            "attempted": None, "neededWork": [], "expectedArtifacts": [], "acceptance": None,
                             "createdAt": instant(1, 42), "decidedAt": None},
             attempts=[attempt(attempt_id, 1, "finished", True, instant(1, 41), instant(1, 42), buddy,
                               error="Synthetic input rejection", disposition="attention", result_status="failed",
@@ -1124,7 +1119,6 @@ def build_runs() -> dict[str, dict]:
             category="host", buddy=None, routing=ROUTING_A4,
             active_request={"requestId": "req-a4-cooling", "decisionId": ROUTING_A4["decisionId"], "routing": True,
                             "state": "open", "summary": None, "reason": ROUTING_A4["reason"],
-                            "attempted": None, "neededWork": [], "expectedArtifacts": [], "acceptance": None,
                             "createdAt": instant(9, 44), "decidedAt": None},
             spans=[span("host:req-a4-cooling", "host", instant(9, 44), None, "open",
                         request_id="req-a4-cooling")],
@@ -1975,9 +1969,7 @@ def session_events(pair: tuple[str, str]) -> list[dict]:
                               title="StructuredOutput", kind="other", status="in_progress",
                               rawInput={"outcome": {"disposition": "completed",
                                                     "summary": "独立核对完成：路径示例与说明一致。",
-                                                    "artifacts": ["docs/reference/path-guide.md"],
-                                                    "decisions": ["保留相对路径示例。"],
-                                                    "remaining": [], "request": None}}),
+                                                    "needed": None}}),
                 session_event(attempt_id, "tool_call_update", toolCallId="claude-structured-output",
                               status="in_progress"),
                 session_event(attempt_id, "tool_call_update", toolCallId="claude-structured-output",
@@ -2390,10 +2382,7 @@ def request_records(entry: dict) -> list[dict]:
         records.append(active or {
             "requestId": span_item["requestId"], "decisionId": None, "routing": False,
             "state": span_item["state"], "summary": span_item.get("summary") or "",
-            "attempted": entry.get("requestAttempted", "合成预览：已尝试的步骤"),
             "reason": span_item.get("reason"),
-            "neededWork": entry.get("requestNeededWork", ["合成预览：需要完成的事"]), "expectedArtifacts": [],
-            "acceptance": entry.get("requestAcceptance", "合成预览：验收条件"),
             "createdAt": span_item["startAt"], "decidedAt": span_item["endAt"],
         })
     return records
@@ -2450,7 +2439,7 @@ def workflow_view(entry: dict, state: PreviewState | None = None) -> dict:
         "buddyRevision": 2 if entry["buddy"] else None,
         "routing": routing_view(routing, state), "turns": turns,
         "currentTurn": ({**turns[0], "summary": turn_summary(entry["attempts"][-1]),
-                         "remaining": []} if turns else None),
+                         "needed": entry["activeRequest"]["summary"] if entry["activeRequest"] and entry["attempts"][-1].get("disposition") == "attention" else None} if turns else None),
         "activeRequest": entry["activeRequest"],
         "requests": [{key: record[key] for key in ("requestId", "state", "createdAt", "decidedAt",
                                                        "decisionId", "routing", "reason") if key in record}
@@ -3429,9 +3418,10 @@ def audit_view(entry: dict, state: PreviewState | None = None) -> dict:
     return {
         "cancellations": [entry["cancellation"]] if entry["cancellation"] else [],
         "cancellationsTruncated": False,
-        "turns": [{**turn_view(entry, item, state), "summary": turn_summary(item), "remaining": []}
+        "turns": [{**turn_view(entry, item, state), "summary": turn_summary(item),
+                   "needed": (entry["activeRequest"]["summary"] if entry["activeRequest"] and item.get("disposition") == "attention" else None)}
                   for item in entry["attempts"]],
-        "requests": [{**record, "attempted": record.get("attempted"), "turnId": None, "attemptId": None,
+        "requests": [{**record, "turnId": None, "attemptId": None,
                       "resolution": PREVIEW_RESOLUTIONS.get(record["requestId"]), "payload": {}}
                      for record in request_records(entry)],
         "continuations": entry["continuations"],

@@ -187,4 +187,20 @@ describe("what the steps do not make up", () => {
     expect(() => buildSteps(tied, "m1", NOW)).not.toThrow();
     expect(buildSteps(tied, "m1", NOW).steps.map(step => step.kind)).toEqual(kinds(buildSteps(timeline(), "m1", NOW)));
   });
+
+  it("retains a historical decision step for unlinked superseded or cancelled Host requests without duplicating linked continuations", () => {
+    for (const state of ["superseded", "cancelled"] as const) {
+      const data = timeline();
+      data.spans = [
+        data.spans[0]!, data.spans[1]!, data.spans[2]!,
+        span("h-unlinked", "host", at("10:30"), at("10:40"), { state, requestId: "req-unlinked" }),
+      ];
+      data.events = [event(1, "dispatch", at("10:00"))];
+      data.rows = [row({ state: state === "cancelled" ? "cancelled" : "accepted" })];
+      const built = buildSteps(data, "m1", NOW);
+      const decisions = built.steps.filter(step => step.kind === "decision" && step.requestId === "req-unlinked");
+      expect(decisions, state).toHaveLength(1);
+      expect(decisions[0]!.waits.map(wait => wait.requestId), state).toEqual(["req-unlinked"]);
+    }
+  });
 });

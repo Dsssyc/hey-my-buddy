@@ -116,10 +116,15 @@ export function buildSteps(timeline: MacroTaskTimeline | null, runId: string, no
     else if (event.kind === "interrupt") steps.push({ ...blank("interrupt", `event:${event.seq}`, ms(event.at)), events: [event] });
     else if (event.kind === "takeover") steps.push({ ...blank("takeover", `event:${event.seq}`, ms(event.at)), events: [event] });
   }
-  // A retained resolution can outlive its timeline event.
+  // A closed Host request (resolved, superseded, or cancelled) not already referenced by a decision or continuation step keeps its historical decision step.
   for (const span of spans) {
-    if (span.kind === "host" && span.state === "resolved" && !steps.some(step => step.kind === "decision" && step.requestId === span.requestId)) {
-      steps.push({ ...blank("decision", `span:${span.spanId}`, ms(span.endAt)), span, requestId: span.requestId });
+    if (
+      span.kind === "host"
+      && span.requestId !== null
+      && (span.state === "resolved" || span.state === "superseded" || span.state === "cancelled")
+      && !steps.some(step => (step.kind === "decision" || step.kind === "continue") && step.requestId === span.requestId)
+    ) {
+      steps.push({ ...blank("decision", `span:${span.spanId}`, ms(span.endAt) ?? ms(span.startAt)), span, requestId: span.requestId });
     }
   }
   // A Host request that is still open ends in a decision nobody has made.

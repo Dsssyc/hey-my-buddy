@@ -83,11 +83,9 @@ async function fixture(page: Page) {
       first.disposition = "attention";
       first.summary = "## Worker 检查报告\n\n已读取 `sample/`，需要 Host 决定路径边界。";
       first.needed = "请核对 `sample/` 的边界";
-      delete first.remaining;
       const request = history.requests.find((request: { requestId: string }) => request.requestId === "req-a1-1");
       request.reason = null;
       request.summary = "## Worker 请求\n\n请核对 `sample/` 的边界。";
-      for (const key of ["attempted", "neededWork", "expectedArtifacts", "acceptance"]) delete request[key];
     }
     await route.fulfill({ response, json: data });
   });
