@@ -7,7 +7,8 @@ import { DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/di
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
-import { StateMark } from "@/components/ui/state-mark";
+import { ScrollingTitle } from "../components/ScrollingTitle";
+import { MemberNode, MemberState } from "./LimitMemberCells";
 import { harnessName } from "../buddy-display";
 import { modelServiceKey } from "../console-data";
 import { formatNumber } from "../i18n/format";
@@ -37,7 +38,6 @@ export function MemberPicker({
   nodesById,
   showProvider,
   disabled,
-  heightClass = "h-72",
   autoFocusSearch = false,
 }: {
   candidates: readonly PickerCandidate[];
@@ -47,7 +47,6 @@ export function MemberPicker({
   nodesById: ReadonlyMap<string, ExecutionNode>;
   showProvider: (member: GroupMember) => boolean;
   disabled: boolean;
-  heightClass?: string;
   autoFocusSearch?: boolean;
 }) {
   const { t } = useTranslation("buddies");
@@ -210,7 +209,8 @@ export function MemberPicker({
       </div>}
     </div>}
 
-    <ScrollArea className={cn(heightClass, "border-y")} viewportProps={{ className: cn(heightClass, "[&>div]:block!") }}>
+    <ScrollArea type="auto" className="border-y [&>[data-slot=scroll-area-scrollbar]]:pointer-events-auto [&>[data-slot=scroll-area-scrollbar]]:opacity-100"
+      viewportProps={{ className: "max-h-84 [&>div]:block!" }}>
       {buckets.length > 0 ? <div className="divide-y">
         {buckets.map(bucket => {
           const bucketKeys = bucket.members.map(member => modelServiceKey(member));
@@ -237,32 +237,28 @@ export function MemberPicker({
                 const candidate = byKey.get(key)!;
                 const isLocal = member.nodeId === localNodeId;
                 const isChecked = selected.has(key);
-                return <li key={key}>
+                const currentLabel = candidate.currentLabel
+                  ? t("limits.picker.currentGroup", { name: candidate.currentLabel })
+                  : t("limits.picker.currentStandalone");
+                return <li key={key} data-slot="member-picker-row">
                   <label className={cn(
-                    "flex cursor-pointer items-center gap-2.5 px-3 py-2 text-xs transition-colors duration-150 hover:bg-sunk motion-reduce:transition-none",
+                    "flex h-14 cursor-pointer items-center gap-2 px-3 py-1 text-xs transition-colors duration-150 hover:bg-sunk motion-reduce:transition-none",
                     isChecked && "bg-selected-row",
                     member.enabledEffortCount === 0 && "opacity-75",
                   )}>
-                    <Checkbox checked={isChecked} disabled={disabled} onCheckedChange={() => toggleItem(key)} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-foreground">{member.model}</span>
-                      <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink2">
-                        {effectiveGroupBy !== "node" && <span className={cn("border-l pl-1.5", isLocal ? "border-line2" : "border-live text-live")}>{member.nodeAlias}</span>}
-                        {effectiveGroupBy === "node" && <span className="inline-flex items-center gap-1">
+                    <Checkbox checked={isChecked} disabled={disabled} aria-label={`${member.model} · ${member.nodeAlias}`}
+                      onCheckedChange={() => toggleItem(key)} />
+                    <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_6.25rem] items-center gap-x-2">
+                      <ScrollingTitle text={member.model} trigger="cell" compact className="font-medium text-foreground" />
+                      <ScrollingTitle text={currentLabel} trigger="cell" compact className="text-ink3" />
+                      {effectiveGroupBy !== "node"
+                        ? <MemberNode member={member} node={nodesById.get(member.nodeId)} local={isLocal} />
+                        : <span className="flex min-w-0 items-center gap-1">
                           <HarnessLogo harness={member.harness} className="size-3.5" />
-                          <span>{harnessName(member.harness)}</span>
+                          <ScrollingTitle text={harnessName(member.harness)} trigger="cell" compact className="text-ink2" />
+                          {showProvider(member) && <ScrollingTitle text={member.provider} trigger="cell" compact className="text-ink3" />}
                         </span>}
-                        {effectiveGroupBy === "node" && showProvider(member) && <span className="text-ink3 wrap-anywhere">{member.provider}</span>}
-                        <span className="inline-flex items-center gap-1">
-                          <StateMark kind={member.enabledEffortCount ? "live" : "idle"} />
-                          {member.enabledEffortCount > 0 ? t("limits.enabled", { n: formatNumber(member.enabledEffortCount) }) : t("limits.disabledMember")}
-                        </span>
-                      </span>
-                    </span>
-                    <span className="max-w-36 shrink-0 truncate text-xs text-ink3">
-                      {candidate.currentLabel
-                        ? t("limits.picker.currentGroup", { name: candidate.currentLabel })
-                        : t("limits.picker.currentStandalone")}
+                      <MemberState enabled={member.enabledEffortCount} />
                     </span>
                   </label>
                 </li>;

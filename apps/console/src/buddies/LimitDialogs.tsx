@@ -6,7 +6,7 @@ import { DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/di
 import { Input } from "@/components/ui/input";
 import { harnessName } from "../buddy-display";
 import { formatNumber } from "../i18n/format";
-import type { ConcurrencyGroup, CoolingGroup, ExecutionNode, GroupMember } from "../types";
+import type { CoolingGroup, ExecutionNode, GroupMember } from "../types";
 import { HarnessLogo } from "./HarnessLogo";
 import { MemberPicker, type PickerCandidate } from "./MemberPickerDialog";
 import { visibleDefaultProviders, visibleSubtitle, type ConcurrencyGroupSummary } from "./limit-model";
@@ -15,7 +15,6 @@ export const DEFAULT_CONCURRENCY_LIMIT = 2;
 export type ConcurrencyFields = { name: string; concurrencyLimit: number; members?: GroupMember[] };
 
 export function ConcurrencyGroupForm({
-  group,
   members,
   defaultName,
   disabled,
@@ -23,7 +22,6 @@ export function ConcurrencyGroupForm({
   onSave,
   onClose,
 }: {
-  group?: ConcurrencyGroup;
   members?: readonly GroupMember[];
   defaultName: string;
   disabled: boolean;
@@ -33,21 +31,17 @@ export function ConcurrencyGroupForm({
 }) {
   const { t } = useTranslation("buddies");
   const id = useId();
-  const [name, setName] = useState(group?.name ?? defaultName);
-  const [limit, setLimit] = useState(String(group?.effectiveLimit ?? DEFAULT_CONCURRENCY_LIMIT));
+  const [name, setName] = useState(defaultName);
+  const [limit, setLimit] = useState(String(DEFAULT_CONCURRENCY_LIMIT));
   const [touched, setTouched] = useState(false);
   const value = Number(limit);
-  // The API can store larger integers than a browser can edit exactly. A
-  // rename can keep such a stored limit as long as the limit field is untouched.
-  const sameLimit = group !== undefined && limit === String(group.effectiveLimit);
-  const validLimit = sameLimit || (/^\d+$/.test(limit) && Number.isSafeInteger(value) && value > 0);
-  const changed = group === undefined || name.trim() !== group.name || value !== group.effectiveLimit;
+  const validLimit = /^\d+$/.test(limit) && Number.isSafeInteger(value) && value > 0;
   const invalidName = touched && !name.trim();
   const invalidLimit = touched && !validLimit;
-  const raised = !sameLimit && validLimit && value > DEFAULT_CONCURRENCY_LIMIT && value > (group?.effectiveLimit ?? DEFAULT_CONCURRENCY_LIMIT);
+  const raised = validLimit && value > DEFAULT_CONCURRENCY_LIMIT;
   const single = members?.length === 1 ? members[0] : undefined;
   return <>
-    <DialogTitle>{t(group ? "limits.concurrency.editGroup" : "limits.concurrency.newGroup")}</DialogTitle>
+    <DialogTitle>{t("limits.concurrency.newGroup")}</DialogTitle>
     {members && members.length > 0 && <DialogDescription>
       {single
         ? t("limits.concurrency.createFor", { model: single.model, node: single.nodeAlias })
@@ -56,7 +50,7 @@ export function ConcurrencyGroupForm({
     <form noValidate className="space-y-4" onSubmit={event => {
       event.preventDefault();
       setTouched(true);
-      if (!disabled && changed && validLimit && name.trim()) {
+      if (!disabled && validLimit && name.trim()) {
         onSave({ name: name.trim(), concurrencyLimit: value, ...(members?.length ? { members: [...members] } : {}) });
       }
     }}>
@@ -78,7 +72,7 @@ export function ConcurrencyGroupForm({
       {feedback}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>{t("limits.cancel")}</Button>
-        <Button type="submit" disabled={disabled || !changed}>{t(group ? "limits.concurrency.save" : "limits.concurrency.create")}</Button>
+        <Button type="submit" disabled={disabled}>{t("limits.concurrency.create")}</Button>
       </DialogFooter>
     </form>
   </>;
@@ -209,7 +203,7 @@ export function CoolingGroupCreateDialog({
       {candidates.length > 0 && <div className="space-y-1.5">
         <p className="text-xs font-medium text-ink2">{t("limits.cooling.initialMembersHeading")}</p>
         <MemberPicker candidates={candidates} selected={selected} onSelectedChange={setSelected}
-          localNodeId={localNodeId} nodesById={nodesById} showProvider={showProvider} disabled={disabled} heightClass="h-60" />
+          localNodeId={localNodeId} nodesById={nodesById} showProvider={showProvider} disabled={disabled} />
       </div>}
       {feedback}
       <DialogFooter className="items-center sm:justify-between">
@@ -224,50 +218,6 @@ export function CoolingGroupCreateDialog({
               : t("limits.cooling.create")}
           </Button>
         </div>
-      </DialogFooter>
-    </form>
-  </>;
-}
-
-export function CoolingGroupRenameDialog({
-  group,
-  disabled,
-  feedback,
-  onSave,
-  onClose,
-}: {
-  group: CoolingGroup;
-  disabled: boolean;
-  feedback: ReactNode;
-  onSave: (name: string) => void;
-  onClose: () => void;
-}) {
-  const { t } = useTranslation("buddies");
-  const id = useId();
-  const [name, setName] = useState(group.name);
-  const [touched, setTouched] = useState(false);
-  const trimmed = name.trim();
-  const invalidName = touched && !trimmed;
-  const changed = trimmed !== group.name;
-
-  return <>
-    <DialogTitle>{t("limits.cooling.editGroup")}</DialogTitle>
-    <form noValidate className="space-y-4" onSubmit={event => {
-      event.preventDefault();
-      setTouched(true);
-      if (!disabled && changed && trimmed) onSave(trimmed);
-    }}>
-      <div className="grid gap-1.5">
-        <label htmlFor={`${id}-name`} className="text-sm">{t("limits.cooling.name")}</label>
-        <Input id={`${id}-name`} value={name} autoFocus maxLength={256} required disabled={disabled}
-          aria-invalid={invalidName || undefined} aria-describedby={invalidName ? `${id}-name-error` : undefined}
-          onChange={event => setName(event.target.value)} />
-        {invalidName && <p id={`${id}-name-error`} role="alert" className="text-xs text-fail">{t("limits.cooling.nameRequired")}</p>}
-      </div>
-      {feedback}
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose}>{t("limits.cancel")}</Button>
-        <Button type="submit" disabled={disabled || !changed}>{t("limits.cooling.save")}</Button>
       </DialogFooter>
     </form>
   </>;

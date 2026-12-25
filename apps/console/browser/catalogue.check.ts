@@ -85,6 +85,8 @@ for (const { locale, catalog, unsaved, settings, check, checked, cooling, clear,
         for (const row of await page.locator("[data-slot=model-row]").all()) {
           await expectWholeAndApart(row, row.locator(":scope > button"));
           await expectTextUncut(row.locator(":scope > button"));
+          await expectTextUncut(row.locator('[data-slot=scrolling-title][data-overflow="false"]'));
+          expect((await row.locator("[data-slot=enabled-effort]").allTextContents()).join(" ")).not.toMatch(/优先|固定|排除|Prefer|Pin|Exclude/);
         }
         for (const summary of await page.locator("[data-slot=harness-header]").all()) {
           await expectTextUncut(summary);

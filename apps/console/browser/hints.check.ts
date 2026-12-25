@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { expectNoSidewaysScroll, open, screenshots, settle, test } from "./preview";
+import type { Snapshot } from "../src/types";
 import { settingsFixture, storagePlan } from "./settings-fixtures";
 
 const macro = "macro-11111111-1111-4111-8111-111111111111";
@@ -94,7 +95,15 @@ test.describe("necessary hover hints and visible consequences", () => {
     }
   });
 
-  test("keeps ordinary marks, folds and preferences quiet and explains missing reads and unavailable reasons", async ({ page }) => {
+  test("explains preference icons and keeps the labeled choices, ordinary marks and folds quiet", async ({ page }) => {
+    await page.route("**/api/console", async route => {
+      const response = await route.fetch();
+      const data: Snapshot = await response.json();
+      const buddy = data.buddies.find(item => item.isLocal && item.model === "gpt-5-codex" && item.effort === "high")!;
+      data.preferences = data.preferences.filter(item => item.buddyId !== buddy.buddyId);
+      data.preferences.push({ buddyId: buddy.buddyId, mode: "prefer", note: "适合审阅" });
+      await route.fulfill({ response, json: data });
+    });
     await open(page, "#buddies/models");
     await quiet(page, [page.locator('[data-slot="fold-handle"]').first(),
       page.locator('[data-slot="model-row"] .rounded-full').first()]);
@@ -104,8 +113,14 @@ test.describe("necessary hover hints and visible consequences", () => {
     await expect(page.getByRole("tooltip")).toContainText("无需操作");
     await expect(page.getByRole("tooltip")).toContainText("2026");
     await page.mouse.move(0, 0);
-    await page.getByRole("button", { name: "local / codex / openai / gpt-5-codex", exact: true }).click();
+    const model = page.getByRole("button", { name: "local / codex / openai / gpt-5-codex", exact: true });
+    const mark = model.locator("[data-slot=preference-icon][data-preference=prefer]");
+    await mark.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("优先 · 适合审阅");
+    await model.click();
     const drawer = page.locator('[data-slot="model-drawer"]');
+    await drawer.locator("[data-slot=buddy-choice] [data-slot=preference-icon][data-preference=prefer]").hover();
+    await expect(page.getByRole("tooltip")).toHaveText("优先 · 适合审阅");
     await quiet(page, [drawer.getByRole("radio", { name: "优先", exact: true }),
       drawer.getByRole("radio", { name: "固定", exact: true }), drawer.getByRole("radio", { name: "排除", exact: true })]);
     await page.locator('[data-slot="buddy-header"] a[href="#buddies/harness"]').click();

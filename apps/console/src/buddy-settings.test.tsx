@@ -315,7 +315,7 @@ describe("a level's own preference", () => {
     await openBuddy(f.api);
     await selectModel(user, SONNET, "Claude Code");
     expect(within(pane()).queryByRole("radiogroup", { name: "默认偏好" })).toBeNull();
-    expect(chip(SONNET, "medium").textContent).toBe("medium优先");
+    expect(within(chip(SONNET, "medium")).getByLabelText("优先", { exact: true })).toBeTruthy();
     expect(within(levelPreference("medium")).getByRole("radio", { name: "优先" }).getAttribute("aria-checked")).toBe("true");
     await choosePreference(user, "medium", "不设");
     expect(chip(SONNET, "medium").textContent).toBe("medium");
@@ -325,7 +325,7 @@ describe("a level's own preference", () => {
     expect(f.published.at(-1)).not.toHaveProperty("familyPreferenceChanges");
   });
 
-  it("writes enabled preferences as words and gives them the same styling", async () => {
+  it("aligns enabled preferences in the same slot and names the distinct icons", async () => {
     const f = fixture({ preferences: [
       { buddyId: highId, mode: "prefer", note: null },
       { buddyId: solMediumId, mode: "pin", note: null },
@@ -342,7 +342,9 @@ describe("a level's own preference", () => {
     await user.click(effortCell("low"));
     await user.click(levelSwitch("low"));
     const chips = [chip(SONNET, "high"), chip(SOL, "medium"), chip(SOL, "low")];
-    expect(chips.map(item => item.textContent)).toEqual(["high优先", "medium固定", "low排除"]);
+    expect(chips.map(item => item.textContent)).toEqual(["high", "medium", "low"]);
+    expect(chips.map(item => item.querySelector("[data-slot=preference-icon]")?.getAttribute("aria-label")))
+      .toEqual(["优先", "固定", "排除"]);
     expect(new Set(chips.map(item => item.className)).size).toBe(1);
     expect(new Set(chips.map(item => item.lastElementChild!.className)).size).toBe(1);
   });

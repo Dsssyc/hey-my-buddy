@@ -73,7 +73,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it("strips redundant default prefixes, highlights cross-harness pools and collapses disabled members inside a group", async () => {
+it("strips default prefixes, shows harnesses alongside service scope, and collapses disabled members", async () => {
   const defaultEnabled = concurrencyGroup("g-default", {
     name: "codex / openai / gpt-5-codex",
     members: [
@@ -99,7 +99,8 @@ it("strips redundant default prefixes, highlights cross-harness pools and collap
   const user = userEvent.setup();
 
   const nav = screen.getByRole("navigation", { name: "并发组列表" });
-  expect(within(nav).getByRole("button", { name: /BYOK Shared Pool.*跨 Harness · 2/ })).toBeTruthy();
+  const byok = within(nav).getByRole("button", { name: /BYOK Shared Pool.*2 项/ });
+  expect(byok.querySelector("[data-slot=harness-slot]")?.getAttribute("aria-description")).toBe("2 个 Harness：DSH · Codex");
   const defaultBtn = within(nav).getByRole("button", { name: /gpt-5-codex.*2 节点/ });
   expect(defaultBtn.textContent).not.toContain("codex / openai /");
   expect(within(nav).queryByRole("button", { name: /unused-model/ })).toBeNull();
@@ -329,4 +330,59 @@ it("explains concurrency groups and cooling groups via the toolbar help popover"
   expect(help.textContent).toContain("同时运行的任务总数");
   expect(help.textContent).toContain("只冷却自身");
   expect(help.textContent).toContain("互不绑定");
+});
+
+it("edits the short default name in place and sends the name and limit as separate updates", async () => {
+  const group = { ...shared, name: "codex / openai / gpt-5-codex" };
+  const { command, refresh } = open({ concurrencyGroups: [group], target: group.groupId });
+  const user = userEvent.setup();
+  const detail = screen.getByRole("region", { name: "gpt-5-codex" });
+  const name = within(detail).getByRole<HTMLInputElement>("textbox", { name: "并发组名称" });
+  const limit = within(detail).getByRole<HTMLInputElement>("spinbutton", { name: "并发上限" });
+  expect(name.value).toBe("gpt-5-codex");
+
+  await user.type(name, "{Enter}");
+  await user.clear(name);
+  expect(within(detail).getByRole("alert").textContent).toBe("请输入并发组名称。");
+  await user.type(name, "{Escape}");
+  expect(name.value).toBe("gpt-5-codex");
+  await user.clear(limit);
+  await user.type(limit, "1.5{Enter}");
+  expect(within(detail).getByRole("alert").textContent).toBe("请输入正整数。");
+  await user.type(limit, "{Escape}");
+  await user.click(within(detail).getByRole("button", { name: "提高并发上限" }));
+  expect(limit.value).toBe("3");
+  expect(within(detail).getByText(/服务条款和速率限制/)).toBeTruthy();
+  expect(command).not.toHaveBeenCalled();
+  await user.type(limit, "{Enter}");
+  expect(command).toHaveBeenCalledExactlyOnceWith("concurrency_group_update", {
+    groupId: group.groupId, concurrencyLimit: 3, requestId: expect.any(String),
+  }, "csrf");
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+
+  await user.clear(name);
+  await user.type(name, "  Research account  {Enter}");
+  expect(command).toHaveBeenLastCalledWith("concurrency_group_update", {
+    groupId: group.groupId, name: "Research account", requestId: expect.any(String),
+  }, "csrf");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("renames a cooling group through its inline name field", async () => {
+  const group = coolingGroup("pool", { name: "Shared quota" });
+  const { command } = open({ coolingGroups: [group], limitSection: "cooling" });
+  const user = userEvent.setup();
+  const detail = within(screen.getByRole("region", { name: group.name }));
+  const name = detail.getByRole<HTMLInputElement>("textbox", { name: "冷却组名称" });
+  await user.clear(name);
+  await user.type(name, "Cancelled name");
+  await user.click(detail.getByRole("button", { name: "取消" }));
+  expect(name.value).toBe(group.name);
+  expect(command).not.toHaveBeenCalled();
+  await user.clear(name);
+  await user.type(name, "Team quota");
+  await user.click(detail.getByRole("button", { name: "保存" }));
+  expect(command).toHaveBeenCalledExactlyOnceWith("cooling_group_update", {
+    groupId: group.groupId, name: "Team quota", requestId: expect.any(String),
+  }, "csrf");
 });

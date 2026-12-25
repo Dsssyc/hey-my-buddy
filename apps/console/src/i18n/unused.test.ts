@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import zhBuddies from "./zh/buddies";
+import enBuddies from "./en/buddies";
 import zhSettings from "./zh/settings";
 import enSettings from "./en/settings";
 import zhStorage from "./zh/settings-storage";
@@ -77,7 +78,10 @@ describe("the copy of the pages", () => {
   });
 
   it("has no key of the Buddy page that no view uses", () => {
-    expect(unused(zhBuddies, sourceOf(pages.buddies))).toEqual([]);
+    const source = sourceOf(pages.buddies);
+    expect(leaves(enBuddies).sort()).toEqual(leaves(zhBuddies).sort());
+    expect(unused(zhBuddies, source)).toEqual([]);
+    expect(unused(enBuddies, source)).toEqual([]);
   });
 
   it("has no key of the detail of a micro task that no view uses", () => {

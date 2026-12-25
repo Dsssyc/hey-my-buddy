@@ -58,7 +58,7 @@ for (const theme of ["dark", "light"] as const) for (const locale of ["zh-CN", "
     test.use({ locale, viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" });
     test.beforeEach(async ({ page }) => page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme));
 
-    test("draws proportional occupancy meters only for reported models and starts location directly below the title", async ({ page }) => {
+    test("draws status dots and aligned occupancy counts for reported models and starts location below the title", async ({ page }) => {
       const reported = [
         { harness: "codex", provider: "openai", model: "gpt-5-codex", active: 1, limit: 4 },
         { harness: "dsh", provider: "deepseek-official", model: "deepseek-flash", active: 0, limit: 2 },
@@ -78,25 +78,38 @@ for (const theme of ["dark", "light"] as const) for (const locale of ["zh-CN", "
         if (await header.getByRole("button").first().getAttribute("aria-expanded") === "true")
           await expect(header).not.toContainText(/并发|Concurrency/);
       }
-      // The same content-sized column must fit both the desktop and narrow layout.
+      // Compact occupancy keeps the same status slot on desktop and on narrow screens.
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 1000 });
+        const countRight: number[] = [];
         for (const entry of reported) {
           const row = page.getByRole("button", { name: `local / ${entry.harness} / ${entry.provider} / ${entry.model}`, exact: true }).locator("..");
           const quota = row.locator('[data-slot="model-concurrency"]');
           await expect(quota).toContainText(`${entry.active} / ${entry.limit}`);
           const meter = quota.getByRole("meter");
-          const geometry = await meter.evaluate(node => {
-            const box = node.getBoundingClientRect(), fill = node.firstElementChild!;
-            return { width: box.width, height: box.height, filled: fill.getBoundingClientRect().width,
-              background: getComputedStyle(node).backgroundColor, fill: getComputedStyle(fill).backgroundColor };
-          });
-          expect(geometry.width).toBeGreaterThan(0);
-          expect(geometry.height).toBe(6);
-          expect(geometry.filled).toBeCloseTo(geometry.width * Math.min(1, entry.active / entry.limit), 1);
-          expect(geometry.background).not.toBe(geometry.fill);
+          const state = entry.active >= entry.limit ? "full" : entry.active > 0 ? "active" : "idle";
+          await expect(meter).toHaveAttribute("data-state", state);
+          await expect(meter).toHaveAttribute("aria-valuenow", String(Math.min(entry.active, entry.limit)));
+          await expect(meter.locator("[data-slot=concurrency-slot]")).toHaveCount(0);
+          const dot = meter.locator("[data-slot=concurrency-status-dot]");
+          const geometry = await dot.evaluate((node, state) => {
+            const box = node.getBoundingClientRect();
+            const probe = document.createElement("span");
+            probe.style.backgroundColor = state === "idle" ? "transparent"
+              : `var(${state === "full" ? "--hand-mark" : "--live"})`;
+            node.append(probe);
+            const colors = [getComputedStyle(node).backgroundColor, getComputedStyle(probe).backgroundColor];
+            probe.remove();
+            const count = node.parentElement!.querySelector("[data-slot=concurrency-count]")!.getBoundingClientRect();
+            return { width: box.width, height: box.height, colors, gap: count.left - box.right, countRight: count.right };
+          }, state);
+          expect([geometry.width, geometry.height]).toEqual([8, 8]);
+          expect(geometry.colors[0]).toBe(geometry.colors[1]);
+          expect(geometry.gap).toBeCloseTo(6, 0);
+          countRight.push(geometry.countRight);
           await expectTextUncut(quota);
         }
+        if (width >= 640) expect(Math.max(...countRight) - Math.min(...countRight)).toBeLessThanOrEqual(1);
         const unreported = page.getByRole("button", { name: "local / codex / openai / gpt-5-mini", exact: true }).locator("..");
         await expect(unreported.getByRole("meter")).toHaveCount(0);
         await expectNoSidewaysScroll(page);

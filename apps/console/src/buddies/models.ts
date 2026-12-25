@@ -15,6 +15,7 @@ export type BuddyChip = {
   effort: string;
   /** This buddy's preference. */
   preference: PreferenceMode | null;
+  preferenceNote: string | null;
   /** The draft differs from what is published: the switch or the buddy's own preference. */
   unsaved: boolean;
 };
@@ -92,12 +93,15 @@ export function harnessBlocks({ listed, data, recorded, harnesses, folded, fresh
           const published = recorded.buddies.find(entry => entry.buddyId === buddy.buddyId);
           const own = (source: { preferences: ConsoleView["preferences"] }) =>
             source.preferences.find(entry => entry.buddyId === buddy.buddyId);
+          const preference = own(data);
+          const publishedPreference = own(recorded);
           return {
             buddy,
             effort: effortText(buddy.effort),
-            preference: data.preferences.find(entry => entry.buddyId === buddy.buddyId)?.mode ?? null,
+            preference: preference?.mode ?? null,
+            preferenceNote: preference?.note ?? null,
             unsaved: (!!published && (published.enabled !== buddy.enabled || published.alias !== buddy.alias))
-              || own(data)?.mode !== own(recorded)?.mode || (own(data)?.note ?? "") !== (own(recorded)?.note ?? ""),
+              || preference?.mode !== publishedPreference?.mode || (preference?.note ?? "") !== (publishedPreference?.note ?? ""),
           };
         }),
         available: modelService.buddies.some(buddy => buddy.available),

@@ -23,6 +23,10 @@ it("saves a custom limit on the model's existing group and can restore its defau
     refresh={refresh} canWrite onNavigate={onNavigate} /></TooltipProvider>;
   const { rerender } = render(drawer(group));
   const user = userEvent.setup();
+  const meter = screen.getByRole("meter", { name: "并发组占用" });
+  expect(meter.textContent).toBe("0 / 2");
+  expect(meter.querySelector("[data-slot=concurrency-status-dot]")?.classList.contains("bg-live")).toBe(false);
+  expect(meter.querySelector("[data-slot=concurrency-slot]")).toBeNull();
   const input = screen.getByRole("spinbutton", { name: "并发上限" });
   const save = screen.getByRole("button", { name: "保存上限" }) as HTMLButtonElement;
   expect(save.disabled).toBe(true);

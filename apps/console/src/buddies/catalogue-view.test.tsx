@@ -397,11 +397,11 @@ describe("inherited preference changes", () => {
     await listed(1, 4);
     await selectModel(user, SONNET, "Claude Code");
     await user.click(within(levelPreference("medium")).getByRole("radio", { name: "优先" }));
-    expect(effortCell("medium").textContent).toContain("优先");
+    expect(within(effortCell("medium")).getByLabelText("优先", { exact: true }).getAttribute("data-preference")).toBe("prefer");
     expect(within(effortCell("medium")).getByRole("img", { name: "未保存" })).toBeTruthy();
     await user.click(modelButton(SONNET));
     expect(within(modelRow(SONNET)).getByRole("img", { name: "未保存" })).toBeTruthy();
-    expect(within(modelRow(SONNET)).getByText("优先")).toBeTruthy();
+    expect(within(modelRow(SONNET)).getByLabelText("优先", { exact: true })).toBeTruthy();
   });
 });
 

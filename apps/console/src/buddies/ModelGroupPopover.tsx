@@ -209,9 +209,7 @@ export function ModelGroupControls({
                       {summary.title}
                       {subtitle && <span className="ml-1 font-normal text-ink3">{subtitle}</span>}
                     </span>
-                    <span className="shrink-0 text-ink3 tabular-nums">
-                      {formatNumber(summary.group.active)}/{formatNumber(summary.group.effectiveLimit)}
-                    </span>
+                    <ConcurrencyUsage group={summary.group} tight className="w-14 shrink-0" />
                   </button>
                 </li>;
               })}
@@ -247,7 +245,7 @@ export function ModelGroupControls({
           </div>
         </PopoverContent>
       </Popover>
-      <ConcurrencyUsage group={concurrencyGroup} className="w-10" />
+      <ConcurrencyUsage group={concurrencyGroup} />
       {concurrencyGroup.members.length > 1 && <span className="text-ink3">{t("limits.shared", { n: formatNumber(concurrencyGroup.members.length) })}</span>}
       <InlineConcurrencyLimit key={concurrencyGroup.groupId} group={concurrencyGroup} disabled={disabled}
         onSave={limit => mutate(() => groupCommand(api, snapshot.csrfToken, "concurrency_group_update", {

@@ -299,7 +299,7 @@ describe("direct editing and the save bar", () => {
     await openBuddy(f.api, user);
     expect(levelSwitch("off").getAttribute("aria-checked")).toBe("true");
     expect(effortCell("high").getAttribute("aria-pressed")).toBe("false");
-    expect(chip(FLASH, "off").textContent).toBe("off优先");
+    expect(chip(FLASH, "off").querySelector("[data-preference=prefer]")).toBeTruthy();
     await user.click(levelSwitch("off"));
     expect(levelSwitch("off").getAttribute("aria-checked")).toBe("false");
     expect(within(effortCell("off")).getByRole("img", { name: "未保存" })).toBeTruthy();

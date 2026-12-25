@@ -6,13 +6,13 @@ const CODEX = "local / codex / openai / gpt-5-codex";
 const OPUS = "local / claude / anthropic / claude-opus-5-5";
 const frame = async (target: Locator) => (await target.boundingBox())!;
 
-/** Five ordered efforts exercise overflow without changing the shared synthetic preview. */
-async function fiveEfforts(page: Page) {
+/** A longer effort list exercises the cap without changing the shared synthetic preview. */
+async function previewEfforts(page: Page, count: 5 | 7) {
   await page.route("**/api/console", async route => {
     const response = await route.fetch();
     const snapshot: Snapshot = await response.json();
     const template = snapshot.buddies.find(buddy => buddy.model === "claude-opus-5-5")!;
-    const efforts = ["low", "medium", "high", "xhigh", "max"];
+    const efforts = count === 5 ? ["low", "medium", "high", "xhigh", "max"] : ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
     snapshot.buddies = snapshot.buddies.filter(buddy => buddy.model !== template.model).concat(efforts.map((effort, effortRank): Buddy => ({
       ...template, effort, effortRank, buddyId: `claude:anthropic:claude-opus-5-5:${effort}`, enabled: effort === "high",
     })));
@@ -58,12 +58,11 @@ for (const theme of ["dark", "light"] as const) {
         expect(Math.abs(heading.y - samples.y)).toBeLessThanOrEqual(1);
         expect(Math.abs(heading.height - samples.height)).toBeLessThanOrEqual(1);
         const clearance = await drawer.locator("[data-slot=buddy-list]").evaluate(list => {
-          const rows = [...list.querySelectorAll('[data-slot="buddy-stop"]')];
-          const widest = rows.reduce((a, b) => a.lastElementChild!.getBoundingClientRect().right > b.lastElementChild!.getBoundingClientRect().right ? a : b);
-          const scrollbar = list.querySelector('[data-slot="scroll-area-scrollbar"]')!;
-          return scrollbar.getBoundingClientRect().left - widest.lastElementChild!.getBoundingClientRect().right;
+          const prefs = [...list.querySelectorAll('[data-slot="preference-icon"]')];
+          const viewport = list.querySelector('[data-slot="buddy-list-viewport"]')!;
+          return viewport.getBoundingClientRect().right - Math.max(...prefs.map(node => node.getBoundingClientRect().right));
         });
-        expect(clearance, "the widest effort's preference clears the scrollbar").toBeGreaterThanOrEqual(28);
+        expect(clearance, "the preference track clears the side of the viewport").toBeGreaterThanOrEqual(28);
         if (width >= 1099) {
           const controls = await drawer.locator("[data-slot=model-service-line] > *").evaluateAll(nodes => nodes.map(node => {
             const box = node.getBoundingClientRect(); return { top: box.top, bottom: box.bottom };
@@ -74,7 +73,6 @@ for (const theme of ["dark", "light"] as const) {
         expect(list.y + list.height).toBeLessThanOrEqual(panel.y);
         const viewport = drawer.locator("[data-slot=buddy-list-viewport]");
         expect(await viewport.evaluate(node => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
-        expect(await viewport.evaluate(node => getComputedStyle(node).overflowY)).toBe("visible");
       }
       await expect(drawer).not.toContainText(`${CODEX} /`);
       await expect(drawer.locator("[data-slot=buddy-panel]").getByRole("switch")).toHaveCount(0);
@@ -183,7 +181,7 @@ for (const theme of ["dark", "light"] as const) {
     });
   });
 
-  test.describe(`five effort drawer ${theme}`, () => {
+  test.describe(`effort drawer ${theme}`, () => {
     test.use({ viewport: { width: 1440, height: 1000 }, locale: "zh-CN", reducedMotion: "reduce" });
     test("wraps POSIX and Windows paths between complete segments, and splits only oversized segments", async ({ page }) => {
       await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
@@ -249,11 +247,11 @@ for (const theme of ["dark", "light"] as const) {
 
     test("scrolls just the left list to the selected buddy on opening and on selection", async ({ page }) => {
       await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
-      await fiveEfforts(page);
+      await previewEfforts(page, 7);
       await open(page, "#buddies/models/buddy/claude%3Aanthropic%3Aclaude-opus-5-5%3Amax");
       const drawer = page.getByRole("region", { name: OPUS, exact: true });
       await expect(drawer.locator("[data-slot=buddy-panel]")).toBeFocused();
-      await expect(drawer.locator("[data-slot=buddy-stop]")).toHaveCount(5);
+      await expect(drawer.locator("[data-slot=buddy-stop]")).toHaveCount(7);
       const viewport = drawer.locator("[data-slot=buddy-list-viewport]");
       expect(await viewport.evaluate(node => node.scrollHeight - node.clientHeight)).toBeGreaterThan(0);
       expect(await viewport.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
@@ -265,9 +263,9 @@ for (const theme of ["dark", "light"] as const) {
       // Keyboard selection remains local: focus the first row without scrolling ancestors,
       // then activate it through the same native button used by a pointer.
       const pageScroll = await page.locator("[data-slot=catalog-models] > [data-slot=scroll-area-viewport]").evaluate(node => node.scrollTop);
-      await drawer.getByRole("button", { name: "low", exact: true }).evaluate(node => (node as HTMLElement).focus({ preventScroll: true }));
+      await drawer.getByRole("button", { name: "off", exact: true }).evaluate(node => (node as HTMLElement).focus({ preventScroll: true }));
       await page.keyboard.press("Enter");
-      await expect(drawer.getByRole("button", { name: "low", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(drawer.getByRole("button", { name: "off", exact: true })).toHaveAttribute("aria-pressed", "true");
       await expect(() => selectedIsInside(drawer)).toPass();
       expect(await page.locator("[data-slot=catalog-models] > [data-slot=scroll-area-viewport]").evaluate(node => node.scrollTop)).toBe(pageScroll);
     });
@@ -291,7 +289,7 @@ for (const theme of ["dark", "light"] as const) {
     test("uses natural list height for five efforts on a narrow screen", async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 1000 });
       await page.addInitScript(value => localStorage.setItem("hey-my-buddy.console.theme", value), theme);
-      await fiveEfforts(page);
+      await previewEfforts(page, 5);
       await open(page, "#buddies/models/buddy/claude%3Aanthropic%3Aclaude-opus-5-5%3Amax");
       const drawer = page.getByRole("region", { name: OPUS, exact: true });
       const viewport = drawer.locator("[data-slot=buddy-list-viewport]");
@@ -328,3 +326,61 @@ for (const theme of ["dark", "light"] as const) {
     });
   });
 }
+
+test.describe("model catalogue tracks", () => {
+  test.use({ viewport: { width: 1440, height: 1000 }, locale: "zh-CN", colorScheme: "dark" });
+  test("keeps effort icons and alias frames aligned while only the overflowing alias text moves", async ({ page }) => {
+    const longAlias = "A lengthy review alias that needs a moving line inside its own frame";
+    await page.route("**/api/console", async route => {
+      const response = await route.fetch();
+      const data: Snapshot = await response.json();
+      const efforts = data.buddies.filter(buddy => buddy.isLocal && buddy.model === "gpt-5-codex");
+      const high = efforts.find(buddy => buddy.effort === "high")!;
+      const medium = efforts.find(buddy => buddy.effort === "medium")!;
+      for (const effort of efforts) effort.enabled = effort === high || effort === medium;
+      high.alias = longAlias;
+      medium.alias = "Reviewer";
+      data.preferences = data.preferences.filter(item => item.buddyId !== high.buddyId && item.buddyId !== medium.buddyId);
+      data.preferences.push({ buddyId: high.buddyId, mode: "prefer", note: "Review requests" });
+      await route.fulfill({ response, json: data });
+    });
+    await open(page, "#buddies/models");
+    const button = page.getByRole("button", { name: CODEX, exact: true });
+    const efforts = button.locator("[data-slot=enabled-effort]");
+    await expect(efforts).toHaveCount(2);
+    const icons = efforts.locator("[data-slot=preference-icon]");
+    const aliases = efforts.locator("[data-slot=alias-tag]");
+    const high = efforts.filter({ hasText: /^high/ });
+    const medium = efforts.filter({ hasText: /^medium/ });
+    await expect(high.locator("[data-slot=preference-icon]")).toHaveAttribute("data-preference", "prefer");
+    await expect(medium.locator("[data-slot=preference-icon]")).toHaveAttribute("data-preference", "unset");
+    await expect(medium.locator("svg")).toHaveCount(0);
+    expect((await frame(efforts.nth(1))).y).toBeGreaterThan((await frame(efforts.nth(0))).y);
+    for (const cells of [icons, aliases, efforts.locator(":scope > span:first-child")]) {
+      expect(Math.abs((await frame(cells.nth(0))).x - (await frame(cells.nth(1))).x)).toBeLessThanOrEqual(1);
+    }
+    const widths = await page.locator("[data-slot=model-concurrency-cell]").evaluateAll(cells =>
+      cells.map(cell => ({
+        left: cell.getBoundingClientRect().left,
+        right: cell.querySelector('[aria-hidden="true"]:last-child')!.getBoundingClientRect().right,
+        border: getComputedStyle(cell).borderLeftWidth,
+      })));
+    expect(widths.length).toBeGreaterThan(2);
+    for (const edge of ["left", "right"] as const) {
+      expect(Math.max(...widths.map(cell => cell[edge])) - Math.min(...widths.map(cell => cell[edge]))).toBeLessThanOrEqual(1);
+    }
+    expect(widths.every(cell => cell.border === "1px")).toBe(true);
+
+    const pill = aliases.filter({ hasText: longAlias });
+    const viewport = pill.locator("[data-slot=scrolling-title]");
+    const text = viewport.locator("[data-slot=scrolling-title-text]");
+    await expect(viewport).toHaveAttribute("data-overflow", "true");
+    const initial = await frame(pill);
+    await button.locator("[data-slot=model-chevron]").hover();
+    await expect(text).toHaveCSS("transform", "none");
+    await pill.hover();
+    await expect(text).not.toHaveCSS("transform", "none");
+    expect(await frame(pill)).toEqual(initial);
+    await expectNoSidewaysScroll(page);
+  });
+});
