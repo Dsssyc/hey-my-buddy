@@ -85,9 +85,8 @@ def carries_tool_marker(value) -> bool:
 class ZcodeToolFacts:
     """One no-tool call's tool-fact projection across its correction sessions.
 
-    The same collector spans the original root session and the one root session
-    a format correction creates after the first is closed, so identities and
-    call counts accumulate over the attempt's shared deadline. ``violation``
+    The same collector spans every root turn in the session, so identities
+    and call counts accumulate over the attempt's shared deadline. ``violation``
     records that the controller refused a tool interaction whose shape the
     projection cannot name, keeping the receipt's call count at least one.
     """

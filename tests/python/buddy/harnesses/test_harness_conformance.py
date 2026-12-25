@@ -140,6 +140,7 @@ class HarnessConformanceTests(unittest.TestCase):
                 instance = built_in_adapters()[name]
                 self.assertEqual(declaration.name, name)
                 self.assertIs(instance.declaration, declaration)
+                self.assertIs(declaration.same_session_corrections, name != "claude")
                 for flag in ("native_resume", "interrupted_resume", "native_resume_permission_change",
                              "same_session_corrections", "model_discovery"):
                     self.assertIs(getattr(instance, flag), getattr(declaration, flag),

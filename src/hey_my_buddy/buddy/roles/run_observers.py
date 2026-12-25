@@ -35,7 +35,8 @@ from ..harnesses.run_contract import FEEDBACK_CONTINUE, FEEDBACK_STOP, RunFeedba
 
 #: The correction suffix of the fast structured call, verbatim: the correction
 #: code the shared subset validator produced, plus the one instruction line.
-CORRECTION_SUFFIX = ". Return exactly the supplied JSON Schema."
+CORRECTION_SUFFIX = (". Return only one raw JSON value matching the supplied schema, "
+                     "with no Markdown code fences or surrounding text.")
 #: One fresh-session correction carries a bounded slice of the rejected answer
 #: and at most a few precise error locations; the rest stays in the evidence.
 MAX_CORRECTION_ANSWER_CHARACTERS = 4000
@@ -88,11 +89,9 @@ class FastCorrection:
     observer interrupted.
     """
 
-    def __init__(self, output_schema: dict, base_prompt: str, *, suffix: str = CORRECTION_SUFFIX,
-                 validator=None, session_preserved: bool = False):
+    def __init__(self, output_schema: dict, base_prompt: str, *, validator=None, session_preserved: bool = False):
         self.output_schema = output_schema
         self.base_prompt = base_prompt
-        self.suffix = suffix
         self.validator = validator
         self.session_preserved = session_preserved
         self.correction_count = 0
@@ -138,8 +137,10 @@ class FastCorrection:
         if self.session_preserved:
             # The native session still holds the prompt, the schema and the
             # mounted query entry; only the precise locations are new input.
-            return f"Format correction: {description}{self.suffix}"
-        return self._fresh_input(raw, f"Format correction: {description}{self.suffix}")
+            return (f"Format correction: {description}{CORRECTION_SUFFIX} "
+                    "Keep your previous judgment and fix only the answer format. "
+                    "Do not repeat snapshot queries or exploration.")
+        return self._fresh_input(raw, f"Format correction: {description}{CORRECTION_SUFFIX}")
 
     def _fresh_input(self, raw, instruction: str) -> str:
         previous = raw if isinstance(raw, str) else ""
@@ -163,9 +164,8 @@ class ReviewObserver:
         self._validate_tools = validator is not None
         self._tool_stop = False
         self.correction = FastCorrection(
-            output_schema, prompt,
-            suffix=". Return exactly the supplied JSON Schema; do not repeat exploration.",
-            validator=validator, session_preserved=session_preserved) if can_correct else None
+            output_schema, prompt, validator=validator,
+            session_preserved=session_preserved) if can_correct else None
 
     @property
     def stop_reason(self):

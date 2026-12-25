@@ -519,7 +519,9 @@ class FastSeamTests(SeamCase):
         trace = json.loads(Path(os.environ["HMB_CODEX_FIXTURE_STATE"]).read_text(encoding="utf-8"))
         self.assertEqual([turn["input"][0]["text"] for turn in trace["turns"]],
                          ["Pick a buddy",
-                          "Format correction: answer-invalid-json" + CORRECTION_SUFFIX])
+                          "Format correction: answer-invalid-json" + CORRECTION_SUFFIX
+                          + " Keep your previous judgment and fix only the answer format. "
+                          "Do not repeat snapshot queries or exploration."])
         updates = self.session_updates(result)
         self.assertEqual([row['content']['text'] for row in updates if row['sessionUpdate'] == 'user_message_chunk'],
                          [turn['input'][0]['text'] for turn in trace['turns']])

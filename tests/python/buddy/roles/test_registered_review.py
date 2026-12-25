@@ -84,7 +84,8 @@ class RegisteredReviewTests(NativeRunCase):
         self.assertEqual(answer.input_text,
                          "Choose\n\nYour previous answer was rejected and is kept below as data. "
                          "Previous answer:\n{\nFormat correction: answer-invalid-json. "
-                         "Return exactly the supplied JSON Schema; do not repeat exploration.")
+                         "Return only one raw JSON value matching the supplied schema, "
+                         "with no Markdown code fences or surrounding text.")
         self.assertEqual(observer.observer({"settled": True, "rawAnswer": "{"}).action, "continue")
         self.assertEqual(observer.observer({"toolCalls": 3}).action, "continue")
         no_correction = ReviewObserver(READ_SCHEMA, "Choose", can_correct=False)

@@ -24,8 +24,8 @@ class DshSessionProjector:
         self.record = record
         self.prompts: dict[str, str] = {}
         self.inputs: dict[str, str] = {}
-        self.started: set[str] = set()
-        self.user_chunks: dict[str, list] = {}
+        self.started: set[tuple[str, str]] = set()
+        self.user_chunks: dict[tuple[str, str], list] = {}
         self.items: dict[str, tuple[str, str]] = {}
         self.ordinal = 0
         self.tools: dict[tuple[str, str], dict] = {}
@@ -33,6 +33,7 @@ class DshSessionProjector:
         self.plans: dict[str, list] = {}
 
     def start_prompt(self, session_id: str, input_text: str, prompt_id: str) -> None:
+        self.items.pop(session_id, None)
         self.prompts[session_id] = prompt_id
         self.inputs[session_id] = input_text
 
@@ -53,15 +54,16 @@ class DshSessionProjector:
             return
         # Opening/configuration and a failed prompt send never create a record.
         # Keep the sent input until the model first supplies display content.
-        if session not in self.started:
+        key = (session, self.prompts[session])
+        if key not in self.started:
             if kind == "user_message_chunk":
-                self.user_chunks.setdefault(session, []).append(update.get("content"))
+                self.user_chunks.setdefault(key, []).append(update.get("content"))
                 return
-            self.started.add(session)
+            self.started.add(key)
             self.record.append(MessageChunk(session_update="user_message_chunk",
                 content=TextContent(text=self.inputs[session]), meta=NativeMeta(
                     native_item_id="prompt", content_segment=self.prompts[session] + "/input")))
-            chunks = self.user_chunks.pop(session, [])
+            chunks = self.user_chunks.pop(key, [])
             echoed = all(isinstance(chunk, dict) and chunk.get("type") == "text"
                          and isinstance(chunk.get("text"), str) for chunk in chunks)
             if not echoed or "".join(chunk["text"] for chunk in chunks) != self.inputs[session]:

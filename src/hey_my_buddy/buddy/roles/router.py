@@ -47,7 +47,7 @@ def _review_manifest(document: dict, state_dir: Path) -> dict | None:
 def render_selection_prompt(document: dict) -> str:
     keys = ("protocolVersion", "requestId", "routingMode", "project", "expectedSeconds",
             "requiredCapabilities", "policyFacts", "exploration", "candidateCount",
-            "domainNodeCount", "task", "taskTruncated", "taskCharacters", "taskBytes")
+            "domainNodeCount", "task", "taskTruncated", "taskNextOffset", "taskCharacters", "taskBytes")
     return canonical_json({key: document[key] for key in keys if key in document})
 
 
@@ -57,7 +57,7 @@ def selection_prompt(document: dict) -> PromptText:
         resources += ("roles.router_explore",)
     guidance = []
     if document.get("taskTruncated") is True:
-        guidance.append("Read the rest with query_task, starting at the preview length in Unicode code points and following nextOffset.")
+        guidance.append("Read the rest with query_task, using taskNextOffset as the initial offset and following nextOffset.")
     mode = document.get("routingMode")
     if mode == "fast":
         guidance.append("Use only the frozen query tools.")

@@ -44,12 +44,13 @@ from hey_my_buddy.buddy.harnesses.acp.connection import AcpConnection
 from hey_my_buddy.buddy.harnesses.dsh.native_run import SessionServices, prepare_session_service, run
 from hey_my_buddy.protocol import tool_evidence
 from hey_my_buddy.buddy.roles import worker_services
-from hey_my_buddy.buddy.roles.run_observers import FastCorrection, worker_observer
+from hey_my_buddy.buddy.roles.run_observers import FastCorrection, MaintenanceCorrection, worker_observer
 from hey_my_buddy.buddy.roles.structured_call import structured_prompt
 from hey_my_buddy.protocol.turn_checkpoint import input_hash
 from hey_my_buddy.protocol.turn_output import validate_outcome
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
+from buddy.harnesses.session_record_support import updates
 
 from buddy.harnesses.acp.support import FAKE_AGENT
 
@@ -447,21 +448,96 @@ class FastSeamTests(NativeRunCase):
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertEqual(result.usage.value["completeness"], "complete")
 
-    def test_one_format_correction_runs_a_second_session_on_the_same_process(self):
-        self.extra_agent_args = ["--prompt-mode", "final",
+    def assert_session_rounds(self, rounds):
+        methods = {"session/new", "session/prompt", "session/close"}
+        requests = [entry["raw"] for entry in self.agent_log() if entry.get("dir") == "in"
+                    and entry.get("raw", {}).get("method") in methods]
+        self.assertEqual([row["method"] for row in requests],
+                         ["session/new", *["session/prompt"] * rounds, "session/close"])
+        self.assertEqual({row["params"]["sessionId"] for row in requests[1:]}, {"fake-session-1"})
+        return [row["params"]["prompt"][0]["text"] for row in requests[1:-1]]
+
+    def test_one_format_correction_runs_a_second_prompt_on_the_same_session(self):
+        self.extra_agent_args = ["--prompt-mode", "final", "--echo-prompt",
                                  "--final-answer", "not json", "--final-answer", '{"choice":"a"}']
         prompt = structured_prompt("Choose a buddy", SCHEMA)
-        correction = FastCorrection(SCHEMA, prompt)
-        result = run(self.fast_request(prompt), observer=correction.observer,
-                     services=None, cancelled=lambda: False)
+        request = self.fast_request(prompt)
+        correction = FastCorrection(SCHEMA, prompt, session_preserved=True)
+        result = run(request, observer=correction.observer, services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertEqual(result.value.correction_count, 1)
         self.assertEqual(result.value.raw, '{"choice":"a"}')
-        # Both root sessions are listed as native roots of this one run.
-        self.assertEqual(len(result.tool_evidence.value["nativeIdentity"]), 2)
-        self.assertEqual(correction.correction_count, 1)
-        started = [entry for entry in self.agent_log() if entry.get("event") == "startup"]
-        self.assertEqual(1, len(started), "the correction reuses the one process")
+        self.assertEqual(result.tool_evidence.value["nativeIdentity"], [{"sessionId": "fake-session-1"}])
+        prompts = self.assert_session_rounds(2)
+        self.assertIn("Keep your previous judgment", prompts[1])
+        self.assertNotIn("Choose a buddy", prompts[1])
+        rows = updates(native_path(Path(request.session_record_path)))
+        for kind, expected in (("user_message_chunk", prompts),
+                               ("agent_message_chunk", ["not json", '{"choice":"a"}'])):
+            chunks = [row for row in rows if row.get("sessionUpdate") == kind]
+            self.assertEqual([row["content"]["text"] for row in chunks], expected)
+            self.assertEqual(len({row["_meta"]["contentSegment"] for row in chunks}), 2)
+            if kind == "agent_message_chunk":
+                self.assertEqual(len({row["_meta"]["nativeItemId"] for row in chunks}), 2)
+
+    def test_maintenance_executes_both_corrections_on_one_session(self):
+        self.extra_agent_args = ["--prompt-mode", "final", "--session-record", "usage"]
+        published = []
+
+        def publisher(raw, index, _observations):
+            published.append((index, raw))
+            return {"errors": [{"field": "$.summaries"}] if index < 2 else [],
+                    "missingReads": [], "staged": {}}
+
+        correction = MaintenanceCorrection(SCHEMA, "prompt", publisher, session_preserved=True)
+        result = run(self.fast_request("prompt"), observer=correction.observer,
+                     services=None, cancelled=lambda: False)
+        self.assertEqual(result.end.status, "ok", result.end.message)
+        self.assertEqual(result.value.correction_count, 2)
+        self.assertEqual(published, [(index, '{"choice":"a"}') for index in range(3)])
+        self.assert_session_rounds(3)
+        self.assertEqual(result.usage.value["nativeRecords"], 6)
+        self.assertEqual(result.usage.value["inputTokens"], 9450)
+        self.assertEqual(result.usage.value["completeness"], "complete")
+
+    def test_second_prompt_refusal_cannot_reuse_the_first_answer_or_stop_reason(self):
+        self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", "bad JSON",
+                                 "--prompt-failure-round", "2"]
+        correction = FastCorrection(SCHEMA, "prompt", session_preserved=True)
+        result = run(self.fast_request("prompt"), observer=correction.observer,
+                     services=None, cancelled=lambda: False)
+        self.assertEqual(result.end.reason_code, "native-prompt-refused")
+        self.assertIsNone(result.value)
+        self.assertIsNone(result.completion_evidence)
+        self.assertFalse(result.tool_evidence.value["streamComplete"])
+        self.assert_session_rounds(2)
+
+    def test_cancel_at_settlement_closes_without_sending_the_correction(self):
+        self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", "bad JSON"]
+        cancelled = threading.Event()
+        correction = FastCorrection(SCHEMA, "prompt", session_preserved=True)
+
+        def observer(facts):
+            feedback = correction.observer(facts)
+            if feedback.action == "correct":
+                cancelled.set()
+            return feedback
+
+        result = run(self.fast_request("prompt"), observer=observer, services=None, cancelled=cancelled.is_set)
+        self.assertEqual(result.end.status, "cancelled")
+        self.assertIsNone(result.completion_evidence)
+        self.assertEqual(result.stop_evidence.native.group_state, "gone")
+        self.assert_session_rounds(1)
+
+    def test_failed_close_cannot_publish_a_successful_correction(self):
+        self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", "bad JSON",
+                                 "--final-answer", '{"choice":"a"}', "--error-data-on", "session/close"]
+        correction = FastCorrection(SCHEMA, "prompt", session_preserved=True)
+        result = run(self.fast_request("prompt"), observer=correction.observer,
+                     services=None, cancelled=lambda: False)
+        self.assertEqual(result.end.reason_code, "session-close-unconfirmed")
+        self.assertEqual(result.end.status, "error")
+        self.assert_session_rounds(2)
 
     def test_a_tool_fact_stops_the_run_through_the_observer_feedback(self):
         self.extra_agent_args = ["--prompt-mode", "final", "--emit-tool-update",

@@ -42,8 +42,9 @@ def correction_code(raw, schema: dict) -> str | None:
 def structured_prompt(prompt: str, schema: dict) -> PromptText:
     """Python supplies the answer schema for harnesses without a native JSON option."""
     assembled = prompt if isinstance(prompt, PromptText) else PromptText((("task", prompt),))
-    return assembled.appended("format", "\n\nReturn only one JSON value matching this schema: "
-                              + canonical_json(schema))
+    return assembled.appended(
+        "format", "\n\nReturn only one raw JSON value matching this schema, "
+        "with no Markdown code fences or surrounding text: " + canonical_json(schema))
 
 
 def _retain_no_tool_evidence(binding: _NoToolEvidence, payload: dict) -> None:

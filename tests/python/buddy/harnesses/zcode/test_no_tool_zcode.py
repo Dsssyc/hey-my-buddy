@@ -55,7 +55,8 @@ class NoToolPolicyTests(unittest.TestCase):
 
     def test_unknown_events_are_counts_the_fast_rule_continues_on(self):
         facts, classifier = self.chain()
-        protocol = NoToolProtocol("root", "input")
+        protocol = NoToolProtocol("root")
+        protocol.start_prompt("input")
         protocol.observe(self.event("turn.started", {"inputId": "input"}, seq=1), 1)
         self.assertTrue(classifier.observe(self.event("future.event")))
         correction = FastCorrection({"type": "object"}, "base")
@@ -82,7 +83,8 @@ class NoToolPolicyTests(unittest.TestCase):
                     facts.mapping(tool_calls=0, settled=False, raw_answer=None)).action, "stop")
                 self.assertEqual(correction.stop_reason, "no-tool-violation")
         facts, classifier = self.chain()
-        evidence = NoToolProtocol("root", "input")
+        evidence = NoToolProtocol("root")
+        evidence.start_prompt("input")
         evidence.observe({"method": "computer-use/operation-event", "params": {
             "sessionId": "root", "turnId": "turn", "kind": "turn-completed", "sequenceNumber": 1}}, 1)
         self.assertFalse(evidence.completed)
@@ -94,13 +96,13 @@ class NoToolPolicyTests(unittest.TestCase):
 
     def test_metadata_does_not_decide_the_no_tool_turn(self):
         unknown = []
-        evidence = NoToolProtocol("root", "input", on_unknown=unknown.append)
+        evidence = NoToolProtocol("root", on_unknown=unknown.append)
         evidence.observe({"method": "v4/telemetry/event", "params": {
             "sessionId": "root", "turnId": "turn", "kind": "compaction.terminal", "eventSeq": 1}}, 1)
         self.assertEqual(unknown, [])
         self.assertFalse(evidence.completed)
         for kinds in (("usage.delta", "usage.delta"),):
-            evidence = NoToolProtocol("root", "input")
+            evidence = NoToolProtocol("root")
             for kind in kinds:
                 evidence.observe({"method": "v4/telemetry/event", "params": {
                     "sessionId": "root", "turnId": "turn", "kind": kind, "eventSeq": 1}}, 1)

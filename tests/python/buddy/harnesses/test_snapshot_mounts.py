@@ -136,10 +136,12 @@ class DshSnapshotTests(dsh.NativeRunCase):
                 self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", "wrong",
                                          "--final-answer", '{"choice":"a"}', "--session-record", "usage"]
                 request = mount_snapshot(self.fast_request("Pick a choice", scope=scope))
-                correction = FastCorrection(dsh.SCHEMA, request.input_text)
+                correction = FastCorrection(dsh.SCHEMA, request.input_text, session_preserved=True)
                 result = dsh.run(request, observer=correction.observer, services=None, cancelled=lambda: False)
                 assert_snapshot_run(self, request, result, rounds=2)
                 self.assertEqual(result.value.raw, '{"choice":"a"}')
+                self.assertEqual(result.usage.value["nativeRecords"], 4)
+                self.assertEqual(result.usage.value["inputTokens"], 6300)
                 policy = result.effective_policy.tools.requested.value
                 patch = native_path(Path(request.private_state.invocation_root) / "dsh-launch-patch.json")
                 disabled = [row["id"] for row in json.loads(patch.read_text(encoding="utf-8")) if row.get("disabled")]
@@ -156,13 +158,14 @@ class ZcodeSnapshotTests(zcode.NativeRunCase):
         prompt = structured_prompt("Choose a buddy", schema)
         request = self.fast_request(prompt).model_copy(update={"permission": scope, "output_schema": schema})
         if scope == "none":
-            observer = FastCorrection(schema, prompt)
+            observer = FastCorrection(schema, prompt, session_preserved=True)
         else:
             validator = selection_validator({"routingMode": "review", "domainNodes": [], "buddies": []})
-            observer = ReviewObserver(schema, prompt, can_correct=True, validator=validator)
+            observer = ReviewObserver(schema, prompt, can_correct=True, validator=validator,
+                                      session_preserved=True)
         return mount_snapshot(request), observer
 
-    def test_snapshot_allowlist_and_signed_failed_pages_survive_fresh_sessions(self):
+    def test_snapshot_allowlist_and_signed_failed_pages_survive_correction_turns(self):
         for scope in ("none", "read"):
             with self.subTest(scope=scope):
                 request, observer = self.snapshot_setup(scope)
@@ -216,6 +219,10 @@ class CorrectionPolicyTests(unittest.TestCase):
                 self.assertIn('"column":9', feedback.input_text)
                 self.assertEqual("Role and frozen request" in feedback.input_text, not preserved)
                 self.assertEqual(facts["rawAnswer"] in feedback.input_text, not preserved)
+                self.assertIn("one raw JSON value matching the supplied schema", feedback.input_text)
+                self.assertIn("no Markdown code fences or surrounding text", feedback.input_text)
+                self.assertEqual("Keep your previous judgment" in feedback.input_text, preserved)
+                self.assertEqual("Do not repeat snapshot queries or exploration" in feedback.input_text, preserved)
                 self.assertEqual(observer.observer(facts).action, "continue")
                 hard_observer = ReviewObserver(schema, "Role and frozen request", can_correct=True,
                                                validator=validator, session_preserved=preserved)
@@ -226,6 +233,21 @@ class CorrectionPolicyTests(unittest.TestCase):
         observer = ReviewObserver(schema, "base", can_correct=False, validator=validator)
         for key in ("deniedInteractions", "toolMarkerFrames", "readToolViolations"):
             self.assertEqual(observer.observer({**facts, key: 1}).action, "stop")
+
+    def test_fast_format_correction_rejects_fences_and_surrounding_text(self):
+        schema = zcode.SCHEMA
+        for raw in ('```json\n{"choice":"a"}\n```', 'Selection: {"choice":"a"}', '{"choice":"a"} done'):
+            with self.subTest(raw=raw):
+                observer = FastCorrection(schema, "Initial prompt", session_preserved=True)
+                feedback = observer.observer({"settled": True, "rawAnswer": raw})
+                self.assertEqual(feedback.action, "correct")
+                self.assertIn("answer-invalid-json", feedback.input_text)
+                self.assertIn("no Markdown code fences or surrounding text", feedback.input_text)
+                self.assertIn("Do not repeat snapshot queries or exploration", feedback.input_text)
+                self.assertNotIn("Initial prompt", feedback.input_text)
+        observer = FastCorrection(schema, "Initial prompt", session_preserved=True)
+        self.assertEqual(observer.observer({"settled": True, "rawAnswer": '{"choice":"b"}'}).action, "continue")
+        self.assertEqual(observer.correction_count, 0)
 
     def test_maintenance_keeps_legacy_observations_and_bounds_previous_answer(self):
         publications = []

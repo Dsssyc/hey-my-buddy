@@ -86,7 +86,7 @@ _ROUTING_TOOLS = {
         _tool("query_details", "Read details for a batch of buddyIds. Select fields with include or omit it for all fields.",
               {"buddyIds": _array(_string()), "include": _fields(_DETAILS)}, required=("buddyIds",)),
         _tool("query_task", "Read beyond the inline task preview only when taskTruncated is true. "
-              "Set offset to the preview's length in Unicode code points. taskCharacters is the full text length. "
+              "Use taskNextOffset as the initial offset. taskCharacters is the full text length in Unicode code points. "
               "Pass nextOffset as offset until nextOffset is null.",
               {"offset": _integer(0), "limit": _integer(1, _TEXT_LIMIT)}, paged=False),
     )

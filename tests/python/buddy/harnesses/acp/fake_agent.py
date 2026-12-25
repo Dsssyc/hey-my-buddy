@@ -149,6 +149,9 @@ class FakeAgent:
         self.bare_final = args.bare_final
         self.no_answer_chunk = args.no_answer_chunk
         self.session_record = args.session_record
+        self.prompt_failure_round = args.prompt_failure_round
+        self.echo_prompt = args.echo_prompt
+        self.rollout_events = {}
         self.config_options_fixture = args.config_options_fixture
         self.stderr_note = args.stderr_note
         self.emit_foreign_chunk = args.emit_foreign_chunk
@@ -533,6 +536,8 @@ class FakeAgent:
             answer["result"]["mountedMcp"] = mounted
             return answer
         if method == "session/close":
+            if method in self.error_data_on:
+                return {"error": {"code": -32000, "message": "fixture close refusal"}}
             # The in-memory session ends; the persisted marker and rollout stay
             # in the pinned root, exactly what a later native resume needs.
             self.sessions.pop(params.get("sessionId"), None)
@@ -618,13 +623,25 @@ class FakeAgent:
         params = message.get("params") or {}
         session_id = params.get("sessionId")
         self.last_session_id = session_id
-        self.write_session_record(session_id, self.prompt_text(params))
+        round_index = self.prompt_count
+        self.prompt_count += 1
+        if self.prompt_count == self.prompt_failure_round:
+            self.send({"jsonrpc": "2.0", "id": request_id,
+                       "error": {"code": -32000, "message": "fixture prompt refusal"}})
+            return
+        prompt_text = self.prompt_text(params)
+        self.write_session_record(session_id, prompt_text, round_index=round_index)
+        if self.echo_prompt:
+            self.notify_client("session/update", {"sessionId": session_id,
+                "update": {"sessionUpdate": "user_message_chunk",
+                           "content": {"type": "text", "text": prompt_text}}})
         self.emit_session_fixture(session_id)
         if hasattr(self, "snapshot_config"):
             from hey_my_buddy.buddy.roles.snapshot_mcp import SnapshotService
 
             service = SnapshotService.from_file(self.snapshot_config)
-            for call_id, args in (("page", {"limit": 5}), ("error", {"offset": 999})):
+            for key, args in (("page", {"limit": 5}), ("error", {"offset": 999})):
+                call_id = f"{key}-{round_index}"
                 reply = service.mcp_call("query_task", args)
                 updates = [
                     {"sessionUpdate": "agent_message_chunk",
@@ -662,8 +679,7 @@ class FakeAgent:
             self.notify_client("session/update", {"sessionId": session_id,
                                                   "update": {"sessionUpdate": "usage_update",
                                                              "used": 100, "size": 1000000}})
-        index = min(self.prompt_count, len(self.final_answers) - 1) if self.final_answers else 0
-        self.prompt_count += 1
+        index = min(round_index, len(self.final_answers) - 1) if self.final_answers else 0
         answer = self.final_answers[index] if self.final_answers else '{"choice":"a"}'
         if self.session_record != "quota-before" and not self.no_answer_chunk:
             self.notify_client("session/update", {"sessionId": session_id,
@@ -846,7 +862,7 @@ class FakeAgent:
 
     # -- the synthetic private session record ---------------------------------
 
-    def write_session_record(self, session_id: str, prompt_text: str) -> None:
+    def write_session_record(self, session_id: str, prompt_text: str, *, round_index: int = 0) -> None:
         """Write one synthetic ``session.v4`` rollout under the pinned sessions root.
 
         The file lands in the session's two-level directory, like the installed
@@ -918,6 +934,16 @@ class FakeAgent:
         if mode == "flood":
             events.insert(len(events) - 1, {"type": "fixture/oversized",
                                             "seq": 11.5, "data": {"blob": "x" * (4 * 1024 * 1024)}})
+        if round_index:
+            for event in events[1:]:
+                event["seq"] += 16 * round_index
+                if "turn" in event["data"]:
+                    event["data"]["turn"] += round_index
+                message = event["data"].get("message", event["data"])
+                if "id" in message:
+                    message["id"] += f"-{round_index}"
+            events = self.rollout_events[session_id] + events[1:]
+        self.rollout_events[session_id] = events
         lines = "".join(json.dumps(event) + "\n" for event in events)
         if mode == "quota-truncated":
             lines += "malformed record frame\n"
@@ -1239,6 +1265,8 @@ def build_parser(*, log_required: bool = True) -> argparse.ArgumentParser:
     parser.add_argument("--session-updates-fixture", help="synthetic ACP display notification fixture")
     parser.add_argument("--emit-tool-update", action="store_true",
                         help="emit one completed tool_call/update pair before the answer")
+    parser.add_argument("--prompt-failure-round", type=int)
+    parser.add_argument("--echo-prompt", action="store_true")
     parser.add_argument("--bare-final", action="store_true",
                         help="emit no usage snapshot: only the message chunk and the stop")
     parser.add_argument("--no-answer-chunk", action="store_true",

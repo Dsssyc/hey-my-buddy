@@ -60,7 +60,7 @@ class PartitionTests(unittest.TestCase):
             self.assertIn(resource_path(name).read_text(encoding="utf-8"), prompt.parts.role)
         self.assertEqual(prompt.parts.task, "Choose 中文😀")
         self.assertEqual(prompt.parts.format,
-                         "\n\nReturn only one JSON value matching this schema: " + canonical_json(schema))
+                         "\n\nReturn only one raw JSON value matching this schema, with no Markdown code fences or surrounding text: " + canonical_json(schema))
         self.assertEqual(measure_prompt(prompt.parts).total.unicode_scalars, len(prompt))
         self.assertEqual(measure_prompt(prompt.parts).total.utf8_bytes, len(prompt.encode()))
 

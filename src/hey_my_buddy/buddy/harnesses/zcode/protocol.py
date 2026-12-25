@@ -444,6 +444,7 @@ class ZcodeAttemptUsage:
         self.baseline_ids: frozenset[str] = frozenset()
         self.baseline_ready = False
         self.baseline_last: str | None = None
+        self.final_cursor: str | None = None
         self.message_counters: dict | None = None
         self.message_records = 0
         self.message_complete = False
@@ -520,13 +521,18 @@ class ZcodeAttemptUsage:
                 "nativeRecords": len(self.delta_records), "completeness": "partial"}
 
     # -- message boundary reads ---------------------------------------------
-    def capture_baseline(self, connection) -> None:
+    def capture_baseline(self, connection, *, previous: ZcodeAttemptUsage | None = None) -> None:
         """Read the complete pre-model cursor of messages that already existed."""
         page = _message_pages(connection, self.session_id)
         if page is None:
             self.read_incomplete = True
             return
         self.baseline_ids = frozenset(item["info"]["messageId"] for item in page)
+        if previous is not None and previous.final_cursor not in self.baseline_ids:
+            # The previous turn's messages must already be visible. Otherwise
+            # a later read could attribute newly persisted old messages twice.
+            self.read_incomplete = True
+            return
         self.baseline_last = page[-1]["info"]["messageId"] if page else None
         self.baseline_ready = True
 
@@ -551,6 +557,8 @@ class ZcodeAttemptUsage:
                         if item["info"].get("role") == "assistant"
                         and isinstance(item["info"].get("parentMessageId"), str)
                         and item["info"]["parentMessageId"].strip()]
+        if new_messages:
+            self.final_cursor = page[-1]["info"]["messageId"]
         totals = {"input": 0, "output": 0, "reasoning": 0, "read": 0, "write": 0}
         contributing = 0
         usable = True
@@ -593,7 +601,7 @@ class ZcodeAttemptUsage:
 
 
 def combined_usage(rounds: list[ZcodeAttemptUsage]) -> dict | None:
-    """Sum the observed root usage across this run's correction sessions."""
+    """Sum disjoint root usage readings across the attempt's prompt rounds."""
     readings = [round.raw_usage() for round in rounds]
     known = [reading for reading in readings if reading is not None]
     if not known:

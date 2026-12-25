@@ -58,8 +58,9 @@ def execution_document(dispatch: dict, reference: dict, digest: str) -> dict:
     encoded = task.encode("utf-8")
     task_head = {"task": task}
     if len(encoded) > TASK_PREVIEW_BYTES:
-        task_head = {"task": encoded[:TASK_PREVIEW_BYTES].decode("utf-8", errors="ignore"),
-                     "taskTruncated": True, "taskCharacters": len(task), "taskBytes": len(encoded)}
+        preview = encoded[:TASK_PREVIEW_BYTES].decode("utf-8", errors="ignore")
+        task_head = {"task": preview, "taskTruncated": True, "taskNextOffset": len(preview),
+                     "taskCharacters": len(task), "taskBytes": len(encoded)}
     mode = document["routingMode"]
     quota = (document.get("exploration") or {}).get("quota") is True
     return {

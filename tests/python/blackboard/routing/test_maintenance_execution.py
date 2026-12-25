@@ -1152,7 +1152,8 @@ class MaintenanceExecutionTests(WorkflowTestCase):
                 actions.append(response.action)
                 if index < 2:
                     self.assertIn('"missingReads":[{', response.input_text)
-                    self.assertIn("LATE SUMMARY DRAFT", response.input_text)
+                    self.assertNotIn("LATE SUMMARY DRAFT", response.input_text)
+                    self.assertNotIn(request.input_text, response.input_text)
                     self.assertIn("need no resubmission", response.input_text)
                     self.assertNotIn("details details", response.input_text)
                 if index == 0:

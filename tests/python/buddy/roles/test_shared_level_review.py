@@ -97,7 +97,7 @@ class _ReviewCases:
         self.assertEqual(result.effective_policy.tools.requested.value, self.native_policy)
         self.assertEqual(result.stop_evidence.native.group_state, "gone")
 
-    def test_review_schema_reaches_the_native_initial_and_correction_prompts(self):
+    def test_review_correction_reuses_the_native_session_schema(self):
         self.prepare_fixture(correction=True)
         context = self.review_context(self.document())
         adapter = DecisionAdapter()
@@ -111,14 +111,13 @@ class _ReviewCases:
         self.assertEqual(outcome.result["correctionCount"], 1)
         prompts = self.native_prompts()
         self.assertEqual(len(prompts), 2)
-        marker = "Return only one JSON value matching this schema: "
-        for prompt in prompts:
-            supplied = prompt.split(marker, 1)[1].split("\n\n", 1)[0]
-            self.assertEqual(json.loads(supplied), SCHEMA)
-        # A fresh-session correction reassembles the whole prompt, then carries
-        # the rejected answer and the precise correction instruction.
-        self.assertTrue(prompts[1].startswith(prompts[0] + "\n\nYour previous answer was rejected"))
-        self.assertIn('\nFormat correction: {"code":"answer-invalid-json"', prompts[1])
+        marker = "Return only one raw JSON value matching this schema, with no Markdown code fences or surrounding text: "
+        self.assertEqual(json.loads(prompts[0].split(marker, 1)[1]), SCHEMA)
+        self.assertTrue(prompts[1].startswith('Format correction: {"code":"answer-invalid-json"'))
+        self.assertIn("Keep your previous judgment and fix only the answer format.", prompts[1])
+        self.assertIn("Do not repeat snapshot queries or exploration.", prompts[1])
+        self.assertNotIn(marker, prompts[1])
+        self.assertNotIn("Choose the legal buddy", prompts[1])
 
     def test_router_accepts_an_unchanged_frozen_copy(self):
         self.prepare_fixture()
@@ -198,13 +197,9 @@ class ZcodeSharedLevelReviewTests(_ReviewCases, ZcodeNativeCase):
                                 "            if p['mcpServers']:\n"
                                 "                assert p['mcpServers'][0]['name'] == 'hey_my_buddy_snapshot'\n"
                                 "                assert 'mcp__hey_my_buddy_snapshot__query_task' in p['toolAllowlist']")
-        source = source.replace("if method == 'session/send':\n        prompt_sent = True\n",
-                                "if method == 'session/send':\n"
-                                "        with Path(__file__).with_name('review-prompts.jsonl').open('a', encoding='utf-8', newline='\\n') as capture:\n"
-                                "            capture.write(json.dumps(p['content']) + '\\n')\n"
-                                "        prompt_sent = True\n")
         self.fake.write_text(source, encoding="utf-8", newline="\n")
         os.environ["HMB_ZCODE_TEST_CASE"] = "correct" if correction else "write-final"
 
     def native_prompts(self):
-        return [json.loads(line) for line in self.fake.with_name("review-prompts.jsonl").read_text(encoding="utf-8").splitlines()]
+        trace = json.loads(self.fake.with_name("rpc-trace.json").read_text(encoding="utf-8"))
+        return [row["params"]["content"] for row in trace if row["method"] == "session/send"]

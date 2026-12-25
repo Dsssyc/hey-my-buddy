@@ -255,11 +255,11 @@ class RuntimePreferenceTests(NativeConfigCase):
         self.assertEqual(values, {"memoryEnabled": {"value": True, "source": "user-settings"},
             "nativeSearchEnhancementsEnabled": {"value": True, "source": "fallback"}})
 
-    def test_preferences_are_read_once_for_all_correction_sessions(self):
+    def test_preferences_are_read_once_for_all_correction_rounds(self):
         self.write_settings({"memoryEnabled": True, "nativeSearchEnhancementsEnabled": True})
         os.environ["HMB_ZCODE_TEST_CASE"] = "preference-correct"
         request = self.fast_request("Return only one JSON value matching this schema: {}")
-        correction = FastCorrection(request.output_schema.value, request.input_text)
+        correction = FastCorrection(request.output_schema.value, request.input_text, session_preserved=True)
         with mock.patch.object(native_run, "load_runtime_preferences", wraps=load_runtime_preferences) as read:
             result = native_run.run(request, observer=correction.observer, services=None, cancelled=lambda: False)
         self.assertEqual(read.call_count, 1)
@@ -274,7 +274,7 @@ class FinalMessageUsageTests(NativeRunCase):
     def execute_rounds(self, case):
         os.environ["HMB_ZCODE_TEST_CASE"] = case
         request = self.fast_request("Choose a buddy. Return only one JSON value matching this schema: {}")
-        correction = FastCorrection(request.output_schema.value, request.input_text)
+        correction = FastCorrection(request.output_schema.value, request.input_text, session_preserved=True)
         return native_run.run(request, observer=correction.observer, services=None, cancelled=lambda: False)
 
     def test_success_and_format_correction_keep_all_native_usage(self):
@@ -288,6 +288,14 @@ class FinalMessageUsageTests(NativeRunCase):
                 self.assertEqual(result.usage.value["cacheReadTokens"], 2 * rounds)
                 self.assertEqual(result.usage.value["cacheWriteTokens"], rounds)
                 self.assertEqual(result.usage.value["completeness"], "complete")
+
+    def test_unresolved_correction_cursor_cannot_repeat_earlier_usage(self):
+        result = self.execute_rounds("usage-correct-lost-cursor")
+        self.assertEqual(result.end.status, "ok", result.end.message)
+        self.assertEqual(result.value.correction_count, 1)
+        self.assertEqual(result.usage.value["nativeRecords"], 1)
+        self.assertEqual(result.usage.value["inputTokens"], 12)
+        self.assertEqual(result.usage.value["completeness"], "partial")
 
     def test_canonical_provider_refusal_keeps_failure_quota_and_usage(self):
         for case, rounds in (("usage-quota", 1), ("usage-projection-quota", 1), ("usage-correct-quota", 2)):

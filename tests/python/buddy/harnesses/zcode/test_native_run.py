@@ -45,7 +45,7 @@ from hey_my_buddy.buddy.harnesses.zcode.native_run import (
 )
 from hey_my_buddy.protocol import tool_evidence
 from hey_my_buddy.buddy.roles import worker_services
-from hey_my_buddy.buddy.roles.run_observers import FastCorrection, worker_observer
+from hey_my_buddy.buddy.roles.run_observers import FastCorrection, MaintenanceCorrection, worker_observer
 from hey_my_buddy.buddy.roles.structured_call import structured_prompt
 from hey_my_buddy.protocol.turn_checkpoint import input_hash
 from hey_my_buddy.protocol.turn_output import validate_outcome
@@ -57,6 +57,7 @@ from buddy.harnesses.zcode.test_zcode_tool_evidence import FakeAppServerTests, S
 from buddy.runtime.test_windows_process import FakeAPI, FakeProcess
 from hey_my_buddy.protocol import owned_process as windows_process
 from hey_my_buddy.paths import native_path
+from buddy.harnesses.session_record_support import updates
 
 
 _FIXTURE_BRIDGES = weakref.WeakValueDictionary()
@@ -336,18 +337,78 @@ class FastSeamTests(NativeRunCase):
         # readback projection beside it.
         self.assertNotIn("reported", policy.to_payload())
 
-    def test_one_format_correction_runs_a_second_session_on_the_same_process(self):
+    def assert_session_rounds(self, rounds):
+        trace = json.loads(self.fake.with_name("rpc-trace.json").read_text(encoding="utf-8"))
+        self.assertEqual([row["method"] for row in trace],
+                         ["session/create", "session/subscribe", *["session/send"] * rounds, "session/close"])
+        prompts = [row["params"] for row in trace if row["method"] == "session/send"]
+        self.assertEqual({row["params"]["sessionId"] for row in trace[1:]}, {"s-1"})
+        self.assertEqual(len({prompt["inputId"] for prompt in prompts}), rounds)
+        return prompts
+
+    def test_one_format_correction_runs_a_second_turn_on_the_same_session(self):
         os.environ["HMB_ZCODE_TEST_CASE"] = "correct"
         prompt = structured_prompt("Choose a buddy", SCHEMA)
-        correction = FastCorrection(SCHEMA, prompt)
-        result = run(self.fast_request(prompt), observer=correction.observer,
-                     services=None, cancelled=lambda: False)
-        self.assertEqual(result.end.status, "ok")
+        request = self.fast_request(prompt)
+        correction = FastCorrection(SCHEMA, prompt, session_preserved=True)
+        result = run(request, observer=correction.observer, services=None, cancelled=lambda: False)
+        self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertEqual(result.value.correction_count, 1)
         self.assertEqual(result.value.raw, '{"choice":"a"}')
-        # Both root sessions are listed as native roots of this one run.
-        self.assertEqual(len(result.tool_evidence.value["nativeIdentity"]), 2)
         self.assertEqual(correction.correction_count, 1)
+        prompts = self.assert_session_rounds(2)
+        self.assertIn("Keep your previous judgment", prompts[1]["content"])
+        self.assertNotIn("Choose a buddy", prompts[1]["content"])
+        self.assertEqual(result.native_event_count, 4)
+        roots = result.tool_evidence.value["nativeIdentity"]
+        self.assertEqual(roots, [{"sessionId": "s-1", "turnId": "t-1"}, {"sessionId": "s-1", "turnId": "t-2"}])
+        rows = updates(native_path(Path(request.session_record_path)))
+        for kind, expected in (("user_message_chunk", [item["content"] for item in prompts]),
+                               ("agent_message_chunk", ["bad JSON", '{"choice":"a"}'])):
+            chunks = [row for row in rows if row.get("sessionUpdate") == kind]
+            self.assertEqual([row["content"]["text"] for row in chunks], expected)
+            self.assertEqual(len({row["_meta"]["contentSegment"] for row in chunks}), 2)
+
+    def test_cancel_at_settlement_closes_without_sending_the_correction(self):
+        os.environ["HMB_ZCODE_TEST_CASE"] = "correct"
+        cancelled = threading.Event()
+        correction = FastCorrection(SCHEMA, "prompt", session_preserved=True)
+
+        def observer(facts):
+            feedback = correction.observer(facts)
+            if feedback.action == "correct":
+                cancelled.set()
+            return feedback
+
+        result = run(self.fast_request("prompt"), observer=observer, services=None, cancelled=cancelled.is_set)
+        self.assertEqual(result.end.status, "cancelled")
+        self.assertEqual(result.value.correction_count, 0)
+        self.assertEqual(result.stop_evidence.native.group_state, "gone")
+        self.assert_session_rounds(1)
+
+    def test_second_turn_quota_failure_uses_only_current_turn_facts(self):
+        for case, phase in (("correct-quota-before", "before-model"), ("usage-correct-quota", "during-model")):
+            with self.subTest(case=case):
+                os.environ["HMB_ZCODE_TEST_CASE"] = case
+                correction = FastCorrection(SCHEMA, "prompt", session_preserved=True)
+                result = run(self.fast_request("prompt"), observer=correction.observer,
+                             services=None, cancelled=lambda: False)
+                self.assertEqual(result.end.reason_code, "native-turn-failed")
+                self.assertEqual(result.provider_rejection.value["rejectionPhase"], phase)
+                self.assertEqual(result.value.correction_count, 1)
+                self.assertIsNone(result.value.raw)
+                self.assertIsNone(result.completion_evidence)
+                self.assert_session_rounds(2)
+
+    def test_failed_close_cannot_publish_a_successful_correction(self):
+        os.environ["HMB_ZCODE_TEST_CASE"] = "correct-close-fail"
+        correction = FastCorrection(SCHEMA, "prompt", session_preserved=True)
+        result = run(self.fast_request("prompt"), observer=correction.observer,
+                     services=None, cancelled=lambda: False)
+        self.assertEqual(result.end.reason_code, "session-close-unconfirmed")
+        self.assertEqual(result.end.status, "error")
+        self.assertFalse(result.tool_evidence.value["streamComplete"])
+        self.assert_session_rounds(2)
 
     def test_a_tool_fact_stops_the_run_through_the_observer_feedback(self):
         os.environ["HMB_ZCODE_TEST_CASE"] = "tool"
@@ -365,29 +426,27 @@ class FastSeamTests(NativeRunCase):
         self.assertTrue(calls)
         self.assertTrue(all(call["categories"] for call in calls))
 
-    def test_a_second_correction_feedback_is_executed_and_stays_bounded(self):
-        # How often to correct is the role's rule alone; the driver only
-        # executes settled feedback under the shared deadline and cancel. A
-        # bounded observer that corrects twice proves the second correction
-        # really runs — and terminates — instead of looping or being capped.
-        os.environ["HMB_ZCODE_TEST_CASE"] = "ok"
-        prompt = structured_prompt("Choose a buddy", SCHEMA)
-        request = self.fast_request(prompt)
-        rounds = {"count": 0}
+    def test_maintenance_executes_both_corrections_on_one_session(self):
+        os.environ["HMB_ZCODE_TEST_CASE"] = "usage-ok"
+        published = []
 
-        def observer(facts):
-            if facts["settled"] and rounds["count"] < 2:
-                rounds["count"] += 1
-                return RunFeedback(action="correct", input_text=f"{prompt}\n\ncorrection {rounds['count']}")
-            return FastCorrection(SCHEMA, prompt).observer(facts)
+        def publisher(raw, index, _observations):
+            published.append((index, raw))
+            return {"errors": [{"field": "$.summaries"}] if index < 2 else [],
+                    "missingReads": [], "staged": {}}
 
-        result = run(request, observer=observer, services=None, cancelled=lambda: False)
-        self.assertEqual(result.end.status, "ok")
+        correction = MaintenanceCorrection(SCHEMA, "prompt", publisher, session_preserved=True)
+        result = run(self.fast_request("prompt"), observer=correction.observer,
+                     services=None, cancelled=lambda: False)
+        self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertEqual(result.value.correction_count, 2)
-        self.assertEqual(rounds["count"], 2)
-        # Three fresh root sessions on the one process: the original round and
-        # both executed corrections.
+        self.assertEqual(published, [(index, '{"choice":"a"}') for index in range(3)])
+        self.assert_session_rounds(3)
+        self.assertEqual(result.native_event_count, 6)
         self.assertEqual(len(result.tool_evidence.value["nativeIdentity"]), 3)
+        self.assertEqual(result.usage.value["nativeRecords"], 3)
+        self.assertEqual(result.usage.value["inputTokens"], 36)
+        self.assertEqual(result.usage.value["completeness"], "complete")
 
     def test_a_write_scope_without_a_service_takes_the_final_message_path(self):
         # The scope only sets the native tool settings; without a bound

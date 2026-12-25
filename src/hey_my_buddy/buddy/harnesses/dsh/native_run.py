@@ -1047,6 +1047,16 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
             state.reason = "invalid-native-result"
             state.error_text = "the native execution returned invalid or incomplete data"
         finally:
+            if not micro_task and sessions:
+                tools.close_root(sessions[-1])
+                close_deadline = deadline
+                if state.status != "ok" or cancel.is_set():
+                    close_deadline = min(deadline, time.monotonic() + _ABANDON_SECONDS)
+                try:
+                    _close_session(client, sessions[-1], deadline=close_deadline)
+                except NativeError as error:
+                    if state.status in ("ok", "unknown"):
+                        state.status, state.reason, state.error_text = "error", error.code, str(error)
             drained = _collect(client=client, pump=pump, state=state, tools=tools, sessions=sessions,
                                deadline=deadline, cancel=cancel, fold=fold, notify=notify)
             if inquiry_bridge is not None:
@@ -1159,6 +1169,7 @@ def _prompt_and_observe(*, client: AcpClient, pump: _Pump, session_id: str, inpu
     the turn's end; the run loop owns every update, the cancel flag, the overall
     deadline and the role's feedback while it streams.
     """
+    state.prompt_stop_reason = None
     if cancel.is_set() or _remaining(deadline) <= 0:
         if _remaining(deadline) <= 0:
             state.deadline_hit = True
@@ -1295,43 +1306,35 @@ def _final_message_rounds(*, client: AcpClient, pump: _Pump, request: RunRequest
                           facts: _RunFacts, tools: DshToolFacts, activity: DshActivity,
                           sessions: list, fold, notify, denied, send_cancel,
                           session: DshSessionProjector | None) -> str | None:
-    """The final-message carrier: one fresh root session per executed correction.
-
-    The scope only decides the native tool settings; the value carrier follows
-    the run's own service binding alone. Each round takes its answer from the
-    turn's message chunks and offers the settled fact to the role observer,
-    whose correction — how often is the role's rule — opens the next session on
-    the same process and the same total deadline.
-    """
+    """Submit the initial prompt and any corrections on one ACP session."""
     input_text = request.input_text
-    # The mounted snapshot service rides on the request, never on the Worker
-    # completion binding: every scope that reaches this carrier mounts it
-    # under the fixed server name (ADR-035 decision 3).
     servers = [stdio_mcp_entry(request.snapshot_query)] if request.snapshot_query is not None else []
-    while True:
-        session_id, snapshot = _open_session(client=client, request=request, servers=servers,
-                                             state=state, tools=tools, activity=activity,
-                                             sessions=sessions, deadline=deadline)
-        state.configured = True
-        state.checked = _configure(client, session_id, snapshot, request.buddy,
-                                   state.native_facts, deadline)
+    session_id, snapshot = _open_session(client=client, request=request, servers=servers,
+                                         state=state, tools=tools, activity=activity,
+                                         sessions=sessions, deadline=deadline)
+    state.configured = True
+    state.checked = _configure(client, session_id, snapshot, request.buddy,
+                               state.native_facts, deadline)
+    for _ in range(3):
         raw_parts: list[str] = []
         raw_bytes = 0
 
         def chunk_fold(message: object) -> bool:
             nonlocal raw_bytes
             changed = fold(message)
-            params = message.get("params") if isinstance(message, dict) else None
-            # Only this round's own session/new root contributes the final
-            # text: a foreign or earlier round's chunk is isolated as an
-            # unknown-origin fact and is never this round's answer.
-            if isinstance(params, dict) and params.get("sessionId") != session_id:
-                update = params.get("update")
-                if isinstance(update, dict) and update.get("sessionUpdate") == "agent_message_chunk":
+            if not isinstance(message, dict) or message.get("method") != "session/update":
+                return changed
+            params = message.get("params")
+            update = params.get("update") if isinstance(params, dict) else None
+            if not isinstance(update, dict):
+                return changed
+            kind = update.get("sessionUpdate")
+            # The prompt response bounds the admitted session's updates.
+            if params.get("sessionId") != session_id:
+                if kind == "agent_message_chunk":
                     facts.note_unknown("foreign-root-text")
                 return changed
-            update = params.get("update") if isinstance(params, dict) else None
-            if isinstance(update, dict) and update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+            if kind in ("tool_call", "tool_call_update"):
                 # DSH narrates between tool calls; the structured answer is the
                 # final assistant segment after the last tool call of the turn
                 # (DSH CLI 0.2.2-rc.1, probes note 2026-11-19), so any earlier
@@ -1339,7 +1342,7 @@ def _final_message_rounds(*, client: AcpClient, pump: _Pump, request: RunRequest
                 raw_parts.clear()
                 raw_bytes = 0
                 return changed
-            if isinstance(update, dict) and update.get("sessionUpdate") == "agent_message_chunk":
+            if kind == "agent_message_chunk":
                 for text in text_blocks(update.get("content")):
                     encoded = text.encode()
                     if raw_bytes + len(encoded) > _MAX_ANSWER_BYTES:
@@ -1354,22 +1357,15 @@ def _final_message_rounds(*, client: AcpClient, pump: _Pump, request: RunRequest
                                     denied=denied, send_cancel=send_cancel, session=session)
         failure = _settle_stop_reason(state, value.get("stopReason"))
         if state.status == "unknown":
-            # The turn's end could not be read: the session still closes and the
-            # stream still drains, but no answer of an unreadable turn is ever
-            # published as settled.
-            tools.close_root(session_id)
-            _close_session(client, session_id, deadline=deadline)
             return None
         if failure is not None:
             raise NativeError(failure, f"the native turn stopped with reason {state.prompt_stop_reason!r}")
         raw = "".join(raw_parts) if raw_parts else None
-        tools.close_root(session_id)
-        _close_session(client, session_id, deadline=deadline)
         feedback = notify(settled=True, raw=raw)
-        if feedback.action == "correct":
-            input_text = feedback.input_text
-            continue
-        return raw
+        if feedback.action != "correct":
+            break
+        input_text = feedback.input_text
+    return raw
 
 
 def _micro_task_round(*, client: AcpClient, pump: _Pump, request: RunRequest,

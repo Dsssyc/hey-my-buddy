@@ -26,7 +26,8 @@ class RouterPromptTests(DecisionTestCase):
     def test_claim_and_prompt_stay_bounded_and_query_recovers_the_full_task(self):
         board = self.board()
         self.seed(board)
-        task = "维修解析器" * 8000
+        # At byte 8192, the UTF-8 preview ends in the middle of the emoji.
+        task = "维修解" * 910 + "😀" + "析器😀" * 8000
         selected = self.request(board, task=task)
         claim = admit_board(board, {"nonce": "n" * 32, "taskId": selected["runId"]})["claim"]
         document = claim["decisionInput"]
@@ -37,10 +38,13 @@ class RouterPromptTests(DecisionTestCase):
         self.assertEqual(document["taskCharacters"], len(task))
         self.assertEqual(document["taskBytes"], len(task.encode()))
         self.assertLessEqual(len(document["task"].encode()), 8192)
-        self.assertTrue(task.startswith(document["task"]))
+        self.assertEqual(document["task"], "维修解" * 910)
+        self.assertEqual(document["taskNextOffset"], len(document["task"]))
         self.assertLess(len(canonical_json(document).encode()), 12 * 1024)
         prompt = selection_prompt(document)
+        self.assertIn("using taskNextOffset as the initial offset", prompt.parts.role)
         self.assertIn("following nextOffset", prompt.parts.role)
+        self.assertIn(f'"taskNextOffset":{document["taskNextOffset"]}', prompt.parts.task)
         self.assertLess(len(prompt.encode()), 12 * 1024)
         for field in ("buddies", "domainNodes", "routingBasis", "resultTime", "firstPassRateInterval"):
             self.assertNotIn(f'"{field}"', prompt)
@@ -50,8 +54,8 @@ class RouterPromptTests(DecisionTestCase):
         self.assertNotIn("outputSchema", base)
         self.assertGreaterEqual(len(base["buddies"]), 2)
         query = SnapshotQuery(base)
-        offset = 0
-        pages = []
+        offset = document["taskNextOffset"]
+        pages = [document["task"]]
         while offset is not None:
             page, _ = query.call("query_task", {"offset": offset})
             pages.append(page["text"])
@@ -61,6 +65,19 @@ class RouterPromptTests(DecisionTestCase):
             dispatch = router_sequence.dispatch(connection, selected["runId"])
         from hey_my_buddy.json_codec import sha256_text
         self.assertEqual(document["inputSha256"], sha256_text(canonical_json(dispatch["document"])))
+
+    def test_task_at_the_inline_byte_limit_has_no_offset(self):
+        board = self.board()
+        self.seed(board)
+        task = "检" * 2728 + "😀😀"
+        self.assertEqual(len(task.encode()), 8192)
+        selected = self.request(board, task=task)
+        claim = admit_board(board, {"nonce": "n" * 32, "taskId": selected["runId"]})["claim"]
+        document = claim["decisionInput"]
+        self.assertEqual(document["task"], task)
+        self.assertNotIn("taskTruncated", document)
+        self.assertNotIn("taskNextOffset", document)
+        self.assertNotIn("taskNextOffset", selection_prompt(document))
 
     def test_selection_guidance_tracks_mode_truncation_and_quota(self):
         for mode in ("fast", "review"):

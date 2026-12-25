@@ -47,7 +47,10 @@ snapshot_name = 'mcp__hey_my_buddy_snapshot__query_task'
 session = 0
 subscribed = False
 closed = False
-prompt_sent = False
+prompt_count = 0
+inputs = []
+requests = []
+messages = []
 workspace = {}
 provider = 'fixture-api'
 if case == 'native-config':
@@ -58,10 +61,13 @@ Path(__file__).with_name('launch-environment.json').write_text(json.dumps(
 def send(data):
     print(json.dumps(data), flush=True)
 def event(kind, seq, payload):
-    send({'method':'session/event','params':{'sessionId':f's-{session}','turnId':f't-{session}',
-          'seq':seq,'type':kind,'payload':payload}})
+    send({'method':'session/event','params':{'sessionId':f's-{session}','turnId':f't-{prompt_count or 1}',
+          'seq':prompt_count * 100 + seq,'type':kind,'payload':payload}})
 for line in sys.stdin:
     call = json.loads(line); method = call['method']; p = call.get('params', {})
+    if method in ('session/create', 'session/subscribe', 'session/send', 'session/close'):
+        requests.append({'method': method, 'params': p})
+        Path(__file__).with_name('rpc-trace.json').write_text(json.dumps(requests), encoding='utf-8')
     result = {}
     if method == 'runtime/capabilities':
         send({'method':'startup/storageState','params':{'phase':'ready','elapsedMs':10}})
@@ -83,7 +89,7 @@ for line in sys.stdin:
         else:
             assert p['toolAllowlist'] == [] and p['mcpServers'] == []
             assert p['offPeakToolEnabled'] is False and p['dynamicWorkflowEnabled'] is False
-        session += 1; workspace = p['workspace']; subscribed = False; closed = False; prompt_sent = False
+        session += 1; workspace = p['workspace']; subscribed = False; closed = False; prompt_count = 0; messages = []
         result = {'session':{'sessionId':f's-{session}','sessionKind':'interactive','workspace':workspace},
           'settings':{'model':{'available':[{'ref':{'providerId':provider,'modelId':'fixture-model'},
           'reasoning':{'levels':[{'value':'low'}]}}]},'thoughtLevel':{'current':'low'}}}
@@ -106,29 +112,25 @@ for line in sys.stdin:
           'settings':{'model':{'current':{'providerId':provider,'modelId':'fixture-model',
           'options':{'reasoningLevel':'low'}}},'thoughtLevel':{'current':'low'}}}
     elif method == 'session/messages':
-        if case == 'quota-read-error' and subscribed and prompt_sent:
+        cursor = p.get('afterMessageId')
+        if case == 'quota-read-error' and subscribed and prompt_count:
             result = {'messages':'invalid'}
-        elif p.get('afterMessageId') == f'a-{session}' and subscribed and prompt_sent:
-            result = {'messages':[]}
-        elif case in ('usage-ok', 'usage-quota', 'usage-projection-quota', 'usage-correct',
-                    'usage-correct-quota', 'quota-truncated', 'snapshot-none', 'snapshot-read') and subscribed and prompt_sent:
-            result = {'messages':[{'info':{'sessionId':f's-{session}', 'messageId':f'a-{session}',
-                'parentMessageId':f'u-{session}', 'role':'assistant',
-                'tokens':{'input':12, 'output':3, 'reasoning':1, 'cache':{'read':2,'write':1}}},
-                'parts':[]}]}
-            if case == 'quota-truncated':
-                result['messages'] = [dict(result['messages'][0],
-                    info={**result['messages'][0]['info'], 'messageId':f'a-{session}-{index}'})
-                    for index in range(64)]
+        elif case == 'usage-correct-lost-cursor' and prompt_count == 2:
+            result = {'messages': messages if cursor == 'a-1' else []}
+        elif cursor:
+            start = next((i + 1 for i, item in enumerate(messages)
+                          if item['info']['messageId'] == cursor), 0)
+            result = {'messages': messages[start:]}
         else:
-            result = {'messages':[]}
+            result = {'messages': messages}
     elif method == 'session/subscribe':
         assert p['deliveryKind'] == 'web-remote-replayable' and p['includeSnapshot'] is False
         subscribed = True
     elif method == 'session/send':
         assert case != 'discovery', 'discovery must never send an input'
-        assert subscribed
-        assert 'Return only one JSON value matching this schema:' in p['content']
+        assert subscribed and not closed and p['sessionId'] == f's-{session}'
+        assert p['inputId'] not in inputs
+        inputs.append(p['inputId'])
         if case == 'reverse-before-send-reply':
             send({'id':'srv-before-reply','method':'interaction/requestPermission',
                   'params':{'sessionId':f's-{session}','kind':'shell'}})
@@ -143,7 +145,7 @@ for line in sys.stdin:
             send({'id':call['id'],'error':{'code':-32004,'message':'Session is not active'}})
             continue
         closed = True
-        result = {'closed': case != 'close-fail'}
+        result = {'closed': case not in ('close-fail', 'correct-close-fail')}
     if case == 'native-stream' and method == 'session/create':
         event('session.created',1,{})
         send({'method':'state.updated','params':{'scope':'server','reason':'session_created'}})
@@ -159,20 +161,27 @@ for line in sys.stdin:
                   else {'kind':'scheduled','toolName':'mcp'}
         event('tool.updated',3,payload)
     if method == 'session/send':
-        prompt_sent = True
+        prompt_count += 1
+        if case.startswith('usage-') or case in ('quota-truncated', 'correct-quota-before') or case.startswith('snapshot-'):
+            if case != 'correct-quota-before' or prompt_count == 1:
+                record = {'info':{'sessionId':f's-{session}', 'messageId':f'a-{prompt_count}',
+                    'parentMessageId':f'u-{prompt_count}', 'role':'assistant',
+                    'tokens':{'input':12, 'output':3, 'reasoning':1, 'cache':{'read':2,'write':1}}},
+                    'parts':[]}
+                messages.append(record)
         ident = p['inputId']
         if case == 'native-stream':
             send({'method':'computer-use/operation-event','params':{'sessionId':f's-{session}',
-                  'turnId':f't-{session}','kind':'turn-started','sequenceNumber':2}})
+                  'turnId':f't-{prompt_count}','kind':'turn-started','sequenceNumber':2}})
             send({'method':'v4/telemetry/event','params':{'sessionId':f's-{session}',
-                  'turnId':f't-{session}','kind':'turn.started','eventSeq':1}})
+                  'turnId':f't-{prompt_count}','kind':'turn.started','eventSeq':1}})
         event('turn.started',1,{'inputId':ident})
         if case == 'unmounted-stream':
             event('model.streaming', 2, {'kind': 'tool_input_start', 'toolCallId': 'page',
                   'toolName': snapshot_name})
             continue
         if case.startswith('snapshot-'):
-            send({'id':f'reply-language-{session}','method':'session/readReplyLanguage',
+            send({'id':f'reply-language-{prompt_count}','method':'session/readReplyLanguage',
                   'params':{'sessionId':f's-{session}'}})
             lang_reply = json.loads(sys.stdin.readline())
             assert lang_reply['error']['code'] == -32601
@@ -188,7 +197,7 @@ for line in sys.stdin:
                       'delta': json.dumps(args)})
                 event('model.streaming', seq + 3, {'kind': 'tool_input_end', 'toolCallId': call_id})
                 event('model.streaming', seq + 4, {'kind': 'tool_call', **tool, 'input': args, 'done': False})
-                root = {'sessionId': f's-{session}', 'turnId': f't-{session}'}
+                root = {'sessionId': f's-{session}', 'turnId': f't-{prompt_count}'}
                 send({'method': 'v4/telemetry/model-request-metrics', 'params': {**root, 'kind': 'model.request.metrics'}})
                 send({'method': 'v4/conversation/contextCompositionChanged', 'params': {**root}})
                 event('session.updated', seq + 5, {'stopReason': 'tool-calls', 'toolCallCount': 1})
@@ -217,7 +226,7 @@ for line in sys.stdin:
                 'toolCallCount': 3 if snapshot_fault == 'count' else 2}})
             if case == 'snapshot-route':
                 answer = '{"buddyId":"legal","domainNodeId":null,"taskType":"change","note":"fixture","evidence":[]}'
-            elif session == 1:
+            elif prompt_count == 1:
                 answer = 'wrong'
             elif snapshot_scope == 'read':
                 answer = '{"buddyId":null,"domainNodeId":null,"taskType":"change","note":"fixture","evidence":[]}'
@@ -228,8 +237,8 @@ for line in sys.stdin:
             send({'method':'state.updated','params':{'sessionId':f's-{session}','reason':'prompt_completed'}})
             continue
         if case in ('usage-quota', 'usage-projection-quota', 'usage-correct-quota'):
-            send({'method':'v4/telemetry/event','params':{'version':1,'eventId':f'usage-{session}',
-                  'eventSeq':3,'sessionId':f's-{session}','turnId':f't-{session}',
+            send({'method':'v4/telemetry/event','params':{'version':1,'eventId':f'usage-{prompt_count}',
+                  'eventSeq':3,'sessionId':f's-{session}','turnId':f't-{prompt_count}',
                   'kind':'usage.delta','inputTokens':12,'outputTokens':3,'totalTokens':15,
                   'reasoningTokens':1,'cacheReadTokens':2,'cacheWriteTokens':1}})
         if case == 'native-stream':
@@ -251,10 +260,10 @@ for line in sys.stdin:
                   'params':{'sessionId':f's-{session}','providerId':'fixture-account'}})
             time.sleep(30)
         if case in ('usage-quota', 'usage-projection-quota', 'quota-before',
-                    'quota-truncated', 'quota-read-error') or case == 'usage-correct-quota' and session == 2:
+                    'quota-truncated', 'quota-read-error') or case in ('usage-correct-quota', 'correct-quota-before') and prompt_count == 2:
             if case == 'usage-projection-quota':
                 send({'method':'computer-use/operation-event','params':{'sessionId':f's-{session}',
-                      'turnId':f't-{session}','kind':'turn-failed','sequenceNumber':2}})
+                      'turnId':f't-{prompt_count}','kind':'turn-failed','sequenceNumber':2}})
             event('turn.failed',2,{'inputId':ident, 'turnPhase':'execute', 'error':{
                 'type':'AiSdkModelAdapterError','code':'model_rate_limited','retryable':False,
                 'message':'private-test-secret', 'attribution':{'source':'provider', 'reason':'rate_limited', 'errorPhase':'stream',
@@ -276,13 +285,15 @@ for line in sys.stdin:
         elif case == 'truncated':
             sys.exit(0)
         else:
-            answer = ('bad JSON' if case in ('correct', 'usage-correct', 'usage-correct-quota', 'preference-correct') and session == 1 else
+            answer = ('bad JSON' if case in ('correct', 'correct-close-fail', 'usage-correct', 'usage-correct-quota',
+                                            'usage-correct-lost-cursor', 'correct-quota-before',
+                                            'preference-correct') and prompt_count == 1 else
                       '{"choice":"b"}' if case == 'enum' else '{"choice":"a"}')
             if case == 'native-stream':
                 send({'method':'computer-use/operation-event','params':{'sessionId':f's-{session}',
-                      'turnId':f't-{session}','kind':'turn-completed','sequenceNumber':12}})
+                      'turnId':f't-{prompt_count}','kind':'turn-completed','sequenceNumber':12}})
                 send({'method':'v4/telemetry/event','params':{'sessionId':f's-{session}',
-                      'turnId':f't-{session}','kind':'turn.terminal','eventSeq':9,'toolCallCount':0}})
+                      'turnId':f't-{prompt_count}','kind':'turn.terminal','eventSeq':9,'toolCallCount':0}})
             event('turn.completed',6 if case == 'native-stream' else 2,{'inputId':ident,'resultType':'success','response':answer})
             send({'method':'state.updated','params':{'sessionId':f's-{session}','reason':'prompt_completed'}})
 '''
@@ -735,9 +746,32 @@ class ProjectionOrderingTests(unittest.TestCase):
         run_facts = native_run._RunFacts()
         classifier = native_run._Classifier(run_facts)
         classifier.admitted = True
-        protocol = native_run.NoToolProtocol("s-1", "input", facts)
+        protocol = native_run.NoToolProtocol("s-1", facts)
+        protocol.start_prompt("input")
         correction = FastCorrection({"type": "object"}, "base prompt")
         return protocol, classifier, run_facts, correction
+
+    def test_correction_preserves_subscription_sequence_and_requires_settlement(self):
+        from hey_my_buddy.buddy.harnesses.zcode.protocol import NativeError
+
+        facts = self.facts()
+        protocol, _, _, _ = self.chain(facts)
+        protocol.observe(frame({"inputId": "input"}, seq=5, kind="turn.started"), 1)
+        protocol.observe(frame({"inputId": "input", "resultType": "success", "response": "old"},
+                               seq=6, kind="turn.completed"), 2)
+        with self.assertRaisesRegex(NativeError, "requires a settled turn"):
+            protocol.start_prompt("next-input")
+        protocol.observe({"method": "state.updated",
+                          "params": {"sessionId": "s-1", "reason": "prompt_completed"}}, 3)
+        protocol.start_prompt("next-input")
+        with self.assertRaisesRegex(NativeError, "event order"):
+            protocol.observe(frame({"inputId": "next-input"}, turn="t-2", seq=6, kind="turn.started"), 4)
+        self.assertIsNone(protocol.raw_answer)
+        self.assertFalse(protocol.completed)
+        self.assertFalse(protocol.settled)
+        protocol.observe(frame({"inputId": "next-input"}, turn="t-2", seq=7, kind="turn.started"), 5)
+        self.assertEqual(protocol.events, 3)
+        self.assertEqual(facts.roots, [ROOT, {"sessionId": "s-1", "turnId": "t-2"}])
 
     def test_rejected_tool_frames_are_projected_before_the_no_tool_refusal(self):
         for payload, session in (({"kind": "scheduled", "toolCallId": "c-1", "toolName": "shell"}, "s-1"),
@@ -827,7 +861,8 @@ class ProjectionOrderingTests(unittest.TestCase):
         run_facts = native_run._RunFacts()
         classifier = native_run._Classifier(run_facts)
         classifier.admitted = True
-        protocol = native_run.NoToolProtocol("s-1", "input", facts)
+        protocol = native_run.NoToolProtocol("s-1", facts)
+        protocol.start_prompt("input")
         state = native_run._RunState()
         conn = mock.Mock()
         conn.messages = py_queue.Queue()
@@ -917,7 +952,7 @@ class NoToolReceiptWiringTests(FakeAppServerTests):
         self.assertEqual(outcome.status, "ok", outcome.to_report())
         package = outcome.result["toolEvidence"]
         self.assertEqual(package["nativeIdentity"], [{"sessionId": "s-1", "turnId": "t-1"},
-                                                     {"sessionId": "s-2", "turnId": "t-2"}])
+                                                     {"sessionId": "s-1", "turnId": "t-2"}])
         self.assertEqual(package["toolCalls"], 0)
         self.assertTrue(package["streamComplete"])
         self.assertEqual(outcome.result["correctionCount"], 1)

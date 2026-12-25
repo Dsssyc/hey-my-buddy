@@ -27,11 +27,16 @@ def assert_snapshot_run(test, request, result, *, rounds):
     evidence = result.tool_evidence.value
     state = Path(request.private_state.state_dir)
     test.assertEqual(evidence["version"], 4)
-    test.assertEqual(len(evidence["nativeIdentity"]), rounds)
+    roots = evidence["nativeIdentity"]
+    test.assertEqual(len(roots), 1 if request.harness == "dsh" else rounds)
+    if request.harness == "zcode":
+        test.assertEqual(len({root["sessionId"] for root in roots}), 1)
+        test.assertEqual(len({root["turnId"] for root in roots}), rounds)
     test.assertEqual(evidence["toolCalls"], rounds * 2)
     test.assertIsNone(judge_tool_evidence(evidence, request.permission, state_dir=state))
     calls = list(read_tool_calls(evidence, state_dir=state))
     test.assertTrue(all(call["sessionServiceVerified"] for call in calls))
+    test.assertTrue(evidence["streamComplete"])
     test.assertEqual({call["outcome"] for call in calls}, {"success", "failure"})
     coverage = next(ref for ref in result.evidence_refs if ref.kind == "snapshot-coverage")
     raw = Path(coverage.location).read_bytes()
