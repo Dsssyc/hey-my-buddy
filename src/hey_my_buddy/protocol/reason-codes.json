@@ -272,6 +272,7 @@
   "workspace-cleanup-started": [],
   "workspace-error": [],
   "workspace-ownership-lost": [],
+  "workspace-retired": [],
   "workspace-scope-violation": [
     "conflictIds"
   ],

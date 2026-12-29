@@ -1,4 +1,7 @@
 """Help for the node's local workspace-root operation."""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from hey_my_buddy.cli.cli_help import render
@@ -20,7 +23,8 @@ class NodeWorkspaceRootHelpTests(unittest.TestCase):
 
 class NodeWorkspaceRootCLITests(BoardTestCase):
     def test_local_service_reads_sets_and_restores_the_workspace_root(self):
-        root = self.workdir("custom-root")
+        root = Path(self.enterContext(TemporaryDirectory(dir=os.environ.get("HMB_CHECKS_TMPDIR")))).resolve() / "custom-root"
+        root.mkdir()
         with self.daemon():
             def root_command(**params):
                 return call_service("node-workspace-root", params, state_dir=self.directory)

@@ -176,6 +176,7 @@ export default {
   "workspace-cleanup-started": "工作区清理已开始。",
   "workspace-error": "工作区错误。",
   "workspace-ownership-lost": "工作区拥有权已失效。",
+  "workspace-retired": "远端执行节点已退役该工作区分配，本次执行未启动；重新提交将分配新工作区。",
   "workspace-scope-violation": "工作区有超出授权范围的改动；冲突：{{conflictIds}}。",
   "workspace.continuation-prepare-failed": "续接 {{continuationId}} 的工作区准备失败，需要 Host 处理。",
 };

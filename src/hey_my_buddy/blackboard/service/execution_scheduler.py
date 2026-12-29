@@ -620,7 +620,7 @@ class ExecutionScheduler:
         elif reply.get("errorCode") == "NODE_WORKSPACE_RETIRED":
             # NodeControl checks the pinned ledger before admitting dispatch.
             self.store.release_execution(
-                attempt_id, reason="NODE_WORKSPACE_RETIRED",
+                attempt_id, reason="workspace-retired",
                 stop_evidence={"kind": "board-input-not-dispatched", "ledgerId": ledger_id},
             )
             self._cleanup(row, binding)

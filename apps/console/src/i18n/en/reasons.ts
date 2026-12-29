@@ -178,6 +178,7 @@ export default {
   "workspace-cleanup-started": "Workspace cleanup started.",
   "workspace-error": "Workspace error.",
   "workspace-ownership-lost": "Workspace ownership was lost.",
+  "workspace-retired": "The execution node already retired this workspace allocation before starting; submitting again will allocate a new workspace.",
   "workspace-scope-violation": "The workspace has changes outside its authorized scope; conflicts: {{conflictIds}}.",
   "workspace.continuation-prepare-failed": "Workspace preparation failed for continuation {{continuationId}}; Host attention is needed.",
 } satisfies typeof zh;

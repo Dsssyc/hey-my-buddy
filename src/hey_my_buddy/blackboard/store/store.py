@@ -3176,7 +3176,7 @@ class BoardStore:
             now = self.now()
             if (stop_evidence or {}).get("kind") == "board-input-not-dispatched":
                 dispatch = self.attempt_dispatch(connection, attempt_id)
-                if reason == "NODE_WORKSPACE_RETIRED":
+                if reason == "workspace-retired":
                     if dispatch is None or dispatch["dispatch_state"] != "inflight-unknown":
                         raise BoardError("CONFLICT", "A workspace retirement must answer an in-flight dispatch")
                     self.update_attempt_dispatch(connection, attempt_id, dispatch_state="pending-unstarted")
