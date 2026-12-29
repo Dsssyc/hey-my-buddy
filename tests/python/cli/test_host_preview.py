@@ -361,7 +361,7 @@ class PreviewFixtureTest(unittest.TestCase):
         self.assertTrue(any(patch["complete"] for patch in patches))
         for path in workflows:
             fixture = json.loads((fixtures / path).read_text(encoding="utf-8"))
-            base = fixture["workspace"].get("inputCommit")
+            base = (fixture["workspace"] or {}).get("inputCommit")
             for item in fixture["artifacts"]:
                 patch = item.get("cumulativePatch")
                 if patch:
@@ -469,8 +469,7 @@ class SessionFixtureTest(unittest.TestCase):
         self.assertEqual(("tool_call", "StructuredOutput", "other"),
                          (delivery["sessionUpdate"], delivery["title"], delivery["kind"]))
         self.assertEqual({"disposition": "completed", "summary": "独立核对完成：路径示例与说明一致。",
-                          "artifacts": ["docs/reference/path-guide.md"], "decisions": ["保留相对路径示例。"],
-                          "remaining": [], "request": None}, delivery["rawInput"]["outcome"])
+                          "needed": None}, delivery["rawInput"]["outcome"])
         self.assertEqual(["tool_call_update", "tool_call_update"],
                          [first_update["sessionUpdate"], last_update["sessionUpdate"]])
         self.assertEqual(["in_progress", "completed"], [first_update["status"], last_update["status"]])

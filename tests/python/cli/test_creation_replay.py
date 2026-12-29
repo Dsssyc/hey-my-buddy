@@ -140,7 +140,7 @@ class CreationReplayTests(BoardTestCase):
                 self.assertEqual(self.facts(), after_submit)
                 self.assertEqual(workspace.read_project_id(self.repo), marker)
 
-                changed_choices = {**submit, "buddy": "route", "checkout": "existing",
+                changed_choices = {**submit, "buddy": "route",
                                    "access": "write", "writeScope": ["."], "expectedSeconds": 1200}
                 code, original_choice, third = self.cli_call("submit", changed_choices)
                 self.assertEqual(code, 0, original_choice)
@@ -153,6 +153,12 @@ class CreationReplayTests(BoardTestCase):
                 self.assertEqual(self.facts(), after_submit)
                 self.assertEqual(len([line for line in self.git("worktree", "list", "--porcelain").splitlines()
                                       if line.startswith("worktree ")]), 2)
+
+                changed_checkout = {**submit, "checkout": "existing"}
+                code, conflict, _ = self.cli_call("submit", changed_checkout)
+                self.assertEqual(code, 1, conflict)
+                self.assertEqual(conflict["error"]["code"], "CONFLICT")
+                self.assertEqual(self.facts(), after_submit)
 
             # Service control.json is its own endpoint, not a Host control cache.
             self.assertFalse((self.directory / "controls").exists())
