@@ -48,6 +48,7 @@ ACCESS_OPERATIONS = frozenset({"console_access_set", "console_logout", "console_
 CONSOLE_NETWORK_OPERATIONS = frozenset({
     "node_pair", "node_account_scope", "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair",
     "user_policy_publish", "model_catalog_refresh", "capabilities", "storage_plan", "storage_apply",
+    "macro_task_delete", "node_workspace_root",
 })
 
 #: Conditional read responses are private to this browser and always revalidate:

@@ -18,6 +18,7 @@ from ...json_codec import decode_strict_json
 from ...paths import native_path
 from ...private_dirs import directory_chain, ensure_private_dir, linked, remove_tree
 from ...private_files import publish_bytes, read_bytes, sync_directory
+from ...protocol.node_client import private_node_path
 from ...protocol.node_control import GIT_OBJECT_PATTERN, UUID_PATTERN
 from ...protocol.workspace_manifest import resolve_manifest
 
@@ -66,8 +67,9 @@ def _directory_identity(path):
 
 
 class ManagedWorkspaces:
-    def __init__(self, root, ledger, configuration):
+    def __init__(self, root, ledger, configuration, *, board_state=None):
         self.root = root
+        self.board_state = board_state
         self.ledger = ledger
         self.configuration = configuration
         self.lock = RLock()
@@ -94,6 +96,11 @@ class ManagedWorkspaces:
         root = Path(path)
         if not root.is_absolute() or ".." in root.parts:
             raise BoardError("INVALID_ARGUMENT", "Workspace root requires a native absolute path")
+        real_root = root.resolve()
+        if self.board_state is not None:
+            state = self.board_state.resolve()
+            if real_root.is_relative_to(state) or state.is_relative_to(real_root):
+                raise BoardError("WORKSPACE_UNSAFE", "Workspace root overlaps the local blackboard state")
         container = root / "hmb"
         if _utf16(container / ("w-" + "a" * 14 + "-" + "f" * 6) / "work.removing") >= 260:
             raise BoardError("INVALID_ARGUMENT", "Workspace root leaves no room for a managed removal path")
@@ -101,12 +108,13 @@ class ManagedWorkspaces:
         with self.ledger.connection() as db:
             paths = db.execute("SELECT path FROM managed_workspaces WHERE path IS NOT NULL"
                                " UNION SELECT path FROM managed_caches").fetchall()
-        if any(root.is_relative_to(Path(row["path"])) for row in paths):
+        registered = [Path(row["path"]).resolve() for row in paths]
+        if any(real_root.is_relative_to(path) for path in registered):
             raise BoardError("WORKSPACE_UNSAFE", "Workspace root lies inside a registered allocation")
         exists = directory_chain(container)
         if not exists:
             if config.get("workspaceRoot") == str(root) or any(
-                    Path(row["path"]).is_relative_to(container) for row in paths):
+                    path.is_relative_to(real_root / "hmb") for path in registered):
                 raise BoardError("WORKSPACE_UNAVAILABLE", "The previously registered workspace container is unavailable")
             native_path(root).mkdir(parents=True, exist_ok=True)
             native_path(container).mkdir(mode=0o700)
@@ -140,30 +148,40 @@ class ManagedWorkspaces:
             raise BoardError("WORKSPACE_UNAVAILABLE", "Managed workspace container ownership cannot be established")
 
     def _workspace_presence(self, row):
+        return self._workspace_location(row)[0]
+
+    def _workspace_location(self, row):
         container = self._container_state(row["container"])
         if container != "present":
-            return container
+            return container, None
         parent, work = Path(row["path"]), Path(row["work_dir"])
         if not directory_chain(parent):
-            return "missing"
+            return "missing", None
         if _directory_identity(parent) != row["path_identity"]:
-            return "unknown"
-        owner = _verify_owner(parent / "owner.json", row["owner_sha256"])
+            return "unknown", None
+        try:
+            owner = _verify_owner(parent / "owner.json", row["owner_sha256"])
+        except FileNotFoundError:
+            # A crash between unlinking the owner and removing the empty
+            # parent leaves the recorded directory identity as the proof.
+            if row["state"] == "clearing" and not any(native_path(parent).iterdir()):
+                return "missing", None
+            raise
         if (set(owner) != {"version", "boardId", "allocationId", "kind", "projectLabel", "title", "createdAt"}
                 or owner != _owner_version(row["board_id"], row["allocation_id"], row["kind"],
                                            owner["projectLabel"], owner["title"], row["created_at"])
                 or type(owner["version"]) is not int
                 or not all(isinstance(owner[field], str) for field in ("projectLabel", "title"))):
-            return "unknown"
+            return "unknown", None
         present, removing = directory_chain(work), directory_chain(removal_sibling(work))
         if present and removing or removing and row["state"] != "clearing":
-            return "unknown"
+            return "unknown", None
         if not present and not removing:
-            return "missing"
+            return "missing", None
         physical = work if present else removal_sibling(work)
         if row["work_identity"] is not None and _directory_identity(physical) != row["work_identity"]:
-            return "unknown"
-        return "present"
+            return "unknown", None
+        return "present", physical
 
     def _register_workspace(self, db, board_id, allocation_id, kind, parent, work, container, cache,
                             project_label, title, created_at, *, work_identity):
@@ -485,20 +503,37 @@ class ManagedWorkspaces:
                     db.execute("DELETE FROM managed_caches WHERE cache_id=?", (cache_id,))
         return True
 
+    def leftover_path(self, row):
+        try:
+            if row["work_identity"] is None:
+                return None
+            return self._workspace_location(row)[1]
+        except (OSError, BoardError, ValueError):
+            return None
+
     def inspect(self, board_id, allocation_ids):
         deadline = time.monotonic() + _MEASURE_SECONDS
         results = []
         for allocation_id in allocation_ids:
             row = self.ledger.managed_workspace(board_id, allocation_id)
             retired = row is None and self.ledger.unmaterialized_workspace_retired(board_id, allocation_id)
-            results.append(self.measure(row, allocation_id, deadline, retired=retired))
+            unmaterialized = (
+                row is None and not retired
+                and self.ledger.has_dispatched_workspace(board_id, allocation_id)
+                and not self.has_legacy_request(self.root / "boards" / board_id, allocation_id)
+                and not self.ledger.active_count_for_workspace(board_id, allocation_id)
+            )
+            results.append(self.measure(row, allocation_id, deadline, retired=retired,
+                                        unmaterialized=unmaterialized))
         return results
 
-    def measure(self, row, allocation_id, deadline, *, retired=False):
+    def measure(self, row, allocation_id, deadline, *, retired=False, unmaterialized=False):
         view = {"allocationId": allocation_id, "state": "unknown", "bytes": None,
                 "fingerprint": None, "measuredAt": _now(), "missingAtPath": False}
         if retired or (row is not None and row["state"] == "retired"):
             return view | {"state": "missing", "missingAtPath": True}
+        if unmaterialized:
+            return view | {"state": "missing", "missingAtPath": True, "bytes": 0}
         if row is None:
             return view
         try:
@@ -526,23 +561,41 @@ class ManagedWorkspaces:
         if presence == "present" and check_idle and os.name != "nt":
             require_idle_checkout(work, allocated_at=datetime.fromisoformat(row["created_at"]).timestamp())
         windows_sibling = sibling if os.name == "nt" else None
-        if row["kind"] != "worktree":
-            if presence == "present":
-                workspace.remove_owned_directory(work, windows_sibling)
-            return True
+        if row["kind"] == "worktree":
+            if not self._remove_git_workspace(row, work, windows_sibling, presence):
+                return False
+        elif presence == "present":
+            workspace.remove_owned_directory(work, windows_sibling)
+        parent = Path(row["path"])
+        if directory_chain(parent) and _directory_identity(parent) == row["path_identity"]:
+            owner = parent / "owner.json"
+            entries = {entry.name for entry in native_path(parent).iterdir()}
+            if entries == {"owner.json"}:
+                _verify_owner(owner, row["owner_sha256"])
+                native_path(owner).unlink()
+                entries.clear()
+            if not entries:
+                native_path(parent).rmdir()
+                sync_directory(parent.parent)
+        return True
+
+    def _remove_git_workspace(self, row, work, windows_sibling, presence):
+        board_id = row["board_id"]
         with self.lock:
-            cache = self.cache(row["board_id"], row["cache_id"])
+            cache = self.cache(board_id, row["cache_id"])
             repository = self._verified_cache(cache)
             with workspace._lock(repository.parent):
                 with self.ledger.connection() as db:
                     turns = db.execute("SELECT workspace_id,input_commit FROM managed_workspace_turns"
                                        " WHERE board_id=? AND allocation_id=?",
-                                       (row["board_id"], row["allocation_id"])).fetchall()
+                                       (board_id, row["allocation_id"])).fetchall()
                 if not turns:
                     return presence == "missing"
                 reasons = workspace.deletion_remove_checkout(
                     repository, work, workspace_id=row["allocation_id"], project_id=cache["project_id"],
                     input_commit=turns[0]["input_commit"], removal_sibling=windows_sibling)
+                if reasons == ["checkout-in-use"]:
+                    raise BoardError("NOT_READY", "The checkout is in use by another process", reasons=reasons)
                 if reasons:
                     return False
                 for turn in turns:
@@ -551,6 +604,17 @@ class ManagedWorkspaces:
                                    f"refs/hey-my-buddy/workspaces/{workspace_id}/"):
                         for ref in workspace._line(repository, "for-each-ref", "--format=%(refname)", prefix).splitlines():
                             workspace._git(repository, "update-ref", "-d", ref)
+                    path = private_node_path(self.root, str(Path("boards", board_id, "workspaces", workspace_id)))
+                    if path == Path(row["path"]):
+                        # Imported Git allocations can share their parent with
+                        # the first turn. Remove only that turn's private facts.
+                        for name in ("request.json", "manifest.json"):
+                            leaf = path / name
+                            if linked(leaf):
+                                raise BoardError("WORKSPACE_UNSAFE", "The private workspace fact is linked")
+                            native_path(leaf).unlink(missing_ok=True)
+                    else:
+                        remove_tree(path)
         return True
 
     def redaction_paths(self, board_id):

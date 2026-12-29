@@ -628,6 +628,7 @@ class NodeFaultMatrixTests(BoardTestCase):
             candidate, = plan["candidates"]
             self.assertTrue(candidate["eligible"], candidate)
             self.assertNotIn("path", candidate)
+            self.assertNotIn("macroTitle", candidate)
             params = dict(planId=plan["planId"], commandId="clear-research", confirm=True)
             removed = self.call("storage-apply", **params)
             self.assertEqual(removed["removedBytes"], len("folder evidence"))
@@ -644,14 +645,24 @@ class NodeFaultMatrixTests(BoardTestCase):
             self.assertNotEqual(new_allocation["allocation_id"], identifier)
             accept(new)
             new_work = Path(new_allocation["work_dir"])
-            (new_work / "folder-input").unlink()
-            new_work.rmdir()
+            moved = self.directory / "moved-workspace"
+            new_work.rename(moved)
             missing = self.call("storage-plan", macroTaskId=macro)
             candidate, = missing["candidates"]
             self.assertTrue(candidate["eligible"] and candidate["missingAtPath"], candidate)
+            moved.rename(new_work)
+            refused = self.call("storage-apply", planId=missing["planId"], commandId="restored", confirm=True)
+            self.assertEqual(refused["skipped"][0]["reasons"], ["workspace-changed-replan"])
+            self.assertEqual(self.allocation(node, new)["state"], "active")
+            self.assertEqual((new_work / "folder-input").read_text(), "folder evidence")
+            self.assertEqual(self.call("storage-plan", macroTaskId=macro)["candidates"][0]["state"], "active")
+            new_work.rename(moved)
+            missing = self.call("storage-plan", macroTaskId=macro)
             removed = self.call("storage-apply", planId=missing["planId"], commandId="missing", confirm=True)
             self.assertEqual(removed["removedBytes"], 0)
             self.assertTrue(removed["removed"][0]["missingAtPath"])
+            self.assertFalse(new_work.parent.exists())
+            self.assertTrue(moved.is_dir())
 
     def test_scratches_reclaim_and_offline_macro_deletion_resumes(self):
         with self.remote_node() as (node, _fixture, _local, _other):
@@ -761,7 +772,7 @@ class NodeFaultMatrixTests(BoardTestCase):
             refused = board.call("storage_apply", {"planId": planned["planId"], "commandId": "unmounted",
                                                     "confirm": True})
             self.assertEqual(refused["removedBytes"], 0)
-            self.assertIn("workspace-unavailable", {reason for row in refused["skipped"] for reason in row["reasons"]})
+            self.assertIn("candidate-changed", {reason for row in refused["skipped"] for reason in row["reasons"]})
             self.assertEqual(archive.read_bytes(), sealed)
         finally:
             detached.rename(external / "hmb")
@@ -832,9 +843,20 @@ class NodeFaultMatrixTests(BoardTestCase):
             self.assertEqual(Path(new["work_dir"]).parent.parent, next_root / "hmb")
             self.assertNotEqual(new["cache_id"], original["cache_id"])
             token = node.client.call("node_info", node.binding)["ledgerId"]
+            with closing(sqlite3.connect(node.root / "node.sqlite3")) as db:
+                turns = db.execute("SELECT workspace_id FROM managed_workspace_turns WHERE board_id=? AND allocation_id=?",
+                                   (node.binding["boardId"], original["allocation_id"])).fetchall()
+            private = [node.root / "boards" / node.binding["boardId"] / "workspaces" / row[0] for row in turns]
+            self.assertEqual(len(private), 2)
+            self.assertTrue(all(path.is_dir() for path in private))
+            archive = ensure_private_dir(node.attempt(binding) / "archive") / "preserved"
+            archive.write_text("preserved archive evidence")
             cleaned = node.client.call("cleanup_workspace", node.binding | {
                 "allocationId": original["allocation_id"], "ledgerId": token})
             self.assertEqual(cleaned, {"accepted": True, "cleaned": True})
+            self.assertFalse(any(path.exists() for path in private))
+            self.assertFalse(work.parent.exists())
+            self.assertEqual(archive.read_text(), "preserved archive evidence")
             with node.offline_runtime() as runtime:
                 self.assertTrue(runtime.cleanup_old_cache(node.binding["boardId"], original["cache_id"], token))
             self.assertFalse(Path(old_cache).exists())
@@ -877,6 +899,41 @@ class NodeFaultMatrixTests(BoardTestCase):
             self.assertNotEqual(self.allocation(node, fresh)["allocation_id"], allocation)
             self.assertFalse(work.exists())
 
+    def test_retired_macro_dispatch_settles_and_repairs_the_allocation_binding(self):
+        with self.remote_node() as (node, _fixture, _local, _other):
+            source = self.workdir("retired-macro")
+            macro = self.call("create", cwd=str(source), title="Retired", goal="Reuse after re-pair")["macroTaskId"]
+            seed = self.managed_submit(node, source, "MATRIX_MANAGED seed", kind="macro", macro_id=macro)
+            self.settled(seed, state="delivered")
+            self.call("accept", runId=seed, artifactId=self.call("get", runId=seed)["finalArtifactId"],
+                      note="Reviewed", notRequired="Fixed summary")
+            allocation = self.allocation(node, seed)
+            with node.offline_runtime() as runtime:
+                peer = node.binding["boardId"]
+                grant = {"boardId": peer, **runtime._configuration()["boards"][peer]}
+                runtime.revoke_inbound(peer)
+                item, = runtime.inbound_workspace_leftovers()["workspaces"]
+                outcome = runtime.cleanup_inbound_workspace(
+                    peer, item["allocationId"], runtime.ledger.ledger_id, item["authorizationEpoch"])
+                self.assertEqual(outcome, {"accepted": True, "cleaned": True})
+                runtime.grant_inbound(grant)
+            node.start()
+
+            refused = self.managed_submit(node, source, "MATRIX_MANAGED refused", kind="macro", macro_id=macro)
+            row = self.settled(refused, state="failed")
+            self.assertEqual(row["dispatch_state"], "pending-unstarted")
+            binding = self.binding(node, refused)
+            self.assertEqual(node.client.query_attempt(binding)["status"], "unknown")
+            self.assertFalse(dispatch_input_path(self.directory / "dispatch-inputs", binding, portable=True).exists())
+            with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                self.assertEqual(db.execute("SELECT state FROM remote_managed_workspaces WHERE workspace_id=?",
+                                            (allocation["allocation_id"],)).fetchone()[0], "cleaned")
+                self.assertEqual(db.execute("SELECT evidence_kind FROM attempt_shutdown_evidence WHERE attempt_id=?",
+                                            (row["attempt_id"],)).fetchone()[0], "board-input-not-dispatched")
+            replacement = self.managed_submit(node, source, "MATRIX_MANAGED replacement", kind="macro", macro_id=macro)
+            self.settled(replacement, state="delivered")
+            self.assertNotEqual(self.allocation(node, replacement)["allocation_id"], allocation["allocation_id"])
+
     def test_cancelled_before_download_retires_only_the_proven_allocation(self):
         with self.remote_node() as (node, _fixture, _local, _other):
             ledger_id = node.client.call("node_info", node.binding)["ledgerId"]
@@ -907,6 +964,8 @@ class NodeFaultMatrixTests(BoardTestCase):
             allocation = "ws-" + uuid.uuid4().hex
             launch, cleanup = cancel_at_download(allocation)
             self.assertFalse(workspaces.exists())
+            observed, = node.client.call("inspect_workspaces", node.binding | {"allocationIds": [allocation]})["workspaces"]
+            self.assertEqual((observed["state"], observed["missingAtPath"], observed["bytes"]), ("missing", True, 0))
             self.assertEqual(node.client.call("cleanup_workspace", cleanup), {"accepted": True, "cleaned": True})
             node.stop()
             node.start()
@@ -924,8 +983,37 @@ class NodeFaultMatrixTests(BoardTestCase):
             fsync_json(request, {"allocationId": legacy})
             original = native_path(request).read_bytes()
             _, legacy_cleanup = cancel_at_download(legacy)
+            observed, = node.client.call("inspect_workspaces", node.binding | {"allocationIds": [legacy]})["workspaces"]
+            self.assertEqual(observed["state"], "unknown")
             self.assertEqual(node.client.call("cleanup_workspace", legacy_cleanup), {"accepted": False, "cleaned": False})
             self.assertEqual(native_path(request).read_bytes(), original)
+
+    def test_macro_storage_clears_an_admitted_allocation_without_a_directory(self):
+        with self.remote_node() as (node, _fixture, _local, _other):
+            source = self.workdir("unmaterialized")
+            macro = self.call("create", cwd=str(source), title="No checkout", goal="Clear after stop")["macroTaskId"]
+            blocked, release = node.root / "block-input", node.root / "release-input"
+            blocked.touch()
+            run = self.managed_submit(node, source, "MATRIX_MANAGED", kind="macro", macro_id=macro)
+            until((node.root / "input-blocked").exists)
+            binding = self.binding(node, run)
+            self.call("interrupt", runId=run, note="Stop before materialization")
+            until(lambda: node.client.query_attempt(binding).get("cancelRequested"))
+            blocked.unlink()
+            release.touch()
+            row = self.settled(run, state="interrupted")
+            self.call("cancel", runId=run, note="Close the stopped execution")
+            with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                detail, = db.execute("SELECT detail_json FROM attempt_shutdown_evidence WHERE attempt_id=?",
+                                     (row["attempt_id"],)).fetchone()
+            self.assertEqual(json.loads(detail)["execution"], "spawn-not-started")
+            plan = self.call("storage-plan", macroTaskId=macro)
+            candidate, = plan["candidates"]
+            self.assertEqual((candidate["eligible"], candidate["neverDispatched"], candidate["bytes"],
+                              candidate["missingAtPath"]), (True, False, 0, True))
+            result = self.call("storage-apply", planId=plan["planId"], commandId="unmaterialized", confirm=True)
+            self.assertEqual(result["removedBytes"], 0)
+            self.assertEqual(result["removed"][0]["workspaceId"], candidate["workspaceId"])
 
     def test_offline_remote_holds_only_its_shared_concurrency_group(self):
         with self.remote_node() as (node, fixture, (_local_state, executable), _other):

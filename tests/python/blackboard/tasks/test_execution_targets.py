@@ -326,6 +326,47 @@ class ExecutionTargetTests(WorkflowTestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM remote_managed_workspaces').fetchone()[0], 0)
             self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
 
+    def test_cancel_tombstones_retire_scratch_and_macro_without_remote_cleanup(self):
+        board = self.board_
+        macro = board.call("workflow_create", {"cwd": self.params()["cwd"], "title": "Tombstones",
+                                               "goal": "Retire locally"})["macroTaskId"]
+        ledger_id = "00000000-0000-4000-8000-000000000089"
+        with self.store.db.write() as db:
+            db.execute("UPDATE execution_nodes SET ledger_id=? WHERE node_id=?", (ledger_id, REMOTE))
+            binding = {"boardId": board_id(db), "nodeId": REMOTE}
+        client = Mock()
+        client.call.side_effect = [
+            {"accepted": True, "ledgerId": ledger_id, "status": "tombstoned", "stopped": True,
+             "stopReason": "tombstoned"}, {"accepted": True},
+        ] * 2
+        node = SimpleNamespace(node_id=REMOTE, is_local=False, binding=binding, client=client)
+        scheduler = ExecutionScheduler(board.service, node, live_registry=None)
+        for checkout, state in (("scratch", "pending-unstarted"), ("macro", "busy-backoff")):
+            run = self.submit_target(executionTarget=REMOTE, macroTaskId=macro, checkout=checkout,
+                                     title=checkout, buddy="remote / " + NAME.removeprefix("local / "))["runId"]
+            admission = board.service.admit_execution(task_id=run)
+            attempt_id = admission["claim"]["attempt"]["attemptId"]
+            with self.store.db.write() as db:
+                db.execute("UPDATE attempt_dispatches SET request_sha256=?,input_ref_json='{}',dispatch_state=?,"
+                           " retry_after=? WHERE attempt_id=?",
+                           ("1" * 64, state, self.store.now() if state == "busy-backoff" else None, attempt_id))
+            board.call("workflow_interrupt", {"runId": run})
+            pending, = self.store.dispatch_snapshots(REMOTE)
+            scheduler._observe(pending)
+            board.call("workflow_cancel", {"runId": run, "note": "Close the stopped attempt"})
+        client.dispatch_attempt.assert_not_called()
+        self.assertEqual([call.args[0] for call in client.call.call_args_list], ["cancel_attempt", "cleanup_archive"] * 2)
+        with self.store.db.read() as db:
+            self.assertEqual(db.execute("SELECT state FROM remote_managed_workspaces WHERE run_id IS NOT NULL")
+                             .fetchone()[0], "cleaned")
+        offline = Mock(side_effect=BoardError("NODE_UNPAIRED", "Node is offline"))
+        self.store.node_pool = SimpleNamespace(get=offline)
+        candidate, = board.call("storage_plan", {"macroTaskId": macro})["candidates"]
+        self.assertTrue(candidate["neverDispatched"])
+        result = board.console_call("macro_task_delete", {"macroTaskId": macro, "microTaskCount": 2, "confirm": True})
+        self.assertEqual(result["state"], "deleted", result)
+        offline.assert_not_called()
+
     def test_remote_clear_rechecks_fingerprint_and_replays_a_lost_confirmation(self):
         board = self.board_
         macro = board.call('workflow_create', {'cwd': self.params()['cwd'], 'title': 'Replay', 'goal': 'Clear'})['macroTaskId']
@@ -341,6 +382,7 @@ class ExecutionTargetTests(WorkflowTestCase):
             db.execute('UPDATE remote_managed_workspaces SET node_ledger_id=? WHERE workspace_id=?', (ledger, identifier))
         fingerprint = '1' * 64
         retired = False
+        busy = False
         calls = []
 
         def rpc(method, **fields):
@@ -357,6 +399,8 @@ class ExecutionTargetTests(WorkflowTestCase):
             self.assertEqual((fields['allocationId'], fields['ledgerId']), (identifier, ledger))
             if fields['fingerprint'] != fingerprint:
                 return {'accepted': False, 'cleaned': False}
+            if busy:
+                raise BoardError("WORKSPACE_BUSY", "Node rolled back its deletion fence")
             if not retired:
                 retired = True
                 raise TimeoutError('Lost confirmation after removal')
@@ -371,6 +415,14 @@ class ExecutionTargetTests(WorkflowTestCase):
         with self.store.db.read() as db:
             self.assertEqual(db.execute('SELECT state FROM remote_managed_workspaces WHERE workspace_id=?',
                                         (identifier,)).fetchone()[0], 'active')
+        busy = True
+        busy_plan = board.call('storage_plan', {'macroTaskId': macro})
+        blocked = board.call('storage_apply', {'planId': busy_plan['planId'], 'commandId': 'busy', 'confirm': True})
+        self.assertEqual(blocked['skipped'][0]['reasons'], ['WORKSPACE_BUSY'])
+        with self.store.db.read() as db:
+            self.assertEqual(db.execute('SELECT state FROM remote_managed_workspaces WHERE workspace_id=?',
+                                        (identifier,)).fetchone()[0], 'active')
+        busy = False
         next_run = self.submit_target(executionTarget=REMOTE, macroTaskId=macro, checkout='macro',
                                       title='Reuse after declining stale clear',
                                       buddy='remote / ' + NAME.removeprefix('local / '))['runId']
@@ -392,7 +444,7 @@ class ExecutionTargetTests(WorkflowTestCase):
         with self.store.db.read() as db:
             self.assertEqual(db.execute('SELECT state FROM remote_managed_workspaces WHERE workspace_id=?',
                                         (identifier,)).fetchone()[0], 'cleaned')
-        self.assertEqual([call['fingerprint'] for call in calls], ['1' * 64, '2' * 64, '2' * 64])
+        self.assertEqual([call['fingerprint'] for call in calls], ['1' * 64, '2' * 64, '2' * 64, '2' * 64])
         self.assertEqual(board.call('workflow_get', {'runId': run})['finalArtifactId'], view['finalArtifactId'])
         self.assertEqual(board.call('workflow_get', {'runId': next_run})['finalArtifactId'], next_view['finalArtifactId'])
 

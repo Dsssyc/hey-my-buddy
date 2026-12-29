@@ -145,10 +145,12 @@ class RemoteNoneRuns(ValueError):
 
 def nonterminal_remote_none_runs(connection: sqlite3.Connection) -> list[str]:
     """Refuse to convert remote none work that can still be continued."""
+    version = connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    terminal = "concluded" if version is not None and int(version[0]) < 50 else "cancelled"
     runs = connection.execute(
         "SELECT run_id FROM workflow_runs WHERE checkout='none'"
         " AND target_node_id != (SELECT node_id FROM execution_nodes WHERE is_local=1)"
-        " AND state NOT IN ('accepted','cancelled') ORDER BY run_id"
+        " AND state NOT IN ('accepted',?) ORDER BY run_id", (terminal,),
     ).fetchall()
     return [row[0] for row in runs]
 

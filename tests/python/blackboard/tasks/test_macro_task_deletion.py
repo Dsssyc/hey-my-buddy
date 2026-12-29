@@ -993,6 +993,17 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             return {"accepted": accepted, "cleaned": accepted}
 
         board.store.node_pool = SimpleNamespace(get=lambda node_id: SimpleNamespace(call=cleanup))
+        with board.store.db.write() as db:
+            db.execute("DELETE FROM attempt_shutdown_evidence WHERE attempt_id=?", (attempt_id,))
+            for evidence, admitted in (("tombstoned", False), ("spawn-not-started", True)):
+                db.execute("INSERT OR REPLACE INTO attempt_shutdown_evidence VALUES (?,'execution-node',?,?)",
+                           (attempt_id, json.dumps({"execution": evidence}), now))
+                owners = reclamation._remote_workspaces(db, run_id)
+                scope = macro_task_deletion._collect(db, run["macroTaskId"], board.directory)
+                self.assertTrue(owners and scope.manifests)
+                self.assertEqual(bool(owners[0]["admitted_on_node"]), admitted)
+                self.assertEqual(any(row["admitted_on_node"] for row in scope.manifests), admitted)
+                self.assertEqual(attempt_id in scope.never_dispatched, not admitted)
         with patch.object(board.store.workflow, "_reclaim_checkout", side_effect=AssertionError("used local checkout")):
             pending = reclamation._reclaim_workspace(board.store, run_id)
             self.assertEqual(pending["reasons"], ["NODE_WORKSPACE_CLEANUP_PENDING"])
@@ -1000,6 +1011,11 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             settled = reclamation._reclaim_workspace(board.store, run_id)
         self.assertTrue(settled["removed"])
         self.assertEqual(settled["planId"], pending["planId"])
+        with board.store.db.read() as db:
+            scope = macro_task_deletion._collect(db, run["macroTaskId"], board.directory)
+        with patch.object(board.store.node_pool, "get", side_effect=AssertionError("already reclaimed")):
+            self.assertEqual(macro_task_deletion._delete_remote_workspaces(board.store, scope), [])
+
         with board.store.db.read() as db:
             self.assertEqual(db.execute("SELECT state FROM workspace_cleanup_plans WHERE plan_id=?",
                                         (settled["planId"],)).fetchone()[0], "applied")

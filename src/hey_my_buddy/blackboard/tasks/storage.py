@@ -291,8 +291,8 @@ def _allocation_reference_sets(rows, allocations, *, directories=None, on_refere
 
 def _macro_allocations(connection, macro_id=None, node_id=None):
     return connection.execute(
-        "SELECT w.*,m.title,COALESCE(n.alias,n.node_name) AS node_alias,n.ledger_id"
-        " FROM remote_managed_workspaces w JOIN macro_tasks m USING(macro_task_id)"
+        "SELECT w.*,COALESCE(n.alias,n.node_name) AS node_alias,n.ledger_id"
+        " FROM remote_managed_workspaces w"
         " JOIN execution_nodes n USING(node_id) WHERE w.state!='cleaned'"
         " AND (? IS NULL OR w.macro_task_id=?) AND (? IS NULL OR w.node_id=?)"
         " ORDER BY w.macro_task_id,w.node_id,w.workspace_id",
@@ -304,7 +304,7 @@ def _remote_candidate(row):
     return {'id': row['workspace_id'], 'category': 'remote-workspaces',
             'workspaceId': row['workspace_id'], 'nodeId': row['node_id'], 'nodeAlias': row['node_alias'],
             'nodeLedgerId': row['node_ledger_id'] or row['ledger_id'],
-            'macroTaskId': row['macro_task_id'], 'macroTitle': row['title'], 'state': row['state'],
+            'macroTaskId': row['macro_task_id'], 'state': row['state'],
             'bytes': None, 'fingerprint': None, 'measuredAt': None, 'remoteState': 'unknown',
             'missingAtPath': False, 'eligible': False, 'reasons': ['retained-macro-workspace'],
             'warning': 'Files you place in the managed directory will also be removed when it is cleared.'}
@@ -997,10 +997,24 @@ def _prepare_remote_clear(store, planned, candidate, result, receipt):
 def _remote_clear_changed(store, candidate, fingerprint):
     node = store.node_pool.get(candidate['nodeId'])
     reply = node.call('inspect_workspaces', allocationIds=[candidate['workspaceId']])
-    return any(item['allocationId'] == candidate['workspaceId'] and (
-        (item['state'] == 'present' and item['fingerprint'] is not None and item['fingerprint'] != fingerprint)
-        or (item['state'] == 'missing' and item['missingAtPath'])
-    ) for item in reply['workspaces'])
+    for item in reply['workspaces']:
+        if item['allocationId'] != candidate['workspaceId']:
+            continue
+        if candidate['missingAtPath']:
+            return item['state'] != 'missing'
+        return ((item['state'] == 'present' and item['fingerprint'] is not None and item['fingerprint'] != fingerprint)
+                or (item['state'] == 'missing' and item['missingAtPath']))
+    return False
+
+
+def _restore_remote_active(store, planned, candidate):
+    with store.db.write() as connection:
+        connection.execute(
+            "UPDATE remote_managed_workspaces SET state='active'"
+            " WHERE workspace_id=? AND state='clearing' AND NOT EXISTS ("
+            "SELECT 1 FROM macro_task_deletions WHERE target_kind='macro-task' AND target_id=?)",
+            (candidate['workspaceId'], planned['macroTaskId']),
+        )
 
 
 def _clear_remote(store, planned, candidate, result, receipt):
@@ -1022,18 +1036,20 @@ def _clear_remote(store, planned, candidate, result, receipt):
                     # Keeping it on replay also protects a request lost before
                     # the Node received it.
                     cleanup_node_workspace(store, candidate['nodeId'], candidate['workspaceId'],
-                                           ledger_id=candidate['nodeLedgerId'], fingerprint=fingerprint)
+                                           ledger_id=candidate['nodeLedgerId'], fingerprint=fingerprint,
+                                           expect_missing=candidate['missingAtPath'])
                 except BoardError as error:
+                    from_active = result['remotePending']['fromActive']
+                    if error.code == 'WORKSPACE_BUSY' and from_active:
+                        # The node issues this refusal only after rolling back its
+                        # own fence, before any part of the directory was deleted.
+                        _restore_remote_active(store, planned, candidate)
+                        return [error.code]
                     if (error.code == 'NODE_WORKSPACE_CLEANUP_PENDING' and not error.details['accepted']
-                            and fingerprint and _remote_clear_changed(store, candidate, fingerprint)):
-                        if result['remotePending']['fromActive']:
-                            with store.db.write() as connection:
-                                connection.execute(
-                                    "UPDATE remote_managed_workspaces SET state='active'"
-                                    " WHERE workspace_id=? AND state='clearing' AND NOT EXISTS ("
-                                    "SELECT 1 FROM macro_task_deletions WHERE target_kind='macro-task' AND target_id=?)",
-                                    (candidate['workspaceId'], planned['macroTaskId']),
-                                )
+                            and (fingerprint or candidate['missingAtPath'])
+                            and _remote_clear_changed(store, candidate, fingerprint)):
+                        if from_active:
+                            _restore_remote_active(store, planned, candidate)
                         return ['workspace-changed-replan']
                     raise
             except (BoardError, OSError) as error:

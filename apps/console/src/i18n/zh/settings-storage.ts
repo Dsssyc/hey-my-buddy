@@ -32,7 +32,7 @@ export default {
   removed: "已回收 {{bytes}}（{{n}} 项）", skipped: "跳过 {{n}} 项 · 数据已变化", showRemoved: "查看已删项目", hideRemoved: "收起已删项目",
   showSkipped: "查看逐项原因", hideSkipped: "收起逐项原因", item: "{{path}}：{{detail}}", changed: "数据已变化或条件不再满足",
   confirmTitle: "清理可回收数据", confirmDetail: "将逐项复核并跳过变化项目；黑板、记录和上次升级之前的黑板不会删除。",
-  confirmChecked: "计划检查时间：{{time}}", confirmTotal: "合计：{{bytes}}", confirmRow: "{{category}}：{{bytes}}",
+  confirmChecked: "计划检查时间：{{time}}", confirmTotal: "合计：{{bytes}}", confirmRow: "{{category}}（{{count}} 项）：{{bytes}}",
   confirmExpired: "计划已过期；请关闭并重新检查", cancel: "取消", confirm: "确认清理",
   categories: {
     "inbound-workspaces": "入站遗留工作区",

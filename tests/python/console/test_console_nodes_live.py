@@ -158,33 +158,34 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
                 self.assertEqual(json.loads(body)["workspaceRoot"], reply)
         self.assertEqual(root.call_args_list, [mock.call(path=external), mock.call(), mock.call(path=None), mock.call()])
 
-    def test_console_command_releases_the_lock_before_remote_user_policy_rpc(self):
+    def test_console_network_commands_leave_reads_available(self):
         board = self.board_instance
         csrf = self.browser.bootstrap()["csrfToken"]
-        entered, release = threading.Event(), threading.Event()
-        original = board.service.user_policy_publish
+        for operation, params in (
+            ("user_policy_publish", {}),
+            ("macro_task_delete", {"macroTaskId": "macro-fixture", "microTaskCount": 0, "confirm": True}),
+            ("node_workspace_root", {"path": None}),
+        ):
+            with self.subTest(operation=operation):
+                entered, release = threading.Event(), threading.Event()
+                results = []
 
-        def blocking(request_json):
-            entered.set()
-            self.assertTrue(release.wait(10))
-            return json.dumps({"published": True, "counts": {}, "duplicate": False})
+                def blocking(request_json):
+                    entered.set()
+                    self.assertTrue(release.wait(10))
+                    return json.dumps({"result": {}})
 
-        board.service.user_policy_publish = blocking
-        results = []
-
-        def save():
-            results.append(self.browser.command("user_policy_publish", {}, csrf=csrf))
-
-        thread = threading.Thread(target=save)
-        thread.start()
-        try:
-            self.assertTrue(entered.wait(5))
-            status, _headers, body = self.browser.get("/api/nodes/live")
-            self.assertEqual(status, 200, body[:200])
-            status, _headers, body = self.browser.get("/api/console")
-            self.assertEqual(status, 200, body[:200])
-        finally:
-            release.set()
-            thread.join(10)
-        self.assertEqual(results[0][0], 200, results[0][2][:300])
-        board.service.user_policy_publish = original
+                with mock.patch.object(board.service, operation, side_effect=blocking):
+                    thread = threading.Thread(
+                        target=lambda: results.append(self.browser.command(operation, params, csrf=csrf)))
+                    thread.start()
+                    try:
+                        self.assertTrue(entered.wait(5))
+                        self.assertTrue(board.console._lock.acquire(blocking=False))
+                        board.console._lock.release()
+                        self.assertEqual(self.browser.get("/api/nodes/live")[0], 200)
+                        self.assertEqual(self.browser.get("/api/console")[0], 200)
+                    finally:
+                        release.set()
+                        thread.join(10)
+                self.assertEqual(results[0][0], 200, results[0][2])

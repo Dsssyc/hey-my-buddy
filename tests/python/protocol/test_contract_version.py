@@ -111,6 +111,16 @@ class ContractVersionTests(unittest.TestCase):
         self.assertEqual(contract_signature_digest(CONTRACT_SOURCE.read_text(encoding="utf-8")), fixture["sha256"])
         self.assertEqual(node_signatures(NODE_SOURCE.read_text(encoding="utf-8")), fixture["node"])
 
+    def test_cleanup_workspace_accepts_only_a_boolean_missing_fence(self):
+        board_id = "00000000-0000-4000-8000-000000000001"
+        fact = {"boardId": board_id, "nodeId": board_id, "ledgerId": board_id, "allocationId": "ws-" + "1" * 32}
+        for expected in (True, False):
+            with node_control.encode_envelope(fact | {"expectMissing": expected}) as request:
+                self.assertIs(node_control.decode_request("cleanup_workspace", request, board_id=board_id)["expectMissing"],
+                              expected)
+        with node_control.encode_envelope(fact | {"expectMissing": "true"}) as request, self.assertRaises(ValueError):
+            node_control.decode_request("cleanup_workspace", request, board_id=board_id)
+
     def test_node_management_contract_exposes_only_board_operations(self):
         from hey_my_buddy.protocol.contracts import BuddyControl
 

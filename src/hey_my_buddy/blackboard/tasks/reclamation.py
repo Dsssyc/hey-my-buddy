@@ -16,7 +16,7 @@ from ... import workspace
 from . import allocation_revocations, workflow_cancellations
 from .macro_task_deletion_guard import reject_deleting_run
 from .macro_task_deletion_workspace import (
-    NODE_CLEANUP_RETRYABLE, cleanup_node_workspace, managed_never_dispatched,
+    NEVER_DISPATCHED_SQL, NODE_CLEANUP_RETRYABLE, cleanup_node_workspace, managed_never_dispatched,
     mark_workspace_cleaned, remote_allocation, worktree_allocation_id,
 )
 from .workspace_bindings import MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE
@@ -53,7 +53,7 @@ def _remote_workspaces(connection, run_id):
         " EXISTS (SELECT 1 FROM workflow_turns wt JOIN attempts a USING(attempt_id)"
         " WHERE wt.workspace_id=o.workspace_id AND a.node_id=r.target_node_id"
         " AND NOT EXISTS (SELECT 1 FROM attempt_shutdown_evidence e WHERE e.attempt_id=a.attempt_id"
-        " AND e.evidence_kind='board-input-not-dispatched')) AS admitted_on_node"
+        f" AND {NEVER_DISPATCHED_SQL})) AS admitted_on_node"
         " FROM workflow_runs r JOIN run_bindings b USING(run_id)"
         " JOIN manifest_owners current ON current.workspace_id=b.workspace_id"
         " AND current.manifest_sha256=b.manifest_sha256"

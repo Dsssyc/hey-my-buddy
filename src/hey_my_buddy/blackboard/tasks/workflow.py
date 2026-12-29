@@ -1668,11 +1668,9 @@ class WorkflowCoordinator:
     def _retire_scratch(connection, run, now: str) -> None:
         if run["checkout"] != "scratch":
             return
-        dispatched = connection.execute(
-            "SELECT 1 FROM attempts a LEFT JOIN attempt_shutdown_evidence e USING(attempt_id)"
-            " WHERE a.task_id=? AND e.evidence_kind IS NOT 'board-input-not-dispatched' LIMIT 1",
-            (run["run_id"],),
-        ).fetchone() is not None
+        from .macro_task_deletion_workspace import managed_never_dispatched
+
+        dispatched = not managed_never_dispatched(connection, run)
         connection.execute(
             "UPDATE remote_managed_workspaces SET state=?,cleared_at=? WHERE workspace_id=?",
             ("clearing" if dispatched else "cleaned", None if dispatched else now, run["workspace_id"]),

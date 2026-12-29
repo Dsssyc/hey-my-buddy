@@ -26,7 +26,9 @@ def _unprefixed(value):
 
 
 def _variants(value):
-    value = _unprefixed(str(value)).rstrip("/\\")
+    original = _unprefixed(str(value))
+    value = original.rstrip("/\\")
+    drive_root = _DRIVE.fullmatch(value) and len(original) > len(value)
     windows = _windows_root(value)
     if not (windows or value.startswith("/")):
         return
@@ -38,6 +40,8 @@ def _variants(value):
         slashes = path.replace("\\", "/")
         backslashes = slashes.replace("/", "\\")
         spellings = {slashes, backslashes}
+        if drive_root:
+            spellings.update((slashes + "/", backslashes + "\\", _EXTENDED + backslashes + "\\"))
         if windows:
             suffix = "UNC\\" + backslashes[2:] if backslashes.startswith("\\\\") else backslashes
             spellings.add(_EXTENDED + suffix)
@@ -103,6 +107,8 @@ class RemotePathRedactor:
             for index, (path, windows, replacement) in enumerate(entries):
                 name = f"path{index}"
                 literal = re.escape(path)
+                if windows and path.endswith(("/", "\\")):
+                    literal += r"(?![\\/])"
                 options.append(f"(?P<{name}>(?i:{literal}))" if windows else f"(?P<{name}>{literal})")
                 replacements[name] = replacement
             self._pattern = re.compile(_LEFT + "(?:" + "|".join(options) + ")" + _RIGHT), replacements

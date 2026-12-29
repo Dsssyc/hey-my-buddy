@@ -278,7 +278,7 @@ NODE_FACT_SCHEMAS = {
         "response": _record({"commits": ["commit"], "cacheId": "nullableUuid"}),
     },
     "cleanup_workspace": {
-        "request": _record({**_NODE, "allocationId": "workspace", "ledgerId": "uuid"}, {"fingerprint": "sha256"}),
+        "request": _record({**_NODE, "allocationId": "workspace", "ledgerId": "uuid"}, {"fingerprint": "sha256", "expectMissing": "bool"}),
         "response": _record({"accepted": "bool", "cleaned": "bool"}),
     },
     "inspect_workspaces": {

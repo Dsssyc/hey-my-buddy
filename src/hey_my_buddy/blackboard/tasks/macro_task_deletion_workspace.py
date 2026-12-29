@@ -64,18 +64,24 @@ def worktree_allocation_id(store, owner):
     return manifest.get("portable", {}).get("allocationId", manifest["workspaceId"])
 
 
+NEVER_DISPATCHED_SQL = (
+    "(e.evidence_kind='board-input-not-dispatched' OR (e.evidence_kind='execution-node'"
+    " AND json_extract(e.detail_json,'$.execution')='tombstoned')) IS TRUE"
+)
+
+
 def managed_never_dispatched(connection, allocation):
     if allocation["run_id"] is not None:
         return connection.execute(
             "SELECT 1 FROM attempts a LEFT JOIN attempt_shutdown_evidence e USING(attempt_id)"
-            " WHERE a.task_id=? AND e.evidence_kind IS NOT 'board-input-not-dispatched' LIMIT 1",
+            f" WHERE a.task_id=? AND NOT ({NEVER_DISPATCHED_SQL}) LIMIT 1",
             (allocation["run_id"],),
         ).fetchone() is None
     return connection.execute(
         "SELECT 1 FROM workflow_turns t JOIN attempts a USING(attempt_id)"
         " LEFT JOIN attempt_shutdown_evidence e USING(attempt_id)"
         " WHERE t.workspace_id=? AND a.node_id=?"
-        " AND e.evidence_kind IS NOT 'board-input-not-dispatched' LIMIT 1",
+        f" AND NOT ({NEVER_DISPATCHED_SQL}) LIMIT 1",
         (allocation["workspace_id"], allocation["node_id"]),
     ).fetchone() is None
 
@@ -87,7 +93,8 @@ def mark_workspace_cleaned(connection, workspace_id, now):
     ).rowcount
 
 
-def cleanup_node_workspace(store, node_id, allocation_id, *, ledger_id=None, fingerprint=None):
+def cleanup_node_workspace(store, node_id, allocation_id, *, ledger_id=None, fingerprint=None,
+                           expect_missing=False):
     if ledger_id is None:
         with store.db.read() as connection:
             row = connection.execute(
@@ -104,6 +111,8 @@ def cleanup_node_workspace(store, node_id, allocation_id, *, ledger_id=None, fin
     fields = {"allocationId": allocation_id, "ledgerId": ledger_id}
     if fingerprint is not None:
         fields["fingerprint"] = fingerprint
+    if expect_missing:
+        fields["expectMissing"] = True
     reply = store.node_pool.get(node_id).call("cleanup_workspace", **fields)
     if not reply["accepted"] or not reply["cleaned"]:
         raise BoardError("NODE_WORKSPACE_CLEANUP_PENDING", "Execution node has not confirmed workspace cleanup",

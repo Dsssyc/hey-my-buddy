@@ -11,7 +11,7 @@ from blackboard.store.upgrade_fixture import (
 from hey_my_buddy.blackboard.routing.maintenance_data import build_packet
 from hey_my_buddy.blackboard.store.db import Database
 from hey_my_buddy.blackboard.store.store import BoardStore
-from hey_my_buddy.blackboard.store.upgrade import STEPS, upgrade_state
+from hey_my_buddy.blackboard.store.upgrade import STEPS, require_remote_none_terminal, upgrade_state
 from hey_my_buddy.blackboard.tasks import macro_tasks, projects
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.install.upgrade import idle_snapshot, preflight
@@ -89,6 +89,25 @@ class Schema53Tests(BoardTestCase):
                     self.assertEqual(rejected.exception.code, "UPGRADE_NOT_IDLE")
                     self.assertEqual(rejected.exception.details["runIds"], [SCHEMA52_REMOTE_RUN])
                 self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "52")
+
+    def test_preflight_uses_the_source_schema_cancellation_semantics(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE execution_nodes(node_id TEXT, is_local INTEGER);
+                INSERT INTO execution_nodes VALUES ('local',1),('remote',0);
+                CREATE TABLE workflow_runs(run_id TEXT, target_node_id TEXT, checkout TEXT, state TEXT);
+                INSERT INTO workflow_runs VALUES ('accepted','remote','none','accepted'),
+                    ('concluded','remote','none','concluded'),('cancelled','remote','none','cancelled'),
+                    ('local','local','none','cancelled'),('git','remote','worktree','cancelled');
+            """)
+            for version in range(45, 53):
+                with self.subTest(version=version):
+                    db.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version',?)", (str(version),))
+                    with self.assertRaises(BoardError) as rejected:
+                        require_remote_none_terminal(db)
+                    self.assertEqual(rejected.exception.code, "UPGRADE_NOT_IDLE")
+                    self.assertEqual(rejected.exception.details["runIds"], ["cancelled" if version < 50 else "concluded"])
 
     def test_managed_rows_enforce_identity_writer_and_allocation_constraints(self):
         state, db = self.old_board()

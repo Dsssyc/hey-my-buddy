@@ -314,6 +314,11 @@ class Ledger:
             return db.execute("SELECT * FROM managed_workspaces WHERE board_id=? AND allocation_id=?",
                               (board_id, allocation_id)).fetchone()
 
+    def has_dispatched_workspace(self, board_id, allocation_id):
+        with self.connection() as db:
+            return db.execute("SELECT 1 FROM dispatches WHERE board_id=? AND workspace_id=? LIMIT 1",
+                              (board_id, allocation_id)).fetchone() is not None
+
     def unmaterialized_workspace_retired(self, board_id, allocation_id):
         with self.connection() as db:
             return db.execute("SELECT 1 FROM retired_workspaces WHERE board_id=? AND allocation_id=?",

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
@@ -22,7 +23,8 @@ from hey_my_buddy.protocol.workspace_manifest import manifest_ref
 class ManagedWorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory(dir=os.environ["HMB_CHECKS_TMPDIR"]))).resolve()
-        self.state = self.root / "node"
+        self.board_state = ensure_private_dir(self.root / "state")
+        self.state = self.board_state / "local-node"
         self.node_id, self.board, self.local_board = (str(uuid.uuid4()) for _ in range(3))
         self.grant = {"boardId": self.board, "peerNodeId": self.board, "token": "a" * 64,
                       "peerNodeName": "Fixture board", "pairedAt": "2026-12-29T00:00:00+00:00",
@@ -32,7 +34,7 @@ class ManagedWorkspaceTests(unittest.TestCase):
         write_private_json(self.state / "node-config.json", config)
 
     def node(self):
-        node = NodeRuntime(self.state, local_board_id=self.local_board)
+        node = NodeRuntime(self.state, local_board_id=self.local_board, board_state=self.board_state)
         node._load()
         self.addCleanup(node.ledger.close)
         return node
@@ -104,6 +106,55 @@ class ManagedWorkspaceTests(unittest.TestCase):
                                       create_for="a" * 40)
         self.assertEqual(sorted(entry.name for entry in parent.iterdir()), ["hmb"])
 
+    def test_workspace_root_rejects_real_blackboard_ancestors_and_descendants(self):
+        node = self.node()
+        roots = [self.root, self.board_state, self.board_state / "workspaces" / "reserved"]
+        alias = self.root / "aliased-state"
+        try:
+            alias.symlink_to(self.board_state, target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                raise
+        else:
+            roots.append(alias / "inside")
+        for root in roots:
+            with self.subTest(root=root.name), self.assertRaises(BoardError) as refused:
+                node.workspace_root(path=str(root))
+            self.assertEqual(refused.exception.code, "WORKSPACE_UNSAFE")
+            self.assertFalse((root / "hmb").exists())
+        self.assertIsNone(node.workspace_root()["workspaceRoot"])
+
+    def test_occupied_workspace_stays_active_until_physical_removal_can_start(self):
+        node = self.node()
+        node.grant_inbound(self.grant)
+        allocation = "ws-" + "8" * 32
+        work = self.allocation(node, allocation, "Busy")
+        data = work / "keep"
+        data.write_bytes(b"keep")
+        parent_file = work.parent / "user-file"
+        parent_file.write_bytes(b"keep outside work")
+
+        with patch.object(type(work), "rename", side_effect=PermissionError), patch(
+                "hey_my_buddy.buddy.node.managed_workspaces.os", SimpleNamespace(name="nt")):
+            with self.assertRaises(BoardError) as refused:
+                node.cleanup_workspace(self.board, allocation, node.ledger.ledger_id)
+            self.assertEqual(refused.exception.code, "WORKSPACE_BUSY")
+        self.assertEqual(node.ledger.managed_workspace(self.board, allocation)["state"], "active")
+        self.assertEqual(data.read_bytes(), b"keep")
+        self.assertFalse(removal_sibling(work).exists())
+        if os.name != "nt":
+            with patch("hey_my_buddy.buddy.node.managed_workspaces.require_idle_checkout",
+                       side_effect=BoardError("NOT_READY", "Fixture cwd is occupied",
+                                              reasons=["checkout.process-blockers"])):
+                with self.assertRaises(BoardError) as refused:
+                    node.cleanup_workspace(self.board, allocation, node.ledger.ledger_id)
+                self.assertEqual(refused.exception.code, "WORKSPACE_BUSY")
+            self.assertEqual(node.ledger.managed_workspace(self.board, allocation)["state"], "active")
+        self.assertEqual(node.cleanup_workspace(self.board, allocation, node.ledger.ledger_id),
+                         {"accepted": True, "cleaned": True})
+        self.assertFalse(work.exists())
+        self.assertEqual(parent_file.read_bytes(), b"keep outside work")
+
     def test_unmounted_missing_and_replaced_paths_have_distinct_evidence(self):
         node = self.node()
         parent = self.root / "external"
@@ -172,7 +223,7 @@ class ManagedWorkspaceTests(unittest.TestCase):
         self.assertEqual(node.cleanup_inbound_workspace(self.board, allocation, plan["ledgerId"],
                                                         current["authorizationEpoch"]),
                          {"accepted": True, "cleaned": True})
-        self.assertFalse(work.exists())
+        self.assertFalse(work.parent.exists())
 
     def test_old_ledger_imports_the_original_git_paths_and_leaves_unproved_entries(self):
         state = self.state / "boards" / self.board

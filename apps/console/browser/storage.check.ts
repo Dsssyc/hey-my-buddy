@@ -47,3 +47,36 @@ test("global storage measures local leftovers and leaves remote allocations read
   await dialog.getByRole("button", { name: "Confirm reclamation" }).click();
   await expect(storage.getByText("Reclaimed 3.0 KB · Items 2")).toBeVisible();
 });
+
+test("a zero-byte inbound leftover can be confirmed and reclaimed", async ({ page }, testInfo) => {
+  await page.route("**/api/command", async route => {
+    const { operation, params } = route.request().postDataJSON();
+    if (operation === "storage_plan") {
+      const now = Date.now();
+      return route.fulfill({ json: { ok: true, result: {
+        planId: "synthetic-empty-plan", createdAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + 600_000).toISOString(),
+        categories: [{ id: "inbound-workspaces", bytes: 0, reclaimableBytes: 0, count: 1,
+          eligibleCount: 1, reasons: [] }],
+        candidates: [], orphanProcesses: [],
+      } } });
+    }
+    if (operation === "storage_apply") {
+      expect(params).toMatchObject({ planId: "synthetic-empty-plan", confirm: true });
+      return route.fulfill({ json: { ok: true, result: {
+        planId: params.planId, commandId: params.commandId, complete: true, removedBytes: 0,
+        removed: [{ id: "empty", path: "/synthetic-preview/work.removing", bytes: 0 }], skipped: [],
+      } } });
+    }
+    await route.fallback();
+  });
+  await open(page, "#settings");
+  const storage = page.getByRole("region", { name: "Storage", exact: true });
+  await storage.getByRole("button", { name: "Check usage" }).click();
+  await storage.getByRole("button", { name: "Reclaim…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Reclaim unused data" });
+  await expect(dialog).toContainText("Inbound leftover workspaces (1): 0 B");
+  await dialog.screenshot({ path: testInfo.outputPath("empty-inbound-reclamation.png") });
+  await dialog.getByRole("button", { name: "Confirm reclamation" }).click();
+  await expect(storage.getByText("Reclaimed 0 B · Items 1")).toBeVisible();
+});

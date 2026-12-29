@@ -35,7 +35,14 @@ test("the local inspector changes and restores its workspace root", async ({ pag
   await expect(dialog.getByRole("alert")).toContainText("native absolute path");
   expect(commands).toBe(0);
   const custom = `/synthetic-preview/模拟 data/${"a".repeat(85)}`;
+  const budget = dialog.getByText(/recommended limit is 120/);
+  await expect(budget).toHaveCount(0);
+  await path.fill("/" + "a".repeat(77));
+  await expect(budget).toHaveCount(0);
+  await path.fill("/" + "a".repeat(76) + "🧪");
+  await expect(budget).toContainText("121 Windows UTF-16 units");
   await path.fill(custom);
+  await expect(budget).toBeVisible();
   await expect(dialog.getByText("Spaces or non-ASCII characters", { exact: false })).toBeVisible();
   const writing = command(page, "node_workspace_root");
   await dialog.getByRole("button", { name: "Save" }).click();
@@ -49,6 +56,23 @@ test("the local inspector changes and restores its workspace root", async ({ pag
   expect((await restoring).request().postDataJSON().params).toEqual({ path: null });
   await expect(dialog).toHaveCount(0);
   await expect(inspector.getByText("/synthetic-preview/state/workspaces", { exact: true })).toBeVisible();
+});
+
+test.describe("Chinese workspace root label", () => {
+  test.use({ locale: "zh-CN" });
+
+  test("fits on one line in the local inspector", async ({ page, context }, testInfo) => {
+    const { inspector } = await openNodes(page, context, "root-label", true);
+    const label = inspector.locator("dt").filter({ hasText: /^工作区根目录$/ });
+    await expect(label).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    expect(await label.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getClientRects().length;
+    })).toBe(1);
+    await inspector.screenshot({ path: testInfo.outputPath("workspace-root-zh.png") });
+  });
 });
 
 test("gates Mesh behind Settings on a single-node board and locks it on when Bridges or bound devices exist", async ({ page, context }, testInfo) => {

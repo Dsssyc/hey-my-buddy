@@ -26,7 +26,7 @@ from . import micro_task, projects, storage, worker_sessions
 from .workspace_bindings import MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE
 from .macro_task_deletion_progress import collect_skipped
 from .macro_task_deletion_workspace import (
-    board_repository_paths, cleanup_node_workspace, managed_never_dispatched,
+    NEVER_DISPATCHED_SQL, board_repository_paths, cleanup_node_workspace, managed_never_dispatched,
     mark_workspace_cleaned, remote_allocation, worktree_allocation_id,
 )
 from ..service.harness_health import read_health
@@ -155,7 +155,9 @@ def _collect(connection, target, state_dir, *, read_evidence=True):
         ' EXISTS (SELECT 1 FROM workflow_turns wt JOIN attempts a USING(attempt_id)'
         ' WHERE wt.workspace_id=o.workspace_id AND a.node_id=r.target_node_id'
         " AND NOT EXISTS (SELECT 1 FROM attempt_shutdown_evidence e WHERE e.attempt_id=a.attempt_id"
-        " AND e.evidence_kind='board-input-not-dispatched')) AS admitted_on_node"
+        f" AND {NEVER_DISPATCHED_SQL}))"
+        " AND NOT EXISTS (SELECT 1 FROM workspace_cleanup_plans p WHERE p.run_id=r.run_id AND p.state='applied'"
+        " AND (p.workspace_id=o.workspace_id OR p.path=o.checkout_root)) AS admitted_on_node"
         ' FROM manifest_owners o JOIN refs ON refs.workspace_id=o.workspace_id'
         ' AND refs.digest=o.manifest_sha256'
         ' JOIN workflow_runs r ON r.run_id=o.owner_run_id'
@@ -170,7 +172,7 @@ def _collect(connection, target, state_dir, *, read_evidence=True):
         (identifier if kind == 'macro-task' else None, _ids(runs)),
     ).fetchall()
     never_dispatched = {row[0] for row in connection.execute(
-        "SELECT attempt_id FROM attempt_shutdown_evidence WHERE evidence_kind='board-input-not-dispatched'"
+        f"SELECT attempt_id FROM attempt_shutdown_evidence e WHERE {NEVER_DISPATCHED_SQL}"
         " AND attempt_id IN (SELECT value FROM json_each(?))", (_ids(r['attempt_id'] for r in attempt_rows),),
     )}
     return Scope(runs, tasks, {r['attempt_id'] for r in attempt_rows}, decisions,

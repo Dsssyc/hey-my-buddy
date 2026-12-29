@@ -32,7 +32,7 @@ export default {
   removed: "Reclaimed {{bytes}} · Items {{n}}", skipped: "Skipped items {{n}} · data changed", showRemoved: "Show removed items", hideRemoved: "Hide removed items",
   showSkipped: "Show individual reasons", hideSkipped: "Hide individual reasons", item: "{{path}}: {{detail}}", changed: "Data changed or conditions no longer met",
   confirmTitle: "Reclaim unused data", confirmDetail: "Each item is checked again and changed items are skipped. The blackboard, records and the pre-upgrade blackboard will be kept.",
-  confirmChecked: "Plan checked at: {{time}}", confirmTotal: "Total: {{bytes}}", confirmRow: "{{category}}: {{bytes}}",
+  confirmChecked: "Plan checked at: {{time}}", confirmTotal: "Total: {{bytes}}", confirmRow: "{{category}} ({{count}}): {{bytes}}",
   confirmExpired: "The plan expired; close this dialog and check again", cancel: "Cancel", confirm: "Confirm reclamation",
   categories: {
     "inbound-workspaces": "Inbound leftover workspaces",

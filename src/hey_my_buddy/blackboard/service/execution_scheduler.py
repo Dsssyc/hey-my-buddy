@@ -617,6 +617,14 @@ class ExecutionScheduler:
         if reply.get("errorCode") == "NODE_CAPACITY_BUSY":
             retry_after = datetime.now(timezone.utc) + timedelta(milliseconds=reply.get("retryAfterMs", 250))
             self._update(attempt_id, "busy-backoff", current_call_id=call_id, retry_after=retry_after.isoformat())
+        elif reply.get("errorCode") == "NODE_WORKSPACE_RETIRED":
+            # NodeControl checks the pinned ledger before admitting dispatch.
+            self.store.release_execution(
+                attempt_id, reason="NODE_WORKSPACE_RETIRED",
+                stop_evidence={"kind": "board-input-not-dispatched", "ledgerId": ledger_id},
+            )
+            self._cleanup(row, binding)
+            self.wake()
         elif reply.get("errorCode") == "NODE_CANCEL_TOMBSTONE":
             self._update(attempt_id, "accepted", current_call_id=call_id)
         elif reply["status"] in ("accepted", "running", "archived", "sealing", "tombstoned"):

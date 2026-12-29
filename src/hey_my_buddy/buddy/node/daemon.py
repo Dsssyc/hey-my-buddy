@@ -16,10 +16,12 @@ import c_two as cc
 from c_two import error as rpc_error
 
 from ..harnesses import discovery, registry
+from ... import workspace
+from ...checkout_processes import removal_sibling
 from ...errors import BoardError
 from ...protocol.remote_redaction import RemotePathRedactor
 from ...json_codec import canonical_json, decode_strict_json
-from ...private_dirs import ensure_private_dir, linked, micro_task_root, remove_tree, session_record_path
+from ...private_dirs import directory_chain, ensure_private_dir, linked, micro_task_root, remove_tree, session_record_path
 from ...private_files import read_bytes
 from ...paths import native_path
 from ...protocol.c4_relay import read_private_json, write_private_json
@@ -255,7 +257,6 @@ class _BoardControl:
 
     @_board_rpc
     def repo_refs(self, fact):
-        from ... import workspace
         board_id = fact["boardId"]
         with self.node.workspaces.lock:
             cache_id, repository = self.node.workspaces.git_cache(
@@ -266,7 +267,6 @@ class _BoardControl:
 
     @staticmethod
     def _repo_commits(repository, cache_id):
-        from ... import workspace
 
         # The bounded command and clean environment keep deep Windows ref paths
         # inside core.longpaths and free of inherited GIT_ overrides.
@@ -290,7 +290,8 @@ class _BoardControl:
     @_board_rpc
     def cleanup_workspace(self, fact):
         return self.node.cleanup_workspace(fact["boardId"], fact["allocationId"], fact["ledgerId"],
-                                           fingerprint=fact.get("fingerprint"))
+                                           fingerprint=fact.get("fingerprint"),
+                                           expect_missing=fact.get("expectMissing", False))
 
     @_board_rpc
     def inspect_workspaces(self, fact):
@@ -688,7 +689,7 @@ class NodeRuntime:
             except BaseException:
                 self.ledger.close()
                 raise
-        self.workspaces = ManagedWorkspaces(self.root, self.ledger, self._configuration)
+        self.workspaces = ManagedWorkspaces(self.root, self.ledger, self._configuration, board_state=self.board_state)
         try:
             self.workspaces.import_legacy()
         except BaseException:
@@ -766,10 +767,11 @@ class NodeRuntime:
             with self.ledger.connection() as db:
                 rows = db.execute("SELECT * FROM managed_workspaces WHERE state!='retired'").fetchall()
             workspaces = [{"boardId": row["board_id"], "allocationId": row["allocation_id"],
-                           "kind": row["kind"], "path": row["work_dir"], "state": row["state"],
+                           "kind": row["kind"], "path": str(path), "state": row["state"],
                            "authorizationEpoch": self.ledger.inbound_storage_epoch(row["board_id"]),
                            "eligible": not self.ledger.active_count_for_workspace(row["board_id"], row["allocation_id"])}
-                          for row in rows if not self._inbound_active(row["board_id"])]
+                          for row in rows if not self._inbound_active(row["board_id"])
+                          and (path := self.workspaces.leftover_path(row)) is not None]
         caches = [{"boardId": row["board_id"], "cacheId": row["cache_id"], "path": row["path"]}
                   for row in self.workspaces.old_caches()]
         return {"ledgerId": self.ledger.ledger_id, "workspaces": workspaces, "caches": caches}
@@ -783,7 +785,8 @@ class NodeRuntime:
             raise BoardError("NODE_LEDGER_MISMATCH", "Repository cleanup requires the original node ledger")
         return self.workspaces.remove_old_cache(board_id, cache_id)
 
-    def cleanup_workspace(self, board_id, allocation_id, ledger_id, *, fingerprint=None, authorization_epoch=None):
+    def cleanup_workspace(self, board_id, allocation_id, ledger_id, *, fingerprint=None,
+                          expect_missing=False, authorization_epoch=None):
         if ledger_id != self.ledger.ledger_id:
             raise BoardError("NODE_LEDGER_MISMATCH", "Workspace cleanup requires the original node ledger")
         binding = (board_id, allocation_id)
@@ -804,7 +807,15 @@ class NodeRuntime:
                 return {"accepted": retired, "cleaned": retired}
             if row["state"] == "retired":
                 return {"accepted": True, "cleaned": True}
-            if row["state"] == "active":
+            started_from_active = row["state"] == "active"
+            if started_from_active:
+                if expect_missing:
+                    try:
+                        presence = self.workspaces._workspace_presence(row)
+                    except (OSError, BoardError, ValueError):
+                        presence = "unknown"
+                    if presence != "missing":
+                        return {"accepted": False, "cleaned": False}
                 if fingerprint is not None:
                     measured = self.workspaces.measure(row, allocation_id, time.monotonic() + _MEASURE_SECONDS)
                     if measured["fingerprint"] != fingerprint:
@@ -823,6 +834,17 @@ class NodeRuntime:
                     db.execute("UPDATE managed_workspaces SET state='retired',retired_at=?"
                                " WHERE board_id=? AND allocation_id=?", (_now(), *binding))
             return {"accepted": True, "cleaned": cleaned}
+        except BoardError as error:
+            if error.code not in {"NOT_READY", "WORKSPACE_BUSY"}:
+                raise
+            work = Path(row["work_dir"])
+            if (started_from_active and directory_chain(work)
+                    and not workspace._path_present(removal_sibling(work))):
+                with self._admission_lock, self.ledger.write() as db:
+                    db.execute("UPDATE managed_workspaces SET state='active' WHERE board_id=? AND allocation_id=?",
+                               binding)
+                raise BoardError("WORKSPACE_BUSY", error.message) from error
+            return {"accepted": True, "cleaned": False}
         finally:
             with self._admission_lock:
                 self.cleaning_workspaces.remove(binding)

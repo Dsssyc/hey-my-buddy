@@ -3173,12 +3173,23 @@ class BoardStore:
             if (stop_evidence or {}).get("kind") == "execution-node":
                 self._require_node_settlement(connection, attempt, stop_evidence)
             node_owner_stop = (stop_evidence or {}).get("terminationReason") == "node-owner-stop"
+            now = self.now()
             if (stop_evidence or {}).get("kind") == "board-input-not-dispatched":
                 dispatch = self.attempt_dispatch(connection, attempt_id)
-                if (dispatch is None or dispatch["dispatch_state"] != "preparing-input"
-                        or not (attempt["cancel_requested_at"] or attempt["force_requested_at"])):
+                if reason == "NODE_WORKSPACE_RETIRED":
+                    if dispatch is None or dispatch["dispatch_state"] != "inflight-unknown":
+                        raise BoardError("CONFLICT", "A workspace retirement must answer an in-flight dispatch")
+                    self.update_attempt_dispatch(connection, attempt_id, dispatch_state="pending-unstarted")
+                    allocation = json.loads(dispatch["input_ref_json"]).get("allocationId")
+                    connection.execute(
+                        "UPDATE remote_managed_workspaces SET state='cleaned',cleared_at=?"
+                        " WHERE workspace_id=? AND node_id=? AND state!='cleaned'"
+                        " AND (node_ledger_id IS NULL OR node_ledger_id=?)",
+                        (now, allocation, attempt["node_id"], stop_evidence["ledgerId"]),
+                    )
+                elif (dispatch is None or dispatch["dispatch_state"] != "preparing-input"
+                      or not (attempt["cancel_requested_at"] or attempt["force_requested_at"])):
                     raise BoardError("CONFLICT", "Only a cancelled, unsent preparation can be released locally")
-            now = self.now()
             self._transition_attempt(connection, attempt, "finished")
             connection.execute(
                 "UPDATE attempts SET finished_at=?, updated_at=?, shutdown_confirmed=1,"

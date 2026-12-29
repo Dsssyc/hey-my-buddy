@@ -17,6 +17,10 @@ export function WorkspaceRootDialog({ root, platform, actions, active }: {
   const [value, setValue] = useState("");
   const [invalid, setInvalid] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const trimmed = value.trim();
+  const windowsUnits = trimmed
+    ? (trimmed.replace(/[\\/]+$/, "") + "/hmb/w-aaaaaaaaaaaaaa-ffffff/work.removing").length
+    : root.windowsUtf16Units;
   const windows = platform === "win32" || platform === "windows";
   useEffect(() => { if (!active) setOpen(false); }, [active]);
 
@@ -50,13 +54,13 @@ export function WorkspaceRootDialog({ root, platform, actions, active }: {
         <DialogTitle>{t("workspaceRoot.label")}</DialogTitle>
         <DialogDescription>{t("workspaceRoot.newAllocations")}</DialogDescription>
       </DialogHeader>
-      <form className="space-y-4" onSubmit={event => { event.preventDefault(); void save(value); }}>
+      <form className="space-y-4" onSubmit={event => { event.preventDefault(); void save(trimmed); }}>
         <div className="space-y-2 text-xs">
           <label htmlFor={id}>{t("workspaceRoot.path")}</label>
           <Input id={id} className="font-mono" value={value} placeholder={root.defaultRoot} autoComplete="off" spellCheck={false}
             disabled={actions.busy} aria-invalid={invalid || undefined}
             onChange={event => { setValue(event.target.value); setInvalid(false); setSubmitted(false); }} />
-          {root.windowsUtf16Units > 120 && <p className="text-ink2">{t("workspaceRoot.windowsBudget", { units: formatNumber(root.windowsUtf16Units) })}</p>}
+          {windowsUnits > 120 && <p className="text-ink2">{t("workspaceRoot.windowsBudget", { units: formatNumber(windowsUnits) })}</p>}
           {/\s|[^\x00-\x7f]/.test(value) && <p className="text-ink2">{t("workspaceRoot.toolchainRisk")}</p>}
           {invalid && <p role="alert" className="text-fail">{t("workspaceRoot.invalid")}</p>}
           {submitted && actions.error != null && <p role="alert" className="text-fail">{errorText(actions.error)}</p>}

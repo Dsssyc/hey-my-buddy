@@ -535,7 +535,7 @@
 }
 .node-facts-card > div {
   display: grid;
-  grid-template-columns: 58px minmax(0, 1fr);
+  grid-template-columns: 76px minmax(0, 1fr);
   column-gap: 12px;
   align-items: center;
   min-height: 36px;

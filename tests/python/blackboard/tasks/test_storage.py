@@ -69,6 +69,40 @@ class StorageTests(BoardTestCase):
         self.assertFalse(work.exists())
         self.assertFalse(cache.exists())
 
+    def test_inbound_plan_recovers_an_empty_windows_removal_sibling(self):
+        import uuid
+        from hey_my_buddy.blackboard.store.db import board_id, local_node_id
+        from hey_my_buddy.buddy.node.daemon import NodeRuntime
+        from hey_my_buddy.checkout_processes import removal_sibling
+
+        board = self.board()
+        store = board.store
+        with store.db.read() as db:
+            local, node_id = board_id(db), local_node_id(db)
+        node = NodeRuntime(store.directory / 'local-node', local_board_id=local, board_state=store.directory,
+                           node_identity={'nodeId': node_id, 'nodeName': 'Fixture', 'capacity': 1})
+        node._load()
+        self.addCleanup(node.ledger.close)
+        store.local_node = node
+        peer, identifier = str(uuid.uuid4()), "ws-" + "5" * 32
+        work = node.workspaces.allocation(node.attempt_state(peer), peer, identifier, 'scratch', 'Fixture', 'Empty')
+        sibling = removal_sibling(work)
+        work.rename(sibling)
+        self.assertEqual(node.inbound_workspace_leftovers()['workspaces'], [])
+        with node.ledger.write() as db:
+            db.execute("UPDATE managed_workspaces SET state='clearing' WHERE allocation_id=?", (identifier,))
+        work.mkdir()
+        self.assertEqual(node.inbound_workspace_leftovers()['workspaces'], [])
+        work.rmdir()
+        plan = board.call('storage_plan', {})
+        candidate, = [row for row in plan['candidates'] if row['category'] == 'inbound-workspaces']
+        self.assertEqual((candidate['path'], candidate['eligible'], candidate['bytes']), (str(sibling), True, 0))
+        with mock.patch('hey_my_buddy.buddy.node.managed_workspaces.os', SimpleNamespace(name='nt')):
+            result = board.call('storage_apply', {'planId': plan['planId'], 'commandId': 'resume', 'confirm': True})
+        self.assertEqual([row['id'] for row in result['removed']], [candidate['id']])
+        self.assertFalse(sibling.exists())
+        self.assertFalse(work.parent.exists())
+
     def test_deep_inventory_and_pending_tomb_keep_ordinary_paths(self):
         root = self.directory / 'long-storage'
         deep = root

@@ -36,6 +36,14 @@ class RemoteRedactionTests(unittest.TestCase):
         self.assertEqual(redactor.redact_text(root + "_other"), root + "_other")
         self.assertEqual(redactor.redact_text(r"D:\hmb-probe"), ".")
 
+    def test_windows_drive_root_consumes_its_slash_only_at_the_root(self):
+        redactor = RemotePathRedactor(checkout_root="D:\\")
+        for root in ("D:\\", "d:/", "D:\\\\"):
+            with self.subTest(root=root):
+                self.assertEqual(redactor.redact_text(f'"{root}"'), '"."')
+                slash = root[2:]
+                self.assertEqual(redactor.redact_text(root + "sub"), "." + slash + "sub")
+
     def test_resolved_root_and_incremental_discovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
