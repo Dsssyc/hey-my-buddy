@@ -593,6 +593,71 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
         self.assert_source_unchanged(before, files(board.directory))
 
+    def test_schema53_exports_only_retired_managed_bindings_and_keeps_historical_none(self):
+        from hey_my_buddy.blackboard.tasks.reclamation import scratch_candidates, workspace_candidates
+
+        board = self.source_board()
+        macro = board.call('workflow_create', {'cwd': str(self.workdir('research-project')),
+                                               'title': 'Research', 'goal': 'Keep accepted evidence'})['macroTaskId']
+        history, history_attempt = self.accepted(
+            board, 'schema53-history', kind='none', cwd=str(self.workdir('historical-remote')))
+        runs = {}
+        for name, kind, state in (('retired-scratch', 'scratch', 'cleaned'), ('pending-scratch', 'scratch', 'clearing'),
+                                  ('retired-macro', 'macro', 'cleaned'), ('retained-macro', 'macro', 'active')):
+            options = {'macroTaskId': macro, 'cwd': str(self.workdir('research-project'))} if kind == 'macro' else {}
+            run, attempt = self.accepted(board, name, kind='none', **options)
+            runs[name] = (run['runId'], attempt, kind, state)
+        now = board.store.now()
+        node_id = '00000000-0000-4000-8000-000000000053'
+        ledger_id = '00000000-0000-4000-8000-000000000089'
+        retained = {}
+        with board.store.db.write() as db:
+            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
+                       " VALUES(?,'Remote','win32','AMD64',?,?)", (node_id, now, now))
+            historical_run = history['runId']
+            db.execute("UPDATE workflow_runs SET target_node_id=?,project_kind='folder' WHERE run_id=?",
+                       (node_id, historical_run))
+            db.execute('UPDATE attempts SET node_id=? WHERE attempt_id=?', (node_id, history_attempt))
+            historical_project = db.execute('SELECT standalone_project_id FROM workflow_runs WHERE run_id=?',
+                                             (historical_run,)).fetchone()[0]
+            db.execute("UPDATE projects SET kind='folder',path=NULL WHERE project_id=?", (historical_project,))
+            original_turn = db.execute('SELECT input_json FROM workflow_turns WHERE run_id=?',
+                                       (historical_run,)).fetchone()[0]
+            for index, (name, (run_id, attempt, kind, state)) in enumerate(runs.items(), start=1):
+                identifier = 'ws-' + str(index) * 32
+                turn = json.loads(db.execute('SELECT input_json FROM workflow_turns WHERE run_id=?',
+                                             (run_id,)).fetchone()[0])
+                turn.update(version=6, executionWorkspace={'kind': kind, 'workspaceId': identifier,
+                                                           'access': turn['executionWorkspace']['access'],
+                                                           'integrator': turn['executionWorkspace']['integrator']})
+                db.execute('UPDATE workflow_runs SET target_node_id=?,checkout=?,execution_workspace_json=? WHERE run_id=?',
+                           (node_id, kind, json.dumps(turn['executionWorkspace']), run_id))
+                db.execute('UPDATE attempts SET node_id=? WHERE attempt_id=?', (node_id, attempt))
+                db.execute('UPDATE workflow_turns SET input_json=?,workspace_id=? WHERE run_id=?',
+                           (json.dumps(turn), identifier, run_id))
+                db.execute('INSERT INTO remote_managed_workspaces(workspace_id,node_id,run_id,macro_task_id,state,'
+                           'node_ledger_id,created_at,cleared_at) VALUES(?,?,?,?,?,?,?,?)',
+                           (identifier, node_id, run_id if kind == 'scratch' else None, macro if kind == 'macro' else None,
+                            state, ledger_id, now, now if state == 'cleaned' else None))
+                if state == 'cleaned':
+                    retained[identifier] = (run_id if kind == 'scratch' else None, macro if kind == 'macro' else None)
+        before = files(board.directory)
+        output = export_sample(board.directory, self.directory / 'schema53-sample')
+        self.assert_source_unchanged(before, files(board.directory))
+        sample = self.board(directory=output)
+        with sample.store.db.read() as db:
+            self.assertIsNone(db.execute('SELECT path FROM projects WHERE project_id=?', (historical_project,)).fetchone()[0])
+            self.assertEqual(db.execute('SELECT input_json FROM workflow_turns WHERE run_id=?',
+                                        (historical_run,)).fetchone()[0], original_turn)
+            self.assertEqual({row['workspace_id']: (row['run_id'], row['macro_task_id']) for row in db.execute(
+                "SELECT * FROM remote_managed_workspaces WHERE state='cleaned'")}, retained)
+            self.assertEqual(db.execute('SELECT count(*) FROM remote_managed_workspaces').fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM workflow_turns WHERE workspace_id IS NOT NULL").fetchone()[0], 4)
+            self.assertEqual(scratch_candidates(db), [])
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+        self.assertEqual(workspace_candidates(sample.store), [])
+        self.assertFalse(sample.call('storage_plan', {'macroTaskId': macro})['candidates'])
+
     def test_schema49_accepted_export_does_not_require_schema50_cancellations(self):
         from hey_my_buddy.blackboard.store.upgrade import STEPS
         source = self.directory / 'schema49-source'

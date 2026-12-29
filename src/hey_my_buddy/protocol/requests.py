@@ -586,6 +586,12 @@ class StoragePlanRequest(Request):
     macroTaskId: RunId | None = None
     nodeId: NodeId | None = None
 
+    @model_validator(mode="after")
+    def require_macro_for_node(self):
+        if self.nodeId is not None and self.macroTaskId is None:
+            raise ValueError("nodeId requires macroTaskId")
+        return self
+
 
 class StorageApplyRequest(Request):
     """Apply the named storage plan after explicit confirmation."""

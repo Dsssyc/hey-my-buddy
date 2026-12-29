@@ -2,7 +2,7 @@
 from threading import Lock, Thread
 import time
 
-from c_two.error import CCBaseError
+from c_two.error import CCBaseError, CallDeadlineExceeded, CoreError
 
 from ...errors import BoardError
 from ...protocol.c4_relay import node_credential_path, read_private_json
@@ -29,7 +29,9 @@ class _NodeHandle:
             if isinstance(code, str) and code:
                 raise BoardError(code, str(error), nodeId=self.node_id) from error
             raise BoardError("NODE_CONTROL_UNAVAILABLE", f"Could not complete {method} on the execution node",
-                             nodeId=self.node_id, transportCode=getattr(error, "code", None)) from error
+                             nodeId=self.node_id, transportCode=getattr(error, "code", None),
+                             transportTimeout=isinstance(error, CallDeadlineExceeded) or
+                             (isinstance(error, CoreError) and isinstance(error.semantic, CallDeadlineExceeded))) from error
 
     def inspect_workspaces(self, allocation_ids):
         return self.call("inspect_workspaces", allocationIds=list(allocation_ids))

@@ -49,7 +49,7 @@ from hey_my_buddy.blackboard.catalog.catalog import new_buddy_id
 from hey_my_buddy.blackboard.store.upgrade import UPGRADE_FLOOR_SCHEMA, upgrade_state
 from hey_my_buddy.blackboard.routing.statistics import accumulate_defect, accumulate_overall, ended_turns, time
 from hey_my_buddy.blackboard.tasks.macro_tasks import RUN_GROUPS_SQL
-from hey_my_buddy.blackboard.tasks.reclamation import workspace_candidates
+from hey_my_buddy.blackboard.tasks.reclamation import scratch_candidates, workspace_candidates
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.workspace_manifest import resolve_manifest, resolve_record, cumulative_patch_error
 from hey_my_buddy.state_root import get_state_dir
@@ -84,7 +84,11 @@ class _CandidateStore:
 
 def _reclamation_candidates(connection) -> set[str]:
     """Name the runs the service's own maintenance query would still reclaim."""
-    return set(workspace_candidates(_CandidateStore(connection)))
+    candidates = set(workspace_candidates(_CandidateStore(connection)))
+    candidates.update(row['run_id'] for row in scratch_candidates(connection))
+    if connection.execute("SELECT 1 FROM remote_managed_workspaces WHERE state!='cleaned' LIMIT 1").fetchone():
+        raise ValueError('Sample contains a remote workspace that has not been retired')
+    return candidates
 
 
 def _rows(connection, table: str, column: str, values) -> list[dict]:
@@ -193,6 +197,14 @@ def _select(connection, source_schema: int,
         f'SELECT * FROM ({run_groups}) WHERE run_id IN ({",".join("?" for _ in selected)})', selected)}
     macros = {group for group in groups.values() if not group.startswith('run:')}
     records['macro_tasks'] = _rows(connection, 'macro_tasks', 'macro_task_id', macros)
+    if source_schema >= 53:
+        workspace_ids = {row['workspace_id'] for row in records['workflow_turns']
+                         if row['workspace_id'] is not None and row['workspace_manifest_sha256'] is None}
+        records['remote_managed_workspaces'] = [
+            row for row in _rows(connection, 'remote_managed_workspaces', 'workspace_id', workspace_ids)
+            if row['state'] == 'cleaned'
+            and (row['run_id'] in runs or row['macro_task_id'] in macros)
+        ]
     if source_schema >= 35:
         project_ids = {row['project_id'] for row in records['macro_tasks']}
         project_ids.update(row['standalone_project_id'] for row in records['workflow_runs']

@@ -972,21 +972,21 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             board.call("workflow_cancel", {"runId": run_id, "artifactId": view["finalArtifactId"],
                                               "note": "Ready for cleanup"})
         remote = "00000000-0000-4000-8000-000000000045"
-        remote_root = "C:/Node/workspace/checkout"
+        ledger_id = "00000000-0000-4000-8000-000000000089"
+        allocation_id = "ws-" + "3" * 32
+        logical_root = board.directory.resolve() / "workspaces" / allocation_id / "checkout"
         now = board.store.now()
         with board.store.db.write() as db:
-            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
-                       " VALUES(?,'remote','win32','AMD64',?,?)", (remote, now, now))
+            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at,ledger_id)"
+                       " VALUES(?,'remote','win32','AMD64',?,?,?)", (remote, now, now, ledger_id))
             db.execute("UPDATE workflow_runs SET target_node_id=? WHERE run_id=?", (remote, run_id))
             db.execute("UPDATE attempts SET node_id=? WHERE attempt_id=?", (remote, attempt_id))
             db.execute("UPDATE workflow_artifacts SET checkout_root=? WHERE run_id=? AND kind='input'",
-                       (remote_root, run_id))
-            workspace_id = db.execute("SELECT workspace_id FROM workflow_artifacts WHERE run_id=? AND kind='input'",
-                                      (run_id,)).fetchone()[0]
+                       (str(logical_root), run_id))
         accepted = False
 
         def cleanup(method, **fields):
-            self.assertEqual((method, fields), ("cleanup_workspace", {"workspaceId": workspace_id}))
+            self.assertEqual((method, fields), ("cleanup_workspace", {"allocationId": allocation_id, "ledgerId": ledger_id}))
             with storage.locked(board.store), board.store.db.write() as db:
                 self.assertEqual(db.execute("SELECT state FROM workspace_cleanup_plans WHERE run_id=?",
                                             (run_id,)).fetchone()[0], "applying")

@@ -1,9 +1,12 @@
 """ADR-038 fault injection across the Blackboard, Nodes, and execution roots."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from threading import Barrier
+from types import SimpleNamespace
 import sqlite3
 import subprocess
 import sys
@@ -16,20 +19,26 @@ import c_two as cc
 import psutil
 
 from buddy.node import fixture_codex
+from console.test_console import Browser
 from fake_executable import make_fake_executable
 from protocol.test_c4_relay import bridge, test_binary, until
 from support import BoardTestCase
 
 from hey_my_buddy import workspace
+from hey_my_buddy.errors import BoardError
+from hey_my_buddy.blackboard.store.store import BoardStore
+from hey_my_buddy.blackboard.tasks.reclamation import Reclamation
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
+from hey_my_buddy.buddy.node.archive import Archives
 from hey_my_buddy.buddy.node.daemon import NodeRuntime
+from hey_my_buddy.buddy.node.ledger import Attempt
 from hey_my_buddy.blackboard.service.node_pool import NodePool
 from hey_my_buddy.blackboard.store.db import board_id, local_node_id
 from buddy.node.fixture_daemon import configure_peer
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.protocol.c4_relay import read_private_json
-from hey_my_buddy.protocol.execution import RECEIPT, fsync_json
+from hey_my_buddy.protocol.execution import RECEIPT, fsync_json, receipt_reference
 from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, attempt_directory, dispatch_input_path
 from hey_my_buddy.protocol.node_control import dispatch_request_digest
 from hey_my_buddy.protocol.transport import call_service
@@ -486,9 +495,9 @@ class NodeFaultMatrixTests(BoardTestCase):
                                           f"refs/hey-my-buddy/workspaces/{allocation_id}/",
                                           f"refs/hey-my-buddy/inputs/{allocation_id}/"), b"")
 
-    def managed_submit(self, node, source, task, *, kind="scratch", macro_id="standalone"):
+    def managed_submit(self, node, source, task, *, kind="scratch", macro_id="standalone", access="write"):
         return self.call("submit", cwd=str(source), title=task, task=task, macroTaskId=macro_id,
-                         checkout=kind, access="write", expectedSeconds=90, executionTarget=node.binding["nodeId"],
+                         checkout=kind, access=access, expectedSeconds=90, executionTarget=node.binding["nodeId"],
                          buddy="matrix / codex / openai / fixture-model / low")["runId"]
 
     def continue_from(self, run, prompt):
@@ -557,6 +566,224 @@ class NodeFaultMatrixTests(BoardTestCase):
             self.assertTrue(stopped["shutdown_confirmed"])
             self.call("cancel", runId=paused, note="Close the stopped fixture")
             self.assertEqual(self.call("get", runId=paused)["state"], "cancelled")
+
+    def test_macro_storage_clear_races_two_reader_upgrades_and_preserves_history(self):
+        with self.remote_node() as (node, _fixture, _local, _other):
+            source = self.workdir("research")
+            macro = self.call("create", cwd=str(source), title="Research", goal="Preserve the results")["macroTaskId"]
+
+            def accept(run):
+                view = self.call("get", runId=run)
+                self.call("accept", runId=run, artifactId=view["finalArtifactId"], note="Reviewed fixture",
+                          notRequired="Fixed summary")
+                return view["finalArtifactId"]
+
+            seed = self.managed_submit(node, source, "MATRIX_MANAGED seed", kind="macro", macro_id=macro)
+            self.settled(seed, state="delivered")
+            allocation = self.allocation(node, seed)
+            identifier, work = allocation["allocation_id"], Path(allocation["work_dir"])
+            result_ids = {seed: accept(seed)}
+            first = self.call("storage-plan", macroTaskId=macro)
+            candidate, = first["candidates"]
+            self.assertTrue(candidate["eligible"], candidate)
+            self.assertEqual(candidate["workspaceId"], identifier)
+            readers = [self.managed_submit(node, source, f"MATRIX_MANAGED MATRIX_REUSE reader {index}",
+                                           kind="macro", macro_id=macro, access="read") for index in range(2)]
+            for run in readers:
+                self.settled(run, state="delivered")
+            barrier = Barrier(3)
+
+            def upgrade(run):
+                view = self.call("get", runId=run)
+                barrier.wait(timeout=10)
+                try:
+                    self.call("continue", runId=run, artifactId=view["finalArtifactId"],
+                              input="Upgrade the reader", access="write")
+                except BoardError as error:
+                    return error.code
+                return "unexpected-success"
+
+            def clear():
+                barrier.wait(timeout=10)
+                blocked = self.call("storage-plan", macroTaskId=macro)
+                attempted = self.call("storage-apply", planId=first["planId"], commandId="blocked", confirm=True)
+                return blocked["candidates"][0], attempted["skipped"][0]
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                upgrades = [pool.submit(upgrade, run) for run in readers]
+                cleared = pool.submit(clear)
+                self.assertEqual([future.result(timeout=30) for future in upgrades], ["PREPARATION_CONFLICT"] * 2)
+                blocked, skipped = cleared.result(timeout=30)
+            self.assertFalse(blocked["eligible"])
+            for row in (blocked, skipped):
+                self.assertEqual(set(row["reasons"]), {"nonterminal-micro-tasks", "workspace-reservations-held"})
+            with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                self.assertEqual(db.execute("SELECT access FROM workspace_reservations"
+                                            " WHERE workspace_id=? AND state='held'", (identifier,)).fetchall(),
+                                 [("read",), ("read",)])
+            self.assertTrue(work.exists())
+            result_ids.update((run, accept(run)) for run in readers)
+            timeline = self.call("macro_task_timeline", macroTaskId=macro)
+            plan = self.call("storage-plan", macroTaskId=macro, nodeId=node.binding["nodeId"])
+            candidate, = plan["candidates"]
+            self.assertTrue(candidate["eligible"], candidate)
+            self.assertNotIn("path", candidate)
+            params = dict(planId=plan["planId"], commandId="clear-research", confirm=True)
+            removed = self.call("storage-apply", **params)
+            self.assertEqual(removed["removedBytes"], len("folder evidence"))
+            self.assertEqual(self.call("storage-apply", **params), removed)
+            self.assertFalse(work.exists())
+            after = self.call("macro_task_timeline", macroTaskId=macro)
+            for key in ("macroTask", "rows", "spans", "events"):
+                self.assertEqual(after[key], timeline[key])
+            for run, artifact_id in result_ids.items():
+                self.assertEqual(self.call("get", runId=run)["finalArtifactId"], artifact_id)
+            new = self.managed_submit(node, source, "MATRIX_MANAGED fresh", kind="macro", macro_id=macro)
+            self.settled(new, state="delivered")
+            new_allocation = self.allocation(node, new)
+            self.assertNotEqual(new_allocation["allocation_id"], identifier)
+            accept(new)
+            new_work = Path(new_allocation["work_dir"])
+            (new_work / "folder-input").unlink()
+            new_work.rmdir()
+            missing = self.call("storage-plan", macroTaskId=macro)
+            candidate, = missing["candidates"]
+            self.assertTrue(candidate["eligible"] and candidate["missingAtPath"], candidate)
+            removed = self.call("storage-apply", planId=missing["planId"], commandId="missing", confirm=True)
+            self.assertEqual(removed["removedBytes"], 0)
+            self.assertTrue(removed["removed"][0]["missingAtPath"])
+
+    def test_scratches_reclaim_and_offline_macro_deletion_resumes(self):
+        with self.remote_node() as (node, _fixture, _local, _other):
+            source = self.workdir("disposable-research")
+            macro = self.call("create", cwd=str(source), title="Disposable", goal="Remove all work")["macroTaskId"]
+            scratch_paths = []
+            for accept in (True, False):
+                run = self.managed_submit(node, source, f"MATRIX_MANAGED scratch {accept}")
+                self.settled(run, state="delivered")
+                scratch_paths.append(Path(self.allocation(node, run)["work_dir"]))
+                params = dict(runId=run, note="Settled fixture", artifactId=self.call("get", runId=run)["finalArtifactId"])
+                if accept:
+                    self.call("accept", **params, notRequired="Fixed summary")
+                else:
+                    self.call("cancel", **params)
+            run = self.managed_submit(node, source, "MATRIX_MANAGED disposable macro", kind="macro", macro_id=macro)
+            self.settled(run, state="delivered")
+            macro_work = Path(self.allocation(node, run)["work_dir"])
+            self.call("accept", runId=run, artifactId=self.call("get", runId=run)["finalArtifactId"],
+                      note="Reviewed", notRequired="Fixed summary")
+
+            # Drive one maintenance pass on the private board without waiting
+            # for its minute-long timer. The same real Node serves the RPCs.
+            store = BoardStore(self.directory)
+            try:
+                handle = SimpleNamespace(call=lambda method, **fields: node.client.call(method, node.binding | fields))
+                store.node_pool = SimpleNamespace(get=lambda _: handle)
+                Reclamation(store).run()
+            finally:
+                store.db.close()
+            self.assertFalse(any(path.exists() for path in scratch_paths))
+            self.assertTrue(macro_work.exists())
+
+            browser = Browser(self.call("console", action="open")["url"])
+            csrf = browser.bootstrap()["csrfToken"]
+
+            def command(method, params):
+                status, _, raw = browser.command(method, params, csrf=csrf)
+                self.assertEqual(status, 200, raw)
+                return json.loads(raw)["result"]
+
+            preview = command("macro_task_deletion_preview", {"macroTaskId": macro})
+            self.assertEqual(preview["scope"]["checkouts"], 1)
+            node.stop()
+            global_plan = self.call("storage-plan")
+            listed, = [row for row in global_plan["candidates"] if row["category"] == "remote-workspaces"]
+            self.assertFalse(listed["eligible"])
+            params = {"macroTaskId": macro, "microTaskCount": 1, "confirm": True}
+            pending = command("macro_task_delete", params)
+            self.assertEqual(pending["state"], "deleting", pending)
+            self.assertTrue(pending["failures"])
+            self.assertTrue(macro_work.exists())
+            with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                self.assertEqual(db.execute("SELECT state FROM remote_managed_workspaces WHERE macro_task_id=?",
+                                            (macro,)).fetchone()[0], "clearing")
+            node.start()
+            removed = until(lambda: (result if (result := command("macro_task_delete", params))["state"] == "deleted"
+                                     else None), timeout=60)
+            self.assertEqual(removed["deletionId"], pending["deletionId"])
+            self.assertFalse(macro_work.exists())
+
+    def test_revoked_inbound_archive_survives_local_cleanup_and_repair_fences_old_plan(self):
+        board = self.board()
+        with board.store.db.read() as db:
+            node_id, local_board_id = local_node_id(db), board_id(db)
+        root = ensure_private_dir(board.directory / "local-node")
+        runtime = NodeRuntime(root, local_board_id=local_board_id,
+                              node_identity={"nodeId": node_id, "nodeName": "Fixture node", "capacity": 1})
+        runtime._load()
+        self.addCleanup(runtime.ledger.close)
+        runtime.archives = Archives(root, runtime.ledger, local_board_id=local_board_id)
+        board.store.local_node = runtime
+        peer = str(uuid.uuid4())
+        grant = {"boardId": peer, "peerNodeId": str(uuid.uuid4()), "peerNodeName": "Fixture peer",
+                 "token": "a" * 64, "bridgeId": str(uuid.uuid4()), "pairedAt": board.store.now(), "state": "active"}
+        runtime.grant_inbound(grant)
+        external = self.workdir("external-research")
+        runtime.workspace_root(path=str(external))
+        identifier, other_id = "ws-" + "6" * 32, "ws-" + "7" * 32
+        work, other_work = [runtime.workspaces.allocation(runtime.attempt_state(peer), peer, allocation,
+                                                          "scratch", "Peer project", "Keep")
+                            for allocation in (identifier, other_id)]
+        for path in (work, other_work):
+            (path / "evidence.txt").write_bytes(b"research evidence")
+        key = Attempt(peer, node_id, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+        fact = key.fact() | {"allocationId": identifier, "requestSha256": "a" * 64}
+        self.assertEqual(runtime.ledger.dispatch(key, fact, draining=runtime.draining)["status"], "accepted")
+        runtime.ledger.progress(key, {"identityConfirmed": True})
+        files = ensure_private_dir(key.directory(root) / "files")
+        fsync_json(files / RECEIPT, {"version": 2, "taskId": key.task_id, "attemptId": key.attempt_id,
+                                    "generation": key.generation, "createdAt": board.store.now(),
+                                    "report": {"status": "ok", "result": {}}})
+        runtime.archives.submit(key, receipt_reference(files), [])
+        runtime.archives.observe_stop(key, "identity-absent", 0)
+        archive = key.directory(root) / "archive" / "result.tar"
+        sealed = archive.read_bytes()
+        self.assertEqual(runtime.revoke_inbound(peer)["state"], "draining-revoked")
+        planned = board.call("storage_plan", {})
+        self.assertEqual({row["workspaceId"] for row in planned["candidates"] if row["category"] == "inbound-workspaces"},
+                         {identifier, other_id})
+        detached = external / "detached"
+        (external / "hmb").rename(detached)
+        try:
+            observed, = runtime.workspaces.inspect(peer, [identifier])
+            self.assertEqual((observed["state"], observed["bytes"], observed["missingAtPath"]),
+                             ("unmounted", None, False))
+            refused = board.call("storage_apply", {"planId": planned["planId"], "commandId": "unmounted",
+                                                    "confirm": True})
+            self.assertEqual(refused["removedBytes"], 0)
+            self.assertIn("workspace-unavailable", {reason for row in refused["skipped"] for reason in row["reasons"]})
+            self.assertEqual(archive.read_bytes(), sealed)
+        finally:
+            detached.rename(external / "hmb")
+        before_pair = board.call("storage_plan", {})
+        candidate = next(row for row in before_pair["candidates"] if row.get("workspaceId") == identifier)
+        cleaned = runtime.cleanup_inbound_workspace(peer, identifier, candidate["ledgerId"],
+                                                    candidate["authorizationEpoch"])
+        self.assertEqual(cleaned, {"accepted": True, "cleaned": True})
+        self.assertFalse(work.exists())
+        self.assertEqual(archive.read_bytes(), sealed)
+        observed = runtime.control.query_attempt.operation(runtime.control, key.fact())
+        runtime.control.cleanup_archive.operation(runtime.control, key.fact() | {"archiveSha256": observed["archiveSha256"]})
+        runtime.grant_inbound(grant | {"token": "b" * 64})
+        runtime.revoke_inbound(peer)
+
+        stale = board.call("storage_apply", {"planId": before_pair["planId"], "commandId": "stale-after-pair",
+                                              "confirm": True})
+        self.assertEqual(stale["removedBytes"], 0)
+        self.assertTrue(other_work.exists())
+        fresh = board.call("storage_plan", {})
+        board.call("storage_apply", {"planId": fresh["planId"], "commandId": "fresh-after-pair", "confirm": True})
+        self.assertFalse(other_work.exists())
 
     def test_zero_object_bundle_keeps_old_cache_and_worktree_when_root_changes(self):
         with self.remote_node() as (node, fixture, _local, _other):

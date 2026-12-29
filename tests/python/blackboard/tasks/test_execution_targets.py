@@ -17,7 +17,7 @@ from hey_my_buddy.protocol.execution import RECEIPT, fsync_json, receipt_referen
 from hey_my_buddy.protocol.node_client import dispatch_input_path
 from hey_my_buddy.protocol.workspace_manifest import turn_manifest
 from hey_my_buddy.blackboard.store.db import board_id, execution_target
-from hey_my_buddy.blackboard.tasks import reminders
+from hey_my_buddy.blackboard.tasks import reminders, storage
 from hey_my_buddy.errors import BoardError
 
 REMOTE = "00000000-0000-4000-8000-000000000045"
@@ -280,6 +280,121 @@ class ExecutionTargetTests(WorkflowTestCase):
             facts = db.execute("SELECT workspace_facts_role,workspace_id FROM workflow_continuations WHERE run_id=?",
                                (readers[1],)).fetchone()
             self.assertEqual(tuple(facts), ("none", None))
+
+    def test_offline_never_dispatched_managed_workspaces_retire_and_delete(self):
+        board = self.board_
+        macro = board.call('workflow_create', {'cwd': self.params()['cwd'], 'title': 'Offline', 'goal': 'Retire'})['macroTaskId']
+        client = Mock()
+        with self.store.db.read() as db:
+            binding = {"boardId": board_id(db), "nodeId": REMOTE}
+        node = SimpleNamespace(node_id=REMOTE, is_local=False, binding=binding, client=client)
+        scheduler = ExecutionScheduler(board.service, node, live_registry=None)
+        for checkout in ('scratch', 'macro'):
+            run = self.submit_target(executionTarget=REMOTE, macroTaskId=macro, checkout=checkout,
+                                     title=checkout, buddy='remote / ' + NAME.removeprefix('local / '))['runId']
+            board.service.admit_execution(task_id=run)
+            board.call('workflow_interrupt', {'runId': run})
+            prepared, = self.store.dispatch_snapshots(REMOTE)
+            scheduler._observe(prepared)
+            board.call('workflow_cancel', {'runId': run, 'note': 'Cancelled before dispatch'})
+        client.call.assert_not_called()
+        client.dispatch_attempt.assert_not_called()
+        with self.store.db.read() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM attempt_shutdown_evidence'
+                                        " WHERE evidence_kind='board-input-not-dispatched'").fetchone()[0], 2)
+            self.assertEqual(db.execute('SELECT state FROM remote_managed_workspaces WHERE run_id IS NOT NULL').fetchone()[0],
+                             'cleaned')
+        offline = Mock(side_effect=BoardError('NODE_UNPAIRED', 'Node is offline'))
+        self.store.node_pool = SimpleNamespace(get=offline)
+        global_plan = board.call('storage_plan', {})
+        remote, = [row for row in global_plan['candidates'] if row['category'] == 'remote-workspaces']
+        self.assertEqual((remote['eligible'], remote['bytes'], remote['reasons']),
+                         (False, None, ['retained-macro-workspace']))
+        self.assertNotIn('path', remote)
+        with self.assertRaises(BoardError) as invalid:
+            board.call('storage_plan', {'nodeId': REMOTE})
+        self.assertEqual(invalid.exception.code, 'INVALID_ARGUMENT')
+        plan = board.call('storage_plan', {'macroTaskId': macro, 'nodeId': REMOTE})
+        local_retirement, = plan['candidates']
+        self.assertTrue(local_retirement['eligible'] and local_retirement['neverDispatched'])
+        preview = board.console_call('macro_task_deletion_preview', {'macroTaskId': macro})
+        self.assertEqual(preview['scope']['checkouts'], 1)
+        result = board.console_call('macro_task_delete', {'macroTaskId': macro, 'microTaskCount': 2, 'confirm': True})
+        self.assertEqual(result['state'], 'deleted', result)
+        offline.assert_not_called()
+        with self.store.db.read() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM remote_managed_workspaces').fetchone()[0], 0)
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+    def test_remote_clear_rechecks_fingerprint_and_replays_a_lost_confirmation(self):
+        board = self.board_
+        macro = board.call('workflow_create', {'cwd': self.params()['cwd'], 'title': 'Replay', 'goal': 'Clear'})['macroTaskId']
+        run = self.submit_target(executionTarget=REMOTE, macroTaskId=macro, checkout='macro',
+                                 buddy='remote / ' + NAME.removeprefix('local / '))['runId']
+        self.deliver_managed_turn(board.service.admit_execution(task_id=run))
+        view = board.call('workflow_get', {'runId': run})
+        self.accept_run(board, view)
+        identifier = view['workspace']['workspaceId']
+        ledger = '00000000-0000-4000-8000-000000000089'
+        with self.store.db.write() as db:
+            db.execute('UPDATE execution_nodes SET ledger_id=? WHERE node_id=?', (ledger, REMOTE))
+            db.execute('UPDATE remote_managed_workspaces SET node_ledger_id=? WHERE workspace_id=?', (ledger, identifier))
+        fingerprint = '1' * 64
+        retired = False
+        calls = []
+
+        def rpc(method, **fields):
+            nonlocal retired
+            with storage.locked(self.store), self.store.db.write():
+                pass  # Both locks must be available during network work.
+            if method == 'inspect_workspaces':
+                self.assertEqual(fields, {'allocationIds': [identifier]})
+                return {'workspaces': [{'allocationId': identifier, 'state': 'missing' if retired else 'present',
+                                        'bytes': None if retired else 5, 'fingerprint': None if retired else fingerprint,
+                                        'measuredAt': self.store.now(), 'missingAtPath': retired}]}
+            self.assertEqual(method, 'cleanup_workspace')
+            calls.append(fields)
+            self.assertEqual((fields['allocationId'], fields['ledgerId']), (identifier, ledger))
+            if fields['fingerprint'] != fingerprint:
+                return {'accepted': False, 'cleaned': False}
+            if not retired:
+                retired = True
+                raise TimeoutError('Lost confirmation after removal')
+            return {'accepted': True, 'cleaned': True}
+
+        self.store.node_pool = SimpleNamespace(get=lambda _: SimpleNamespace(call=rpc))
+        first = board.call('storage_plan', {'macroTaskId': macro})
+        fingerprint = '2' * 64
+        stale = board.call('storage_apply', {'planId': first['planId'], 'commandId': 'stale', 'confirm': True})
+        self.assertEqual(stale['skipped'][0]['reasons'], ['workspace-changed-replan'])
+        self.assertFalse(retired)
+        with self.store.db.read() as db:
+            self.assertEqual(db.execute('SELECT state FROM remote_managed_workspaces WHERE workspace_id=?',
+                                        (identifier,)).fetchone()[0], 'active')
+        next_run = self.submit_target(executionTarget=REMOTE, macroTaskId=macro, checkout='macro',
+                                      title='Reuse after declining stale clear',
+                                      buddy='remote / ' + NAME.removeprefix('local / '))['runId']
+        self.deliver_managed_turn(board.service.admit_execution(task_id=next_run))
+        next_view = board.call('workflow_get', {'runId': next_run})
+        self.assertEqual(next_view['workspace']['workspaceId'], identifier)
+        self.accept_run(board, next_view)
+        fresh = board.call('storage_plan', {'macroTaskId': macro})
+        params = {'planId': fresh['planId'], 'commandId': 'retry', 'confirm': True}
+        with self.assertRaises(BoardError) as lost:
+            board.call('storage_apply', params)
+        self.assertEqual(lost.exception.code, 'STORAGE_INCOMPLETE')
+        with self.store.db.read() as db:
+            self.assertEqual(db.execute('SELECT state FROM remote_managed_workspaces WHERE workspace_id=?',
+                                        (identifier,)).fetchone()[0], 'clearing')
+        done = board.call('storage_apply', params)
+        self.assertEqual(done['removedBytes'], 5)
+        self.assertEqual(board.call('storage_apply', params), done)
+        with self.store.db.read() as db:
+            self.assertEqual(db.execute('SELECT state FROM remote_managed_workspaces WHERE workspace_id=?',
+                                        (identifier,)).fetchone()[0], 'cleaned')
+        self.assertEqual([call['fingerprint'] for call in calls], ['1' * 64, '2' * 64, '2' * 64])
+        self.assertEqual(board.call('workflow_get', {'runId': run})['finalArtifactId'], view['finalArtifactId'])
+        self.assertEqual(board.call('workflow_get', {'runId': next_run})['finalArtifactId'], next_view['finalArtifactId'])
 
     def test_lead_macro_uses_parent_macro_and_local_project(self):
         macro = self.board_.call("workflow_create", {"cwd": self.params()["cwd"],

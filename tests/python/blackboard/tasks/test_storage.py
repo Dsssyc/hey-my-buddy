@@ -27,6 +27,48 @@ class StorageTests(BoardTestCase):
         with storage.locked(board.directory, blocking=True) as directory:
             self.assertEqual(directory, board.directory / 'storage')
 
+    def test_inbound_workspace_and_old_cache_are_counted_once_and_cleaned_by_node(self):
+        import uuid
+        from hey_my_buddy.blackboard.store.db import board_id, local_node_id
+        from hey_my_buddy.buddy.node.daemon import NodeRuntime
+
+        board = self.board()
+        store = board.store
+        with store.db.read() as db:
+            local_board, node_id = board_id(db), local_node_id(db)
+        node_root = store.directory / 'local-node'
+        node = NodeRuntime(node_root, local_board_id=local_board, node_identity={
+            'nodeId': node_id, 'nodeName': 'Local fixture', 'capacity': 1})
+        node._load()
+        self.addCleanup(node.ledger.close)
+        store.local_node = node
+        remote_board = str(uuid.uuid4())
+        node.grant_inbound({'boardId': remote_board, 'peerNodeId': str(uuid.uuid4()), 'token': 'a' * 64,
+                            'peerNodeName': 'Peer', 'bridgeId': str(uuid.uuid4()), 'pairedAt': store.now(),
+                            'state': 'active'})
+        owner = node.attempt_state(remote_board)
+        identifier = 'ws-' + '1' * 32
+        work = node.workspaces.allocation(owner, remote_board, identifier, 'scratch', 'Project', 'Fixture')
+        publish_bytes(work / 'research.dat', b'research')
+        cache_id, cache = node.workspaces.git_cache(owner, remote_board, 'b' * 64, None, None,
+                                                   create_for='a' * 40)
+        node.workspace_root(path=str(self.workdir('new-node-root')))
+        node.revoke_inbound(remote_board)
+        plan = board.call('storage_plan', {})
+        orphan, = [row for row in plan['candidates'] if row['category'] == 'inbound-workspaces']
+        old_cache, = [row for row in plan['candidates'] if row['category'] == 'repository-caches']
+        durable, = [row for row in plan['candidates'] if row.get('path') == str(node_root)]
+        self.assertTrue(orphan['eligible'] and old_cache['eligible'])
+        self.assertEqual((orphan['workspaceId'], old_cache['cacheId']), (identifier, cache_id))
+        self.assertEqual(orphan['ledgerId'], node.ledger.ledger_id)
+        self.assertEqual(durable['bytes'] + orphan['bytes'] + old_cache['bytes'], storage.tree_info(node_root)[0])
+        params = {'planId': plan['planId'], 'commandId': 'clean-local-node', 'confirm': True}
+        result = board.call('storage_apply', params)
+        self.assertEqual(result['removedBytes'], orphan['bytes'] + old_cache['bytes'])
+        self.assertEqual(board.call('storage_apply', params), result)
+        self.assertFalse(work.exists())
+        self.assertFalse(cache.exists())
+
     def test_deep_inventory_and_pending_tomb_keep_ordinary_paths(self):
         root = self.directory / 'long-storage'
         deep = root

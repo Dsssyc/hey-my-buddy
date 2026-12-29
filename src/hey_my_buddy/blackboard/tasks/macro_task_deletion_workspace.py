@@ -9,6 +9,7 @@ from ... import private_dirs
 from ...paths import native_path
 from ...errors import BoardError
 from ...protocol.reasons import reason
+from ...protocol.workspace_manifest import resolve_manifest
 from ..store.db import local_node_id
 from ... import workspace
 from . import projects
@@ -42,13 +43,71 @@ def remote_allocation(local_id, manifest):
     return manifest['workspace_kind'] == 'worktree' and manifest['node_id'] != local_id
 
 
-def cleanup_node_workspace(store, node_id, workspace_id):
+# A missing confirmation leaves the durable cleanup state available for retry.
+NODE_CLEANUP_RETRYABLE = frozenset({
+    "C4_UNAVAILABLE", "NODE_REVOKED", "NODE_UNPAIRED", "NODE_CONTROL_UNAVAILABLE",
+    "NODE_CLIENT_CLOSED", "NODE_CONNECT_PENDING", "NODE_RECONNECT_BACKOFF",
+    "NODE_CALL_CAPACITY", "NODE_WORKSPACE_CLEANUP_PENDING", "WORKSPACE_UNAVAILABLE",
+    "WORKSPACE_BUSY", "NODE_IO_ERROR",
+})
+
+
+def worktree_allocation_id(store, owner):
+    # A portable turn manifest may describe a checkout allocated by an earlier
+    # turn. Its recorded checkout root encodes that allocation in board space.
+    root = Path(owner["checkout_root"])
+    if (root.name == "checkout" and root.parent.parent == store.directory.resolve() / "workspaces"
+            and workspace._workspace_identifier(root.parent.name)):
+        return root.parent.name
+    manifest = resolve_manifest(store.directory, {"workspaceId": owner["workspace_id"],
+                                                  "manifestSha256": owner["manifest_sha256"]})
+    return manifest.get("portable", {}).get("allocationId", manifest["workspaceId"])
+
+
+def managed_never_dispatched(connection, allocation):
+    if allocation["run_id"] is not None:
+        return connection.execute(
+            "SELECT 1 FROM attempts a LEFT JOIN attempt_shutdown_evidence e USING(attempt_id)"
+            " WHERE a.task_id=? AND e.evidence_kind IS NOT 'board-input-not-dispatched' LIMIT 1",
+            (allocation["run_id"],),
+        ).fetchone() is None
+    return connection.execute(
+        "SELECT 1 FROM workflow_turns t JOIN attempts a USING(attempt_id)"
+        " LEFT JOIN attempt_shutdown_evidence e USING(attempt_id)"
+        " WHERE t.workspace_id=? AND a.node_id=?"
+        " AND e.evidence_kind IS NOT 'board-input-not-dispatched' LIMIT 1",
+        (allocation["workspace_id"], allocation["node_id"]),
+    ).fetchone() is None
+
+
+def mark_workspace_cleaned(connection, workspace_id, now):
+    return connection.execute(
+        "UPDATE remote_managed_workspaces SET state='cleaned',cleared_at=?"
+        " WHERE workspace_id=? AND state='clearing'", (now, workspace_id),
+    ).rowcount
+
+
+def cleanup_node_workspace(store, node_id, allocation_id, *, ledger_id=None, fingerprint=None):
+    if ledger_id is None:
+        with store.db.read() as connection:
+            row = connection.execute(
+                "SELECT COALESCE(w.node_ledger_id,n.ledger_id) FROM execution_nodes n"
+                " LEFT JOIN remote_managed_workspaces w ON w.node_id=n.node_id AND w.workspace_id=?"
+                " WHERE n.node_id=?", (allocation_id, node_id),
+            ).fetchone()
+        ledger_id = row[0] if row is not None else None
+    if not ledger_id:
+        raise BoardError("NODE_LEDGER_UNBOUND", "Workspace cleanup requires its original node ledger",
+                         nodeId=node_id, workspaceId=allocation_id)
     if store.node_pool is None:
         raise BoardError("C4_UNAVAILABLE", "Workspace cleanup requires its execution node", nodeId=node_id)
-    reply = store.node_pool.get(node_id).call("cleanup_workspace", workspaceId=workspace_id)
+    fields = {"allocationId": allocation_id, "ledgerId": ledger_id}
+    if fingerprint is not None:
+        fields["fingerprint"] = fingerprint
+    reply = store.node_pool.get(node_id).call("cleanup_workspace", **fields)
     if not reply["accepted"] or not reply["cleaned"]:
         raise BoardError("NODE_WORKSPACE_CLEANUP_PENDING", "Execution node has not confirmed workspace cleanup",
-                         nodeId=node_id, workspaceId=workspace_id)
+                         nodeId=node_id, workspaceId=allocation_id, accepted=reply["accepted"])
     return reply
 
 
