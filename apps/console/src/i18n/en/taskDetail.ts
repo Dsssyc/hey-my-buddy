@@ -126,6 +126,10 @@ export default {
     paths: "Changed paths",
   },
   delivery: {
+    historicalRemote: "Historical remote micro task",
+    scratchWorkspace: "Changes are in the remote scratch workspace. It is reclaimed after acceptance or cancellation.",
+    scratchSave: "The blackboard keeps no directory copy. Retrieve or save any files that exist only there before accepting or cancelling the micro task.",
+    macroWorkspace: "Changes are in the macro task’s shared workspace on this node. It stays with the macro task until cleared or until the macro task is deleted.",
     reviewNote: "Review note",
     sealedEvidence: "Sealed evidence", integrationSource: "Integration source", fixedResult: "Fixed result",
     workerCommits: "Worker commit range", fixedPatch: "Fixed patch", snapshotSha: "Snapshot digest", tree: "Tree",

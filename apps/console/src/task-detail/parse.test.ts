@@ -50,6 +50,17 @@ const reply = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("the compact collaboration record", () => {
+  it.each(["existing", "worktree", "none", "scratch", "macro"])("reads checkout %s on the micro task and its turn", checkout => {
+    const parsed = parseWorkflow(reply({ checkout, turns: [{ ...turn, checkout }] }), "m1");
+    expect(parsed.checkout).toBe(checkout);
+    expect(parsed.turns[0].checkout).toBe(checkout);
+  });
+
+  it("refuses an unknown checkout on the micro task and its turn", () => {
+    expect(() => parseWorkflow(reply({ checkout: "remote" }), "m1")).toThrow(ApiError);
+    expect(() => parseWorkflow(reply({ turns: [{ ...turn, checkout: "remote" }] }), "m1")).toThrow(ApiError);
+  });
+
   it("reads a system request, a cancellation and an interrupt request with null authored text", () => {
     const reason = { code: "lead.result-refused", params: { disposition: "completed", unfinished: [{ runId: "child", state: "executing" }], total: 1 } };
     const cancellation = { cancellationId: "c", executionStatus: "failed", note: null, reason: { code: "lead.owned-cancelled", params: { leadRunId: "lead" } },

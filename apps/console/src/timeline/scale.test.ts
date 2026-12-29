@@ -19,6 +19,7 @@ const event = (minutes: number): TimelineEvent => ({
   actor: null, attemptId: null, requestId: null, artifactId: null,
 });
 const timeline = (overrides: Partial<MacroTaskTimeline> = {}): MacroTaskTimeline => ({
+  remoteWorkspaces: [],
   macroTask: macroTaskTimelineFixture().macroTask, observedAt: at(120), cursor: 0,
   rows: [], spans: [span()], events: [], totals: { rows: 0, allRows: 0, spans: 1, events: 0 },
   truncated: { rows: false, spans: false, events: false }, filtered: false, scopeComplete: true,

@@ -1,6 +1,21 @@
 import type zh from "../zh/nodes";
 
 export default {
+  workspaceRoot: {
+    label: "Workspace root",
+    default: "Default",
+    change: "Change",
+    path: "Native absolute path",
+    save: "Save",
+    cancel: "Cancel",
+    restore: "Restore default",
+    newAllocations: "The root applies to new inbound workspaces and repository caches.",
+    invalid: "Enter a valid native absolute path with enough room for managed directories.",
+    unsafe: "The node could not verify that this location is safe to use as a workspace root.",
+    unavailable: "The workspace root is unavailable.",
+    windowsBudget: "The current managed path uses {{units}} Windows UTF-16 units. The recommended limit is 120.",
+    toolchainRisk: "Spaces or non-ASCII characters can affect scientific computing tools.",
+  },
   canvas: "Mesh topology canvas",
   disabledTitle: "Mesh is off",
   disabledDescription: "Enable Mesh to connect your own devices through Bridges.",

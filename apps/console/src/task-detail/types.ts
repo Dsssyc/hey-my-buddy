@@ -1,7 +1,7 @@
 import type { Reason } from "../reason";
 import type { InputFailure } from "./input-failure";
 import type { MacroTaskTimeline, TimelineRow } from "../macro-task-types";
-import type { Actor, ActivityPhase, BlockingTask, ExecutionTarget, ProviderRejection, RoutingMode, Task, TokenUsage } from "../types";
+import type { Actor, ActivityPhase, BlockingTask, Checkout, ExecutionTarget, ProviderRejection, RoutingMode, Task, TokenUsage } from "../types";
 
 /** One buddy as the board records it, including any projected node and buddy aliases. */
 export type Buddy = { nodeId?: string; nodeAlias?: string; alias?: string | null; harness: string; provider: string; model: string; effort: string };
@@ -21,7 +21,7 @@ export type Turn = {
   buddy: Buddy | null;
   /** The frozen route of this turn; null when it was not recorded. */
   routing: { decisionId: string | null; buddyRevision: number } | null;
-  checkout: "none" | "worktree" | "existing";
+  checkout: Checkout;
   projectKind: "git" | "folder";
   access: "read" | "write" | "full";
   tokenUsage: TokenUsage | null;
@@ -132,7 +132,7 @@ export type Workflow = {
   blockingTask?: BlockingTask;
   state: string;
   buddy: Buddy | null;
-  checkout: "none" | "worktree" | "existing";
+  checkout: Checkout;
   projectKind: "git" | "folder";
   unsealedChanges: boolean;
   delegationAuthority: boolean;

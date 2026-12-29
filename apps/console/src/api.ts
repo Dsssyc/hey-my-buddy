@@ -101,15 +101,27 @@ export function readVerificationText(verifiedAtMs: number | null | undefined): s
     : i18n.t("common:snapshot.unverified");
 }
 
-/* ---- 0.16.0 storage wire shapes (docs/reference/operations.md) ---- */
+/* ---- Storage plans and receipts (docs/reference/operations.md) ---- */
 
 const storageCategorySchema = z.looseObject({
   id: z.string().min(1), bytes: safeCount, reclaimableBytes: safeCount, count: safeCount, eligibleCount: safeCount, reasons: z.array(z.string()),
 });
 export type StorageCategory = z.infer<typeof storageCategorySchema>;
+const storageIdentity = {
+  id: z.string().min(1), path: z.string().nullish(),
+  workspaceId: z.string().optional(), nodeId: z.string().optional(), macroTaskId: z.string().optional(),
+  missingAtPath: z.boolean().optional(),
+};
 const storageCandidateSchema = z.looseObject({
-  id: z.string().min(1), category: z.string().min(1), path: z.string(), bytes: safeCount, eligible: z.boolean(), reasons: z.array(z.string()),
+  ...storageIdentity, category: z.string().min(1), bytes: safeCount.nullable(),
+  eligible: z.boolean(), reasons: z.array(z.string()),
+  nodeAlias: z.string().optional(), nodeLedgerId: z.string().nullish(), macroTitle: z.string().optional(),
+  state: z.string().optional(), fingerprint: z.string().nullish(), measuredAt: dateString.nullish(),
+  remoteState: z.string().optional(), warning: z.string().optional(), neverDispatched: z.boolean().optional(),
+  ledgerId: z.string().optional(), boardId: z.string().optional(), cacheId: z.string().optional(),
+  authorizationEpoch: safeCount.optional(),
 });
+export type StorageCandidate = z.infer<typeof storageCandidateSchema>;
 const storageOrphanProcessSchema = z.looseObject({ pid: z.int().positive(), kind: z.string(), stateDir: z.string().nullable(), runtimeDir: z.string().nullable() });
 export type StorageOrphanProcess = z.infer<typeof storageOrphanProcessSchema>;
 const storagePlanSchema = z.looseObject({
@@ -120,8 +132,8 @@ const storagePlanSchema = z.looseObject({
 export type StoragePlan = z.infer<typeof storagePlanSchema>;
 const storageApplyResultSchema = z.looseObject({
   planId: z.string().min(1), removedBytes: safeCount, complete: z.literal(true),
-  removed: z.array(z.looseObject({ id: z.string().min(1), path: z.string(), bytes: safeCount })),
-  skipped: z.array(z.looseObject({ id: z.string().min(1), path: z.string(), reasons: z.array(z.string()) })),
+  removed: z.array(z.looseObject({ ...storageIdentity, bytes: safeCount })),
+  skipped: z.array(z.looseObject({ ...storageIdentity, reasons: z.array(z.string()) })),
 });
 export type StorageApplyResult = z.infer<typeof storageApplyResultSchema>;
 
@@ -502,12 +514,10 @@ export function createApi(prefix: string, fetcher: typeof fetch = fetch) {
       }
     },
     /**
-     * `storage_plan` (0.16.0): a private, expiring reclamation plan. It scans
-     * disk, so the panel only ever calls it on an explicit 检查占用 click —
-     * never on page entry and never from the 3-second refresh.
+     * An explicit storage check. Including a macro task requests remote measurement.
      */
-    async storagePlan(csrfToken: string): Promise<StoragePlan> {
-      return parseStoragePlan(await command("storage_plan", {}, csrfToken));
+    async storagePlan(csrfToken: string, params: { macroTaskId?: string; nodeId?: string } = {}): Promise<StoragePlan> {
+      return parseStoragePlan(await command("storage_plan", params, csrfToken));
     },
     /**
      * `storage_apply` (0.16.0): applies one exact confirmed plan. The command

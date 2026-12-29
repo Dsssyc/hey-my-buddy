@@ -125,6 +125,10 @@ export default {
     paths: "改动路径",
   },
   delivery: {
+    historicalRemote: "历史远端微任务",
+    scratchWorkspace: "改动位于远端临时工作区，微任务验收或取消后自动回收。",
+    scratchSave: "黑板不另存目录副本。若有唯一产物，请在验收或取消微任务前带回或保存。",
+    macroWorkspace: "改动位于该节点上的宏任务共享工作区，随宏任务保留至主动清空或宏任务删除。",
     reviewNote: "核对说明",
     sealedEvidence: "封存证据", integrationSource: "整合来源", fixedResult: "固定结果",
     workerCommits: "Worker 提交区间", fixedPatch: "固定补丁", snapshotSha: "快照摘要", tree: "树",

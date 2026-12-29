@@ -10,6 +10,7 @@ import { BridgePicker, ConfirmNodeAction, DirectionToggle, Facts, InlineAlias, I
 import { formatPairingCountdown, type MeshSharing } from "./use-mesh-sharing";
 import type { NodeActions } from "./use-node-actions";
 import { stopBinding, type InboundExecution, type NodesLive, type PairingDirection } from "./types";
+import { WorkspaceRootDialog } from "./WorkspaceRootDialog";
 
 export function LocalInspector({ node, live, nodes, enabledCount, actions, sharing, onSetup, active, pairingFocus }: {
   node: ExecutionNode; live: NodesLive; nodes: ExecutionNode[]; enabledCount: number; actions: NodeActions; sharing: MeshSharing;
@@ -56,6 +57,9 @@ export function LocalInspector({ node, live, nodes, enabledCount, actions, shari
           onSave={async nodeAlias => Boolean(await actions.run("node_rename", { nodeId: node.nodeId, nodeAlias }, { snapshot: true }))} />],
         [t("id"), <CopyableIdentifier value={node.nodeId} />],
         [t("platform"), <code>{node.platform} / {node.arch}</code>],
+        [t("workspaceRoot.label"), live.workspaceRoot
+          ? <WorkspaceRootDialog root={live.workspaceRoot} platform={node.platform} actions={actions} active={active} />
+          : <span className="text-ink3">{t("workspaceRoot.unavailable")}</span>],
       ]} />
       <NodeBuddyEntry nodeId={node.nodeId} enabledCount={enabledCount} />
     </InspectorSection>

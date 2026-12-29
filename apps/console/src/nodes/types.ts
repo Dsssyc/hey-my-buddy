@@ -36,6 +36,12 @@ const c4Status = z.strictObject({
 });
 export type C4Status = z.infer<typeof c4Status>;
 
+export const workspaceRootSchema = z.strictObject({
+  workspaceRoot: z.string().nullable(), defaultRoot: nonblankString, defaultCacheRoot: nonblankString,
+  windowsUtf16Units: safeCount, windowsRemainingUnits: z.int(), warnings: z.array(z.string()),
+});
+export type WorkspaceRoot = z.infer<typeof workspaceRootSchema>;
+
 export const nodesLiveSchema = z.strictObject({
   boardId: nonblankString,
   bridges: z.array(bridgeViewSchema),
@@ -44,6 +50,7 @@ export const nodesLiveSchema = z.strictObject({
   activeExecutionsByNode: z.record(nonblankString, safeCount),
   activeInvites: z.array(activeInvite),
   authRevokedNodeIds: z.array(nonblankString),
+  workspaceRoot: workspaceRootSchema.nullable(),
 });
 
 export type NodesLive = z.infer<typeof nodesLiveSchema>;

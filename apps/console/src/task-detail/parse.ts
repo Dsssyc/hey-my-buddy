@@ -2,7 +2,7 @@ import i18n from "i18next";
 import { z } from "zod";
 import { ApiError } from "../api";
 import { parseActor } from "../actor";
-import { blockingTaskSchema, executionTargetSchema } from "../types";
+import { blockingTaskSchema, CHECKOUT_MODES, executionTargetSchema } from "../types";
 import { isReason } from "../reason";
 import type { Reason } from "../reason";
 import { parseInputFailure } from "./input-failure";
@@ -153,7 +153,7 @@ function parseTurn(value: unknown): Turn {
     state: str(turn.state, "turn.state"), disposition: strOrNull(turn.disposition, "turn.disposition"),
     createdAt: str(turn.createdAt, "turn.createdAt"), updatedAt: str(turn.updatedAt, "turn.updatedAt"),
     buddy: parseBuddy(turn.buddy, "turn.buddy"),
-    checkout: oneOf(turn.checkout, ["none", "worktree", "existing"] as const, "turn.checkout"),
+    checkout: oneOf(turn.checkout, CHECKOUT_MODES, "turn.checkout"),
     projectKind: oneOf(turn.projectKind, ["git", "folder"] as const, "turn.projectKind"),
     access: oneOf(turn.access, ["read", "write", "full"] as const, "turn.access"),
     routing: routing && { decisionId: strOrNull(routing.decisionId, "turn.routing"), buddyRevision: int(routing.buddyRevision, "turn.routing") },
@@ -356,7 +356,7 @@ export function parseWorkflow(value: unknown, runId: string): Workflow {
     runId, taskRevision: int(taskSummary.revision, "workflow.task.revision"), state: str(workflow.state, "workflow.state"),
     blockingTask: parseBlockingTask(workflow.blockingTask, "workflow.blockingTask"),
     buddy: parseBuddy(workflow.buddy, "workflow.buddy"),
-    checkout: oneOf(workflow.checkout, ["none", "worktree", "existing"] as const, "workflow.checkout"),
+    checkout: oneOf(workflow.checkout, CHECKOUT_MODES, "workflow.checkout"),
     projectKind: oneOf(project.kind, ["git", "folder"] as const, "workflow.project.kind"),
     unsealedChanges: workflow.unsealedChanges === true,
     delegationAuthority: bool(workflow.delegationAuthority, "workflow.delegationAuthority"),
@@ -636,7 +636,7 @@ function parseLineage(value: unknown): Rec {
 export function parseTask(value: unknown, runId: string): TaskView {
   const task = rec(value, "task");
   if (task.runId !== runId) refuse("task.runId");
-  for (const key of ["task", "state", "cwd", "createdAt", "updatedAt"]) str(task[key], `task.${key}`);
+  for (const key of ["task", "state", "createdAt", "updatedAt"]) str(task[key], `task.${key}`);
   for (const key of ["acceptedAt", "reviewRejectedAt", "reviewRejectionNote", "activeAttemptId", "terminationReason"]) strOrNull(task[key], `task.${key}`);
   const lineage = parseLineage(task.lineage);
   const workflow = rec(task.workflow, "task.workflow");
@@ -644,7 +644,9 @@ export function parseTask(value: unknown, runId: string): TaskView {
   parseBlockingTask(task.blockingTask, "task.blockingTask");
   parseBlockingTask(workflow.blockingTask, "task.workflow.blockingTask");
   for (const key of ["title", "macroTaskId"]) strOrNull(workflow[key], `task.workflow.${key}`);
-  oneOf(workflow.checkout, ["none", "worktree", "existing"] as const, "task.workflow.checkout");
+  const checkout = oneOf(workflow.checkout, CHECKOUT_MODES, "task.workflow.checkout");
+  if (checkout === "none") strOrNull(task.cwd, "task.cwd");
+  else str(task.cwd, "task.cwd");
   oneOf(workflow.projectKind, ["git", "folder"] as const, "task.workflow.projectKind");
   if (workflow.cancellation !== undefined && workflow.cancellation !== null) parseCancellation(workflow.cancellation);
   if (workflow.interruption !== undefined && workflow.interruption !== null) parseInterruption(workflow.interruption);

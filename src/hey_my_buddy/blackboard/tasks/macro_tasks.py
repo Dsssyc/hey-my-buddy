@@ -886,9 +886,17 @@ def macro_task_timeline(store, params: dict) -> dict:
     with store.db.read() as connection:
         observed_at = store.now()
         head = _head(connection)
+        remote_workspaces = []
         if group_id.startswith("macro-"):
             if connection.execute("SELECT 1 FROM macro_tasks WHERE macro_task_id=?", (group_id,)).fetchone() is None:
                 raise BoardError("NOT_FOUND", "Unknown macroTaskId", macroTaskId=group_id)
+            remote_workspaces = [dict(row) for row in connection.execute(
+                "SELECT w.workspace_id AS workspaceId, w.node_id AS nodeId,"
+                " COALESCE(n.alias, n.node_name) AS nodeAlias, w.state, w.created_at AS createdAt"
+                " FROM remote_managed_workspaces w JOIN execution_nodes n USING (node_id)"
+                " WHERE w.macro_task_id=? AND w.state!='cleaned'"
+                " ORDER BY COALESCE(n.alias, n.node_name), w.workspace_id", (group_id,),
+            )]
         else:
             root = connection.execute(
                 "SELECT macro_task_id FROM workflow_runs WHERE run_id=?", (group_id[len("run:"):],)
@@ -927,6 +935,7 @@ def macro_task_timeline(store, params: dict) -> dict:
     filtered = bool(applied)
     return {
         "macroTask": summary,
+        "remoteWorkspaces": remote_workspaces,
         "observedAt": observed_at,
         "cursor": head,
         "rows": rows,

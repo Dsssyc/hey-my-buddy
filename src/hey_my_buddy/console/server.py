@@ -47,7 +47,7 @@ ACCESS_OPERATIONS = frozenset({"console_access_set", "console_logout", "console_
 #: lock is released after authentication and before the call.
 CONSOLE_NETWORK_OPERATIONS = frozenset({
     "node_pair", "node_account_scope", "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair",
-    "user_policy_publish", "model_catalog_refresh", "capabilities",
+    "user_policy_publish", "model_catalog_refresh", "capabilities", "storage_plan", "storage_apply",
 })
 
 #: Conditional read responses are private to this browser and always revalidate:
@@ -113,6 +113,7 @@ CONSOLE_OPERATIONS = (
     "node_list",
     "node_rename",
     "node_account_scope",
+    "node_workspace_root",
     "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair",
     "inbound_list", "inbound_stop", "inbound_revoke",
     "user_policy_publish",
@@ -166,6 +167,16 @@ STATUS_BY_CODE = {
     "MACRO_TASK_HARNESS_UNAVAILABLE": 409,
     "MACRO_TASK_BUSY": 409,
     "STORAGE_BUSY": 409,
+    "PLAN_EXPIRED": 409,
+    "STORAGE_CHANGED": 409,
+    "STORAGE_PROTECTED": 409,
+    "STORAGE_UNSAFE": 409,
+    "STORAGE_INCOMPLETE": 503,
+    "NODE_LEDGER_UNBOUND": 409,
+    "NODE_LEDGER_MISMATCH": 409,
+    "WORKSPACE_UNAVAILABLE": 409,
+    "WORKSPACE_UNSAFE": 409,
+    "C4_UNAVAILABLE": 503,
     "TASK_DELETING": 409,
     "MACRO_TASK_DELETING": 409,
     "STALE_GENERATION": 409,

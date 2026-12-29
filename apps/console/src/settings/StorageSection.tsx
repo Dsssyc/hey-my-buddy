@@ -106,7 +106,7 @@ export function StorageSection({ api, csrfToken, connectionError }: {
       {error && <div className="flex items-center gap-3"><p role="alert" className="text-xs text-fail">{error}</p><Hint text={checkHint}><Button variant="outline" aria-disabled={!!checkReason} onClick={() => { if (!checkReason) void requestPlan(); }}>{t("retry")}</Button></Hint>{checked && <p className="text-xs text-ink3">{checked}</p>}</div>}
       {plan && <>
         {(expired || phase === "applied") && <p className="text-xs text-ink3">{t(phase === "applied" ? "applied" : "expired")}</p>}
-        <StorageTable categories={categories} />
+        <StorageTable categories={categories} candidates={plan.candidates} />
         {plan.orphanProcesses.length > 0 && <StorageOrphans processes={plan.orphanProcesses} />}
         {phase === "applied" && result && <StorageOutcome key={commandId} result={result} />}
         {unresolved && <div className="flex flex-wrap items-center gap-3"><p role="status" className="flex items-center gap-2 text-xs text-hand"><StateMark kind="hand" />{t(phase === "unknown" ? "unknown" : "incomplete")}</p><Hint text={connectionError || undefined}><Button variant="outline" size="sm" aria-disabled={!!connectionError} onClick={() => { if (!connectionError) void applyPlan(true); }}>{t("replay")}</Button></Hint></div>}

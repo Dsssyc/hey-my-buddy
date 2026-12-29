@@ -168,6 +168,9 @@ describe("work macro task reads", () => {
       { ...good, observedAt: null }, { ...good, totals: { rows: 6, allRows: 6 } },
       { ...good, truncated: {} }, { ...good, scopeComplete: "yes" }, { ...good, filtered: null },
       { ...good, macroTask: null },
+      { ...good, remoteWorkspaces: undefined },
+      { ...good, remoteWorkspaces: [{ workspaceId: "ws-fixture", nodeId: "node-fixture", nodeAlias: "Fixture",
+        state: "cleaned", createdAt: good.observedAt }] },
     ];
     for (const payload of variants) {
       const api = createApi("/private", vi.fn(async () => new Response(JSON.stringify(payload))) as typeof fetch);

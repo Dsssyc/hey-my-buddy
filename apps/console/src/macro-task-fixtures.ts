@@ -168,6 +168,7 @@ export function macroTaskTimelineFixture(overrides: Partial<MacroTaskTimeline> =
   ];
   return {
     macroTask: macroTaskDetail(),
+    remoteWorkspaces: [],
     observedAt: OBSERVED_AT,
     cursor: 41,
     rows, spans, events,

@@ -1,5 +1,6 @@
 """Work-macro-task grouping is atomic display metadata, never Worker input."""
 import json
+import uuid
 from unittest.mock import patch
 
 from hey_my_buddy.protocol import schemas
@@ -300,6 +301,37 @@ class PendingRootCountTests(WorkflowTestCase):
 
 class MacroTaskReadTests(WorkflowTestCase):
     """macro_task_list / macro_task_timeline are bounded, read-only derivations."""
+
+    def test_remote_storage_clear_changes_only_the_workspace_projection(self):
+        board, first, _second, loose = self.grouped_board()
+        macro_id = first["macroTaskId"]
+        created = board.store.now()
+        workspaces = []
+        for name in ("Zebra fixture", "Alpha fixture"):
+            node_id = str(uuid.uuid4())
+            board.store.pair_node(
+                {"nodeId": node_id, "nodeName": name, "relayRoute": f"hmb-node-{node_id}", "token": "a" * 64,
+                 "bridgeId": "00000000-0000-4000-8000-0000000000bb"},
+                {"nodeName": name, "platform": "linux", "arch": "arm64", "ledgerId": str(uuid.uuid4())},
+            )
+            workspace_id = "ws-" + uuid.uuid4().hex
+            with board.store.db.write() as connection:
+                connection.execute("INSERT INTO remote_managed_workspaces(workspace_id,node_id,macro_task_id,state,created_at)"
+                                   " VALUES(?,?,?,'active',?)", (workspace_id, node_id, macro_id, created))
+            workspaces.append(dict(workspaceId=workspace_id, nodeId=node_id, nodeAlias=name, state="active", createdAt=created))
+        with patch.object(board.store, "node_pool") as node_pool:
+            before = board.call("macro_task_timeline", {"macroTaskId": macro_id})
+            self.assertEqual(before["remoteWorkspaces"], workspaces[::-1])
+            standalone = board.call("macro_task_timeline", {"macroTaskId": f"run:{loose['runId']}"})
+            self.assertEqual(standalone["remoteWorkspaces"], [])
+            node_pool.get.assert_not_called()
+        plan = board.call("storage_plan", {"macroTaskId": macro_id, "nodeId": workspaces[0]["nodeId"]})
+        receipt = board.call("storage_apply", {"planId": plan["planId"], "commandId": "clear-fixture", "confirm": True})
+        self.assertEqual([row["workspaceId"] for row in receipt["removed"]], [workspaces[0]["workspaceId"]])
+        after = board.call("macro_task_timeline", {"macroTaskId": macro_id})
+        self.assertEqual(after["remoteWorkspaces"], workspaces[1:])
+        for key in ("macroTask", "rows", "spans", "events"):
+            self.assertEqual(before[key], after[key], key)
 
     def grouped_board(self):
         board = self.board()

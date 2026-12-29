@@ -287,6 +287,8 @@ export type ProviderRejection = { code: "quota-exceeded" | "rate-limited" | "ove
 
 export const blockingTaskSchema = z.object({ runId: z.string(), title: z.string().nullable(), macroTaskId: z.string().nullable() }).nullable().optional();
 export type BlockingTask = z.infer<typeof blockingTaskSchema>;
+export const CHECKOUT_MODES = ["existing", "worktree", "none", "scratch", "macro"] as const;
+export type Checkout = typeof CHECKOUT_MODES[number];
 
 export type Task = {
   blockingTask?: BlockingTask;
@@ -300,7 +302,7 @@ export type Task = {
   /** The execution the task view's per-attempt facts are about: the one running, and the last one chosen. */
   activeAttemptId?: string | null;
   selectedAttemptId?: string | null;
-  cwd: string;
+  cwd?: string | null;
   revision: number;
   createdAt: string;
   acceptedAt: string | null;
@@ -324,7 +326,7 @@ export type Task = {
   workflow?: {
     state: string;
     awaitingHost: boolean;
-    checkout?: "none" | "worktree" | "existing";
+    checkout?: Checkout;
     projectKind?: "git" | "folder";
     revision: number;
     requestSummary?: string;

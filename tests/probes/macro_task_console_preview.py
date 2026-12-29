@@ -154,6 +154,8 @@ MACRO_PALETTE = "macro-44444444-4444-4444-8444-444444444444"
 MACRO_EMPTY = "macro-66666666-6666-4666-8666-666666666666"
 MACRO_FOLDER = "macro-77777777-7777-4777-8777-777777777777"
 MACRO_DELIVERY = "macro-88888888-8888-4888-8888-888888888888"
+MACRO_REMOTE = "macro-99999999-9999-4999-8999-999999999999"
+REMOTE_RUNS = ("preview-run-macro", "preview-run-scratch", "preview-run-retired-remote")
 STANDALONE = "preview-run-c1"
 STANDALONE_GROUP = f"run:{STANDALONE}"
 # Ordinary regression scenarios also exercise list pagination; authored scenes
@@ -167,6 +169,8 @@ PROJECTS = {
              "label": "dsh-harness"},
     "folder": {"id": "synthetic-preview-folder", "kind": "folder", "path": "/synthetic-preview/field-notes",
                "label": "field-notes"},
+    "retired": {"id": "synthetic-preview-retired", "kind": "folder", "path": None,
+                "label": "历史远端任务 · 54ab"},
 }
 CFG_FLASH = {"harness": "dsh", "provider": "deepseek-official", "model": "deepseek-flash", "effort": "max"}
 CFG_CODEX = {"harness": "codex", "provider": "openai", "model": "gpt-5-codex", "effort": "high"}
@@ -227,7 +231,8 @@ EMIT_LAYOUT = {
                "messages-preview-run-b8.json", "messages-preview-run-b9.json",
                "nodes-live-mesh.json", "nodes-live.json", "runtime-version.json", "tasks.json",
                "timeline-macro-a.json", "timeline-macro-b.json", "timeline-macro-c.json", "timeline-macro-delivery.json",
-               "timeline-macro-empty.json", "timeline-macro-folder.json", "timeline-macro-input.json", "timeline-standalone.json",
+               "timeline-macro-empty.json", "timeline-macro-folder.json", "timeline-macro-input.json",
+               "timeline-macro-remote.json", "timeline-standalone.json",
                "workflow-audit-preview-run-a1.json", "workflow-audit-preview-run-a2.json",
                "workflow-preview-run-a1.json", "workflow-preview-run-a2.json", "workflow-preview-run-a4.json",
                "workflow-preview-run-b1-h1.json", "workflow-preview-run-b1.json", "workflow-preview-run-b10.json",
@@ -240,7 +245,8 @@ EMIT_LAYOUT = {
                "workflow-preview-run-d6.json",
                "workflow-preview-run-git-commits.json", "workflow-preview-run-git-patch.json",
                "workflow-preview-run-input-native.json", "workflow-preview-run-input-preflight.json",
-               "workflow-preview-run-none-read.json", "workflow-preview-run-none-write.json"),
+               "workflow-preview-run-macro.json", "workflow-preview-run-none-read.json", "workflow-preview-run-none-write.json",
+               "workflow-preview-run-retired-remote.json", "workflow-preview-run-scratch.json"),
     "truncated": ("console.json", "macro-tasks.json", "timeline-macro-a.json", "workflow-preview-run-a1.json"),
     "error": ("console.json", "macro-tasks.json", "timeline-macro-a.json", "workflow-preview-run-a1.json"),
     "incompatible": ("snapshot-legacy-single-router.json", "snapshot-missing-session.json",
@@ -261,7 +267,8 @@ ALLOWED_OPERATIONS = (
     "macro_task_deletion_preview", "macro_task_delete", "cooling_clear", "profile_start",
     "concurrency_group_create", "concurrency_group_update", "concurrency_group_assign", "concurrency_group_delete",
     "cooling_group_create", "cooling_group_update", "cooling_group_assign", "cooling_group_delete",
-    "node_list", "node_rename", "node_pair", "node_revoke", "node_account_scope", "harness_set",
+    "node_list", "node_rename", "node_pair", "node_revoke", "node_account_scope", "node_workspace_root", "harness_set",
+    "storage_plan", "storage_apply",
     "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair", "inbound_list", "inbound_stop", "inbound_revoke",
 )
 #: Operations the 0.15.1 read-only repair removed from the browser surface.
@@ -281,7 +288,8 @@ STATUS_BY_CODE = {"INVALID_ARGUMENT": 400, "PAIRING_NOT_FOUND": 404, "C4_UNAVAIL
                   "REVISION_CONFLICT": 409, "CONFLICT": 409, "ALIAS_CONFLICT": 409, "PAIRING_CONFLICT": 409,
                   "BRIDGE_TOKEN_MISMATCH": 409, "BRIDGE_IN_USE": 409, "MACRO_TASK_NOT_SETTLED": 409,
                   "SESSION_NOT_INTEGRATED": 501, "SESSION_NOT_RECORDED": 404,
-                  "SESSION_DELETED": 410, "SESSION_INVALID_RECORD": 422, "SESSION_UNREADABLE": 500}
+                  "SESSION_DELETED": 410, "SESSION_INVALID_RECORD": 422, "SESSION_UNREADABLE": 500,
+                  "PLAN_EXPIRED": 409, "STORAGE_INCOMPLETE": 503, "WORKSPACE_UNSAFE": 409, "WORKSPACE_UNAVAILABLE": 409}
 
 SESSION_LONG = ("preview-run-a1", "att-a1-2")
 SESSION_VERY_LONG = ("preview-run-a1-h1", "att-h1-2")
@@ -292,8 +300,9 @@ SESSION_CLAUDE = ("preview-run-b10", "att-b10-1")
 SESSION_ZCODE = ("preview-run-b1", "att-b1-2")
 SESSION_ZCODE_OLD = ("preview-run-b1", "att-b1-1")
 SESSION_DSH = ("preview-run-b9", "att-b9-2")
+SESSION_MACRO_REMOTE = ("preview-run-macro", "att-preview-run-macro")
 SESSION_PAIRS = (SESSION_LONG, SESSION_VERY_LONG, SESSION_RUNNING, SESSION_ROUTER, SESSION_ROUTER_REVIEW,
-                 SESSION_CLAUDE, SESSION_ZCODE, SESSION_ZCODE_OLD, SESSION_DSH)
+                 SESSION_CLAUDE, SESSION_ZCODE, SESSION_ZCODE_OLD, SESSION_DSH, SESSION_MACRO_REMOTE)
 SESSION_ERRORS = {
     ("preview-run-a2", "att-a2-1"): (501, "SESSION_NOT_INTEGRATED", "session.not-integrated",
                                        "Session projection is not integrated for this harness"),
@@ -381,6 +390,11 @@ def extra_mesh_node(node_id: str, name: str, bridge_id: str) -> dict:
 
 MESH_NODES = (extra_mesh_node(BRIDGE_NODE_ID, "Singapore GPU", SECOND_BRIDGE_ID),
               extra_mesh_node(OFFLINE_NODE_ID, "Lab ARM box", PREVIEW_BRIDGE_ID))
+REMOTE_WORKSPACES = tuple(
+    {"workspaceId": f"ws-{index:032x}", "nodeId": node["nodeId"], "nodeAlias": node["alias"],
+     "state": "active", "createdAt": instant(0, index)}
+    for index, node in enumerate((MESH_NODES[0], REMOTE_NODE), 1)
+)
 TICKET_PEER = {"nodeId": TICKET_NODE_ID, "nodeName": "Dev VM", "platform": "linux", "arch": "x86_64",
                "boardId": "00000000-0000-4000-8000-000000000057", "contractVersion": "0.86.0",
                "relayRoute": f"hmb-node-{TICKET_NODE_ID}"}
@@ -414,6 +428,8 @@ def execution_target(state: PreviewState | None = None, run_id: str | None = Non
 
 
 def execution_node(state: PreviewState | None = None, run_id: str | None = None) -> dict:
+    if run_id in REMOTE_RUNS:
+        return REMOTE_NODE
     node_id = REMOTE_NODE_ID if state is not None and state.multinode and run_id == "preview-run-a1" else EXECUTION_NODE_ID
     return next(node for node in execution_nodes(state) if node["nodeId"] == node_id)
 
@@ -461,12 +477,26 @@ def bridge_views(state: PreviewState | None = None) -> list[dict]:
             for item in state.mesh_bridges]
 
 
+def workspace_root_view(path: str | None) -> dict:
+    default_root = "/synthetic-preview/state/workspaces"
+    base = path.rstrip("/") + "/hmb" if path else default_root
+    units = len((base + "/w-aaaaaaaaaaaaaa-000001/work.removing").encode("utf-16-le")) // 2
+    warnings = []
+    if units > 120:
+        warnings.append("The managed removal path exceeds the recommended 120 Windows UTF-16 units.")
+    if path and (not path.isascii() or any(char.isspace() for char in path)):
+        warnings.append("Spaces or non-ASCII characters in the workspace root may affect scientific computing tools.")
+    return {"workspaceRoot": path, "defaultRoot": default_root, "defaultCacheRoot": "/synthetic-preview/state/r",
+            "windowsUtf16Units": units, "windowsRemainingUnits": 259 - units, "warnings": warnings}
+
+
 def nodes_live(state: PreviewState | None = None) -> dict:
     bridges = bridge_views(state)
     result = {"boardId": PREVIEW_BOARD_ID, 'bridges': bridges,
               'c4': {'available': True, 'version': '0.9.0-rc.8', 'pinnedVersion': '0.9.0-rc.8',
                      'minimumVersion': '0.9.0-rc.8', 'source': 'private'}, "inboundPeers": [],
-              "inboundExecutions": [], "activeExecutionsByNode": {}, "activeInvites": [], "authRevokedNodeIds": []}
+              "inboundExecutions": [], "activeExecutionsByNode": {}, "activeInvites": [], "authRevokedNodeIds": [],
+              "workspaceRoot": workspace_root_view(state.workspace_root if state is not None else None)}
     if state is None or not bridges:
         return result
     state.active_invites = {key: invite for key, invite in state.active_invites.items()
@@ -1566,6 +1596,23 @@ def build_runs() -> dict[str, dict]:
                                     generation=1, disposition="completed", turn_index=1)],
                         artifacts=[result_artifact(artifact_id, run_id, attempt_id, access=access)],
                         markers=[marker(start, "dispatch", actor=host_actor())]))
+    for checkout, run_id, title, project in zip(
+        ("macro", "scratch", "none"), REMOTE_RUNS,
+        ("远端宏任务计算", "远端临时计算", "已归档的远端微任务"), ("folder", "folder", "retired"),
+    ):
+        start, end = instant(-21, 0), instant(-21, 2)
+        attempt_id, artifact_id = f"att-{run_id}", f"result-{run_id}"
+        runs.append(run(run_id, project=project, group=MACRO_REMOTE if checkout == "macro" else None,
+                        title=title, title_source="title", task_text=title, created=start, updated=end,
+                        state="accepted", status="completed", category="ended", accepted=end,
+                        buddy=CFG_CODEX, result=True, checkout=checkout,
+                        attempts=[attempt(attempt_id, 1, "finished", True, start, end, CFG_CODEX, result="合成固定结果。")],
+                        spans=[span(f"execution:{attempt_id}", "execution", start, end, "finished",
+                                    attempt_id=attempt_id, buddy=CFG_CODEX, confirmed=True,
+                                    generation=1, disposition="completed", turn_index=1)],
+                        artifacts=[result_artifact(artifact_id, run_id, attempt_id, access="write")],
+                        markers=[marker(start, "dispatch", actor=host_actor()),
+                                 marker(end, "accept", actor=host_actor(), artifact_id=artifact_id, verdict="accepted")]))
     for source, minute in (("commits", 34), ("patch", 42)):
         run_id = f"preview-run-git-{source}"
         attempt_id = f"att-git-{source}-1"
@@ -1632,7 +1679,8 @@ def index_runs(runs: list[dict]) -> dict:
             elif entry["state"] in ("failed", "interrupted"):
                 entry["category"] = "active" if by_id[root]["leadOwner"] else "host"
         entry["requestId"] = entry.get("requestId") or f"request-{entry['runId']}"
-        entry["cwd"] = (PROJECTS[entry["project"]]["path"] if entry["checkout"] == "none"
+        entry["cwd"] = ("." if entry["runId"] in REMOTE_RUNS else
+                        PROJECTS[entry["project"]]["path"] if entry["checkout"] == "none"
                         else f"/synthetic-preview/checkouts/{entry['runId']}")
         project = PROJECTS[entry["project"]] if entry["project"] else None
         routing_owner = by_id[entry["parentRunId"]] if entry["adapter"] == "decision" else None
@@ -1716,6 +1764,9 @@ MACRO_TASKS = {
     MACRO_DELIVERY: {"title": "校验导入", "goal": {"body": "核对 Worker 提交和固定补丁的交付来源。",
                                                   "revision": 1, "createdAt": instant(9, 0)},
                      "project": "alpha", "createdAt": instant(9, 0)},
+    MACRO_REMOTE: {"title": "远端工作区核对", "goal": {"body": "验证远端计算的固定结果。",
+                                                  "revision": 1, "createdAt": instant(-21, 0)},
+                   "project": "folder", "createdAt": instant(-21, 0)},
 }
 
 
@@ -1749,6 +1800,10 @@ class PreviewState:
         self.quota_receipts: dict[tuple[str, str], tuple[dict, dict]] = {}
         self.node_changes = 0
         self.harness_paths: dict[tuple[str, str], str | None] = {}
+        self.workspace_root: str | None = None
+        self.storage_plans: dict[str, dict] = {}
+        self.storage_receipts: dict[str, dict] = {}
+        self.cleared_storage: set[str] = set()
         self.work_control_receipts: dict[str, tuple[str, dict, dict]] = {}
         self.policy_receipts: dict[str, tuple[bytes, dict]] = {}
         self.policy_db: sqlite3.Connection | None = None
@@ -2010,6 +2065,8 @@ def session_events(pair: tuple[str, str]) -> list[dict]:
                               content=session_text("合成平台路径的编码是否一致？")),
                 session_event(attempt_id, "agent_message_chunk",
                               content=session_text("一致。合成样例里的路径可以正常读取。"))]
+    if pair == SESSION_MACRO_REMOTE:
+        return [session_event(attempt_id, "agent_message_chunk", content=session_text("远端计算完成，固定结果已交付。"))]
     if pair == SESSION_ROUTER:
         return [session_event(attempt_id, "user_message_chunk",
                               content=session_text("ROLE: Router buddy\n为合成任务选择执行 buddy。")),
@@ -2124,12 +2181,10 @@ def deletion_scope(group: str) -> dict:
     return {
         "artifacts": {"count": len({item["artifactId"] for entry in entries for item in artifact_views(entry)}),
                       "bytes": 16384 if group == MACRO_C else 0 if group == MACRO_EMPTY else None},
-        "sessions": {"count": {MACRO_A: 7, MACRO_B: 9, MACRO_C: 1, MACRO_INPUT: 0, STANDALONE_GROUP: 2,
-                               MACRO_PALETTE: 0, MACRO_EMPTY: 0, MACRO_FOLDER: 0, MACRO_DELIVERY: 0}[group],
+        "sessions": {"count": {MACRO_A: 7, MACRO_B: 9, MACRO_C: 1, STANDALONE_GROUP: 2, MACRO_REMOTE: 1}.get(group, 0),
                      "bytes": 0 if group == MACRO_EMPTY else None},
-        "checkouts": sum(entry["checkout"] != "none" for entry in entries),
-        "gitRefs": {MACRO_A: 15, MACRO_B: 27, MACRO_C: 0, MACRO_INPUT: 0, STANDALONE_GROUP: 6,
-                    MACRO_PALETTE: 0, MACRO_EMPTY: 0, MACRO_FOLDER: 0, MACRO_DELIVERY: 2}[group],
+        "checkouts": sum(entry["checkout"] in ("existing", "worktree") for entry in entries),
+        "gitRefs": {MACRO_A: 15, MACRO_B: 27, STANDALONE_GROUP: 6, MACRO_DELIVERY: 2}.get(group, 0),
     }
 
 
@@ -2350,7 +2405,7 @@ def turn_view(entry: dict, item: dict, state: PreviewState | None = None) -> dic
         "sessionId": None, "state": item["turnState"] or ("returned" if item["state"] == "finished" else "open"),
         "disposition": item["disposition"], "createdAt": item["startedAt"],
         "updatedAt": item["finishedAt"] or item["startedAt"],
-        "buddy": buddy_view(item["buddy"], state),
+        "buddy": buddy_view(item["buddy"], state, entry["runId"]),
         "routing": ({"decisionId": entry["routing"]["decisionId"], "buddyRevision": 2}
                     if entry["routing"] and entry["routing"]["decisionId"]
                     and item["turnIndex"] == len(entry["attempts"])
@@ -2418,7 +2473,7 @@ def workflow_view(entry: dict, state: PreviewState | None = None) -> dict:
         "executionWorkspace": {"kind": entry["checkout"], "access": entry["access"],
                                "cwd": entry["cwd"], "projectId": PROJECTS[entry["project"]]["id"] if entry["project"] else None,
                                "integrator": False},
-        **({"unsealedChanges": True} if entry["checkout"] == "none" and entry["access"] == "write" else {}),
+        **({"unsealedChanges": True} if entry["checkout"] in ("none", "scratch", "macro") and entry["access"] != "read" else {}),
         "state": entry["state"], "status": entry["status"],
         "queueReason": "awaiting-owned" if entry["state"] == "waiting-owned" else None,
         "awaitingHost": entry["state"] == "awaiting-host",
@@ -2459,7 +2514,7 @@ def workflow_view(entry: dict, state: PreviewState | None = None) -> dict:
                        "projectId": PROJECTS[entry["project"]]["id"], "projectKind": PROJECTS[entry["project"]]["kind"],
                        "access": entry["access"], "integrator": False,
                        **({"unsealedChanges": True} if entry["access"] == "write" else {})}
-                      if entry["checkout"] == "none" else
+                      if entry["checkout"] == "none" else None if entry["checkout"] in ("scratch", "macro") else
                       {"workspaceId": f"ws-{entry['runId']}", "path": entry["cwd"], "kind": "worktree",
                        "access": "write", "inputCommit": digest(f"{entry['runId']}-input")[:40],
                        "manifestSha256": digest(f"{entry['runId']}-workspace")}),
@@ -2635,7 +2690,7 @@ def matches(entry: dict, applied: dict) -> bool:
     """The fixture member predicate: project/host/query and the shared filters."""
     if applied.get("query"):
         buddy = entry["buddy"] or {}
-        project_path = PROJECTS[entry["project"]]["path"] if entry["project"] else ""
+        project_path = (PROJECTS[entry["project"]]["path"] or PROJECTS[entry["project"]]["label"]) if entry["project"] else ""
         haystack = " ".join((entry["runId"], entry["title"] or "", project_path,
                              buddy.get("harness", ""), buddy.get("model", ""))).casefold()
         if applied["query"].casefold() not in haystack:
@@ -2682,7 +2737,7 @@ def preview_list_rows(applied: dict, state: PreviewState | None) -> list[dict]:
                "rootRunIds": [], "counts": {**template["counts"], "roots": 1,
                                             "accepted": 1, "failed": 0, "active": 0, "host": 0,
                                             "review": 0, "ended": 1, "unfinished": 0, "delivered": 0}}
-        if applied.get("query") and applied["query"].casefold() not in (row["title"] + " " + row["project"]["path"]).casefold():
+        if applied.get("query") and applied["query"].casefold() not in (row["title"] + " " + row["project"]["label"]).casefold():
             continue
         if applied.get("filter") in ("active", "host", "review"):
             continue
@@ -2765,6 +2820,7 @@ def macro_task_timeline(params: dict, scenario: str, state: PreviewState | None 
     return {
         "macroTask": {**macro_task_summary(group, matching, state),
                       "goal": MACRO_TASKS[group]["goal"] if group.startswith("macro-") else None},
+        "remoteWorkspaces": available_remote_workspaces(state) if group == MACRO_REMOTE else [],
         "observedAt": OBSERVED_AT,
         "cursor": state.cursor if state is not None else FIXTURES["head"], "rows": [timeline_row(entry, state) for entry in shown],
         "spans": spans, "events": markers,
@@ -2774,6 +2830,84 @@ def macro_task_timeline(params: dict, scenario: str, state: PreviewState | None 
         "scopeComplete": not applied and not any(truncated.values()),
     }
 
+
+def available_remote_workspaces(state: PreviewState | None) -> list[dict]:
+    cleared = state.cleared_storage if state is not None else ()
+    return [workspace.copy() for workspace in REMOTE_WORKSPACES if workspace["workspaceId"] not in cleared]
+
+
+def preview_storage_plan(params: dict, state: PreviewState) -> dict:
+    macro_id = params.get("macroTaskId")
+    if macro_id is not None:
+        if macro_id not in MACRO_TASKS or macro_id in state.deleted:
+            raise PreviewError("NOT_FOUND", "Unknown macro task")
+        rows = available_remote_workspaces(state) if macro_id == MACRO_REMOTE else []
+    else:
+        rows = available_remote_workspaces(state) if MACRO_REMOTE not in state.deleted else []
+    now = datetime.now(timezone.utc)
+    candidates = []
+    for workspace in rows:
+        if params.get("nodeId", workspace["nodeId"]) != workspace["nodeId"]:
+            continue
+        missing = macro_id is not None and workspace["nodeId"] == BRIDGE_NODE_ID
+        measured = macro_id is not None
+        candidates.append({
+            **workspace, "id": workspace["workspaceId"], "category": "remote-workspaces",
+            "macroTaskId": MACRO_REMOTE, "macroTitle": MACRO_TASKS[MACRO_REMOTE]["title"],
+            "nodeLedgerId": str(uuid.UUID(int=1)), "bytes": (0 if missing else 2_097_152) if measured else None,
+            "fingerprint": digest(workspace["workspaceId"]) if measured and not missing else None,
+            "measuredAt": now.isoformat() if measured else None, "remoteState": ("missing" if missing else "present") if measured else "unknown",
+            "missingAtPath": missing, "neverDispatched": False, "eligible": measured,
+            "reasons": [] if measured else ["retained-macro-workspace"],
+            "warning": "Files you place in the managed directory will also be removed when it is cleared.",
+        })
+    categories = ["remote-workspaces"]
+    if macro_id is None:
+        for index, category in enumerate(("inbound-workspaces", "repository-caches", "backup"), 1):
+            categories.append(category)
+            if category not in state.cleared_storage:
+                candidates.append({"id": category, "category": category, "path": f"/synthetic-preview/storage/{category}",
+                                   "eligible": category != "backup", "bytes": index * 1024,
+                                   "reasons": ["durable-record"] if category == "backup" else []})
+    summaries = []
+    for category in categories:
+        items = [item for item in candidates if item["category"] == category]
+        eligible = [item for item in items if item["eligible"]]
+        summaries.append({"id": category, "bytes": sum(item["bytes"] or 0 for item in items), "count": len(items),
+                          "reclaimableBytes": sum(item["bytes"] or 0 for item in eligible), "eligibleCount": len(eligible),
+                          "reasons": sorted({reason for item in items for reason in item["reasons"]})})
+    plan = {"planId": f"stg-{uuid.uuid4().hex}", "createdAt": now.isoformat(), "expiresAt": (now + timedelta(minutes=15)).isoformat(),
+            "categories": summaries, "candidates": candidates, "orphanProcesses": []}
+    state.storage_plans[plan["planId"]] = plan
+    return plan
+
+
+def preview_storage_apply(params: dict, state: PreviewState) -> dict:
+    plan_id, command_id = params["planId"], params["commandId"]
+    receipt = state.storage_receipts.get(command_id)
+    if receipt is not None:
+        if receipt["planId"] != plan_id:
+            raise PreviewError("CONFLICT", "This command belongs to another storage plan")
+        return receipt
+    plan = state.storage_plans.get(plan_id)
+    if plan is None:
+        raise PreviewError("NOT_FOUND", "Unknown storage plan")
+    if datetime.fromisoformat(plan["expiresAt"]) <= datetime.now(timezone.utc):
+        raise PreviewError("PLAN_EXPIRED", "Storage plan expired")
+    removed, skipped = [], []
+    for row in plan["candidates"]:
+        if not row["eligible"]:
+            continue
+        identity = {name: row[name] for name in ("id", "path", "workspaceId", "nodeId", "macroTaskId", "missingAtPath") if name in row}
+        if row["id"] in state.cleared_storage or row.get("macroTaskId") in state.deleted:
+            skipped.append(identity | {"reasons": ["workspace-changed-replan"]})
+        else:
+            removed.append(identity | {"bytes": row["bytes"]})
+            state.cleared_storage.add(row["id"])
+    receipt = {"planId": plan_id, "removedBytes": sum(row["bytes"] for row in removed), "removed": removed,
+               "skipped": skipped, "complete": True}
+    state.storage_receipts[command_id] = receipt
+    return receipt
 
 
 def buddy_views(state: PreviewState | None = None) -> list[dict]:
@@ -3841,6 +3975,27 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
     if operation not in ALLOWED_OPERATIONS:
         raise PreviewError("METHOD_NOT_FOUND",
                            f"Operation {operation!r} is not available through the console")
+    if operation in ("storage_plan", "storage_apply", "node_workspace_root"):
+        assert state is not None, "storage commands require an instance's PreviewState"
+        if scenario == "error":
+            raise PreviewError("SERVICE_UNAVAILABLE", ERROR_SCENARIO_MESSAGE)
+        from hey_my_buddy.protocol.requests import dump_request, parse_request
+        try:
+            fields = dump_request(parse_request(operation, params, audience="service"))
+        except BoardError as error:
+            raise PreviewError(error.code, error.message, **error.details) from error
+        if operation == "storage_plan":
+            return preview_storage_plan(fields, state)
+        if operation == "storage_apply":
+            return preview_storage_apply(fields, state)
+        if "path" in fields:
+            root = fields["path"]
+            if root and "unsafe" in Path(root).parts:
+                raise PreviewError("WORKSPACE_UNSAFE", "Synthetic ownership refusal")
+            if root and "unavailable" in Path(root).parts:
+                raise PreviewError("WORKSPACE_UNAVAILABLE", "Synthetic external directory is unavailable")
+            state.workspace_root = root
+        return workspace_root_view(state.workspace_root)
     if operation == "user_policy_publish":
         if state is None:
             raise PreviewError("INVALID_ARGUMENT", "a server instance is required")
@@ -4298,7 +4453,7 @@ REQUIRED_KEYS = {
                     "buddy", "acceptedAt", "reviewRejectedAt", "reviewRejectionNote"},
     "TimelineEvent": {"seq", "runId", "kind", "at", "verdict", "state", "strategy", "note", "actor", "attemptId",
                       "requestId", "artifactId"},
-    "MacroTaskTimeline": {"macroTask", "observedAt", "cursor", "rows", "spans", "events", "totals",
+    "MacroTaskTimeline": {"macroTask", "remoteWorkspaces", "observedAt", "cursor", "rows", "spans", "events", "totals",
                           "truncated", "filtered", "scopeComplete"},
     "Message": {"messageId", "taskId", "attemptId", "inquiryId", "direction", "author", "question",
                 "questionBytes", "questionSha256", "state", "reason", "delivery", "answer",
@@ -4902,7 +5057,7 @@ def validate_fixtures() -> list[str]:
                     {"macroTaskId": {"timeline-macro-b.json": MACRO_B, "timeline-macro-c.json": MACRO_C,
                                     "timeline-macro-delivery.json": MACRO_DELIVERY,
                                     "timeline-macro-empty.json": MACRO_EMPTY,
-                                    "timeline-macro-folder.json": MACRO_FOLDER,
+                                    "timeline-macro-folder.json": MACRO_FOLDER, "timeline-macro-remote.json": MACRO_REMOTE,
                                     "timeline-macro-input.json": MACRO_INPUT}.get(
                         entry["path"].split("/", 1)[1], MACRO_A)})
             if request != want:
@@ -4971,7 +5126,7 @@ def emit_fixture_files() -> list[dict]:
                             "preview-run-d5", "preview-run-d5-h1", "preview-run-d5-h2", "preview-run-d6",
                             "preview-run-input-native", "preview-run-input-preflight",
                             "preview-run-none-read", "preview-run-none-write",
-                            "preview-run-git-commits", "preview-run-git-patch"),
+                            "preview-run-git-commits", "preview-run-git-patch", *REMOTE_RUNS),
                  "truncated": ("preview-run-a1",),
                  "error": ("preview-run-a1",)}
     for scenario in EMIT_SCENARIOS:
@@ -5010,7 +5165,7 @@ def emit_fixture_files() -> list[dict]:
                 "accepted", macro_task_timeline({"macroTaskId": MACRO_INPUT}, scenario),
                 request={"macroTaskId": MACRO_INPUT})
             for name, macro_id in (("empty", MACRO_EMPTY), ("folder", MACRO_FOLDER),
-                                   ("delivery", MACRO_DELIVERY)):
+                                   ("delivery", MACRO_DELIVERY), ("remote", MACRO_REMOTE)):
                 add(scenario, f"timeline-macro-{name}.json", "macro-task-timeline", timeline_endpoint, 200,
                     "accepted", macro_task_timeline({"macroTaskId": macro_id}, scenario),
                     request={"macroTaskId": macro_id})

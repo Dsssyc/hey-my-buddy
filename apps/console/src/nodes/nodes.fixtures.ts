@@ -7,6 +7,7 @@ export const emptyLive: NodesLive = {
   c4: { available: true, version: "0.9.0-rc.8", pinnedVersion: "0.9.0-rc.8",
     minimumVersion: "0.9.0-rc.8", source: "private" },
   inboundPeers: [], inboundExecutions: [], activeExecutionsByNode: {}, activeInvites: [], authRevokedNodeIds: [],
+  workspaceRoot: null,
 };
 
 export const liveMesh: NodesLive = {

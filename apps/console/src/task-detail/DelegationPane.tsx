@@ -22,6 +22,9 @@ export function DelegationPane({ step, ctx }: { step: Step; ctx: Context }) {
     return row?.fixes === runId ? displayTitle(row.fixesTitleSource!, row.fixesTitle!).text : runId;
   };
   const project = taskProject(task);
+  const cwd = workflow.cwd ?? task.cwd;
+  const showCwd = workflow.checkout === "existing" || workflow.checkout === "worktree"
+    || (workflow.checkout === "none" && project?.path !== null && cwd?.trim() && cwd.trim() !== ".");
   const leadRunId = task.lineage?.leadOwnership?.leadRunId ?? null;
   const fixes = row?.fixes ?? null;
   const fixedBy = row?.fixedBy ?? [];
@@ -36,7 +39,7 @@ export function DelegationPane({ step, ctx }: { step: Step; ctx: Context }) {
     <Section name={t("delegation.task")}><Fold text={task.task} /></Section>
     <Section name={t("delegation.owner")}>{owner}</Section>
     <Section name={t("delegation.project")}>{project?.label ?? t("delegation.unknownProject")}</Section>
-    <Section name={t("delegation.cwd")}><span className="font-mono text-xs">{workflow.cwd ?? task.cwd}</span></Section>
+    {showCwd && <Section name={t("delegation.cwd")}><span className="font-mono text-xs">{cwd}</span></Section>}
     {leadRunId && <Section name={t("delegation.parent")}><LinkButton onClick={() => ctx.open(leadRunId)}>{title(leadRunId)}</LinkButton></Section>}
     {workflow.delegationAuthority && <Section name={t("delegation.authority")}>{t("delegation.authorityYes")}</Section>}
     {workflow.ownedMicroTasks.length > 0 && <Section name={t("delegation.owned")}>

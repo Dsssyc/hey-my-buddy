@@ -130,6 +130,7 @@ def nodes_live(service) -> dict:
     local_node = getattr(service, "node", None) or getattr(service.store, "local_node", None)
     inbound_peers = []
     inbound_executions = []
+    workspace_root = getattr(local_node, "workspace_root", None)
     if local_node is not None:
         if callable(getattr(local_node, "list_inbound_peers", None)):
             inbound_peers = local_node.list_inbound_peers()
@@ -152,6 +153,7 @@ def nodes_live(service) -> dict:
         "activeExecutionsByNode": active,
         "activeInvites": mesh.active_invites() if mesh is not None else [],
         "authRevokedNodeIds": scheduler.auth_revoked_node_ids() if scheduler is not None else [],
+        "workspaceRoot": workspace_root() if callable(workspace_root) else None,
     }
 
 

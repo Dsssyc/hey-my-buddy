@@ -12,13 +12,15 @@ import { formatDuration, formatList, formatDateTime, formatMoment, formatNumber 
 import { StateMark } from "./components/ui/state-mark";
 import { CopyableIdentifier } from "./components/CopyableIdentifier";
 import { MacroTaskGoal } from "./MacroTaskGoal";
+import { MacroRemoteWorkspaces, type RemoteStorageActions } from "./MacroRemoteWorkspaces";
 import type { ConsoleApi } from "./api";
 
 type Count = { key: "host" | "review" | "active" | "paused" | "accepted" | "failed" | "ended"; mark: "hand" | "review" | "live" | "paused" | "done" | "fail" | "idle"; value: number };
 
 /** One macro task's title, context, state counts and expandable recorded facts. */
-export function MacroTaskOverview({ summary, timeline, loading, stale, active = true, nowMs, readGoals, onBackToList, listToggle }: {
+export function MacroTaskOverview({ summary, timeline, loading, stale, active = true, nowMs, readGoals, remoteStorage, onBackToList, listToggle }: {
   readGoals: ConsoleApi["macroTaskGoals"];
+  remoteStorage?: RemoteStorageActions;
   summary: MacroTaskSummary | null;
   timeline: MacroTaskTimeline | null;
   loading: boolean;
@@ -99,6 +101,8 @@ export function MacroTaskOverview({ summary, timeline, loading, stale, active = 
               </div>
             </PopoverContent>
           </Popover></dd></div>}
+          {timeline && remoteStorage && <MacroRemoteWorkspaces key={shown.macroTaskId}
+            macroTaskId={shown.macroTaskId} workspaces={timeline.remoteWorkspaces} actions={remoteStorage} active={active} />}
           {/* The single-line fact owns its line box; the 24px button extends its hit area with negative margins. */}
           <div className="flex h-5 min-w-0 items-baseline gap-1.5"><dt className="shrink-0 text-ink3">{t("identifier")}</dt><dd className="flex min-w-0"><CopyableIdentifier key={shown.macroTaskId} value={shown.macroTaskId}/></dd></div>
         </dl>

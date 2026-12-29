@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import threading
 import uuid
 from types import SimpleNamespace
@@ -99,8 +100,9 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
         view = json.loads(body)
         self.assertEqual(set(view), {
             "boardId", "bridges", "c4", "inboundPeers", "inboundExecutions", "activeExecutionsByNode",
-            "activeInvites", "authRevokedNodeIds",
+            "activeInvites", "authRevokedNodeIds", "workspaceRoot",
         })
+        self.assertIsNone(view["workspaceRoot"])
         bridge = view['bridges'][0]
         self.assertEqual(bridge["state"], "online")
         self.assertTrue(bridge["configured"])
@@ -128,6 +130,33 @@ class ConsoleNodesLiveTests(ConsoleTestCase):
         self.assertEqual(view["inboundExecutions"], [])
         self.assertEqual(view["activeInvites"], [])
         self.assertEqual(view["authRevokedNodeIds"], [])
+
+    def test_workspace_root_command_and_live_read_use_only_the_local_node(self):
+        board = self.board_instance
+        csrf = self.browser.bootstrap()["csrfToken"]
+        default = str(self.workdir("default-workspaces"))
+        external = str(self.workdir("new-workspaces"))
+        configured = None
+
+        def workspace_root(**params):
+            nonlocal configured
+            if "path" in params:
+                configured = params["path"]
+            return {"workspaceRoot": configured, "defaultRoot": default, "defaultCacheRoot": str(Path(default) / "r"),
+                    "windowsUtf16Units": 100, "windowsRemainingUnits": 159, "warnings": []}
+
+        root = mock.Mock(side_effect=workspace_root)
+        board.service.node = SimpleNamespace(workspace_root=root)
+        for path in (external, None):
+            with self.subTest(path=path):
+                status, _, body = self.browser.command("node_workspace_root", {"path": path}, csrf=csrf)
+                self.assertEqual(status, 200, body)
+                reply = json.loads(body)["result"]
+                self.assertEqual(reply["workspaceRoot"], path)
+                status, _, body = self.browser.get("/api/nodes/live")
+                self.assertEqual(status, 200, body)
+                self.assertEqual(json.loads(body)["workspaceRoot"], reply)
+        self.assertEqual(root.call_args_list, [mock.call(path=external), mock.call(), mock.call(path=None), mock.call()])
 
     def test_console_command_releases_the_lock_before_remote_user_policy_rpc(self):
         board = self.board_instance

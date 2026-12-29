@@ -19,6 +19,38 @@ const command = (page: Page, operation: string) => page.waitForResponse(response
 
 test.use({ locale: "en-US", colorScheme: "dark", reducedMotion: "reduce" });
 
+test("the local inspector changes and restores its workspace root", async ({ page, context }, testInfo) => {
+  const { inspector } = await openNodes(page, context, `root-${testInfo.testId}`, true);
+  const change = inspector.getByRole("button", { name: "Change", exact: true });
+  await expect(inspector.getByText("/synthetic-preview/state/workspaces", { exact: true })).toBeVisible();
+  await change.click();
+  const dialog = page.getByRole("dialog", { name: "Workspace root" });
+  const path = dialog.getByRole("textbox", { name: "Native absolute path" });
+  let commands = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/command" && request.postDataJSON().operation === "node_workspace_root") commands++;
+  });
+  await path.fill("relative");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("native absolute path");
+  expect(commands).toBe(0);
+  const custom = `/synthetic-preview/模拟 data/${"a".repeat(85)}`;
+  await path.fill(custom);
+  await expect(dialog.getByText("Spaces or non-ASCII characters", { exact: false })).toBeVisible();
+  const writing = command(page, "node_workspace_root");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  expect((await writing).request().postDataJSON().params).toEqual({ path: custom });
+  await expect(dialog).toHaveCount(0);
+  await expect(inspector.getByText(custom, { exact: true })).toBeVisible();
+  await change.click();
+  await expect(dialog.getByText(/recommended limit is 120/)).toBeVisible();
+  const restoring = command(page, "node_workspace_root");
+  await dialog.getByRole("button", { name: "Restore default" }).click();
+  expect((await restoring).request().postDataJSON().params).toEqual({ path: null });
+  await expect(dialog).toHaveCount(0);
+  await expect(inspector.getByText("/synthetic-preview/state/workspaces", { exact: true })).toBeVisible();
+});
+
 test("gates Mesh behind Settings on a single-node board and locks it on when Bridges or bound devices exist", async ({ page, context }, testInfo) => {
   await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": `single-gate-${testInfo.testId}` });
   let liveReads = 0;

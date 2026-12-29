@@ -143,7 +143,7 @@ export function timeline(overrides: Partial<MacroTaskTimeline> = {}): MacroTaskT
     event(2, "decide", at("10:40"), { requestId: "req-1" }),
     event(3, "continue", at("10:41"), { continuationId: "cont-1" }),
   ];
-  return { macroTask: macroTaskDetail(), observedAt: at("11:30"), cursor: 10, rows: [row()], spans, events,
+  return { macroTask: macroTaskDetail(), remoteWorkspaces: [], observedAt: at("11:30"), cursor: 10, rows: [row()], spans, events,
     totals: { rows: 1, spans: spans.length, events: events.length, allRows: 1 }, truncated: { rows: false, spans: false, events: false },
     filtered: false, scopeComplete: true, ...overrides };
 }

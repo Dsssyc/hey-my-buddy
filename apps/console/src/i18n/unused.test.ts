@@ -4,6 +4,7 @@ import enBuddies from "./en/buddies";
 import zhSettings from "./zh/settings";
 import enSettings from "./en/settings";
 import zhStorage from "./zh/settings-storage";
+import enStorage from "./en/settings-storage";
 import zhTaskDetail from "./zh/taskDetail";
 import zhCommon from "./zh/common";
 import zhConsole from "./zh/console";
@@ -17,6 +18,7 @@ import enNodes from "./en/nodes";
  */
 const pages = {
   settings: import.meta.glob<string>(["../Settings.tsx", "../settings/*.{ts,tsx}"], { query: "?raw", import: "default", eager: true }),
+  storage: import.meta.glob<string>(["../MacroRemoteWorkspaces.tsx"], { query: "?raw", import: "default", eager: true }),
   buddies: import.meta.glob<string>(["../App.tsx", "../BuddyConfig.tsx", "../buddies/*.{ts,tsx}", "../components/**/*.{ts,tsx}"], { query: "?raw", import: "default", eager: true }),
   taskDetail: import.meta.glob<string>(["../MacroTasks.tsx", "../task-detail/*.{ts,tsx}", "../session-view/*.{ts,tsx}", "../macro-task-display.ts", "../usage-totals.ts", "../components/**/*.{ts,tsx}"], { query: "?raw", import: "default", eager: true }),
   shared: import.meta.glob<string>(["../**/*.{ts,tsx}", "!../i18n/**/*.{ts,tsx}"], { query: "?raw", import: "default", eager: true }),
@@ -68,7 +70,8 @@ describe("the copy of the pages", () => {
   it("has no retired settings copy", () => {
     const source = sourceOf(pages.settings).replaceAll("settingsStorage:", "");
     expect(unused(zhSettings, source)).toEqual([]);
-    expect(unused(zhStorage, source)).toEqual([]);
+    expect(leaves(enStorage).sort()).toEqual(leaves(zhStorage).sort());
+    expect(unused(zhStorage, source + sourceOf(pages.storage))).toEqual([]);
   });
 
   it("has no retired Nodes copy", () => {

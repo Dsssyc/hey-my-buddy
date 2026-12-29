@@ -28,3 +28,22 @@ for (const width of [1440, 390]) test.describe(`the upgrade rollback archive at 
     await expect(page.getByRole("tooltip")).toContainText("上次升级之前的黑板受保护");
   });
 });
+
+test("global storage measures local leftovers and leaves remote allocations read-only", async ({ page, context }, testInfo) => {
+  await context.setExtraHTTPHeaders({ "X-HMB-Preview-Case": `storage-${testInfo.testId}` });
+  await open(page, "#settings");
+  const storage = page.getByRole("region", { name: "Storage", exact: true });
+  await storage.getByRole("button", { name: "Check usage" }).click();
+  const remote = storage.getByRole("row").filter({ hasText: "Remote macro workspaces" });
+  await expect(remote.getByRole("cell").nth(1)).toHaveText("Not measured");
+  await expect(remote.getByRole("cell").nth(2)).toHaveText("0 B");
+  await expect(storage.getByRole("row", { name: /Inbound leftover workspaces/ })).toContainText("1.0 KB");
+  await expect(storage.getByRole("row", { name: /Old repository caches/ })).toContainText("2.0 KB");
+  await storage.getByRole("button", { name: "Reclaim…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Reclaim unused data" });
+  await expect(dialog).toContainText("Inbound leftover workspaces");
+  await expect(dialog).toContainText("Old repository caches");
+  await expect(dialog).not.toContainText("Remote macro workspaces");
+  await dialog.getByRole("button", { name: "Confirm reclamation" }).click();
+  await expect(storage.getByText("Reclaimed 3.0 KB · Items 2")).toBeVisible();
+});

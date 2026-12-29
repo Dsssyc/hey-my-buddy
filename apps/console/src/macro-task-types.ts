@@ -143,6 +143,10 @@ export type TimelineEvent = {
 };
 export const macroTaskTimelineSchema = z.object({
   macroTask: macroTaskDetailSchema, observedAt: z.string(), cursor: integer,
+  remoteWorkspaces: z.array(z.strictObject({
+    workspaceId: z.string().min(1), nodeId: z.string().min(1), nodeAlias: z.string(),
+    state: z.enum(["active", "clearing"]), createdAt: z.string(),
+  })),
   rows: z.array(timelineRowSchema.transform(row => row as TimelineRow)),
   spans: z.array(timelineSpanSchema.transform(span => span as TimelineSpan)), events: z.array(z.custom<TimelineEvent>()),
   totals: z.looseObject({ rows: integer, spans: integer, events: integer, allRows: integer }),
@@ -151,6 +155,7 @@ export const macroTaskTimelineSchema = z.object({
 // Only a subset of each row/span was checked by the boundary. Their remaining
 // projection fields retain their types without imposing new acceptance rules.
 export type MacroTaskTimeline = z.infer<typeof macroTaskTimelineSchema>;
+export type RemoteWorkspace = MacroTaskTimeline["remoteWorkspaces"][number];
 /** A control reply acknowledges one command; all work facts remain in views. */
 export const workActionReplySchema = z.strictObject({ macroTaskId: z.string().min(1), duplicate: z.boolean() });
 export type WorkAction = "pause" | "resume" | "end";

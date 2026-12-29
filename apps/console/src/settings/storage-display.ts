@@ -1,15 +1,15 @@
 import i18n from "i18next";
 import { locale } from "../i18n";
 
-export const CATEGORY_ORDER = ["session-records", "harnesses", "workspaces", "runtimes", "routing", "backup", "durable"] as const;
+export const CATEGORY_ORDER = ["session-records", "harnesses", "workspaces", "inbound-workspaces", "repository-caches", "remote-workspaces", "runtimes", "routing", "backup", "durable"] as const;
 export const ALWAYS_PROTECTED = new Set(["session-records", "backup", "durable"]);
 
 export function categoryText(id: string): string {
   return i18n.t(`settingsStorage:categories.${id}`, { defaultValue: id });
 }
 
-export function reasonText(code: string): string {
-  return i18n.t(`settingsStorage:reasons.${code}`, { defaultValue: code });
+export function reasonText(code: string, fallback = code): string {
+  return i18n.t(`settingsStorage:reasons.${code}`, { defaultValue: fallback });
 }
 
 /** Binary units for compact display. */

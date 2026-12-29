@@ -47,7 +47,11 @@ export function TurnPane({ step, ctx, tabs, session }: { step: Step; ctx: Contex
   const asked = ctx.asked[step.key] ?? [];
   const sealed = ctx.workflow.artifacts.filter(item => item.attemptId === attemptId);
   const fixed = sealed.find(item => item.kind === "result") ?? null;
-  const none = turn?.checkout === "none";
+  const checkout = turn?.checkout ?? ctx.workflow.checkout;
+  const directoryTurn = checkout === "none" || checkout === "scratch" || checkout === "macro";
+  const access = turn?.access;
+  const cwd = ctx.workflow.cwd ?? ctx.view.task.cwd;
+  const localFolder = cwd?.trim() && cwd.trim() !== "." && ctx.view.task.lineage?.project?.path !== null ? cwd : null;
   const running = step.outcome === "running";
   const confirming = confirmingStop(attempt);
   const failed = step.outcome === "failed";
@@ -99,12 +103,18 @@ export function TurnPane({ step, ctx, tabs, session }: { step: Step; ctx: Contex
     {contentPolicy && rejectionMessage && <Section name={t("providerMessage")}>
       <p className="whitespace-pre-wrap wrap-anywhere text-sm text-ink2">{rejectionMessage}</p>
     </Section>}
-    {none && <>
-      <Section name={t("delivery.access")}>{turn.access}</Section>
-      <Section name={t("delivery.cwd")}><code>{ctx.workflow.cwd ?? ctx.view.task.cwd}</code></Section>
-      <Section name={t("delivery.checkout")}>none</Section>
-      {(turn.access === "write" || turn.access === "full") && <Section name={t("delivery.changes")}>
-        <Hint delayFocus text={t("delivery.noCopy")}><button type="button" className="text-left text-sm text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring">{t("delivery.originalFolder")}</button></Hint>
+    {directoryTurn && <>
+      {access && <Section name={t("delivery.access")}>{access}</Section>}
+      <Section name={t("delivery.checkout")}><code>{checkout}</code></Section>
+      {checkout === "none" && (localFolder
+        ? <><Section name={t("delivery.cwd")}><code>{localFolder}</code></Section>
+          {(access === "write" || access === "full") && <Section name={t("delivery.changes")}>
+            <Hint delayFocus text={t("delivery.noCopy")}><button type="button" className="text-left text-sm text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring">{t("delivery.originalFolder")}</button></Hint>
+          </Section>}</>
+        : <Section name={t("delivery.changes")}>{t("delivery.historicalRemote")}</Section>)}
+      {checkout !== "none" && <Section name={t("delivery.changes")}>
+        <p>{t(`delivery.${checkout}Workspace`)}</p>
+        {checkout === "scratch" && <p className="text-ink2">{t("delivery.scratchSave")}</p>}
       </Section>}
     </>}
     {inputFailure && <Section name={t("inputFailure.name")}><InputFailureFacts failure={inputFailure} /></Section>}
@@ -112,21 +122,21 @@ export function TurnPane({ step, ctx, tabs, session }: { step: Step; ctx: Contex
       {cut && <p className="text-xs text-ink3">{t("inquiry.more")}</p>}
       {asked.map(inquiry => <Ask key={inquiry.messageId} inquiry={inquiry} />)}
     </Section>}
-    {!none && !running && <Section name={t("result.name")}>
+    {!directoryTurn && !running && <Section name={t("result.name")}>
       {rejected ? <p className="text-ink2">{t("turn.rerouted")}</p> : result === null || result.summary === null
           ? <p className="text-ink3">{ctx.audit ? t("unrecorded") : t("loading")}</p>
           : <Fold text={result.summary || t("unrecorded")} />}
       {basis && <BasisFold basis={basis} />}
     </Section>}
     {sealed.map(artifact => <DeliveryEvidence key={artifact.artifactId} artifact={artifact} />)}
-    {none && fixed && <Section name={t("delivery.execution")}><Collapsible>
+    {directoryTurn && turn && fixed && <Section name={t("delivery.execution")}><Collapsible>
       <CollapsibleTrigger className="flex items-center gap-2 text-left text-sm"><Disclosure open={false} className="text-ink2 [[data-state=open]>&]:rotate-90"/>{fixed.runId}</CollapsibleTrigger>
       <CollapsibleContent><Facts items={[
-        [t("delivery.runId"), fixed.runId!, true], [t("delivery.turnId"), turn!.turnId, true],
+        [t("delivery.runId"), fixed.runId!, true], [t("delivery.turnId"), turn.turnId, true],
         [t("delivery.attemptId"), fixed.attemptId, true], [t("delivery.generation"), String(fixed.generation)],
       ]}/></CollapsibleContent>
     </Collapsible></Section>}
-    {none && !running && <Section name={t("delivery.content")}>
+    {directoryTurn && !running && <Section name={t("delivery.content")}>
       {result?.summary === null || !result ? <p className="text-ink3">{ctx.audit ? t("unrecorded") : t("loading")}</p> : <Fold text={result.summary || t("unrecorded")} />}
     </Section>}
   </Pane>;

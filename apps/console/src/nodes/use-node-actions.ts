@@ -35,6 +35,11 @@ const JoinErrorCopy: Record<string, string> = {
   INVALID_ARGUMENT: "nodes:pairingLinkInvalid",
   NODE_IDENTITY_MISMATCH: "nodes:pairingIdentityMismatch",
 };
+const WorkspaceRootErrorCopy: Record<string, string> = {
+  INVALID_ARGUMENT: "nodes:workspaceRoot.invalid",
+  WORKSPACE_UNSAFE: "nodes:workspaceRoot.unsafe",
+  WORKSPACE_UNAVAILABLE: "nodes:workspaceRoot.unavailable",
+};
 
 export function useNodeActions({ api, csrf, writable, refreshLive, refreshSnapshot, onExpired }: Commands) {
   const [busy, setBusy] = useState(false);
@@ -57,7 +62,8 @@ export function useNodeActions({ api, csrf, writable, refreshLive, refreshSnapsh
       if (isSessionExpiredRefusal(failure)) onExpired();
       if (failure instanceof ApiError) {
         const joinKey = operation === "mesh_pair" ? JoinErrorCopy[failure.code] : undefined;
-        const key = joinKey ?? MeshErrorCopy[failure.code];
+        const rootKey = operation === "node_workspace_root" ? WorkspaceRootErrorCopy[failure.code] : undefined;
+        const key = joinKey ?? rootKey ?? MeshErrorCopy[failure.code];
         if (key) {
           setError(new ApiError(failure.code, () => i18n.t(key)));
           return null;
