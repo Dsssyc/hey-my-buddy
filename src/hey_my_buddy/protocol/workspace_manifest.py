@@ -121,9 +121,12 @@ def turn_manifest(state_dir: Path, turn_input: dict, *, node_workspace=None) -> 
         raise BoardError("TURN_INVALID", "Unsupported turn input version")
     if version == 4:
         return resolve_manifest(state_dir, node_workspace if node_workspace is not None else turn_input["executionWorkspace"])
-    from .turn_input import NONE_TURN_INPUT_VERSION, none_execution_workspace
+    from .turn_input import (MANAGED_TURN_INPUT_VERSION, NONE_TURN_INPUT_VERSION,
+                             managed_execution_workspace, none_execution_workspace)
     if version == NONE_TURN_INPUT_VERSION:
         return none_execution_workspace(turn_input.get("executionWorkspace"))
+    if version == MANAGED_TURN_INPUT_VERSION:
+        return managed_execution_workspace(turn_input.get("executionWorkspace"))
     if version in (1, 2, 3):
         return turn_input["executionWorkspace"]
     raise BoardError("TURN_INVALID", "Unsupported turn input version")

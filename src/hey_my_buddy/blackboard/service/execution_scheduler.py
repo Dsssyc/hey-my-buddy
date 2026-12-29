@@ -14,6 +14,7 @@ import uuid
 
 from c_two import error as rpc_error
 
+from ..tasks.workspace_bindings import historical_remote_cwd
 from ...errors import BoardError
 from ...json_codec import canonical_json, decode_strict_json
 from ...private_dirs import attempt_root, ensure_private_dir, cleanup_attempt_credentials, session_record_path
@@ -657,13 +658,11 @@ class ExecutionScheduler:
             projected = None
             if not self.node.is_local:
                 report = receipt["report"]
-                if row["workspace_id"] is not None:
+                if row["workspace_manifest_sha256"] is not None:
                     report = self._portable_result(row, binding, retained, report)
-                cwd = None
-                if row["workspace_id"] is None:
-                    with self.store.db.read() as connection:
-                        cwd = self.store._remote_folder_cwd(connection, row["task_id"])
-                projected = redact_remote_report(report, preserve_cwd=cwd)
+                with self.store.db.read() as connection:
+                    cwd = historical_remote_cwd(connection, row["task_id"])
+                projected = redact_remote_report(report, checkout_root=cwd)
             self.store.finalize_execution_receipt(attempt_id, receipt, proof, archive_members=members,
                                                   projected_report=projected)
             self._cleanup(row | {"archive_sha256": archive_sha}, binding)
@@ -688,7 +687,7 @@ class ExecutionScheduler:
         if row["session_group_id"] is not None:
             allowed.add(session_record_path(directory, row["session_group_id"], attempt_id))
         outputs = None
-        if self.node.is_local and row["workspace_id"] is not None:
+        if self.node.is_local and row["workspace_manifest_sha256"] is not None:
             output_id = hashlib.sha256(canonical_json([task_id, attempt_id]).encode()).hexdigest()
             outputs = directory / "workspaces" / row["workspace_id"] / "outputs" / output_id
         for member in members:

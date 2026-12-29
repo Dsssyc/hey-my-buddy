@@ -10,6 +10,7 @@ import json
 from copy import deepcopy
 
 from . import router_history, router_sequence
+from ...protocol.checkout import is_non_checkout
 from ...protocol import schemas
 from ...protocol.owned_process import WorkingDirectoryRejected
 from ...protocol.reasons import reason_from_json
@@ -232,7 +233,7 @@ def _continuation_context(connection, route, run_id, state_dir):
         f"SELECT task_id FROM ({ROUTING_TASKS_SQL}) WHERE run_id=?", (run_id,))
     if any(not _stopped(connection, item[0]) for item in routing_tasks):
         return False, None
-    if run["checkout"] == "none":
+    if is_non_checkout(run["checkout"]):
         return True, None
     manifest = effective_manifest(state_dir, connection, run)
     reservations = connection.execute("SELECT * FROM workspace_reservations WHERE holder_task_id=? ORDER BY rowid DESC", (run_id,)).fetchall()

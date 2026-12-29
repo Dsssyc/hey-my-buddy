@@ -22,7 +22,7 @@ from .launcher import write_active_runtime
 from ..protocol.contracts import CONTRACT_VERSION
 from ..protocol.service_process import independent_service_popen
 from ..blackboard.store.db import SCHEMA_VERSION, utc_now
-from ..blackboard.store.upgrade import supported_schema, upgrade_state
+from ..blackboard.store.upgrade import require_remote_none_terminal, supported_schema, upgrade_state
 from ..blackboard.store.work import autonomous_tasks
 from ..errors import BoardError
 
@@ -68,6 +68,7 @@ def file_lock(path: Path, *, timeout: float = 0):
 def _idle_board(connection: sqlite3.Connection) -> int:
     schema = connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
     version = supported_schema(schema[0] if schema is not None else None)
+    require_remote_none_terminal(connection)
     active = autonomous_tasks(connection)
     unresolved = connection.execute("SELECT attempt_id FROM attempts WHERE execution_state!='finished' OR shutdown_confirmed!=1 OR cleanup_pending=1").fetchall()
     if active or unresolved:

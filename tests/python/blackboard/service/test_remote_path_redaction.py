@@ -118,7 +118,7 @@ class RemotePathRedactionTests(WorkflowTestCase):
         with archives.open(key, row["archive_sha256"]) as stream:
             archive_bytes = stream.read()
         self.assertNotIn(root.name.encode(), archive_bytes)
-        self.assertIn(str(host).encode() if host.anchor == "/" else host.name.encode(), archive_bytes)
+        self.assertNotIn(host.name.encode(), archive_bytes)
         node_receipt = native_path(files / RECEIPT).read_bytes()
 
         client = Mock()
@@ -357,12 +357,15 @@ class RemotePathRedactionTests(WorkflowTestCase):
             db.execute("UPDATE attempts SET result_json=? WHERE attempt_id=?",
                        (json.dumps(receipt["report"]), key.attempt_id))
         display = SessionRecord(session_record_path(board.directory, group, key.attempt_id), key.attempt_id)
-        display.append(MessageChunk(session_update="agent_message_chunk", content=TextContent(text=str(evidence))))
+        display.append(MessageChunk(session_update="agent_message_chunk",
+                                    content=TextContent(text=f"{evidence} from {host}")))
         display.close()
 
         self._assert_public_surfaces(board, key, root.name)
+        self._assert_public_surfaces(board, key, host.name)
         projected = board.call("task_result", {"runId": key.task_id})["result"]
-        self.assertEqual(projected["reason"]["params"]["cwd"], str(host))
+        self.assertEqual(projected["reason"]["code"], "harness.remote-working-directory-rejected")
+        self.assertNotIn("cwd", projected["reason"]["params"])
         self.assertEqual(projected["harnessAttempts"][0]["harness"]["version"], "0.81.0")
         self.assertEqual(path.read_bytes(), raw)
         with board.store.db.read() as db:

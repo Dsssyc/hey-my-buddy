@@ -6,7 +6,7 @@ transport credentials before parsing a request, then derives creation identity.
 from __future__ import annotations
 
 import os
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import PurePosixPath
 import re
 from typing import Annotated, ClassVar, Literal
 import unicodedata
@@ -15,6 +15,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 
 from ..errors import BoardError
 from ..paths import is_absolute_path
+from .checkout import uses_git_checkout
 from .harness_names import HARNESS_NAMES
 
 MAX_TEXT_BYTES = 1024 * 1024
@@ -105,7 +106,7 @@ AbsolutePath = Annotated[str, AfterValidator(_absolute_path)]
 RelativePath = Annotated[str, AfterValidator(_relative_path)]
 BuddyName = Annotated[str, AfterValidator(_buddy)]
 Access = Literal["read", "write", "full"]
-Checkout = Literal["worktree", "existing", "none"]
+Checkout = Literal["existing", "worktree", "none", "scratch", "macro"]
 Harness = Literal[*HARNESS_NAMES]
 ExpectedSeconds = Annotated[int, Field(strict=True, ge=1, le=86400)]
 Paths = Annotated[list[RelativePath], Field(max_length=256)]
@@ -187,7 +188,7 @@ class AmendRequest(Request):
 
 
 class _Submission(Request):
-    cwd: str = Field(description="Absolute work directory on the execution node for checkout none")
+    cwd: Cwd = Field(description="Absolute project directory on the Blackboard")
     title: Title
     task: Text = Field(description="Nonempty task, at most 1 MiB UTF-8")
     buddy: BuddyName
@@ -200,7 +201,7 @@ class _Submission(Request):
     accessNote: Note | None = Field(default=None, description="Required single-line reason for full access")
     fixes: RunId | None = None
     rules: ClassVar[tuple[str, ...]] = (
-        "checkout worktree/existing requires inputs, including an explicit [] when none; checkout none forbids inputs and writeScope",
+        "checkout worktree/existing requires inputs, including an explicit [] when none; checkout none forbids inputs and writeScope, as do scratch and macro",
         "access read forbids writeScope; write/full on a Git checkout requires a nonempty writeScope",
         "access full requires a single-line accessNote; read/write forbid accessNote",
     )
@@ -208,16 +209,11 @@ class _Submission(Request):
     @model_validator(mode="after")
     def _combinations(self):
         supplied = self.model_fields_set
-        git = self.checkout != "none"
-        if git or self.executionTarget.casefold() == "local":
-            _cwd(self.cwd)
-        elif "\0" in self.cwd or not (PurePosixPath(self.cwd).is_absolute()
-                                          or PureWindowsPath(self.cwd).is_absolute()):
-            raise ValueError("must be an absolute directory path")
+        git = uses_git_checkout(self.checkout)
         if git and ("inputs" not in supplied or self.inputs is None):
             raise ValueError("inputs is required for worktree/existing, and may be []")
         if not git and ("inputs" in supplied or "writeScope" in supplied):
-            raise ValueError("inputs and writeScope are inapplicable with checkout none")
+            raise ValueError("inputs and writeScope are inapplicable without a Git checkout")
         if self.access == "read" and "writeScope" in supplied:
             raise ValueError("writeScope is inapplicable with access read")
         if git and self.access in ("write", "full") and not self.writeScope:

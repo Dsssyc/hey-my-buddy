@@ -85,7 +85,7 @@ class Schema52Tests(unittest.TestCase):
         before_files = {str(path.relative_to(self.state)): hashlib.sha256(path.read_bytes()).hexdigest()
                         for path in self.state.rglob("*") if path.is_file() and path.name != "board.sqlite3"}
 
-        self.assertEqual(upgrade_state(self.state), {"sourceSchema": 51, "targetSchema": 52})
+        self.assertEqual(upgrade_state(self.state), {"sourceSchema": 51, "targetSchema": 53})
         after_requests = self._request_rows()
         for request_id, before in before_requests.items():
             after = after_requests[request_id]
@@ -153,7 +153,7 @@ class Schema52Tests(unittest.TestCase):
             workers = {key: row for key, row in requests.items() if row["summary"] is not None}
             self.assertTrue(workers)
             self.assertTrue(any(row["decision_id"] is not None for row in systems.values()))
-            self.assertEqual(upgrade_state(state), {"sourceSchema": 51, "targetSchema": 52})
+            self.assertEqual(upgrade_state(state), {"sourceSchema": 51, "targetSchema": 53})
             after = {row["request_id"]: dict(row) for row in connection.execute(
                 "SELECT rowid,* FROM workflow_requests ORDER BY rowid")}
             self.assertEqual({key: after[key] for key in systems}, systems)

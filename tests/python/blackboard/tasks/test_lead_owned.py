@@ -22,8 +22,9 @@ class LeadOwnedTests(WorkflowTestCase):
         second_scope=board.store.workflow.resolve_credential(second["agentCredential"])
         with board.store.db.read() as connection:
             task=connection.execute("SELECT * FROM tasks WHERE task_id=?",(child["runId"],)).fetchone()
-            key, node_id=connection.execute("SELECT creation_key,target_node_id FROM workflow_runs WHERE run_id=?",(child["runId"],)).fetchone()
-        admission={"spec":json.loads(task["spec_json"]),"creationKey":key,"targetNodeId":node_id,"lead":first_scope}
+            key, node_id, execution_workspace=connection.execute("SELECT creation_key,target_node_id,execution_workspace_json FROM workflow_runs WHERE run_id=?",(child["runId"],)).fetchone()
+        admission={"spec":json.loads(task["spec_json"]),"creationKey":key,"targetNodeId":node_id,"lead":first_scope,
+                   "executionWorkspace":json.loads(execution_workspace)}
         replay=board.store.task_submit({"requestId":task["request_id"]},micro_task=admission)
         self.assertTrue(replay["duplicate"])
         head=board.store.head()

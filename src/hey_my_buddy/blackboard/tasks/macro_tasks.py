@@ -25,6 +25,7 @@ from ...protocol import router_selection, schemas
 from ...protocol.turn_input import turn_buddy
 from ...protocol.reasons import reason_from_json
 from ...protocol.remote_redaction import redact_remote_report
+from .workspace_bindings import historical_remote_cwd, project_historical_paths
 from ..store.db import local_node_id
 from ...errors import BoardError
 
@@ -242,7 +243,7 @@ def macro_task_goal_history(store, params: dict) -> dict:
 def _project_from_row(row) -> dict:
     path = row["project_path"] or None
     return {"id": row["project_id"], "kind": row["project_kind"], "path": path,
-            "label": project_records.label(path, row["project_repository_path"])}
+            "label": project_records.label(path, row["project_repository_path"], row["project_id"])}
 
 
 def project(connection, group_id: str) -> dict:
@@ -489,8 +490,8 @@ def _run_title(connection, run_id: str) -> tuple[str | None, str]:
     if row is None:
         return None, "none"
     if isinstance(row["title"], str) and row["title"].strip():
-        return row["title"].strip()[:TITLE_LIMIT], "title"
-    task = _first_line(row["task"])
+        return project_historical_paths(connection, run_id, row["title"]).strip()[:TITLE_LIMIT], "title"
+    task = _first_line(project_historical_paths(connection, run_id, row["task"]))
     if task:
         return task, "task"
     return None, "none"
@@ -959,7 +960,7 @@ def _timeline_row(connection, row) -> dict:
     # Unknown stop is never counted as ended: every attempt must prove its stop, and a
     # task that claims to run without any attempt record is not proven stopped either.
     unproven = row["state"] in ("running", "cancelling", "reconciliation-needed") and attempts == 0
-    return {
+    view = {
         **fix_relation,
         "runId": row["task_id"],
         "rootRunId": row["root_run_id"],
@@ -984,6 +985,7 @@ def _timeline_row(connection, row) -> dict:
         "reviewRejectedAt": row["review_rejected_at"],
         "reviewRejectionNote": row["review_rejection_note"],
     }
+    return project_historical_paths(connection, row["task_id"], view)
 
 
 
@@ -1072,7 +1074,7 @@ def _run_spans(store, connection, row) -> list[dict]:
     for attempt in attempts:
         receipt = json.loads(attempt["result_json"]) if attempt["result_json"] else {}
         if attempt["node_id"] != local_node_id(connection):
-            receipt = redact_remote_report(receipt, preserve_cwd=store._remote_folder_cwd(connection, run_id))
+            receipt = redact_remote_report(receipt, checkout_root=historical_remote_cwd(connection, run_id))
         error = receipt.get("error")
         continuation = continuations.get(attempt["attempt_id"])
         queue_start = continuation["created_at"] if continuation is not None else queued_from
@@ -1140,7 +1142,7 @@ def _run_spans(store, connection, row) -> list[dict]:
             request_id=request["request_id"], decisionId=request["decision_id"],
             reason=request_reason(connection, request),
         ))
-    return spans
+    return project_historical_paths(connection, run_id, spans)
 
 
 def _routing_spans(connection, decision_task_id: str, owner_run_id: str) -> list[dict]:
@@ -1224,7 +1226,7 @@ def _markers(connection, run_ids: list[str]) -> list[dict]:
     ).fetchall()
     markers = []
     for row in rows:
-        payload = json.loads(row["payload_json"])
+        payload = project_historical_paths(connection, row["task_id"], json.loads(row["payload_json"]))
         kind = HOST_MARKERS[row["kind"]]
         if kind == "accept" and payload.get("verdict") == "rejected":
             kind = "reject"

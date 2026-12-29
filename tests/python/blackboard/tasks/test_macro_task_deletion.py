@@ -856,7 +856,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         self.assertEqual(final["state"], "deleted", final)
         self.assertEqual(final["deletionId"], first["deletionId"])
 
-    def test_remote_deletion_reclaims_material_for_folder_and_worktree_attempts(self):
+    def test_remote_deletion_reclaims_material_for_historical_none_and_worktree_attempts(self):
         board = self.board()
         self.enterContext(patch.object(workflow, "_workspace_module", workspace))
         source = self.workdir("remote-source")
@@ -890,15 +890,19 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         for kind in ("none", "worktree"):
             with self.subTest(kind=kind):
                 macro = {"title": kind, "goal": "Settle the material"} if kind == "worktree" else None
+                selection = ({"executionTarget": remote, "buddy": "remote / codex / openai / fixture-model / low"}
+                             if kind == "worktree" else {})
                 run = self.submit(board, request_id="remote-" + kind, kind=kind, access="read", cwd=str(source),
-                                  executionTarget=remote, buddy="remote / codex / openai / fixture-model / low",
-                                  create_macro=macro)
+                                  create_macro=macro, **selection)
                 run_id = run["runId"]
                 group = run["macroTaskId"] or "run:" + run_id
                 board.call("workflow_interrupt", {"runId": run_id})
                 board.call("workflow_cancel", {"runId": run_id, "note": "Ready for deletion"})
                 attempt = Attempt(owner, remote, run_id, str(uuid4()), 1)
                 with board.store.db.write() as db:
+                    if kind == "none":
+                        # Schema 53 retains remote none only as historical evidence.
+                        db.execute("UPDATE workflow_runs SET target_node_id=? WHERE run_id=?", (remote, run_id))
                     db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
                                "adapter,shutdown_confirmed,session_group_id,created_at,updated_at)"
                                " VALUES(?,?,?,1,'fixture','finished','codex',1,?,?,?)",

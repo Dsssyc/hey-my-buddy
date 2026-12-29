@@ -49,6 +49,19 @@ def _git(root: Path, *args: str, data=None) -> str:
                           env=git_env).stdout.decode("utf-8").strip()
 
 
+SCHEMA52_REMOTE_RUN = "fixture-retired-remote-run"
+SCHEMA52_REMOTE_PROJECT = "fixture-retired-remote-project"
+SCHEMA52_REMOTE_CWD = "Z:/retired-remote-fixture"
+
+
+def add_schema52_remote_none_stock(connection):
+    """Add the derived remote none rows in the active upgrade transaction."""
+    stock = Path(__file__).with_name("schema-52-remote-none-stock.sql")
+    for statement in stock.read_text(encoding="utf-8").split(";"):
+        if statement.strip():
+            connection.execute(statement)
+
+
 def load_fixture(state: Path, *, source: Path = FIXTURE) -> dict:
     """Materialize in an absent/empty private state; return metadata + bindings.
 

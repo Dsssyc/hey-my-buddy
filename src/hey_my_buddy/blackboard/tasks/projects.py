@@ -3,38 +3,19 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 
 from ...errors import BoardError
 from ...json_codec import canonical_json
-from ...paths import windows_platform
 from ...protocol.workspace_manifest import project_id
 from ... import workspace
 from .workspace_bindings import MANIFEST_OWNERS_CTE
 
 
-def folder_id(path: str, *, node_id: str | None = None) -> str:
+def folder_id(path: str) -> str:
     """The stable identity of a folder at its canonical absolute path."""
-    if node_id is not None:
-        return creation_key(["hey-my-buddy:remote-folder-project:v1", node_id, path])
     return hashlib.sha256(("hey-my-buddy:folder-project:v1\0" + os.path.normcase(path))
                           .encode("utf-8")).hexdigest()
-
-
-def identify_remote_folder(cwd: str, target) -> dict:
-    path_type = PureWindowsPath if windows_platform(target["platform"]) else PurePosixPath
-    path = path_type(cwd)
-    drive = path.drive if path_type is PureWindowsPath else None
-    windows_root = drive is None or re.fullmatch(r"[A-Za-z]:|\\\\[^? .\\][^\\]*\\[^\\]+", drive)
-    if not path.is_absolute() or not windows_root:
-        raise BoardError("INVALID_ARGUMENT", "cwd must be absolute on the execution node",
-                         nodeId=target["node_id"], platform=target["platform"], cwd=cwd)
-    name = str(path)
-    identifier = folder_id(name.casefold() if path_type is PureWindowsPath else name,
-                           node_id=target["node_id"])
-    return {"projectId": identifier, "projectKind": "folder", "cwd": name,
-            "projectPath": name, "repositoryPath": None}
 
 
 def creation_key(parts: list[str]) -> str:
@@ -59,11 +40,11 @@ def repository_root(repository_path: str) -> str:
     return str(repository.parent if repository.name == ".git" else repository)
 
 
-def label(path: str | None, repository_path: str | None) -> str | None:
+def label(path: str | None, repository_path: str | None, project_id: str | None = None) -> str | None:
     """Name a Git repository or the submitted folder."""
     source = repository_root(repository_path) if repository_path else path
     if not source:
-        return None
+        return f"Historical remote tasks · {project_id[:8]}" if project_id else None
     return Path(source).name or source
 
 
@@ -123,6 +104,8 @@ def find_for_board(store, cwd: str, *, module=workspace) -> dict | None:
 
 def record(connection, identity: dict) -> None:
     """Keep current project facts; callers freeze kind on their own rows."""
+    if not identity["projectPath"]:
+        raise BoardError("INVALID_ARGUMENT", "A recorded project requires a local path")
     connection.execute(
         "INSERT INTO projects(project_id,kind,path) VALUES(?,?,?) "
         "ON CONFLICT(project_id) DO UPDATE SET kind=excluded.kind,path=excluded.path",
@@ -142,7 +125,7 @@ def known_repository_paths(connection, identifier: str) -> tuple[str, ...]:
         "SELECT a.rowid AS position,a.run_id,a.attempt_id,a.kind,a.workspace_id,a.input_manifest_sha256 AS digest"
         " FROM workflow_artifacts a WHERE a.kind IN ('input','turn-input')"
         " UNION ALL SELECT c.rowid,c.run_id,NULL,'continuation',c.workspace_id,c.workspace_manifest_sha256"
-        " FROM workflow_continuations c WHERE c.workspace_id IS NOT NULL"
+        " FROM workflow_continuations c WHERE c.workspace_manifest_sha256 IS NOT NULL"
         " UNION ALL SELECT t.rowid,t.run_id,t.attempt_id,'receipt',t.workspace_id,t.workspace_manifest_sha256"
         " FROM workflow_turns t JOIN attempts a ON a.attempt_id=t.attempt_id WHERE a.result_json IS NOT NULL"
     )
@@ -214,4 +197,4 @@ def view(connection, project_id: str) -> dict:
         raise BoardError("NOT_FOUND", "Unknown project", projectId=project_id)
     path = row["path"]
     return {"id": project_id, "kind": row["kind"], "path": path,
-            "label": label(path, None)}
+            "label": label(path, None, project_id)}

@@ -31,7 +31,7 @@ ROUTER_SETTINGS_DDL = """CREATE TABLE router_settings (
 , exploration_every INTEGER DEFAULT 5 CHECK (exploration_every IS NULL OR exploration_every >= 2)
 , profile_buddy_id TEXT REFERENCES buddies(buddy_id) ON DELETE RESTRICT);"""
 
-SCHEMA_VERSION = 52
+SCHEMA_VERSION = 53
 DB_FILE = "board.sqlite3"
 SECRET_KEY = "capability_secret"
 AGENT_TOKEN_VERSION = 1
@@ -681,6 +681,12 @@ CREATE TABLE IF NOT EXISTS workflow_turns (
             AND json_extract(input_json,'$.executionWorkspace.kind') IS 'none'
             AND workspace_id IS NULL AND workspace_manifest_sha256 IS NULL)
         OR (json_type(input_json,'$.version') IS 'integer'
+            AND json_extract(input_json,'$.version') IS 6
+            AND COALESCE(json_extract(input_json,'$.executionWorkspace.kind') IN ('scratch','macro'), 0)
+            AND workspace_id IS NOT NULL
+            AND json_extract(input_json,'$.executionWorkspace.workspaceId') IS workspace_id
+            AND workspace_manifest_sha256 IS NULL)
+        OR (json_type(input_json,'$.version') IS 'integer'
             AND json_extract(input_json,'$.version') BETWEEN 1 AND 4
             AND workspace_id IS NOT NULL AND workspace_manifest_sha256 IS NOT NULL)),
     UNIQUE(run_id, turn_index)
@@ -698,7 +704,7 @@ CREATE TABLE workflow_runs (
     macro_task_id            TEXT REFERENCES macro_tasks(macro_task_id) ON DELETE RESTRICT,
     standalone_project_id    TEXT REFERENCES projects(project_id) ON DELETE RESTRICT,
     project_kind             TEXT NOT NULL CHECK (project_kind IN ('git','folder')),
-    checkout                 TEXT NOT NULL CHECK (checkout IN ('existing','worktree','none')),
+    checkout                 TEXT NOT NULL CHECK (checkout IN ('existing','worktree','none','scratch','macro')),
     title                   TEXT,
     activity_seq            INTEGER NOT NULL DEFAULT 0,
     activity_at             TEXT,
@@ -724,6 +730,9 @@ CREATE TABLE workflow_runs (
     CHECK ((macro_task_id IS NULL AND standalone_project_id IS NOT NULL)
         OR (macro_task_id IS NOT NULL AND standalone_project_id IS NULL)),
     CHECK ((checkout='none' AND workspace_id IS NULL AND workspace_manifest_sha256 IS NULL)
+        OR (checkout IN ('scratch','macro') AND workspace_manifest_sha256 IS NULL
+            AND (checkout='scratch' OR macro_task_id IS NOT NULL)
+            AND ((state IN ('accepted','cancelled')) = (workspace_id IS NULL)))
         OR (checkout IN ('existing','worktree') AND project_kind='git' AND
             ((state IN ('accepted','cancelled') AND workspace_id IS NULL AND workspace_manifest_sha256 IS NULL)
             OR (state NOT IN ('accepted','cancelled') AND workspace_id IS NOT NULL AND workspace_manifest_sha256 IS NOT NULL))))
@@ -735,7 +744,8 @@ WORKFLOW_TABLES = (
 CREATE TABLE IF NOT EXISTS projects (
     project_id TEXT PRIMARY KEY,
     kind       TEXT NOT NULL CHECK (kind IN ('git','folder')),
-    path       TEXT NOT NULL
+    path       TEXT,
+    CHECK (kind = 'folder' OR path IS NOT NULL)
 );
 """,
     """
@@ -783,6 +793,26 @@ CREATE INDEX workflow_runs_state_idx ON workflow_runs(state, updated_at);
 CREATE INDEX workflow_runs_macro_task_idx ON workflow_runs(macro_task_id, activity_seq DESC, run_id DESC);
 CREATE INDEX workflow_runs_activity_idx ON workflow_runs(activity_seq);
 CREATE UNIQUE INDEX workflow_runs_creation_key_unique ON workflow_runs(creation_key) WHERE creation_key IS NOT NULL;
+""",
+    """
+CREATE TABLE IF NOT EXISTS remote_managed_workspaces (
+    workspace_id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
+    run_id TEXT REFERENCES workflow_runs(run_id) ON DELETE RESTRICT,
+    macro_task_id TEXT REFERENCES macro_tasks(macro_task_id) ON DELETE RESTRICT,
+    state TEXT NOT NULL CHECK (state IN ('active','clearing','cleaned')),
+    node_ledger_id TEXT,
+    created_at TEXT NOT NULL,
+    cleared_at TEXT,
+    CHECK ((run_id IS NULL) <> (macro_task_id IS NULL)),
+    CHECK ((state = 'cleaned') = (cleared_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS remote_managed_workspaces_run_unique
+    ON remote_managed_workspaces(node_id, run_id)
+    WHERE run_id IS NOT NULL AND state IN ('active','clearing');
+CREATE UNIQUE INDEX IF NOT EXISTS remote_managed_workspaces_macro_unique
+    ON remote_managed_workspaces(node_id, macro_task_id)
+    WHERE macro_task_id IS NOT NULL AND state IN ('active','clearing');
 """,
     # Each routing link binds one existing decision task to a run; old
     # links remain auditable and retain their real attempt/stop evidence.
@@ -895,18 +925,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS workflow_continuations_lead_pending_unique
 CREATE TABLE IF NOT EXISTS workspace_reservations (
     reservation_id  TEXT PRIMARY KEY,
     workspace_id    TEXT NOT NULL,
-    checkout_root   TEXT NOT NULL,
+    checkout_root   TEXT,
     access          TEXT NOT NULL CHECK (access IN ('read','write')),
     holder_task_id  TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE RESTRICT,
-    manifest_sha256 TEXT NOT NULL,
+    manifest_sha256 TEXT,
     state           TEXT NOT NULL CHECK (state IN ('held','released')),
     created_at      TEXT NOT NULL,
-    released_at     TEXT
+    released_at     TEXT,
+    CHECK ((checkout_root IS NULL) = (manifest_sha256 IS NULL))
 );
 """,
     """
 CREATE UNIQUE INDEX IF NOT EXISTS workspace_reservations_writer_unique
-    ON workspace_reservations(checkout_root) WHERE state='held' AND access='write';
+    ON workspace_reservations(COALESCE(checkout_root, workspace_id)) WHERE state='held' AND access='write';
+""",
+    """
+CREATE INDEX IF NOT EXISTS workspace_reservations_workspace_idx ON workspace_reservations(workspace_id, state);
 """,
     """
 CREATE INDEX IF NOT EXISTS workspace_reservations_checkout_idx ON workspace_reservations(checkout_root, state);

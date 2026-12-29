@@ -243,7 +243,7 @@ class CoreContractTests(WorkflowTestCase):
         prepared = len(self.workspace.prepare_calls)
         replay = board.call("workflow_submit", {
             "cwd": first["microTask"]["cwd"], "title": "replay", "task": "do the thing",
-            "macroTaskId": "standalone", "buddy": "nonexistent / provider / model / effort", "checkout": "worktree",
+            "macroTaskId": "standalone", "buddy": "nonexistent / provider / model / effort", "checkout": "existing",
             "access": "full", "accessNote": "A different selection must not change the first admission",
             "writeScope": ["."], "inputs": [], "expectedSeconds": 60,
         })

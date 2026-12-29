@@ -34,6 +34,8 @@ from typing import Any
 
 from ...paths import is_absolute_path, native_path
 from ...protocol import schemas
+from ...protocol.checkout import (LOCAL_CHECKOUTS, REMOTE_CHECKOUTS, is_non_checkout,
+                                    uses_git_checkout, uses_remote_managed_directory)
 from ...protocol.remote_redaction import historical_result_redactor, redact_remote_message, redact_remote_report
 from ...protocol.capabilities import PERMISSION_LEVELS, require_permission
 from ...protocol.harness_declarations import harness_declaration
@@ -45,7 +47,8 @@ from ...protocol.turn_checkpoint import (
     validated_acp_checkpoint,
     validated_checkpoint,
 )
-from ...protocol.turn_input import NONE_TURN_INPUT_VERSION, turn_buddy
+from ...protocol.turn_input import (MANAGED_TURN_INPUT_VERSION, NONE_TURN_INPUT_VERSION,
+                                    is_fixed_result_turn, turn_buddy)
 from ...protocol.turn_output import (
     HISTORICAL_TURN_OUTPUT_VERSION, SEALED_V2_TURN_OUTPUT_VERSION, TURN_OUTPUT_VERSION,
     checkpoint_summary, outcome_needed, validate_sealed_outcome,
@@ -53,7 +56,11 @@ from ...protocol.turn_output import (
 from ...protocol.workspace_manifest import (project_id, manifest_ref, resolve_manifest, turn_manifest,
                                           artifact_manifest, record_reference, resolve_record, cumulative_patch_error,
                                           sealed_worker_commit)
-from .workspace_bindings import (MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE, effective_manifest, workspace_facts, retained_manifests, owned_manifest, output_references, repository_reference)
+from .workspace_bindings import (
+    MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE, effective_manifest, historical_remote_cwd,
+    output_references, owned_manifest, project_historical_paths, repository_reference,
+    retained_manifests, workspace_facts,
+)
 from ..routing.statistics import accumulate_defect, accumulate_infrastructure, accumulate_overall
 from . import macro_tasks, projects, fixes as task_fixes, work_pauses
 from . import interruption, workflow_cancellations
@@ -233,7 +240,8 @@ def _buddy_selection(buddy: dict | None) -> dict:
 def _turn_input_context(input_json: str) -> dict:
     """The frozen context object of one supported turn input."""
     document = json.loads(input_json)
-    if type(document["version"]) is not int or document["version"] not in (1, 2, 3, 4, NONE_TURN_INPUT_VERSION):
+    version = document["version"]
+    if type(version) is not int or (version not in (1, 2, 3, TURN_INPUT_VERSION) and not is_fixed_result_turn(version)):
         raise BoardError("TURN_INVALID", "The frozen turn input version is not supported")
     return document["context"]
 
@@ -334,7 +342,7 @@ class WorkflowCoordinator:
         task = connection.execute(
             "SELECT spec_json,input_fingerprint FROM tasks WHERE task_id=?", (run_id,)
         ).fetchone()
-        return json.loads(task["spec_json"]), task["input_fingerprint"]
+        return project_historical_paths(connection, run_id, json.loads(task["spec_json"])), task["input_fingerprint"]
 
     def _request_row(self, connection, run_id: str, request_id: str):
         row = connection.execute(
@@ -355,8 +363,8 @@ class WorkflowCoordinator:
         run = self._run_row(connection, row['run_id'])
         remote = run["target_node_id"] != local_node_id(connection)
         if remote and payload is not None:
-            cwd = self.board._remote_folder_cwd(connection, row["run_id"]) if run["checkout"] == "none" else None
-            payload = redact_remote_report(payload, preserve_cwd=cwd)
+            cwd = historical_remote_cwd(connection, row["run_id"])
+            payload = redact_remote_report(payload, checkout_root=cwd)
         result = self.result_payload(payload)
         turn = result["turn"] if row["state"] == "returned" else {}
         outcome = turn["outcome"] if row["state"] == "returned" else None
@@ -395,7 +403,7 @@ class WorkflowCoordinator:
             "sharedStash": _frozen_turn_shared_stash(context, compact=compact),
             "tokenUsage": (payload.get("result") or {}).get("tokenUsage") if payload else None,
         }
-        if json.loads(row['input_json'])['version'] == NONE_TURN_INPUT_VERSION:
+        if is_fixed_result_turn(json.loads(row['input_json'])['version']):
             view.update(self._none_notice(row['access']))
         from ..evaluation.native_observations import provider_rejection_view
         failure = provider_rejection_view(result)
@@ -406,7 +414,7 @@ class WorkflowCoordinator:
             view["inputFailure"] = input_failure
         if compact:
             # The default view is an index: the full input/outcome/provenance is in audit.
-            return view
+            return project_historical_paths(connection, row["run_id"], view)
         if outcome is not None:
             view["summary"] = outcome["summary"]
             view["needed"] = outcome_needed(turn["version"], outcome)
@@ -425,7 +433,7 @@ class WorkflowCoordinator:
                 self._bounded_path_fields(dict(sorted(item.items())), ("changedPaths", "outsideScope"))
                 for item in self._sealed_artifacts(connection, run_id=row["run_id"], turn_id=row["turn_id"])
             ]
-        return view
+        return project_historical_paths(connection, row["run_id"], view)
 
     def _request_view(self, row, *, include_audit: bool = False, compact: bool = False, connection=None, now=None) -> dict:
         payload = json.loads(row["payload_json"])
@@ -629,8 +637,11 @@ class WorkflowCoordinator:
             with self.db.read() as reader:
                 return self._workspace_view(run_row, connection=reader)
         manifest = self._run_manifest(connection, run_row)
-        if run_row['checkout'] == 'none':
-            return {**manifest, **self._run_none_notice(connection, run_row)}
+        if is_non_checkout(run_row['checkout']):
+            view = {**manifest, **self._run_none_notice(connection, run_row)}
+            if run_row["checkout"] == "scratch" and run_row["state"] not in ("accepted", "cancelled"):
+                view["retentionNotice"] = "Save any unique files before accepting or cancelling this micro task."
+            return view
         if run_row["state"] not in ("accepted", "cancelled"):
             has_file_reference = True
         else:
@@ -666,7 +677,7 @@ class WorkflowCoordinator:
         return {'unsealedChanges': True} if access in ('write', 'full') else {}
 
     def _run_none_notice(self, connection, run_row):
-        if run_row['checkout'] != 'none':
+        if not is_non_checkout(run_row['checkout']):
             return {}
         access = json.loads(run_row['execution_workspace_json'])['access']
         if access in ('write', 'full'):
@@ -982,15 +993,17 @@ class WorkflowCoordinator:
             view["providerRejection"] = view["task"]["providerRejection"]
         if view["task"].get("inputFailure") is not None:
             view["inputFailure"] = view["task"]["inputFailure"]
-        manifest = self._run_manifest(connection, run_row)
-        view.update(macroTaskId=run_row["macro_task_id"], project={"id": project_id(manifest)} if manifest else None,
+        macro_id = run_row["macro_task_id"]
+        project = (run_row["standalone_project_id"] if macro_id is None else connection.execute(
+            "SELECT project_id FROM macro_tasks WHERE macro_task_id=?", (macro_id,),
+        ).fetchone()[0])
+        view.update(macroTaskId=macro_id, project={"id": project, "kind": run_row["project_kind"]},
                     actions=self._actions(connection, run_row))
-        view['project']['kind'] = run_row['project_kind']
         view['checkout'] = run_row['checkout']
         view.update(self._run_none_notice(connection, run_row))
         if (current_scope() or {}).get("kind") != AGENT_KIND:
             view.update(title=run_row["title"], goal=macro_tasks.current_goal(connection, run_row["macro_task_id"]))
-        return view
+        return project_historical_paths(connection, run_row["run_id"], view)
 
     @staticmethod
     def _interruption(connection, run_row, cancellation):
@@ -1286,13 +1299,14 @@ class WorkflowCoordinator:
     def _release_reservations(self, connection, holder_task_id: str, now: str) -> None:
         connection.execute(
             "UPDATE workspace_reservations SET state='released', released_at=? "
-            "WHERE holder_task_id=? AND state='held'",
-            (now, holder_task_id),
+            "WHERE holder_task_id=? AND state='held' AND (checkout_root IS NOT NULL OR EXISTS ("
+            " SELECT 1 FROM workflow_runs WHERE run_id=? AND state IN ('accepted','cancelled')))",
+            (now, holder_task_id, holder_task_id),
         )
 
     def _reclaim_manual_workspace(self, connection, task, run_row, now: str) -> None:
         """Reacquire released ownership under the same explicit continuation transaction."""
-        if run_row["checkout"] == "none":
+        if is_non_checkout(run_row["checkout"]):
             return
         manifest = self._run_manifest(connection, run_row)
         reservations = connection.execute(
@@ -1421,7 +1435,7 @@ class WorkflowCoordinator:
                       else None)
             preparing = (run["state"] == "executing" and self._buddy(run) is None
                          and connection.execute("SELECT 1 FROM workflow_continuations WHERE run_id=? AND state='queued'"
-                                                " AND workspace_id IS NULL LIMIT 1", (run["run_id"],)).fetchone() is not None)
+                                                " AND workspace_facts_role='pending' LIMIT 1", (run["run_id"],)).fetchone() is not None)
             return {"status": "needs-host" if needs_host else "queued" if preparing else "explicit", "decisionId": None, "taskId": None,
                     "constraints": schemas.buddy_constraints(micro_task),
                     "source": None if preparing else source}
@@ -1467,7 +1481,7 @@ class WorkflowCoordinator:
             micro_task = {key: value for key, value in micro_task.items() if key not in schemas.BUDDY_MODEL_FIELDS}
         response = self.board.decisions.route_workflow(
             connection, run_id=run_id, sequence=sequence, spec=micro_task, target_node_id=run["target_node_id"],
-            manifest=None if run['checkout'] == 'none' else self._run_manifest(connection, run),
+            manifest=None if is_non_checkout(run['checkout']) else self._run_manifest(connection, run),
             overloaded_model_services=self._overloaded_model_services(connection, run_id),
             exploration_eligible=exploration_eligible,
         )
@@ -1629,6 +1643,63 @@ class WorkflowCoordinator:
                     head = self.board._head_of(connection)
                 self.board._notify(head)
 
+    @staticmethod
+    def require_same_checkout(run, checkout: str) -> None:
+        if run["checkout"] != checkout:
+            raise BoardError("CONFLICT", "The creation key belongs to a different checkout",
+                             runId=run["run_id"], checkout=run["checkout"])
+
+    @staticmethod
+    def _managed_workspace_id(connection, *, node_id: str, macro_task_id: str | None) -> tuple[str, bool]:
+        if macro_task_id is not None:
+            row = connection.execute(
+                "SELECT workspace_id,state FROM remote_managed_workspaces"
+                " WHERE node_id=? AND macro_task_id=? AND state IN ('active','clearing')",
+                (node_id, macro_task_id),
+            ).fetchone()
+            if row is not None:
+                if row["state"] == "clearing":
+                    raise BoardError("PREPARATION_CONFLICT", "The macro workspace is being cleared",
+                                     workspaceId=row["workspace_id"])
+                return row["workspace_id"], False
+        return "ws-" + uuid.uuid4().hex, True
+
+    @staticmethod
+    def _retire_scratch(connection, run, now: str) -> None:
+        if run["checkout"] != "scratch":
+            return
+        dispatched = connection.execute(
+            "SELECT 1 FROM attempts a LEFT JOIN attempt_shutdown_evidence e USING(attempt_id)"
+            " WHERE a.task_id=? AND e.evidence_kind IS NOT 'board-input-not-dispatched' LIMIT 1",
+            (run["run_id"],),
+        ).fetchone() is not None
+        connection.execute(
+            "UPDATE remote_managed_workspaces SET state=?,cleared_at=? WHERE workspace_id=?",
+            ("clearing" if dispatched else "cleaned", None if dispatched else now, run["workspace_id"]),
+        )
+
+    @staticmethod
+    def _reserve_managed(connection, workspace_id: str, run_id: str, access: str, now: str) -> None:
+        access = "read" if access == "read" else "write"
+        conflict = connection.execute(
+            "SELECT holder_task_id FROM workspace_reservations WHERE workspace_id=? AND state='held'"
+            " AND holder_task_id!=? AND (?='write' OR access='write') ORDER BY rowid LIMIT 1",
+            (workspace_id, run_id, access),
+        ).fetchone()
+        if conflict is not None:
+            raise BoardError("PREPARATION_CONFLICT", "A writer requires exclusive access to the managed workspace",
+                             workspaceId=workspace_id, holderTaskId=conflict["holder_task_id"])
+        changed = connection.execute(
+            "UPDATE workspace_reservations SET access=? WHERE workspace_id=? AND holder_task_id=? AND state='held'",
+            (access, workspace_id, run_id),
+        )
+        if not changed.rowcount:
+            connection.execute(
+                "INSERT INTO workspace_reservations(reservation_id,workspace_id,access,holder_task_id,state,created_at)"
+                " VALUES(?,?,?,?,'held',?)",
+                (str(uuid.uuid4()), workspace_id, access, run_id, now),
+            )
+
     def attach_micro_task(self, connection, task_row, *, spec, executionWorkspace, manifest, projectFacts, creationKey, targetNodeId,
                           buddy=None, macroTaskId=None, title, delegationAuthority=False, lead=None, fixes=None, now):
         """Bind task admission, scope, workspace, lineage and the unique creation key atomically."""
@@ -1653,13 +1724,26 @@ class WorkflowCoordinator:
                 raise BoardError("INVALID_ARGUMENT", "fixes must be in the same project")
             first_fix = connection.execute(
                 "SELECT 1 FROM workflow_fixes WHERE fixed_run_id=? LIMIT 1", (fixes,)).fetchone() is None
+        checkout = executionWorkspace["kind"]
+        managed_id, new_allocation = (self._managed_workspace_id(
+            connection, node_id=targetNodeId, macro_task_id=macroTaskId if checkout == "macro" else None,
+        ) if uses_remote_managed_directory(checkout) else (None, False))
         connection.execute(
             "INSERT INTO workflow_runs(target_node_id,run_id,creation_key,execution_workspace_json,workspace_id,workspace_manifest_sha256,"
             "macro_task_id,standalone_project_id,title,project_kind,checkout,state,delegation_authority,created_at,updated_at) "
             "VALUES(?,?,?,?,?,?,?,?,?,?,?,'executing',?,?,?)",
-            (targetNodeId, run_id, creationKey, canonical_json(executionWorkspace), manifest["workspaceId"] if manifest else None, manifest["manifestSha256"] if manifest else None,
+            (targetNodeId, run_id, creationKey, canonical_json(executionWorkspace), manifest["workspaceId"] if manifest else managed_id, manifest["manifestSha256"] if manifest else None,
              macroTaskId, identifier if macroTaskId is None else None, title, projectFacts["projectKind"], executionWorkspace["kind"], int(delegationAuthority), now, now),
         )
+        if new_allocation:
+            connection.execute(
+                "INSERT INTO remote_managed_workspaces(workspace_id,node_id,run_id,macro_task_id,state,created_at)"
+                " VALUES(?,?,?,?,'active',?)",
+                (managed_id, targetNodeId, run_id if checkout == "scratch" else None,
+                 macroTaskId if checkout == "macro" else None, now),
+            )
+        if managed_id is not None:
+            self._reserve_managed(connection, managed_id, run_id, executionWorkspace["access"], now)
         if lead is not None:
             connection.execute("INSERT INTO workflow_lead_tasks(owned_run_id,lead_run_id,lead_turn_id,created_at) VALUES(?,?,?,?)",
                                (run_id, lead["runId"], lead["turnId"], now))
@@ -1717,18 +1801,16 @@ class WorkflowCoordinator:
             target = resolve_execution_target(connection, normalized.get("executionTarget", "local"))
         target_node_id = target["node_id"]
         remote = not target["is_local"]
-        if remote and normalized["checkout"] == "existing":
-            raise BoardError("INVALID_ARGUMENT", "An existing checkout requires the local execution node")
+        checkout = normalized["checkout"]
+        allowed = REMOTE_CHECKOUTS if remote else LOCAL_CHECKOUTS
+        if checkout not in allowed:
+            raise BoardError("INVALID_ARGUMENT", "checkout is unavailable on the selected execution target",
+                             checkout=checkout, allowedCheckouts=allowed)
+        if checkout == "macro" and macro_task_id in (None, "standalone"):
+            raise BoardError("INVALID_ARGUMENT", "A macro workspace requires a macro task", field="macroTaskId")
         if remote and normalized.get("delegationAuthority"):
             raise BoardError("INVALID_ARGUMENT", "Delegation authority requires the local execution node")
-        if remote and normalized["checkout"] == "none":
-            identity = projects.identify_remote_folder(normalized["cwd"], target)
-        else:
-            from ...paths import is_absolute_path
-
-            if not is_absolute_path(normalized["cwd"]):
-                raise BoardError("INVALID_ARGUMENT", "cwd must be absolute on the Blackboard")
-            identity = projects.identify_for_board(self.board, normalized["cwd"], module=workspace_module())
+        identity = projects.identify_for_board(self.board, normalized["cwd"], module=workspace_module())
         namespace = ('project:' + identity['projectId'] if macro_task_id in (None, 'standalone')
                      else 'macro:' + macro_task_id)
         key = projects.creation_key(['adr032-submit-v1', namespace, normalized['title'], normalized['task']])
@@ -1743,9 +1825,10 @@ class WorkflowCoordinator:
                 ).fetchone() is None:
                     raise BoardError("FORBIDDEN", "The creation key belongs to another Lead's micro task")
                 require_same_execution_target(connection, existing, target_node_id)
+                self.require_same_checkout(existing, checkout)
                 reject_deleting_run(connection, existing["run_id"])
                 return self._action_view(connection, existing, already_exists=True)
-        if normalized["checkout"] != "none" and identity["projectKind"] != "git":
+        if uses_git_checkout(normalized["checkout"]) and identity["projectKind"] != "git":
             raise BoardError("WORKSPACE_UNSUPPORTED", "A Git checkout requires a Git project", field="checkout")
         normalized["cwd"] = identity["cwd"]
         spec = {key: normalized[key] for key in ("task", "cwd", "expectedSeconds")}
@@ -1756,9 +1839,9 @@ class WorkflowCoordinator:
             spec.update(schemas.buddy_constraints(buddy))
         intent = {"kind": normalized["checkout"], "access": normalized["access"], "cwd": normalized["cwd"],
                   "integrator": {"role": "lead", "id": lead["runId"]} if lead else {"role": "host"}}
-        if normalized["checkout"] == "none":
+        if checkout == "none":
             intent['projectId'] = identity['projectId']
-        else:
+        elif uses_git_checkout(checkout):
             intent.update(includeUntracked=normalized.get('inputs', []), writeScope=normalized.get('writeScope', []))
         if "accessNote" in normalized:
             intent["accessNote"] = normalized["accessNote"]
@@ -1781,7 +1864,7 @@ class WorkflowCoordinator:
 
     @contextmanager
     def _submission_preparation(self, request_id, intent, *, target=None):
-        if intent["kind"] == "none":
+        if is_non_checkout(intent["kind"]):
             yield {"manifest": None, "newAllocation": False}
             return
         if intent["kind"] == "existing":
@@ -1961,7 +2044,7 @@ class WorkflowCoordinator:
 
     @staticmethod
     def _host_completion_artifact(connection, run) -> str | None:
-        if run["checkout"] == "none":
+        if is_non_checkout(run["checkout"]):
             return None
         row = connection.execute(
             "SELECT artifact_id FROM workflow_artifacts WHERE run_id=? AND turn_id=?"
@@ -2058,7 +2141,7 @@ class WorkflowCoordinator:
                                                               before=history.get("before"))
             if request.get("includeAudit"):
                 view["audit"] = self._audit(connection, run)
-            return view
+            return project_historical_paths(connection, run_id, view)
 
     def _buddies_get(self, request: dict) -> dict:
         """One page of the enabled buddies, by the service's own buddy read.
@@ -2205,7 +2288,7 @@ class WorkflowCoordinator:
         ).fetchall()
         cancellations = connection.execute("SELECT * FROM workflow_cancellations WHERE run_id=? ORDER BY rowid DESC LIMIT 51", (run_row["run_id"],)).fetchall()
         micro_task, micro_task_fingerprint = self._micro_task(connection, run_row["run_id"])
-        return {
+        view = {
             "cancellations": [workflow_cancellations.view(row) for row in cancellations[:50]],
             "cancellationsTruncated": len(cancellations) > 50,
             "turns": [self._turn_view(connection, row, include_audit=True) for row in turns],
@@ -2252,6 +2335,7 @@ class WorkflowCoordinator:
             "microTaskFingerprint": micro_task_fingerprint,
             "microTask": micro_task,
         }
+        return project_historical_paths(connection, run_row["run_id"], view)
 
     # -- direct boundary responses ------------------------------------------
     @staticmethod
@@ -2451,7 +2535,7 @@ class WorkflowCoordinator:
         if buddy is not None:
             buddy=self._validated_buddy(buddy)
         require_permission(buddy if "buddy" in params else self._buddy(snapshot), params.get("access", current_choice["access"]))
-        if snapshot['checkout'] != 'none':
+        if uses_git_checkout(snapshot['checkout']):
             with self._cleanup_allocation_lock(self.board.directory,physical if physical["kind"]=="worktree" else None):
                 if physical["kind"]=="existing":
                     workspace_module().inspect(physical["path"],checkout=physical)
@@ -2497,9 +2581,9 @@ class WorkflowCoordinator:
         access=params.get("access",choice["access"])
         if access=="read" and "writeScope" in params:
             raise BoardError("INVALID_ARGUMENT","writeScope is inapplicable with read access",field="writeScope")
-        if target["checkout"]=="none" and "writeScope" in params:
-            raise BoardError("INVALID_ARGUMENT","writeScope is inapplicable with checkout none",field="writeScope")
-        if target["checkout"]!="none" and access!="read" and not params.get("writeScope",self._current_scope(connection,target)["writeScope"]):
+        if is_non_checkout(target["checkout"]) and "writeScope" in params:
+            raise BoardError("INVALID_ARGUMENT","writeScope is inapplicable without a Git checkout",field="writeScope")
+        if uses_git_checkout(target["checkout"]) and access!="read" and not params.get("writeScope",self._current_scope(connection,target)["writeScope"]):
             raise BoardError("INVALID_ARGUMENT","A write continuation needs writeScope",field="writeScope")
         return selection
 
@@ -2525,11 +2609,13 @@ class WorkflowCoordinator:
                 choice.pop("accessNote",None)
             old_scope=self._current_scope(connection,target)
             paths=[] if choice["access"]=="read" else params.get("writeScope",old_scope["writeScope"])
-            if target["checkout"]!="none" and choice["access"]!="read" and not paths:
+            if uses_git_checkout(target["checkout"]) and choice["access"]!="read" and not paths:
                 raise BoardError("INVALID_ARGUMENT","A write continuation needs writeScope",field="writeScope")
             connection.execute("INSERT INTO workflow_scope_versions(run_id,scope_version,actor_role,actor_id,note,write_scope_json,manifest_sha256,stopped_evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                                (run_id,old_scope["scopeVersion"]+1,actor["role"],actor.get("id"),params.get("note"),canonical_json(paths),
                                 old_scope["inputManifestSha256"],canonical_json(evidence),now))
+            if uses_remote_managed_directory(target["checkout"]):
+                self._reserve_managed(connection, target["workspace_id"], run_id, choice["access"], now)
             connection.execute("UPDATE workflow_runs SET execution_workspace_json=? WHERE run_id=?",(canonical_json(choice),run_id))
         connection.execute("UPDATE workflow_continuations SET state='invalidated' WHERE run_id=? AND state IN ('recorded','queued')",(run_id,))
         table,row,key=origin
@@ -2553,7 +2639,7 @@ class WorkflowCoordinator:
             (identifier,run_id,params.get("requestId"),params.get("artifactId"),params.get("turnId"),params["input"],params.get("note"),
              canonical_json(_buddy_selection(buddy)) if "buddy" in params else None,
              canonical_json(selection) if selection else None,
-             canonical_json({k:params[k] for k in ("resolution","observedFingerprint","paths") if k in params}) if "resolution" in params else None,"none" if target["checkout"]=="none" else "pending",now))
+             canonical_json({k:params[k] for k in ("resolution","observedFingerprint","paths") if k in params}) if "resolution" in params else None,"none" if is_non_checkout(target["checkout"]) else "pending",now))
         task=connection.execute("SELECT * FROM tasks WHERE task_id=?",(run_id,)).fetchone()
         self._requeue(connection,task,target,actor=actor,now=now,continuation_id=identifier)
         if target["state"]=="delivered":
@@ -2566,7 +2652,7 @@ class WorkflowCoordinator:
         elif reroute:
             connection.execute("UPDATE workflow_runs SET buddy_json=NULL,current_routing_id=NULL,validated_buddy_revision=NULL WHERE run_id=?",(run_id,))
             connection.execute("UPDATE tasks SET adapter='unresolved',queue_reason='awaiting-workspace-preparation' WHERE task_id=?",(run_id,))
-            if target['checkout'] == 'none':
+            if is_non_checkout(target['checkout']):
                 # A manual continuation's reroute routes continued work, not a
                 # fresh micro task, so it never carries an exploration quota.
                 self._start_routing(connection, run_id, now, exploration_eligible=False)
@@ -2613,7 +2699,7 @@ class WorkflowCoordinator:
         if continuation is not None and continuation["kind"] == "manual":
             self._reclaim_manual_workspace(connection, task, run_row, now)
         blocker = ("paused" if work_pauses.for_task(connection, task["task_id"]) is not None else
-                   self.board._admission_blocker(connection, spec, exclude_task=task["task_id"], node_id=run_row["target_node_id"]))
+                   self.board._admission_blocker(connection, spec, exclude_task=task["task_id"], node_id=run_row["target_node_id"], checkout=run_row["checkout"]))
         if task["review_rejected_at"]:
             self.board._append_event(
                 connection, "task.review_archived", task_id=task["task_id"],
@@ -2806,7 +2892,8 @@ class WorkflowCoordinator:
                     run = self._run_optional(connection, task["task_id"])
                     reason = blocker or self.board._admission_blocker(
                         connection, {**spec, "cwd": task["cwd"]}, exclude_task=task["task_id"],
-                        node_id=run["target_node_id"] if run is not None else None)
+                        node_id=run["target_node_id"] if run is not None else None,
+                        checkout=run["checkout"] if run is not None else None)
                     connection.execute("UPDATE tasks SET queue_reason=?,updated_at=? WHERE task_id=?",
                                        (reason or "awaiting-execution", self.now(), task["task_id"]))
             self.board._append_event(connection, "macro_task.resumed", payload={"macroTaskId": identifier, "actor": actor})
@@ -3242,8 +3329,8 @@ class WorkflowCoordinator:
             run=self._run_row(connection,run_id)
             self._authorize(connection,run,params,console_authority=console_authority,action="An acceptance")
             snapshot=run
-            if snapshot['checkout'] == 'none' and 'notRequired' not in params:
-                raise BoardError('INVALID_ARGUMENT', 'checkout none can only be accepted with notRequired', field='notRequired')
+            if is_non_checkout(snapshot['checkout']) and 'notRequired' not in params:
+                raise BoardError('INVALID_ARGUMENT', 'A micro task without a Git checkout can only be accepted with notRequired', field='notRequired')
             replay=self._accept_replay(connection,snapshot,params)
             if replay is not None:
                 return replay
@@ -3398,8 +3485,8 @@ class WorkflowCoordinator:
         if run_row["state"] == "cancelled":
             raise BoardError("CONFLICT", "This micro task already has a recorded cancellation; it is closed without acceptance", runId=run_id)
         host_completion = run_row["state"] == "awaiting-host"
-        if run_row['checkout'] == 'none' and host_completion:
-            raise BoardError('NOT_READY', 'A none acceptance requires a returned completed result')
+        if is_non_checkout(run_row['checkout']) and host_completion:
+            raise BoardError('NOT_READY', 'A fixed-result acceptance requires a returned completed result')
         if run_row["state"] not in ("delivered", "accepted") and not host_completion:
             raise BoardError(
                 "NOT_READY",
@@ -3602,6 +3689,7 @@ class WorkflowCoordinator:
             raise BoardError("CONFLICT","This artifact already has a recorded response; get again")
         accumulate_overall(connection, run_id)
         self._release_reservations(connection, run_id, now)
+        self._retire_scratch(connection, run_row, now)
         self.board._append_event(
             connection,
             "workflow.acknowledged",
@@ -3788,7 +3876,7 @@ class WorkflowCoordinator:
         """Turn an unrecorded out-of-scope cancellation site into a resolvable Host conflict boundary."""
         with self.db.read() as connection:
             run_row = self._run_row(connection, run_id)
-            if run_row["state"] in ("accepted", "cancelled") or run_row["checkout"] == "none":
+            if run_row["state"] in ("accepted", "cancelled") or is_non_checkout(run_row["checkout"]):
                 return None, []
             turn_row = connection.execute(
                 "SELECT * FROM workflow_turns WHERE run_id=? AND attempt_id=? ORDER BY turn_index DESC LIMIT 1",
@@ -3872,7 +3960,7 @@ class WorkflowCoordinator:
 
     def _cancel_seal_work(self, connection, run_row, task):
         """Preserve managed work; an existing checkout seals only unsealed turns."""
-        if run_row["checkout"] == "none":
+        if is_non_checkout(run_row["checkout"]):
             return None
         manifest = self._run_manifest(connection, run_row)
         if manifest.get("version") == 7 or manifest["access"] == "read" or not task["selected_attempt_id"]:
@@ -3927,6 +4015,7 @@ class WorkflowCoordinator:
         connection.execute("UPDATE tasks SET queue_reason=NULL WHERE task_id=?", (run_id,))
         connection.execute("UPDATE workflow_runs SET state='cancelled', active_request_id=NULL, workspace_id=NULL, workspace_manifest_sha256=NULL WHERE run_id=?", (run_id,))
         self._release_reservations(connection, run_id, now)
+        self._retire_scratch(connection, run_row, now)
         accumulate_overall(connection, run_id)
         connection.execute("UPDATE workflow_runs SET updated_at=? WHERE run_id=?", (now, run_id))
         self.board._append_event(
@@ -3944,7 +4033,7 @@ class WorkflowCoordinator:
         with self.db.read() as connection:
             reject_deleting_run(connection, run_id)
             run = self._run_row(connection, run_id)
-            if run["checkout"] == "none":
+            if is_non_checkout(run["checkout"]):
                 return {"removed": False, "reasons": ["no-checkout"]}
             previous_plan = connection.execute(
                 "SELECT * FROM workspace_cleanup_plans WHERE run_id=? AND state IN ('applying','applied')"
@@ -4799,7 +4888,7 @@ class WorkflowCoordinator:
             if any(not self._stop_proven(connection, task) for task in self._routing_tasks(connection, run_row["run_id"])):
                 return "awaiting-routing-shutdown"
             continuation = connection.execute(
-                "SELECT continuation_id, workspace_id FROM workflow_continuations"
+                "SELECT continuation_id, workspace_facts_role FROM workflow_continuations"
                 " WHERE run_id=? AND state='queued' ORDER BY created_at LIMIT 1",
                 (run_row["run_id"],),
             ).fetchone()
@@ -4808,7 +4897,7 @@ class WorkflowCoordinator:
             ).fetchone()["count"]
             if int(turn_count) > 0 and continuation is None:
                 return "awaiting-host"
-            if run_row["checkout"] != "none" and continuation is not None and continuation["workspace_id"] is None:
+            if continuation is not None and continuation["workspace_facts_role"] == "pending":
                 return "awaiting-workspace-preparation"
             return None
         if run_row["state"] == "awaiting-host":
@@ -4860,7 +4949,7 @@ class WorkflowCoordinator:
             local = local_node_id(connection)
         repositories: dict[str, dict | None] = {}
         for row in rows:
-            if row["checkout"] == "none" or row["target_node_id"] != local:
+            if is_non_checkout(row["checkout"]) or row["target_node_id"] != local:
                 continue
             manifest = self._run_manifest(None, row)
             path = manifest["snapshot"]["repositoryPath"]
@@ -4886,7 +4975,7 @@ class WorkflowCoordinator:
         row = connection.execute(
             "SELECT * FROM workflow_runs WHERE run_id=?", (task_id,)
         ).fetchone()
-        if row is None or row["checkout"] == "none" or row["target_node_id"] != local_node_id(connection):
+        if row is None or is_non_checkout(row["checkout"]) or row["target_node_id"] != local_node_id(connection):
             return None
         return self._run_manifest(connection, row)["snapshot"]["repositoryPath"]
 
@@ -4905,7 +4994,7 @@ class WorkflowCoordinator:
         if row is None:
             return None
         manifest = turn_manifest(self.board.directory, json.loads(row["input_json"]))
-        if manifest["kind"] == "none":
+        if is_non_checkout(manifest["kind"]):
             return None
         path = manifest["snapshot"]["repositoryPath"]
         module = workspace_module()
@@ -5020,9 +5109,9 @@ class WorkflowCoordinator:
         prior_result = json.loads(prior['result_json'] or '{}') if prior else {}
         prior_paths = None
         if prior is not None and prior["node_id"] != local_node_id(connection):
-            cwd = self.board._remote_folder_cwd(connection, run_row["run_id"])
-            prior_paths = historical_result_redactor(self.result_payload(prior_result), cwd)
-            prior_result = redact_remote_report(prior_result, redactor=prior_paths, preserve_cwd=cwd)
+            cwd = historical_remote_cwd(connection, run_row["run_id"])
+            prior_paths = historical_result_redactor(self.result_payload(prior_result), checkout_root=cwd)
+            prior_result = redact_remote_report(prior_result, redactor=prior_paths)
         prior_turn = (self.turn_outcome(prior_result)
                       if previous is not None and previous["state"] == "returned" else {})
         previous_session = prior_turn.get("sessionId") if same_node else None
@@ -5125,8 +5214,15 @@ class WorkflowCoordinator:
             }
         # The versioned turn-input document keeps its frozen field names; the
         # resolved execution manifest is already service-owned.
+        checkout = run_row["checkout"]
+        if uses_remote_managed_directory(checkout):
+            input_version = MANAGED_TURN_INPUT_VERSION
+        elif checkout == "none":
+            input_version = NONE_TURN_INPUT_VERSION
+        else:
+            input_version = TURN_INPUT_VERSION
         turn_input = {
-            "version": NONE_TURN_INPUT_VERSION if run_row["checkout"] == "none" else TURN_INPUT_VERSION,
+            "version": input_version,
             "taskId": task["task_id"],
             "attemptId": attempt_id,
             "generation": generation,
@@ -5134,7 +5230,7 @@ class WorkflowCoordinator:
             "resumeMode": resume_mode,
             "previousSessionId": previous_session,
             "context": context,
-            "executionWorkspace": execution_workspace if run_row["checkout"] == "none" else manifest_ref(execution_workspace),
+            "executionWorkspace": manifest_ref(execution_workspace) if uses_git_checkout(checkout) else execution_workspace,
         }
         input_json = canonical_json(turn_input)
         connection.execute(
@@ -5213,7 +5309,7 @@ class WorkflowCoordinator:
         and random artifact IDs. Check the output's actual checkout, including the
         run's older outputs after an allocation change.
         """
-        if run_row['checkout'] == 'none':
+        if is_non_checkout(run_row['checkout']):
             return None
         row = connection.execute(
             f"WITH manifest_owners AS ({MANIFEST_OWNERS_CTE})"
@@ -5368,7 +5464,7 @@ class WorkflowCoordinator:
         with self.db.read() as connection:
             rows = connection.execute(
                 "SELECT c.continuation_id FROM workflow_continuations c JOIN tasks t ON t.task_id=c.run_id"
-                " WHERE c.state='queued' AND c.workspace_id IS NULL AND t.state='queued'"
+                " WHERE c.state='queued' AND c.workspace_facts_role='pending' AND t.state='queued'"
                 + (" AND c.run_id=?" if isinstance(selector, str) and selector else "")
                 + " ORDER BY c.rowid LIMIT 50",
                 (selector,) if isinstance(selector, str) and selector else (),
@@ -5595,7 +5691,7 @@ class WorkflowCoordinator:
                 "Use await with this turn's credential file to read it.")
         connection.execute(
             "INSERT INTO workflow_continuations(workspace_facts_role, continuation_id, run_id, kind, trigger_event_json, input_text, note, state, created_at) VALUES(?,?,?,'lead-wakeup',?,?,?,'recorded',?)",
-            ("none" if lead["checkout"]=="none" else "pending",continuation_id,lead["run_id"],canonical_json(trigger),text,None,now,),
+            ("none" if is_non_checkout(lead["checkout"]) else "pending",continuation_id,lead["run_id"],canonical_json(trigger),text,None,now,),
         )
         task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (lead["run_id"],)).fetchone()
         try:
@@ -5754,11 +5850,11 @@ class WorkflowCoordinator:
             rejection = self._validate_turn(turn, turn_row, attempt)
             if rejection is not None:
                 raise BoardError("TURN_INVALID", rejection, turnId=turn_row["turn_id"])
-        if run_row['checkout'] == 'none':
+        if is_non_checkout(run_row['checkout']):
             if any(key in result for key in ('workspaceManifest', 'workspaceSeal', 'partialWorkspaceSeal')):
-                raise BoardError('INVALID_ARGUMENT', 'A none result cannot carry Git workspace evidence')
+                raise BoardError('INVALID_ARGUMENT', 'A fixed result cannot carry Git workspace evidence')
             if turn_row is None:
-                raise BoardError('TURN_INVALID', 'The none result has no service-owned turn')
+                raise BoardError('TURN_INVALID', 'The fixed result has no service-owned turn')
             if received is None:
                 # Service-generated interruption facts have no execution receipt.
                 return None
@@ -5902,7 +5998,7 @@ class WorkflowCoordinator:
             "INSERT INTO workflow_continuations(continuation_id,run_id,kind,response_turn_id,input_text,"
             "workspace_facts_role,state,created_at) VALUES(?,?,'manual',?,?,?,'recorded',?)",
             (identifier, run["run_id"], turn["turn_id"], text,
-             "none" if run["checkout"] == "none" else "pending", now))
+             "none" if is_non_checkout(run["checkout"]) else "pending", now))
         group = connection.execute(
             f"SELECT group_id FROM ({macro_tasks.RUN_GROUPS_SQL}) WHERE run_id=?",
             (run["run_id"],),
@@ -5960,7 +6056,7 @@ class WorkflowCoordinator:
         # that froze a start observation — completed, failed, cancelled or late.
         # It is evidence only and never changes this import's state machine.
         shared_refs = self._pin_shared_refs(connection, run_row, attempt, turn_row, seal_stash, now)
-        if run_row['checkout'] == 'none' and output_record is not None:
+        if is_non_checkout(run_row['checkout']) and output_record is not None:
             self._pin_result_artifacts(connection, run_row, attempt, payload, turn_row['turn_id'], now, output_record)
         # Recovery may seal a stopped checkout after rejecting its receipt at the boundary.
         if (attempt["shutdown_confirmed"] and self.result_payload(payload).get("partialWorkspaceSeal")
@@ -6250,7 +6346,7 @@ class WorkflowCoordinator:
         content. It never authorizes those changes and never rewrites the attempt's
         execution receipt.
         """
-        if turn_row is None or run_row['checkout'] == 'none':
+        if turn_row is None or is_non_checkout(run_row['checkout']):
             return []
         if records is None:
             module = workspace_module()
@@ -6488,7 +6584,7 @@ class WorkflowCoordinator:
 
     def _pin_result_artifacts(self, connection, run_row, attempt, payload, turn_id, now, output_record):
         """Pin the output record; the service turn already freezes the input."""
-        if run_row['checkout'] == 'none':
+        if is_non_checkout(run_row['checkout']):
             if output_record is None:
                 return None
             previous = connection.execute("SELECT artifact_id FROM workflow_artifacts WHERE run_id=? AND attempt_id=? AND kind='result'",

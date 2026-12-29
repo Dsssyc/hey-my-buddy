@@ -13,6 +13,7 @@ from fake_executable import make_fake_executable
 from protocol.test_c4_relay import bridge, test_binary, until
 from support import BoardTestCase, _child_environment, write_catalog_fixture
 
+from hey_my_buddy import workspace
 from hey_my_buddy.protocol.c4_relay import node_credential_path, read_private_json, write_private_json
 from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, attempt_directory
 from hey_my_buddy.protocol.transport import call_service
@@ -140,9 +141,13 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
 
     def submit(self, peer, title="MATRIX_HOLD"):
         source = self.workdir("source")
+        workspace._git(source, "init", "-q")
         (source / "folder-input").write_text("folder evidence", encoding="utf-8")
+        workspace._git(source, "add", "folder-input")
+        workspace._git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                       "commit", "-qm", "Base")
         return self.call(self.directory, "submit", cwd=str(source), title=title, task=title,
-                         macroTaskId="standalone", checkout="none", access="read", expectedSeconds=90,
+                         macroTaskId="standalone", checkout="worktree", inputs=[], access="read", expectedSeconds=90,
                          executionTarget=peer["nodeId"],
                          buddy=f"{peer['nodeName']} / codex / openai / fixture-model / low")["runId"]
 

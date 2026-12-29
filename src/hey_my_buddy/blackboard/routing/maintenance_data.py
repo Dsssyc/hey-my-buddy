@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 import json
 from ...json_codec import canonical_json, decode_strict_json
+from ..tasks.workspace_bindings import historical_remote_cwd
+from ...protocol.remote_redaction import RemotePathRedactor
 
 from ...protocol.structured_schema import schema_issues
 from ...protocol.task_types import TASK_TYPES
@@ -118,7 +120,7 @@ def build_packet(connection) -> dict | None:
     runs = list(connection.execute(
         "SELECT r.run_id,r.title,r.state,r.created_at,r.updated_at,r.buddy_revision,"
         " (SELECT COUNT(*) FROM workflow_continuations wc WHERE wc.run_id=r.run_id AND wc.turn_id IS NOT NULL) AS continuation_count,"
-        " t.spec_json,t.accepted_at,t.acceptance_note,r.macro_task_id,c.note AS conclusion_note,"
+        " t.spec_json,t.accepted_at,t.acceptance_note,r.macro_task_id,r.standalone_project_id,c.note AS conclusion_note,"
         " c.reason_code AS cancellation_reason,c.execution_status,c.created_at AS cancelled_at,"
         " x.domain_node_id,x.task_type,"
         " (SELECT i.verification_json FROM workflow_integrations i"
@@ -191,8 +193,10 @@ def build_packet(connection) -> dict | None:
     micro_task_bytes = 2  # JSON array brackets
     for row in runs:
         spec = json.loads(row["spec_json"])
+        cwd = historical_remote_cwd(connection, row["run_id"])
         project = (projects[row["macro_task_id"]] if row["macro_task_id"] is not None
-                   else {"id": None, "path": spec["cwd"]})
+                   else {"id": row["standalone_project_id"] if cwd is not None else None,
+                         "path": spec["cwd"] if cwd is None else None})
         task = {
             "runId": row["run_id"], "title": row["title"], "task": spec.get("task"),
             "project": {"id": project["id"], "path": project["path"]},
@@ -212,6 +216,8 @@ def build_packet(connection) -> dict | None:
                        "finishedAt": row["accepted_at"] or row["cancelled_at"],
                        "turns": turns[row["run_id"]]},
         }
+        if cwd is not None:
+            task = RemotePathRedactor(checkout_root=cwd).redact_value(task)
         comma_bytes = 1 if micro_tasks else 0
         next_size = micro_task_bytes + comma_bytes + len(canonical_json(task).encode("utf-8"))
         if micro_tasks and next_size > MICRO_TASKS_MAX_BYTES:

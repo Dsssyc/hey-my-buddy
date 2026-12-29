@@ -6,7 +6,7 @@ from pathlib import Path
 from ... import workspace
 from ...private_files import publish_bytes
 from ...errors import BoardError
-from ...protocol.turn_input import NONE_TURN_INPUT_VERSION
+from ...protocol.turn_input import is_fixed_result_turn
 from ...protocol.workspace_manifest import turn_manifest
 from ...json_codec import canonical_json
 from ...private_dirs import context_root, ensure_private_dir
@@ -52,7 +52,7 @@ def verify_workspace(context: ExecutionContext) -> None:
     if manifest is None:
         manifest = turn_manifest(Path(context.environment["HMB_STATE_DIR"]), context.turn_input,
                                  node_workspace=context.node_workspace)
-    if context.turn_input["version"] == NONE_TURN_INPUT_VERSION:
+    if is_fixed_result_turn(context.turn_input["version"]):
         context.effective_workspace = manifest
         return
     routing = (context.turn_input.get("context") or {}).get("routing") or {}
@@ -63,7 +63,7 @@ def verify_workspace(context: ExecutionContext) -> None:
 
 def seal_workspace(context: ExecutionContext) -> tuple[dict | None, str | None]:
     manifest = context.effective_workspace
-    if context.turn_input["version"] == NONE_TURN_INPUT_VERSION:
+    if is_fixed_result_turn(context.turn_input["version"]):
         return None, None
     state_dir = context.environment["HMB_STATE_DIR"]
     try:

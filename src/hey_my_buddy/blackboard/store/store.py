@@ -19,9 +19,11 @@ from typing import Any, Callable, Iterable
 from ...paths import is_absolute_path, native_path, resolved_path
 from ...private_dirs import session_record_path
 from ...protocol import activity as activity_module
+from ..tasks.workspace_bindings import historical_remote_cwd, project_historical_paths
 from ..tasks import macro_tasks, micro_task
 from ..tasks import scheduling
 from ...protocol import schemas
+from ...protocol.checkout import uses_remote_managed_directory
 from ...protocol.remote_redaction import redact_remote_report
 from ...protocol.node_control import validate_execution_report
 from ...protocol.input_failure import INPUT_REJECTED, input_failure_view, is_input_too_large, normalize_input_failure
@@ -115,10 +117,10 @@ def _overlaps(left: str, right: str, path_type=None) -> bool:
 
 
 def _public_result_payload(payload: dict, directory: Path, result_form: str, *, remote=False,
-                           preserve_cwd=None) -> dict:
+                           checkout_root=None) -> dict:
     """Bound service-owned workspace facts in a reply, leaving the receipt intact."""
     if remote:
-        payload = redact_remote_report(payload, preserve_cwd=preserve_cwd)
+        payload = redact_remote_report(payload, checkout_root=checkout_root)
     result = payload.get("result")
     if not isinstance(result, dict):
         return payload
@@ -468,7 +470,7 @@ class BoardStore:
                     "SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (after, limit)
                 ).fetchall()
                 head_row = connection.execute("SELECT COALESCE(MAX(seq), 0) AS head FROM events").fetchone()
-        events = [self._event_view(row) for row in rows]
+            events = [self._event_view(connection, row) for row in rows]
         cursor = events[-1]["seq"] if events else after
         return {"events": events, "cursor": cursor, "head": int(head_row["head"]), "truncated": len(events) == limit}
 
@@ -511,8 +513,8 @@ class BoardStore:
 
         return time.monotonic()
 
-    def _event_view(self, row: sqlite3.Row) -> dict:
-        payload = json.loads(row["payload_json"])
+    def _event_view(self, connection, row: sqlite3.Row) -> dict:
+        payload = project_historical_paths(connection, row["task_id"], json.loads(row["payload_json"]))
         if row["actor_role"] is not None:
             payload["actor"] = {"role": row["actor_role"], **({"id": row["actor_id"]} if row["actor_id"] is not None else {})}
         return {
@@ -645,12 +647,12 @@ class BoardStore:
         """Public attempt record. The claim capability and nonce verifier never appear."""
         recorded = json.loads(row["result_json"]) if row["result_json"] else {}
         remote = row["node_id"] != local_node_id(connection)
-        preserve_cwd = self._remote_folder_cwd(connection, row["task_id"]) if remote else None
+        checkout_root = historical_remote_cwd(connection, row["task_id"]) if remote else None
         if include_result and row["result_json"] is not None:
             recorded = _public_result_payload(recorded, self.directory, row["result_form"], remote=remote,
-                                              preserve_cwd=preserve_cwd)
+                                              checkout_root=checkout_root)
         elif remote and recorded:
-            recorded = redact_remote_report(recorded, preserve_cwd=preserve_cwd)
+            recorded = redact_remote_report(recorded, checkout_root=checkout_root)
         view = {
             "attemptId": row["attempt_id"],
             "taskId": row["task_id"],
@@ -825,7 +827,7 @@ class BoardStore:
             view["awaitingHost"] = workflow["awaitingHost"]
             if workflow["interruption"] is not None:
                 view["interruption"] = workflow["interruption"]
-        return view
+        return project_historical_paths(connection, task["task_id"], view)
 
     # -- admission -----------------------------------------------------------
     #: An attempt still consumes capacity and appears in drain reporting while its
@@ -997,7 +999,8 @@ class BoardStore:
         return {"runId": run_id, "title": owner["title"] if owner else None,
                 "macroTaskId": group_for_task(connection, run_id) if owner else None}
 
-    def _admission_blocker(self, connection: sqlite3.Connection, spec: dict, *, exclude_task: str | None = None, node_id=None) -> str | None:
+    def _admission_blocker(self, connection: sqlite3.Connection, spec: dict, *, exclude_task: str | None = None, node_id=None,
+                           checkout: str | None = None) -> str | None:
         """Why this specification cannot start right now, or ``None`` when it can.
 
         Check the node ceiling, shared concurrency group capacity, and workspace overlap in order.
@@ -1013,6 +1016,8 @@ class BoardStore:
         model_service = scheduling.model_service(spec)
         if model_service is not None and self._concurrency_group_at_capacity(connection, (node_id, *model_service)):
             return scheduling.REASON_MODEL_CAPACITY
+        if uses_remote_managed_directory(checkout):
+            return None
         return "cwd-overlap" if self._overlapping_claim(connection, spec["cwd"], exclude_task=exclude_task, node_id=node_id) else None
 
     def _node_at_capacity(self, connection, node_id):
@@ -1214,6 +1219,7 @@ class BoardStore:
                                               (run["run_id"],lead["runId"])).fetchone() is None:
                             raise BoardError("FORBIDDEN","The creation key belongs to another Lead's micro task")
                     require_same_execution_target(connection, run, micro_task["targetNodeId"])
+                    self.workflow.require_same_checkout(run, micro_task["executionWorkspace"]["kind"])
                     return {"task": self._decorate(connection, existing), "duplicate": True}
                 if existing["input_fingerprint"] == fingerprint:
                     response = {"task": self._decorate(connection, existing), "duplicate": True}
@@ -1234,7 +1240,10 @@ class BoardStore:
             else:
                 task_id = task_id or str(uuid.uuid4())
                 now = self.now()
-                blocker = self._admission_blocker(connection, spec, node_id=micro_task["targetNodeId"] if micro_task else None)
+                blocker = self._admission_blocker(
+                    connection, spec, node_id=micro_task["targetNodeId"] if micro_task else None,
+                    checkout=micro_task["executionWorkspace"]["kind"] if micro_task else None,
+                )
                 if blocker == "node-revoked":
                     raise BoardError("NODE_REVOKED", "Execution target is not trusted", nodeId=micro_task["targetNodeId"])
                 connection.execute(
@@ -1291,7 +1300,9 @@ class BoardStore:
             from ..tasks.fixes import view as fix_view
             view = {**self._decorate(connection, row), **fix_view(connection, row["task_id"])}
             if "workflow" in view:
-                view["resumeRecovery"] = self.workflow._resume_recovery(connection, row["task_id"])
+                view["resumeRecovery"] = project_historical_paths(
+                    connection, row["task_id"], self.workflow._resume_recovery(connection, row["task_id"]),
+                )
             return {"task": view}
 
     def task_list(self, params: dict) -> dict:
@@ -1391,14 +1402,6 @@ class BoardStore:
             head = self._head_of(connection)
         return {"runs": tasks, "total": int(total), "cursor": head, "nextCursor": next_cursor}
 
-    @staticmethod
-    def _remote_folder_cwd(connection, task_id):
-        row = connection.execute(
-            "SELECT t.cwd FROM tasks t JOIN workflow_runs r ON r.run_id=t.task_id"
-            " WHERE t.task_id=? AND r.checkout='none'", (task_id,)
-        ).fetchone()
-        return row["cwd"] if row is not None else None
-
     def task_result(self, params: dict) -> dict:
         schemas.reject_unknown(params, {"runId", "requestId"}, "task.result")
         with self.db.read() as connection:
@@ -1414,15 +1417,15 @@ class BoardStore:
             # opaque data, even when it contains fields named result or turn.
             remote = attempt["node_id"] != local_node_id(connection)
             payload = _public_result_payload(payload, self.directory, attempt["result_form"], remote=remote,
-                                             preserve_cwd=self._remote_folder_cwd(connection, task["task_id"]) if remote else None)
+                                             checkout_root=historical_remote_cwd(connection, task["task_id"]) if remote else None)
             view["result"] = payload["result"]
             view["resultMeta"] = {key: value for key, value in payload.items() if key != "result"}
             view["attemptId"] = attempt["attempt_id"]
             view["resultDelivered"] = view["result"] is not None
             turn = connection.execute('SELECT input_json,access FROM workflow_turns WHERE attempt_id=?',
                                       (attempt['attempt_id'],)).fetchone()
-            from ...protocol.turn_input import NONE_TURN_INPUT_VERSION
-            if turn is not None and json.loads(turn['input_json'])['version'] == NONE_TURN_INPUT_VERSION:
+            from ...protocol.turn_input import is_fixed_result_turn
+            if turn is not None and is_fixed_result_turn(json.loads(turn['input_json'])['version']):
                 view.update(self.workflow._none_notice(turn['access']))
         return view
 
@@ -1731,7 +1734,9 @@ class BoardStore:
                 # and claims use tasks.cwd (the effective path), never the source cwd
                 # recorded in the immutable spec_json.
                 effective_spec = {**spec, "cwd": task["cwd"]} if task["cwd"] != spec["cwd"] else spec
-                reason = self._admission_blocker(connection, effective_spec, exclude_task=task["task_id"], node_id=node_id)
+                checkout = run["checkout"] if run is not None else None
+                reason = self._admission_blocker(connection, effective_spec, exclude_task=task["task_id"],
+                                                 node_id=node_id, checkout=checkout)
                 if reason is not None:
                     blocker = reason
                     self._set_queue_reason(connection, task, reason)
@@ -1855,18 +1860,15 @@ class BoardStore:
                     ),
                 )
                 connection.execute("UPDATE attempts SET cleanup_pending=1 WHERE attempt_id=?", (attempt_id,))
-                effective_cwd = chosen["cwd"]
-                for kind, values in (("cwd", [effective_cwd]),):
-                    for resource in values:
-                        # (task, resource) is unique, so a retried task re-holds its own
-                        # previously released claim instead of leaving it released.
-                        connection.execute(
-                            "INSERT INTO resource_claims(claim_id, task_id, attempt_id, resource, kind, state, created_at)"
-                            " VALUES(?,?,?,?,?,?,?)"
-                            " ON CONFLICT(task_id, resource) DO UPDATE SET attempt_id=excluded.attempt_id,"
-                            " kind=excluded.kind, state='held', created_at=excluded.created_at",
-                            (str(uuid.uuid4()), chosen["task_id"], attempt_id, resource, kind, "held", now),
-                        )
+                if not uses_remote_managed_directory(checkout):
+                    # A retried task re-holds its own previously released claim.
+                    connection.execute(
+                        "INSERT INTO resource_claims(claim_id, task_id, attempt_id, resource, kind, state, created_at)"
+                        " VALUES(?,?,?,?,'cwd','held',?)"
+                        " ON CONFLICT(task_id, resource) DO UPDATE SET attempt_id=excluded.attempt_id,"
+                        " state='held', created_at=excluded.created_at",
+                        (str(uuid.uuid4()), chosen["task_id"], attempt_id, chosen["cwd"], now),
+                    )
                 self._transition_task(connection, chosen, "running")
                 connection.execute(
                     "UPDATE tasks SET active_attempt_id=?, selected_attempt_id=?, queue_reason=NULL WHERE task_id=?",
@@ -1965,7 +1967,7 @@ class BoardStore:
         with self.db.read() as connection:
             return [dict(row) for row in connection.execute(
                 "SELECT a.*, d.request_sha256, d.input_ref_json, d.dispatch_state, d.retry_after,"
-                " d.current_call_id, d.receipt_sha256, d.archive_sha256, t.turn_id, t.workspace_id, n.ledger_id"
+                " d.current_call_id, d.receipt_sha256, d.archive_sha256, t.turn_id, t.workspace_id, t.workspace_manifest_sha256, n.ledger_id"
                 " FROM attempt_dispatches d JOIN attempts a USING(attempt_id)"
                 " LEFT JOIN workflow_turns t USING(attempt_id)"
                 " JOIN execution_nodes n USING(node_id)"
@@ -3563,15 +3565,16 @@ class BoardStore:
             queued = connection.execute("SELECT * FROM tasks WHERE state='queued' ORDER BY created_at").fetchall()
             return {
                 "attempts": [
-                    {
+                    project_historical_paths(connection, row["task_id"], {
                         **self._attempt_view(connection, row, include_result=False),
                         "taskState": row["task_state"],
                         "cwd": row["cwd"],
                         "requestId": row["request_id"],
-                    }
+                    })
                     for row in attempts
                 ],
-                "queuedTasks": [self._task_view(row) for row in queued],
+                "queuedTasks": [project_historical_paths(connection, row["task_id"], self._task_view(row))
+                                for row in queued],
             }
 
     def count_tasks(self) -> int:

@@ -1,13 +1,21 @@
 """Two execution nodes exercising the service and its persisted routing bounds."""
 from datetime import datetime, timedelta
+import json
+import tarfile
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
-from support import FIXTURE_NODE_ID
+from support import FIXTURE_NODE_ID, settle_fixture_receipt
 from hey_my_buddy.blackboard.catalog import catalog_store
 from hey_my_buddy.blackboard.evaluation.models import current_model
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
+from hey_my_buddy.blackboard.service import portable_dispatch
+from hey_my_buddy.private_dirs import attempt_root, ensure_private_dir
+from hey_my_buddy.protocol.execution import RECEIPT, fsync_json, receipt_reference
+from hey_my_buddy.protocol.node_client import dispatch_input_path
+from hey_my_buddy.protocol.workspace_manifest import turn_manifest
 from hey_my_buddy.blackboard.store.db import board_id, execution_target
 from hey_my_buddy.blackboard.tasks import reminders
 from hey_my_buddy.errors import BoardError
@@ -58,9 +66,9 @@ class ExecutionTargetTests(WorkflowTestCase):
     def params(self, **changes):
         target = changes.get("executionTarget", "local")
         remote = target in (REMOTE, "remote")
-        cwd = r"C:\execution-target" if remote else str(self.workdir("execution-target"))
+        cwd = str(self.workdir("execution-target"))
         return {"cwd": cwd, "title": "Target routing", "task": "Inspect",
-                "macroTaskId": "standalone", "checkout": "none", "access": "read", "expectedSeconds": 1,
+                "macroTaskId": "standalone", "checkout": "scratch" if remote else "none", "access": "read", "expectedSeconds": 1,
                 "buddy": "route", **changes}
 
     def submit_target(self, **changes):
@@ -117,20 +125,176 @@ class ExecutionTargetTests(WorkflowTestCase):
                                  " WHERE attempt_id=?", (attempt["attemptId"],)).fetchone()
             self.assertEqual(tuple(settled), ("finished", 1, 0))
 
-    def test_remote_none_validates_against_target_platform(self):
-        local = self.submit_target(buddy=NAME)
-        remote = self.submit_target(executionTarget=REMOTE, cwd=r"\\server\share\work")
-        self.assertNotEqual(local["runId"], remote["runId"])
-        for cwd in ("/not-a-windows-root", r"C:relative", "relative", "C:\\nul\0path"):
-            with self.subTest(cwd=cwd), self.assertRaises(BoardError) as raised:
-                self.submit_target(executionTarget=REMOTE, cwd=cwd)
-            self.assertEqual(raised.exception.code, "INVALID_ARGUMENT")
+    def test_checkout_depends_on_resolved_node_and_cwd_is_local(self):
+        self.publish("rename-local", nodeSettings=[{"nodeId": FIXTURE_NODE_ID, "alias": "main"}])
+        for index, target in enumerate(("local", FIXTURE_NODE_ID, "MAIN")):
+            with self.subTest(target=target):
+                local = self.submit_target(executionTarget=target, title=f"Local {index}", checkout="none")
+                self.assertTrue(local["executionTarget"]["isLocal"])
+                for checkout in ("scratch", "macro"):
+                    with self.assertRaises(BoardError) as invalid:
+                        self.submit_target(executionTarget=target, checkout=checkout)
+                    self.assertEqual(invalid.exception.code, "INVALID_ARGUMENT")
+        remote = self.submit_target(executionTarget="remote", checkout="scratch")
+        view = self.board_.call("workflow_get", {"runId": remote["runId"]})
+        self.assertEqual(view["microTask"]["cwd"], str(self.workdir("execution-target").resolve()))
+        for checkout in ("existing", "none", "macro"):
+            with self.subTest(checkout=checkout), self.assertRaises(BoardError) as invalid:
+                self.submit_target(executionTarget=REMOTE, checkout=checkout,
+                                   **({"inputs": []} if checkout == "existing" else {}))
+            self.assertEqual(invalid.exception.code, "INVALID_ARGUMENT")
+        with self.assertRaises(BoardError) as unavailable:
+            self.submit_target(executionTarget=REMOTE, cwd=str(self.workdir() / "missing"))
+        self.assertEqual(unavailable.exception.code, "WORKSPACE_UNAVAILABLE")
+
+    def test_creation_key_rejects_a_different_checkout_before_and_inside_write(self):
+        params = {"executionTarget": REMOTE, "buddy": "remote / " + NAME.removeprefix("local / ")}
+        macro = self.board_.call("workflow_create", {"cwd": self.params()["cwd"],
+                                                   "title": "Shared allocation", "goal": "Fixture"})["macroTaskId"]
+        params["macroTaskId"] = macro
+        self.submit_target(**params)
+        with self.assertRaises(BoardError) as fast:
+            self.submit_target(**params, checkout="macro")
+        self.assertEqual(fast.exception.code, "CONFLICT")
+        initial_submit = self.store.task_submit
+
+        def race(packet, **fields):
+            with patch.object(self.store, "task_submit", initial_submit):
+                self.submit_target(**params, title="Concurrent")
+            return initial_submit(packet, **fields)
+
+        with patch.object(self.store, "task_submit", side_effect=race), self.assertRaises(BoardError) as slow:
+            self.submit_target(**params, title="Concurrent", checkout="macro")
+        self.assertEqual(slow.exception.code, "CONFLICT")
+        self.assertEqual(slow.exception.details["checkout"], "scratch")
+
+    def deliver_managed_turn(self, admission):
+        claim = admission["claim"]
+        attempt = claim["attempt"]
+        attempt_id, generation = attempt["attemptId"], attempt["generation"]
+        directory = ensure_private_dir(attempt_root(
+            self.store.directory, attempt["adapter"], attempt["taskId"], attempt_id,
+        ))
+        receipt = {
+            "version": 2, "taskId": attempt["taskId"], "attemptId": attempt_id,
+            "generation": generation, "createdAt": self.store.now(),
+            "report": {
+                "status": "ok", "result": {"status": "ok", "turn": self.turn_record(admission)},
+                "shutdownConfirmed": True, "terminationReason": "completed", "exitCode": 0,
+            },
+        }
+        fsync_json(directory / RECEIPT, receipt, immutable=True)
+        self.store.execution_result_reference({
+            "attemptId": attempt_id, "generation": generation, "receipt": receipt_reference(directory),
+            "nonce": self.store.db.execution_nonce(attempt_id, generation),
+        })
+        return settle_fixture_receipt(self.board_, attempt_id)
+
+    def test_managed_portable_input_and_fixed_result_skip_git_and_cwd_claims(self):
+        remote = "remote / " + NAME.removeprefix("local / ")
+        run = self.submit_target(executionTarget=REMOTE, buddy=remote, access="write")
+        cwd = self.params()["cwd"]
+        # A claim from an existing physical execution cannot block a managed directory.
+        local = self.submit_target(title="Physical work", buddy=NAME)
+        other = self.claim(self.board_, run_id=local["runId"])["claim"]["attempt"]
         with self.store.db.write() as db:
-            db.execute("UPDATE execution_nodes SET platform='Linux' WHERE node_id=?", (REMOTE,))
-        self.submit_target(executionTarget=REMOTE, title="POSIX target", cwd="/only/on/remote")
-        with self.assertRaises(BoardError) as raised:
-            self.submit_target(executionTarget=REMOTE, cwd=r"C:\windows")
-        self.assertEqual(raised.exception.code, "INVALID_ARGUMENT")
+            db.execute("UPDATE attempts SET node_id=? WHERE attempt_id=?", (REMOTE, other["attemptId"]))
+        claim = self.board_.service.admit_execution(task_id=run["runId"])
+        attempt = claim["claim"]["attempt"]
+        turn = claim["claim"]["turn"]["input"]
+        self.assertEqual(turn["version"], 6)
+        manifest = turn_manifest(self.store.directory, turn)
+        self.assertEqual(set(manifest), {"kind", "workspaceId", "access", "integrator"})
+        self.assertEqual(manifest["kind"], "scratch")
+        with self.store.db.read() as db:
+            binding = {"boardId": board_id(db), "nodeId": REMOTE, "taskId": run["runId"],
+                       "attemptId": attempt["attemptId"], "generation": attempt["generation"]}
+            self.assertIsNone(db.execute("SELECT 1 FROM resource_claims WHERE task_id=?", (run["runId"],)).fetchone())
+        client = Mock()
+        portable_dispatch.package(self.store, client, binding)
+        client.call.assert_not_called()
+        path = dispatch_input_path(self.store.directory / "dispatch-inputs", binding, portable=True)
+        with tarfile.open(path) as archive:
+            self.assertEqual(archive.getnames(), ["execution-input.json"])
+            material = json.load(archive.extractfile("execution-input.json"))
+        self.assertNotIn(cwd, json.dumps(material))
+        self.assertNotIn("cwd", material["claim"]["task"])
+        self.assertNotIn("cwd", material["claim"]["task"]["spec"])
+        self.assertEqual(material["claim"]["turn"]["input"], turn)
+
+        with patch.object(self.workspace, "seal", side_effect=AssertionError("Git sealing a fixed result")):
+            self.deliver_managed_turn(claim)
+        delivered = self.board_.call("workflow_get", {"runId": run["runId"]})
+        self.assertEqual(delivered["state"], "delivered")
+        self.assertEqual([artifact["kind"] for artifact in delivered["artifacts"]], ["result"])
+        self.assertTrue(delivered["unsealedChanges"])
+        with self.store.db.read() as db:
+            self.assertEqual(db.execute("SELECT state FROM workspace_reservations WHERE holder_task_id=?",
+                                        (run["runId"],)).fetchone()[0], "held")
+        self.accept_run(self.board_, delivered)
+        with self.store.db.read() as db:
+            self.assertIsNone(db.execute("SELECT workspace_id FROM workflow_runs WHERE run_id=?",
+                                         (run["runId"],)).fetchone()[0])
+            self.assertEqual(db.execute("SELECT state FROM workspace_reservations WHERE holder_task_id=?",
+                                        (run["runId"],)).fetchone()[0], "released")
+            self.assertEqual(db.execute("SELECT state FROM remote_managed_workspaces WHERE workspace_id=?",
+                                        (manifest["workspaceId"],)).fetchone()[0], "clearing")
+
+    def test_macro_readers_hold_allocation_through_delivery_and_conflicting_upgrades(self):
+        macro = self.board_.call("workflow_create", {"cwd": self.params()["cwd"],
+                                                   "title": "Shared project", "goal": "Fixture"})["macroTaskId"]
+        params = {"macroTaskId": macro, "checkout": "macro", "executionTarget": REMOTE,
+                  "buddy": "remote / " + NAME.removeprefix("local / ")}
+        readers = [self.submit_target(**params, title=f"Reader {index}")["runId"] for index in range(2)]
+        delivered = []
+        for run_id in readers:
+            self.deliver_managed_turn(self.board_.service.admit_execution(task_id=run_id))
+            delivered.append(self.board_.call("workflow_get", {"runId": run_id}))
+        workspace_id = delivered[0]["workspace"]["workspaceId"]
+        self.assertEqual(delivered[1]["workspace"]["workspaceId"], workspace_id)
+        with self.assertRaises(BoardError) as writer:
+            self.submit_target(**params, title="Writer", access="full", accessNote="Use the whole directory")
+        self.assertEqual(writer.exception.code, "PREPARATION_CONFLICT")
+
+        def upgrade(view):
+            try:
+                self.continue_run(self.board_, view, access="write")
+            except BoardError as error:
+                return error.code
+            return "accepted"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(upgrade, delivered)), ["PREPARATION_CONFLICT"] * 2)
+        with self.store.db.read() as db:
+            held = db.execute("SELECT access,state FROM workspace_reservations WHERE workspace_id=?",
+                              (workspace_id,)).fetchall()
+            self.assertEqual([tuple(row) for row in held], [("read", "held")] * 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM workflow_continuations WHERE run_id IN (?,?)",
+                                        readers).fetchone()[0], 0)
+        self.accept_run(self.board_, delivered[0])
+        self.continue_run(self.board_, delivered[1], access="write")
+        continued = self.claim(self.board_, run_id=readers[1])["claim"]["turn"]["input"]
+        self.assertEqual(continued["executionWorkspace"]["workspaceId"], workspace_id)
+        self.assertEqual(continued["executionWorkspace"]["access"], "write")
+        with self.store.db.read() as db:
+            facts = db.execute("SELECT workspace_facts_role,workspace_id FROM workflow_continuations WHERE run_id=?",
+                               (readers[1],)).fetchone()
+            self.assertEqual(tuple(facts), ("none", None))
+
+    def test_lead_macro_uses_parent_macro_and_local_project(self):
+        macro = self.board_.call("workflow_create", {"cwd": self.params()["cwd"],
+                                                   "title": "Lead project", "goal": "Delegate"})["macroTaskId"]
+        lead = self.submit_target(buddy=NAME, macroTaskId=macro, title="Lead",
+                                  access="full", accessNote="Delegate", delegationAuthority=True)
+        claim = self.claim(self.board_, run_id=lead["runId"])["claim"]
+        params = self.params(executionTarget=REMOTE, checkout="macro", title="Owned",
+                             buddy="remote / " + NAME.removeprefix("local / "))
+        del params["macroTaskId"]
+        child = self.board_.call("workflow_submit", {**params, "credential": claim["agentCredential"]})
+        view = self.board_.call("workflow_get", {"runId": child["runId"]})
+        self.assertEqual(view["macroTaskId"], macro)
+        self.assertEqual(view["leadOwnership"]["leadRunId"], lead["runId"])
+        self.assertEqual(view["workspace"]["integrator"], {"role": "lead", "id": lead["runId"]})
 
     def test_alias_rename_updates_live_names_and_preserves_continuation_replay(self):
         run = self.submit_target(buddy=NAME)
@@ -208,7 +372,7 @@ class ExecutionTargetTests(WorkflowTestCase):
             self.submit_target(executionTarget=REMOTE, checkout="existing", inputs=[],
                                cwd=str(self.workdir("existing-remote")))
         self.assertEqual(raised.exception.code, "INVALID_ARGUMENT")
-        self.assertIn("existing checkout", raised.exception.message)
+        self.assertEqual(tuple(raised.exception.details["allowedCheckouts"]), ("worktree", "scratch", "macro"))
 
     def test_lead_router_maintenance_and_profile_stay_local(self):
         with self.assertRaisesRegex(BoardError, "local execution node"):
@@ -288,7 +452,7 @@ class ExecutionTargetTests(WorkflowTestCase):
         local = self.submit_target(title="Local shared", buddy=NAME)
         remote = self.submit_target(title="Remote shared", executionTarget=REMOTE,
                                     buddy="remote / " + NAME.removeprefix("local / "),
-                                    cwd=r"C:\remote-shared")
+                                    cwd=str(self.workdir("remote-shared-project")))
         remote_claim = self.store.admit_execution("r" * 32, task_id=remote["runId"])["claim"]
         attempt_id = remote_claim["attempt"]["attemptId"]
 

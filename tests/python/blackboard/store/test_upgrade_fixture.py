@@ -99,6 +99,11 @@ class UpgradeFixtureTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT occurrence_seq FROM service_issues WHERE stage='upgrade-stock'").fetchone()[0],
                              openings['service.issue'])
 
+    def test_schema52_remote_none_stock_names_its_floor_derivation(self):
+        stock = Path(__file__).with_name("schema-52-remote-none-stock.sql").read_text(encoding="utf-8")
+        floor_digest = hashlib.sha256((FIXTURE / "board.sql").read_bytes()).hexdigest()
+        self.assertIn(f"schema-52 upgrade of floor board.sql ({floor_digest})", stock.splitlines()[0])
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix='uf-'))
 

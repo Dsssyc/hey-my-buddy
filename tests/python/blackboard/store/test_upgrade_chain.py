@@ -12,7 +12,8 @@ import unittest
 from unittest import mock
 
 from blackboard.store.upgrade_fixture import (
-    FIXTURE, FIXTURE_ROOT_TOKEN, add_schema45_node_stock, add_schema46_cooling_stock, load_fixture, load_schema36_model_stock, complete_fixture_cleanup,
+    FIXTURE, FIXTURE_ROOT_TOKEN, add_schema45_node_stock, add_schema46_cooling_stock, add_schema52_remote_none_stock,
+    SCHEMA52_REMOTE_PROJECT, SCHEMA52_REMOTE_RUN, load_fixture, load_schema36_model_stock, complete_fixture_cleanup,
 )
 from hey_my_buddy.blackboard.store import schema_30_31, schema_32_33, schema_34_35, schema_35_36, upgrade
 from hey_my_buddy.blackboard.store.db import Database, SCHEMA_VERSION
@@ -431,8 +432,15 @@ class UpgradeChainTests(unittest.TestCase):
             step_45(db)
             cooling_stock = add_schema46_cooling_stock(db)
 
+        step_51 = upgrade.STEPS[51]
+
+        def step_with_remote_folder_stock(db):
+            step_51(db)
+            add_schema52_remote_none_stock(db)
+
         with mock.patch.dict(upgrade.STEPS, {
             30: step_with_new_form, 44: step_with_remote_stock, 45: step_with_cooling_stock,
+            51: step_with_remote_folder_stock,
         }):
             self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 30, 'targetSchema': SCHEMA_VERSION})
         worker_actions = self.db.execute(
@@ -442,8 +450,11 @@ class UpgradeChainTests(unittest.TestCase):
         for action, payload in worker_actions:
             self.assertIn("Review the fixture task", action)
             self.assertEqual(payload, "{}")
-        self.assertIsNone(self.db.execute(
-            "SELECT 1 FROM execution_nodes WHERE is_local=0").fetchone())
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM execution_nodes WHERE is_local=0").fetchone()[0], 1)
+        self.assertEqual(tuple(self.db.execute(
+            "SELECT r.standalone_project_id,p.path FROM workflow_runs r JOIN projects p"
+            " ON p.project_id=r.standalone_project_id WHERE r.run_id=?", (SCHEMA52_REMOTE_RUN,),
+        ).fetchone()), (SCHEMA52_REMOTE_PROJECT, None))
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM maintenance_runs').fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM workspace_reservations w JOIN workflow_runs r"
                                         " ON r.run_id=w.holder_task_id WHERE w.state='held'"

@@ -8,6 +8,7 @@ from ...private_dirs import ensure_private_dir, make_temporary_dir, remove_tree
 from ...private_files import open_read, publish_bytes, read_bytes
 from ...protocol.node_client import dispatch_input_path, publish_node_artifact
 from ...protocol.node_control import dispatch_request_digest
+from ...protocol.turn_input import MANAGED_TURN_INPUT_VERSION
 from ...protocol.workspace_manifest import turn_manifest
 from ..store.db import board_id
 
@@ -31,7 +32,7 @@ def freeze_preparation(store, connection, claim, session_group_id):
                              {key: value for key, value in item.items() if key != "recordPath"}
                              for item in claim["turn"]["priorSessions"]]}}
     claim = material["claim"]
-    if claim["turn"]["input"]["version"] == 4:
+    if claim["turn"]["input"]["version"] in (4, MANAGED_TURN_INPUT_VERSION):
         claim["task"].pop("cwd")
         claim["task"]["spec"].pop("cwd")
     else:

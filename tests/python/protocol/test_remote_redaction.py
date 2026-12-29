@@ -11,30 +11,30 @@ from hey_my_buddy.protocol.remote_redaction import (
 
 
 class RemoteRedactionTests(unittest.TestCase):
-    def test_longest_root_exact_path_boundary_and_host_directory(self):
+    def test_longest_root_and_exact_path_boundary(self):
         node = "/tmp/node-private"
         state = node + "/boards/fixture"
         redactor = RemotePathRedactor(node_root=node, state_dir=state,
-                                      checkout_root=state + "/w", repository_path=state + "/repo",
-                                      preserve_cwd=node + "/public")
+                                      checkout_root=state + "/w", bare_cache=state + "/repo",
+                                      workspace_root=node + "/public")
         self.assertEqual(redactor.redact_value([
             state + "/w/src/foo.py", state + "/repo/HEAD", state + "/receipts",
-            node, node + "_sibling", "/other" + node, node + "/public/src/foo.py", "src/foo.py",
+            node, node + "_sibling", "/other" + node, "<remote-workspace-root>/src/foo.py", "src/foo.py",
         ]), [
             "./src/foo.py", "<remote-repo>/HEAD", "<remote-state>/receipts",
-            "<remote-node>", node + "_sibling", "/other" + node, node + "/public/src/foo.py", "src/foo.py",
+            "<remote-node>", node + "_sibling", "/other" + node, "<remote-workspace-root>/src/foo.py", "src/foo.py",
         ])
 
     def test_windows_path_variants(self):
         root = r"D:\Fixture Node\Private"
-        redactor = RemotePathRedactor(node_root=root, preserve_cwd=r"D:\hmb-probe")
+        redactor = RemotePathRedactor(node_root=root, checkout_root=r"D:\hmb-probe")
         for path in (root, r"d:\fixture node\PRIVATE", "D:/Fixture Node/Private",
                      "\\\\?\\" + root, json.dumps(root)[1:-1],
                      json.dumps("\\\\?\\" + root)[1:-1]):
             with self.subTest(path=path):
                 self.assertEqual(redactor.redact_text(f'operation: "{path}"'), 'operation: "<remote-node>"')
         self.assertEqual(redactor.redact_text(root + "_other"), root + "_other")
-        self.assertEqual(redactor.redact_text(r"D:\hmb-probe"), r"D:\hmb-probe")
+        self.assertEqual(redactor.redact_text(r"D:\hmb-probe"), ".")
 
     def test_resolved_root_and_incremental_discovery(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -48,20 +48,20 @@ class RemoteRedactionTests(unittest.TestCase):
             self.assertEqual(redactor.redact_text(str(real)), "<remote-harness>")
             self.assertEqual(redactor.redact_text("launcher src/foo.py"), "launcher src/foo.py")
 
-    def test_nested_reason_preserves_host_cwd_only_when_bound(self):
+    def test_nested_reason_removes_remote_cwd(self):
         node = "/tmp/private-node"
         host = r"D:\hmb-probe"
-        redactor = RemotePathRedactor(node_root=node, preserve_cwd=host)
+        redactor = RemotePathRedactor(node_root=node, checkout_root=host)
         failure = {"code": "harness.working-directory-rejected", "params": {
             "cwd": node + "/worktree", "systemReason": "Rejected: " + node}}
         reason = {"code": "dispatch.buddy-rejected", "params": {"cause": failure}}
         clean = redact_remote_reason(reason, redactor=redactor)["params"]["cause"]
         self.assertEqual(clean, {"code": "harness.remote-working-directory-rejected",
                                  "params": {"systemReason": "Rejected: <remote-node>"}})
-        failure["params"]["cwd"] = host
-        self.assertEqual(redact_remote_reason(reason, redactor=redactor, preserve_cwd=host)["params"]["cause"],
-                         {"code": "harness.working-directory-rejected",
-                          "params": {"cwd": host, "systemReason": "Rejected: <remote-node>"}})
+        failure["params"] = {"cwd": host, "systemReason": f"Rejected: {host}"}
+        self.assertEqual(redact_remote_reason(reason, redactor=redactor)["params"]["cause"],
+                         {"code": "harness.remote-working-directory-rejected",
+                          "params": {"systemReason": "Rejected: ."}})
 
     def test_discovery_projects_all_diagnostic_surfaces(self):
         binary = "/private/harness/bin"

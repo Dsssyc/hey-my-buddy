@@ -3,7 +3,7 @@ from pathlib import Path
 
 from ... import workspace
 from ...errors import BoardError
-from ...protocol.turn_input import NONE_TURN_INPUT_VERSION
+from ...protocol.turn_input import is_fixed_result_turn
 from ...protocol.workspace_manifest import turn_manifest
 
 
@@ -15,7 +15,7 @@ def _workspace(context):
 def capture(context, outcome):
     if not outcome.shutdown_confirmed or outcome.status not in ("failed", "cancelled") or not context.turn_input:
         return
-    if context.turn_input["version"] == NONE_TURN_INPUT_VERSION:
+    if is_fixed_result_turn(context.turn_input["version"]):
         return
     payload = outcome.result
     if payload.get("modelResponded") is False:
@@ -39,7 +39,8 @@ def capture(context, outcome):
 
 def enrich(context, outcome, *, cumulative=True):
     capture(context, outcome)
-    if not cumulative or not outcome.shutdown_confirmed or not context.turn_input:
+    if (not cumulative or not outcome.shutdown_confirmed or not context.turn_input
+            or is_fixed_result_turn(context.turn_input["version"])):
         return False
     original = context.turn_input.get("context", {}).get("microTaskInputCommit")
     seal = outcome.result.get("workspaceSeal") or outcome.result.get("partialWorkspaceSeal")

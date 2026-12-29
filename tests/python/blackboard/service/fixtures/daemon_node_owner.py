@@ -25,8 +25,8 @@ def gate(name):
         time.sleep(0.02)
 
 
-def prepared(self, key, reference, download, startup_path):
-    result = prepare(self, key, reference, download, startup_path)
+def prepared(self, key, reference, download, startup_path, cancel):
+    result = prepare(self, key, reference, download, startup_path, cancel)
     gate("hold-prepared-input")
     return result
 

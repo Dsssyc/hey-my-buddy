@@ -351,23 +351,23 @@ class NodeFaultMatrixTests(BoardTestCase):
             with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
                 db.execute("UPDATE buddies SET enabled=1 WHERE node_id=? AND harness='codex'", (node_id,))
 
-    def submit(self, source, node_id, alias, task, *, model="fixture-model", git=False):
+    def submit(self, source, node_id, alias, task, *, model="fixture-model", access="read", git=True):
         return self.call("submit", cwd=str(source), title=task, task=task, macroTaskId="standalone",
-                         checkout="worktree" if git else "none", access="write" if git else "read",
-                         **({"writeScope": ["."], "inputs": []} if git else {}),
+                         checkout="worktree" if git else "none", access=access,
+                         **({"inputs": []} if git else {}),
+                         **({"writeScope": ["."]} if git and access == "write" else {}),
                          expectedSeconds=90, executionTarget=node_id,
                          buddy=f"{alias} / codex / openai / {model} / low")["runId"]
 
-    def source(self, *, git=False):
+    def source(self):
         source = self.workdir("source")
         (source / "folder-input").write_text("folder evidence", encoding="utf-8")
-        if git:
-            workspace._git(source, "init", "-q")
-            (source / "tracked.txt").write_bytes(b"base\n")
-            (source / ".gitattributes").write_bytes(b"*.txt text eol=lf\n")
-            workspace._git(source, "add", ".")
-            workspace._git(source, "-c", "user.name=Matrix", "-c", "user.email=matrix@example.test",
-                           "commit", "-qm", "Base")
+        workspace._git(source, "init", "-q")
+        (source / "tracked.txt").write_bytes(b"base\n")
+        (source / ".gitattributes").write_bytes(b"*.txt text eol=lf\n")
+        workspace._git(source, "add", ".")
+        workspace._git(source, "-c", "user.name=Matrix", "-c", "user.email=matrix@example.test",
+                       "commit", "-qm", "Base")
         return source
 
     def settled(self, run, *, state=None, timeout=60):
@@ -387,9 +387,9 @@ class NodeFaultMatrixTests(BoardTestCase):
 
     def test_remote_portable_seal_resumes_after_node_is_killed_during_sealing(self):
         with self.remote_node() as (node, fixture, _local, _other):
-            source = self.source(git=True)
+            source = self.source()
             (node.root / "block-portable-seal").touch()
-            run = self.submit(source, node.binding["nodeId"], "matrix", "MATRIX_EDIT MATRIX_HOLD", git=True)
+            run = self.submit(source, node.binding["nodeId"], "matrix", "MATRIX_EDIT MATRIX_HOLD", access="write")
             until((fixture / "held").exists)
             binding = self.binding(node, run)
             attempt = node.attempt(binding)
@@ -430,8 +430,8 @@ class NodeFaultMatrixTests(BoardTestCase):
 
     def test_foreign_board_cannot_delete_native_session_or_portable_workspace(self):
         with self.remote_node(other_board=True) as (node, fixture, _local, other):
-            source = self.source(git=True)
-            run = self.submit(source, node.binding["nodeId"], "matrix", "MATRIX_EDIT", git=True)
+            source = self.source()
+            run = self.submit(source, node.binding["nodeId"], "matrix", "MATRIX_EDIT", access="write")
             row = self.settled(run, state="delivered")
             session = {"harness": "codex", "sessionId": json.loads(row["result_json"])["result"]["sessionId"]}
             owner = node.binding["boardId"]
@@ -499,9 +499,9 @@ class NodeFaultMatrixTests(BoardTestCase):
             until(lambda: self.row(running).get("execution_state") == "uncertain")
             self.assertEqual(self.row(running)["shutdown_confirmed"], 0)
 
-            blocked = self.submit(source, local, alias, "Shared local quota")
+            blocked = self.submit(source, local, alias, "Shared local quota", git=False)
             until(lambda: self.call("get", runId=blocked)["queueReason"] == "model-capacity")
-            independent = self.submit(source, local, alias, "Distinct local quota", model="other-model")
+            independent = self.submit(source, local, alias, "Distinct local quota", model="other-model", git=False)
             self.settled(independent, state="delivered", timeout=25)
             queued = self.call("get", runId=blocked)
             self.assertEqual(queued["status"], "queued")

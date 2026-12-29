@@ -36,7 +36,8 @@ from ...protocol import execution as execution_protocol
 from ...protocol.workspace_manifest import record_reference, turn_manifest
 from ...protocol.node_control import remote_discovery_view
 from ...protocol.remote_redaction import RemotePathRedactor, discovery_paths, redact_remote_reason, redact_remote_report
-from ...protocol.turn_input import NONE_TURN_INPUT_VERSION
+from ...protocol.turn_input import (MANAGED_TURN_INPUT_VERSION, is_fixed_result_turn,
+                                    managed_execution_workspace, none_execution_workspace)
 from ...protocol.contracts import ExecutionLive
 from ...protocol.run_identity import RunIdentity
 from ...protocol.owned_process import WorkingDirectoryRejected
@@ -296,18 +297,19 @@ def validate_claim_turn(claim: dict, *, require_credential=True) -> None:
         raise BoardError("INVALID_ARGUMENT", "Execution claim has an invalid turn identity")
     turn_input = turn.get("input")
     if (not isinstance(turn_input, dict) or type(turn_input.get("version")) is not int
-            or turn_input["version"] not in (4, NONE_TURN_INPUT_VERSION)):
+            or (turn_input["version"] != 4 and not is_fixed_result_turn(turn_input["version"]))):
         raise BoardError("INVALID_ARGUMENT", "Execution claim has an invalid turn input")
     workspace = turn_input.get("executionWorkspace")
     if turn_input["version"] == 4:
         if not isinstance(workspace, dict) or set(workspace) != {"workspaceId", "manifestSha256"}:
             raise BoardError("INVALID_ARGUMENT", "Execution claim has an invalid workspace")
     else:
-        from ...protocol.turn_input import none_execution_workspace
+        validate = (managed_execution_workspace if turn_input["version"] == MANAGED_TURN_INPUT_VERSION
+                    else none_execution_workspace)
         try:
-            none_execution_workspace(workspace)
+            validate(workspace)
         except BoardError as error:
-            raise BoardError("INVALID_ARGUMENT", "Execution claim has an invalid none workspace") from error
+            raise BoardError("INVALID_ARGUMENT", "Execution claim has an invalid fixed-result workspace") from error
     if require_credential and (not isinstance(claim.get("agentCredential"), str) or not claim["agentCredential"]):
         raise BoardError("INVALID_ARGUMENT", "Execution claim has an invalid turn credential")
 
@@ -460,14 +462,13 @@ class Execution:
         self.evidence_directory = (self.state_dir / "attempts" / claim["task"]["taskId"] /
                                    claim["attempt"]["attemptId"])
         turn_input = claim.get("turn", {}).get("input", {})
-        self.host_none_cwd = (claim["task"]["spec"]["cwd"]
-                              if turn_input.get("version") == NONE_TURN_INPUT_VERSION else None)
         self.redactor = None
         self.effective_workspace = None
         if self.remote:
             node_root = self.state_dir.parent.parent if self.state_dir.parent.name == "boards" else None
             self.redactor = RemotePathRedactor(state_dir=self.state_dir, node_root=node_root,
-                                               preserve_cwd=self.host_none_cwd)
+                                               checkout_root=claim["task"]["spec"]["cwd"]
+                                               if is_fixed_result_turn(turn_input.get("version")) else None)
             if not self.directory.is_relative_to(self.state_dir):
                 self.redactor.add_node_root(self.directory.parent)
         self.live = _ExecutionLive(self)
@@ -636,7 +637,8 @@ class Execution:
         try:
             if self.remote and self.node_workspace is None and not Path(spec["cwd"]).is_dir():
                 raise BoardError("WORKSPACE_UNAVAILABLE", "cwd is not a directory on the execution node", cwd=spec["cwd"])
-            if self.remote and self.node_workspace is not None:
+            if self.remote and self.node_workspace is not None and not is_fixed_result_turn(
+                    claim["turn"]["input"]["version"]):
                 self.effective_workspace = turn_manifest(
                     self.state_dir, claim["turn"]["input"], node_workspace=self.node_workspace)
                 self.redactor.add_workspace(self.effective_workspace["checkoutRoot"],
@@ -1010,7 +1012,8 @@ class Execution:
             rejection_reason = WorkingDirectoryRejected.reason_for(rejection.cwd, rejection.system_reason)
             if self.remote:
                 rejection_reason = redact_remote_reason(rejection_reason, redactor=self.redactor,
-                                                        preserve_cwd=self.host_none_cwd)
+                                                        checkout_root=claim["task"]["spec"]["cwd"]
+                                               if is_fixed_result_turn(turn_input.get("version")) else None)
             outcome.result["reason"] = rejection_reason
         # A Router projection must retain a failure to preserve its native evidence.
         retention_failure = getattr(handle, "evidence_retention_failure", None)
@@ -1045,6 +1048,9 @@ class Execution:
             outcome.status = "cancelled"
         if "partialOutput" in outcome.result:
             outcome.result["partialOutput"]["reason"] = termination_reason
+        fixed_result = context.turn_input and is_fixed_result_turn(context.turn_input["version"])
+        if fixed_result and any(key in outcome.result for key in ("workspaceSeal", "partialWorkspaceSeal")):
+            raise BoardError("TURN_INVALID", "A fixed result cannot carry Git seals")
         if self.node_workspace is not None and outcome.status != "ok" and "workspaceSeal" in outcome.result:
             outcome.result["partialWorkspaceSeal"] = outcome.result.pop("workspaceSeal")
         for key in ("workspaceSeal", "partialWorkspaceSeal"):
@@ -1127,7 +1133,7 @@ class Execution:
     def receipt(self, claim: dict, report: dict, directory: Path) -> dict:
         attempt = claim["attempt"]
         if self.remote:
-            report = redact_remote_report(report, redactor=self.redactor, preserve_cwd=self.host_none_cwd)
+            report = redact_remote_report(report, redactor=self.redactor)
         receipt = {
             "version": 2,
             "attemptId": attempt["attemptId"],

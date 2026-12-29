@@ -83,7 +83,7 @@ class PortableWorkspaceTests(BoardTestCase):
         (root / "ignored.log").write_bytes(b"not copied\n")
         return root, base
 
-    def test_two_git_turns_and_remote_folder_over_c4(self):
+    def test_two_git_turns_over_c4(self):
         binary = test_binary(self)
         codex = Path(__file__).parents[2] / "buddy" / "harnesses" / "codex" / "fixtures" / "mock_codex.py"
         fixture_env = {"HMB_CODEX_FIXTURE_CASE": "portable-workspace",
@@ -180,24 +180,9 @@ class PortableWorkspaceTests(BoardTestCase):
                 self.assertEqual(workspace._git(source, "show", initial + ":tracked.txt"), b"unstaged\n")
                 self.assertIn("100755 blob", workspace._line(source, "ls-tree", output, "script"))
                 self.assertEqual(workspace._git(source, "show", output + ":文字"), b"unicode\n")
-                folder = self.workdir("node-folder")
-                (folder / "folder-input").write_text("folder evidence")
-                folder_run = self.call("submit", cwd=str(folder), title="Portable folder", task="PORTABLE_FOLDER",
-                                       macroTaskId="standalone", checkout="none", access="read", expectedSeconds=30,
-                                       executionTarget=node, buddy=buddy)["runId"]
-                self.delivery(folder_run)
                 # Archive acknowledgement removes the transferred attempt copy at the node.
                 evidence = remote / "boards" / network["boardId"] / "attempts"
-                for delivered in (run, folder_run):
-                    with self.subTest(run=delivered):
-                        until(lambda: not native_path(evidence / delivered).exists())
-                missing = self.call("submit", cwd=str(folder / "absent"), title="Missing remote folder",
-                                    task="PORTABLE_FOLDER", macroTaskId="standalone", checkout="none", access="read",
-                                    expectedSeconds=30, executionTarget=node, buddy=buddy)["runId"]
-                until(lambda: self.row(missing).get("shutdown_confirmed"))
-                self.assertEqual(self.view(missing)["state"], "failed")
-                self.assertEqual(json.loads(self.row(missing)["result_json"])["result"]["code"],
-                                 "WORKSPACE_UNAVAILABLE")
+                until(lambda: not native_path(evidence / run).exists())
                 interrupted = self.call(
                     "submit", cwd=str(source), title="Interrupted remote Git", task="PORTABLE_HOLD",
                     macroTaskId="standalone", checkout="worktree", access="write", writeScope=["."],
