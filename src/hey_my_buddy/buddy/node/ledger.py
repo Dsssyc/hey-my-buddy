@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS dispatches (
     generation INTEGER NOT NULL,
     request_sha256 TEXT,
     launch TEXT,
+    workspace_id TEXT,
     token TEXT UNIQUE,
     status TEXT NOT NULL,
     stopped INTEGER NOT NULL DEFAULT 0,
@@ -96,6 +97,41 @@ CREATE TABLE IF NOT EXISTS harness_preparations (
 """
 
 
+_WORKSPACE_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS managed_caches (
+        board_id TEXT NOT NULL, project_id TEXT NOT NULL, cache_id TEXT NOT NULL PRIMARY KEY,
+        path TEXT NOT NULL UNIQUE, container TEXT, owner_sha256 TEXT NOT NULL, created_at TEXT NOT NULL,
+        path_identity TEXT NOT NULL, initialized INTEGER NOT NULL CHECK(initialized IN (0,1))
+    )""",
+    """CREATE TABLE IF NOT EXISTS managed_workspaces (
+        board_id TEXT NOT NULL, allocation_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('worktree','scratch','macro')),
+        path TEXT NOT NULL UNIQUE, work_dir TEXT NOT NULL UNIQUE, container TEXT, cache_id TEXT,
+        owner_sha256 TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('active','clearing','retired')),
+        created_at TEXT NOT NULL, retired_at TEXT, path_identity TEXT NOT NULL, work_identity TEXT,
+        PRIMARY KEY (board_id, allocation_id),
+        CHECK((kind = 'worktree' AND cache_id IS NOT NULL) OR kind != 'worktree' OR state = 'retired')
+    )""",
+    """CREATE TABLE IF NOT EXISTS managed_workspace_turns (
+        board_id TEXT NOT NULL, workspace_id TEXT NOT NULL, allocation_id TEXT NOT NULL, input_commit TEXT NOT NULL,
+        PRIMARY KEY (board_id, workspace_id),
+        FOREIGN KEY (board_id, allocation_id) REFERENCES managed_workspaces
+    )""",
+    """CREATE TABLE IF NOT EXISTS retired_workspaces (
+        board_id TEXT NOT NULL, allocation_id TEXT NOT NULL, retired_at TEXT NOT NULL,
+        PRIMARY KEY (board_id, allocation_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS inbound_storage_epochs (board_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS unproven_legacy_cache_uses (
+        cache_id TEXT NOT NULL REFERENCES managed_caches ON DELETE RESTRICT,
+        workspace_id TEXT NOT NULL, PRIMARY KEY (cache_id,workspace_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS managed_workspace_import (completed INTEGER PRIMARY KEY CHECK(completed=1))""",
+    """CREATE INDEX IF NOT EXISTS dispatch_workspace ON dispatches(board_id,workspace_id)
+        WHERE stopped=0 OR status IN ('sealing','cleaning')""",
+)
+
+
 @dataclass(frozen=True)
 class Attempt:
     board_id: str
@@ -151,16 +187,18 @@ class Ledger:
             # place before any reader can use the new display projection.
             columns = {row["name"] for row in db.execute("PRAGMA table_info(dispatches)")}
             additions = {
+                "workspace_id": "TEXT",
                 "accepted_at": "TEXT", "started_at": "TEXT", "finished_at": "TEXT",
                 "display_harness": "TEXT CHECK(display_harness IS NULL OR length(display_harness) <= 128)",
                 "display_model": "TEXT CHECK(display_model IS NULL OR length(display_model) <= 256)",
             }
-            if missing := additions.keys() - columns:
-                db.execute("BEGIN IMMEDIATE")
-                with db:
-                    for name in additions:
-                        if name in missing:
-                            db.execute(f"ALTER TABLE dispatches ADD COLUMN {name} {additions[name]}")
+            db.execute("BEGIN IMMEDIATE")
+            with db:
+                for name, definition in additions.items():
+                    if name not in columns:
+                        db.execute(f"ALTER TABLE dispatches ADD COLUMN {name} {definition}")
+                for definition in _WORKSPACE_SCHEMA:
+                    db.execute(definition)
             db.execute("PRAGMA foreign_keys=ON")
         except BaseException:
             db.close()
@@ -271,7 +309,50 @@ class Ledger:
         with self.connection() as db:
             return self._count(db, board_id)
 
-    def dispatch(self, key: Attempt, fact: dict, *, draining, workspace_cleanup=False):
+    def managed_workspace(self, board_id, allocation_id):
+        with self.connection() as db:
+            return db.execute("SELECT * FROM managed_workspaces WHERE board_id=? AND allocation_id=?",
+                              (board_id, allocation_id)).fetchone()
+
+    def unmaterialized_workspace_retired(self, board_id, allocation_id):
+        with self.connection() as db:
+            return db.execute("SELECT 1 FROM retired_workspaces WHERE board_id=? AND allocation_id=?",
+                              (board_id, allocation_id)).fetchone() is not None
+
+    def retire_unmaterialized_workspace(self, board_id, allocation_id, *, retired_at):
+        """Record retirement after the admission fence proves the workspace idle."""
+        with self.write() as db:
+            if self.unmaterialized_workspace_retired(board_id, allocation_id):
+                return True
+            # Only a dispatch admitted by this ledger binds the allocation to this board.
+            inserted = db.execute(
+                "INSERT INTO retired_workspaces(board_id, allocation_id, retired_at)"
+                " SELECT ?1, ?2, ?3 WHERE EXISTS ("
+                " SELECT 1 FROM dispatches WHERE board_id=?1 AND workspace_id=?2)",
+                (board_id, allocation_id, retired_at),
+            ).rowcount
+            if inserted:
+                self.changed(db)
+            return bool(inserted)
+
+    def inbound_storage_epoch(self, board_id):
+        with self.connection() as db:
+            row = db.execute("SELECT epoch FROM inbound_storage_epochs WHERE board_id=?", (board_id,)).fetchone()
+        return row["epoch"] if row else 0
+
+    def rotate_inbound_storage_epoch(self, board_id):
+        with self.write() as db:
+            db.execute("INSERT INTO inbound_storage_epochs VALUES (?,1)"
+                       " ON CONFLICT(board_id) DO UPDATE SET epoch=epoch+1", (board_id,))
+
+    def active_count_for_workspace(self, board_id, allocation_id):
+        with self.connection() as db:
+            return db.execute(
+                "SELECT count(*) FROM dispatches WHERE board_id=? AND workspace_id=?"
+                " AND (stopped=0 OR status IN ('sealing','cleaning'))", (board_id, allocation_id),
+            ).fetchone()[0]
+
+    def dispatch(self, key: Attempt, fact: dict, *, draining):
         digest = fact["requestSha256"]
         with self.write() as db:
             row = self._row(db, key)
@@ -284,13 +365,20 @@ class Ledger:
                 if row["status"] == "tombstoned":
                     result["errorCode"] = "NODE_CANCEL_TOMBSTONE"
                 return result
-            if draining.is_set() or workspace_cleanup or self._count(db) >= self.capacity:
+            allocation = fact.get("allocationId")
+            if allocation is not None and db.execute(
+                    "SELECT 1 FROM managed_workspaces WHERE board_id=?1 AND allocation_id=?2 AND state!='active'"
+                    " UNION ALL SELECT 1 FROM retired_workspaces WHERE board_id=?1 AND allocation_id=?2",
+                    (key.board_id, allocation)).fetchone():
+                return {**key.fact(), "requestSha256": digest, "status": "conflict",
+                        "errorCode": "NODE_WORKSPACE_RETIRED"}
+            if draining.is_set() or self._count(db) >= self.capacity:
                 return {**key.fact(), "requestSha256": digest, "status": "busy",
                         "errorCode": "NODE_CAPACITY_BUSY", "retryAfterMs": 250}
-            db.execute(f"""INSERT INTO dispatches ({_COLUMNS}, request_sha256, launch, token, status, accepted_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?)""",
+            db.execute(f"""INSERT INTO dispatches ({_COLUMNS}, request_sha256, launch, token, status, accepted_at, workspace_id)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?, ?)""",
                        (*key.values, digest, canonical_json(fact), secrets.token_hex(32),
-                        datetime.now(timezone.utc).isoformat()))
+                        datetime.now(timezone.utc).isoformat(), allocation))
             self.changed(db)
         return {**key.fact(), "requestSha256": digest, "status": "accepted", "stopped": False}
 

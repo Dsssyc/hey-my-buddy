@@ -9,7 +9,9 @@ from unittest.mock import Mock, patch
 from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.service.portable_dispatch import _bundle
 from hey_my_buddy.blackboard.service.portable_result import import_seal, project_report
-from hey_my_buddy.buddy.node.workspace import _materialize, cleanup, portable_seal, repository_path
+from hey_my_buddy.buddy.node.ledger import Ledger
+from hey_my_buddy.buddy.node.managed_workspaces import ManagedWorkspaces
+from hey_my_buddy.buddy.node.workspace import _materialize, portable_seal
 from hey_my_buddy.buddy.roles import router_input
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.portable_workspace import preflight_tree
@@ -64,10 +66,12 @@ class PortableGitVerificationTests(BoardTestCase):
         manifest = self.manifest(source)
         binding = {"boardId": "fixture-board", "nodeId": "fixture-node"}
         client = Mock()
-        client.call.return_value = {"commits": [base, "f" * 40]}
+        client.call.return_value = {"commits": [base, "f" * 40], "cacheId": "b1dd8730-bd6b-47e6-98ff-90966dd1bb68"}
         bundle = self.directory / "input.bundle"
-        meta = _bundle(client, binding, manifest, bundle)
-        client.call.assert_called_once_with("repo_refs", binding | {"projectId": manifest["projectId"]})
+        meta = _bundle(client, binding, manifest, bundle, {"projectLabel": source.name, "title": "Bundle fixture"})
+        client.call.assert_called_once_with("repo_refs", binding | {"projectId": manifest["projectId"],
+                                                                     "allocationId": manifest["workspaceId"]})
+        self.assertEqual(meta["cacheId"], client.call.return_value["cacheId"])
         with bundle.open("rb") as stream:
             header = stream.read().split(b"\n\n", 1)[0].splitlines()
         self.assertTrue(any(line.startswith(b"-" + base.encode() + b" ") for line in header))
@@ -85,20 +89,26 @@ class PortableGitVerificationTests(BoardTestCase):
         source = self.repository("cleanup-source")
         manifest = self.manifest(source)
         client = Mock()
-        client.call.return_value = {"commits": []}
+        client.call.return_value = {"commits": [], "cacheId": None}
         node = self.workdir("node-state")
         bundle = self.directory / "workspace.bundle"
-        metadata = _bundle(client, {"boardId": "board", "nodeId": "node"}, manifest, bundle)
+        metadata = _bundle(client, {"boardId": "board", "nodeId": "node"}, manifest, bundle,
+                           {"projectLabel": source.name, "title": "Cleanup fixture"})
+        key = SimpleNamespace(board_id="board", attempt_id="attempt-fixture")
+        ledger = Ledger(node / "node.sqlite3", "node", 1)
+        self.addCleanup(ledger.close)
+        managed = ManagedWorkspaces(node, ledger, dict)
         transfer = self.directory / "node-input.tar"
         with tarfile.open(transfer, "w") as archive:
             archive.add(bundle, arcname="workspace.bundle")
         with tarfile.open(transfer) as archive:
-            materialized = _materialize(node, "attempt-fixture", metadata, archive, archive.getmember("workspace.bundle"))
-        checkout = node / "workspaces" / manifest["workspaceId"] / "checkout"
+            materialized = _materialize(managed, key, node, metadata, archive, archive.getmember("workspace.bundle"))
+        checkout = node / "workspaces" / Path(materialized["checkoutRoot"]).parent.name / "work"
         self.assertEqual(materialized["checkoutRoot"], str(checkout))
         self.assertTrue(checkout.is_dir())
-        self.assertTrue(cleanup(node, manifest["workspaceId"]))
-        self.assertTrue(cleanup(node, manifest["workspaceId"]))
+        row = managed.ledger.managed_workspace("board", manifest["workspaceId"])
+        self.assertTrue(managed.remove(row, check_idle=True))
+        self.assertTrue(managed.remove(row, check_idle=True))
         self.assertFalse(checkout.exists())
         self.assertEqual(workspace._line(source, "rev-parse", manifest["snapshot"]["inputRef"]),
                          manifest["inputCommit"])
@@ -238,10 +248,15 @@ class PortableGitVerificationTests(BoardTestCase):
                        "commit", "-qm", "Rollback base")
         manifest = self.manifest(source)
         client = Mock()
-        client.call.return_value = {"commits": []}
+        client.call.return_value = {"commits": [], "cacheId": None}
         node = self.workdir("rollback-node")
         bundle = self.directory / "rollback.bundle"
-        metadata = _bundle(client, {"boardId": "board", "nodeId": "node"}, manifest, bundle)
+        metadata = _bundle(client, {"boardId": "board", "nodeId": "node"}, manifest, bundle,
+                           {"projectLabel": source.name, "title": "Cleanup fixture"})
+        key = SimpleNamespace(board_id="board", attempt_id="attempt-fixture")
+        ledger = Ledger(node / "node.sqlite3", "node", 1)
+        self.addCleanup(ledger.close)
+        managed = ManagedWorkspaces(node, ledger, dict)
         transfer = self.directory / "rollback-input.tar"
         with tarfile.open(transfer, "w") as archive:
             archive.add(bundle, arcname="workspace.bundle")
@@ -249,11 +264,11 @@ class PortableGitVerificationTests(BoardTestCase):
         with tarfile.open(transfer) as archive, \
              patch.object(workspace, "_checkout_observation", side_effect=failure):
             with self.assertRaises(BoardError) as raised:
-                _materialize(node, "attempt-rollback", metadata, archive, archive.getmember("workspace.bundle"))
+                _materialize(managed, key, node, metadata, archive, archive.getmember("workspace.bundle"))
         self.assertIs(raised.exception, failure)
         self.assertTrue(raised.exception.details["preparationCleanup"]["removed"])
-        checkout = node / "workspaces" / manifest["workspaceId"] / "checkout"
-        self.assertFalse(checkout.exists())
+        row = ledger.managed_workspace(key.board_id, metadata["allocationId"])
+        self.assertFalse(Path(row["work_dir"]).exists())
 
     def test_index_copy_uses_native_path_before_checking_existence(self):
         source = self.repository("native-index-source")
@@ -274,9 +289,18 @@ class PortableGitVerificationTests(BoardTestCase):
             self.assertTrue(Path(env["GIT_INDEX_FILE"]).is_file())
         self.assertGreaterEqual(seen.count(index_path), 2)
 
-    def test_repository_path_uses_compact_cache_name_and_validates_project_id(self):
+    def test_repository_path_uses_compact_cache_name_in_each_root(self):
         project_id = "a" * 64
-        path = repository_path(self.directory, project_id)
+        ledger = Ledger(self.directory / "node.sqlite3", "node", 1)
+        self.addCleanup(ledger.close)
+        config = {}
+        managed = ManagedWorkspaces(self.directory, ledger, lambda: config)
+        _, path = managed.cache_path(self.directory, "board", project_id)
         self.assertEqual(path, self.directory / "r" / project_id[:24])
-        with self.assertRaises(ValueError):
-            repository_path(self.directory, "not-a-hex-project-id")
+        root = self.workdir("external-cache")
+        managed.configure_root(config, str(root))
+        container, path = managed.cache_path(self.directory, "board", project_id)
+        self.assertEqual(container, root / "hmb")
+        self.assertEqual(path.parent, container / "r")
+        self.assertRegex(path.name, r"^[a-f0-9]{16}$")
+        self.assertNotEqual(path, managed.cache_path(self.directory, "another-board", project_id)[1])

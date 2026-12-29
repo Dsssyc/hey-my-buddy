@@ -1349,6 +1349,8 @@ def main():
                           session_record_path=material["sessionRecordPath"],
                           remote=remote, node_workspace=material.get("executionWorkspace"),
                           log=lambda message: print(message, flush=True))
+    if remote:
+        execution.redactor.add_managed_paths(material["remotePaths"])
     def interrupted(_signal, _frame):
         execution.request_stop("unknown", None, from_signal=True)
     if os.name != "nt":

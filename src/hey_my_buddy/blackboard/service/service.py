@@ -36,7 +36,7 @@ PROTOCOL_VERSION = 2
 CONSOLE_NODE_OPERATIONS = frozenset({
     "node.pair", "node.revoke", "node.list", "node.rename", "node.account_scope",
     "mesh.configure", "mesh.invite", "mesh.invite_revoke", "mesh.pair",
-    "inbound.list", "inbound.stop", "inbound.revoke",
+    "node.workspace_root", "inbound.list", "inbound.stop", "inbound.revoke",
 })
 
 #: Operations exposed on ``BuddyControl``. Used for capability reporting and to
@@ -69,6 +69,7 @@ CONTROL_OPERATIONS = (
     "inbound_list",
     "inbound_stop",
     "inbound_revoke",
+    "node_workspace_root",
     "service_control",
     "console",
     "reminder_settings_set",
@@ -968,6 +969,10 @@ class BoardService(_BaseResource):
             binding = {key: params[key] for key in ("boardId", "nodeId", "taskId", "attemptId", "generation")}
             return self._require_local_node().stop_inbound_attempt(binding, ledger_id=params["ledgerId"])
         return self._guard("inbound.stop", request_json, handler)
+
+    def node_workspace_root(self, request_json: str) -> str:
+        return self._guard("node.workspace_root", request_json,
+                           lambda params: self._require_local_node().workspace_root(**params))
 
     def inbound_revoke(self, request_json: str) -> str:
         def handler(params):

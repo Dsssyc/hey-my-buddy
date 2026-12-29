@@ -16,7 +16,6 @@ import uuid
 import c_two as cc
 from c_two import error as rpc_error
 
-from hey_my_buddy import workspace
 from hey_my_buddy.buddy.node.daemon import NodeRuntime
 from hey_my_buddy.buddy.node.ledger import Attempt
 from hey_my_buddy.errors import BoardError
@@ -419,29 +418,31 @@ class LocalNodeTests(unittest.TestCase):
         self.assertEqual(state["stopReason"], pending["stopReason"])
         self.assertEqual(self.receipt(key, state)["report"]["status"], "failed")
 
-    def test_sealing_blocks_local_workspace_cleanup(self):
+    def test_sealing_blocks_only_the_bound_workspace(self):
+        from hey_my_buddy.buddy.node.ledger import Ledger
+        from hey_my_buddy.buddy.node.managed_workspaces import ManagedWorkspaces
+
         self.stop_node()
-        repo = self.root / "repo"
-        subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=10)
-        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Node Test",
-                        "-c", "user.email=node@example.invalid", "commit", "-qm", "base", "--allow-empty"],
-                       check=True, timeout=10)
-        manifest = workspace.prepare(self.root, "cleanup-during-seal", {
-            "kind": "worktree", "cwd": str(repo), "access": "write", "writeScope": ["."],
-            "base": {"kind": "working-tree"}, "integrator": {"role": "host"},
-        })
-        checkout = native_path(Path(manifest["checkoutRoot"]))
+        ledger = Ledger(self.root / "node.sqlite3", NODE_ID, 2, ledger_id=self.ledger_id)
+        managed = ManagedWorkspaces(self.root, ledger, dict)
+        state = self.root / "boards" / BOARD_B
+        allocation_id, unrelated = "ws-" + "1" * 32, "ws-" + "2" * 32
+        checkout = managed.allocation(state, BOARD_B, allocation_id, "scratch", "Process", "Sealing")
+        other = managed.allocation(state, BOARD_B, unrelated, "scratch", "Unrelated", "")
+        ledger.close()
         self.start_node(fixture=True)
-        self.client = self.make_client()
+        self.client = self.make_client(BOARD_B)
         (self.root / "block-seal").touch()
-        key = self.key()
-        self.dispatch(key, "crash")
+        key = self.key(BOARD_B)
+        self.dispatch(key, "crash", allocationId=allocation_id)
         self.until((self.root / "sealing").exists)
         self.await_state(key, "sealing", stopped=True)
 
-        board = {"boardId": BOARD_A, "nodeId": NODE_ID}
-        cleanup = board | {"workspaceId": manifest["workspaceId"]}
+        cleanup = {"boardId": BOARD_B, "nodeId": NODE_ID, "allocationId": allocation_id, "ledgerId": self.ledger_id}
         self.assertEqual(self.client.call("cleanup_workspace", cleanup), {"accepted": False, "cleaned": False})
+        self.assertEqual(self.client.call("cleanup_workspace", cleanup | {"allocationId": unrelated}),
+                         {"accepted": True, "cleaned": True})
+        self.assertFalse(other.exists())
         self.assertTrue(checkout.is_dir())
 
         (self.root / "release-seal").touch()

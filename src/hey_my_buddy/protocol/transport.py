@@ -59,7 +59,7 @@ METHOD_MAP: dict[str, str] = {
     "node-list": "node_list", "node-rename": "node_rename", "node-account-scope": "node_account_scope",
     **{name: name.replace("-", "_") for name in (
         "mesh-configure", "mesh-invite", "mesh-invite-revoke", "mesh-pair",
-        "inbound-list", "inbound-stop", "inbound-revoke",
+        "inbound-list", "inbound-stop", "inbound-revoke", "node-workspace-root",
     )},
     # -- Host lifecycle -------------------------------------------------
     "create": "workflow_create",

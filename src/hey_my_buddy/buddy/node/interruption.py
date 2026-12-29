@@ -22,13 +22,16 @@ def execution_redactor(material, files):
         harness_paths = json.loads(read_bytes(files / "remote-harness-paths.json"))
     except FileNotFoundError:
         harness_paths = []
-    return RemotePathRedactor(
+    redactor = RemotePathRedactor(
         state_dir=state, node_root=state.parent.parent if state.parent.name == "boards" else files.parent,
         checkout_root=(claim["task"]["spec"]["cwd"] if turn["version"] == MANAGED_TURN_INPUT_VERSION
                        else manifest["path"] if is_fixed_result_turn(turn["version"]) else manifest["checkoutRoot"]),
         repository_path=manifest["snapshot"]["repositoryPath"] if not is_fixed_result_turn(turn["version"]) else None,
         harness_paths=harness_paths,
     )
+    if "remotePaths" in material:
+        redactor.add_managed_paths(material["remotePaths"])
+    return redactor
 
 
 def interrupted_report(key, row, material, *, files=None):

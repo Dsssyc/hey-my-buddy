@@ -52,10 +52,12 @@ class NodeFactsTests(unittest.TestCase):
         files = ensure_private_dir(key.directory(self.root) / 'files')
         state = ensure_private_dir(self.root / 'boards' / board)
         fsync_json(files / 'execution-input.json', {
-            'stateDir': str(state), 'remote': True, 'claim': {'task': {'spec': {'adapter': 'codex'}},
+            'stateDir': str(state), 'remote': True, 'claim': {'task': {'spec': {'adapter': 'codex', 'cwd': str(state)}},
                                             'turn': {'turnId': 't', 'input': {
-                                                'version': 1, 'context': {},
-                                                'executionWorkspace': {'kind': 'none', 'path': str(state)},
+                                                'version': 5, 'context': {},
+                                                'executionWorkspace': {'kind': 'none', 'path': str(state),
+                                                                       'projectId': 'fixture', 'projectKind': 'folder',
+                                                                       'access': 'read', 'integrator': {'role': 'host'}},
                                             }}},
         })
         return key, files, state
@@ -104,7 +106,7 @@ class NodeFactsTests(unittest.TestCase):
                         entry.size = len(data)
                         archive.addfile(entry, BytesIO(data))
                 with self.assertRaises(ValueError):
-                    prepare_input(key, state, download)
+                    prepare_input(key, state, download, self.node.workspaces, turn["executionWorkspace"]["workspaceId"])
         self.assertFalse((state / "workspaces").exists())
 
     def test_preflight_replays_one_retry_and_never_conflates_harness_and_process_observations(self):
@@ -246,15 +248,14 @@ class NodeFactsTests(unittest.TestCase):
         self.assertTrue(foreign_evidence.exists())
 
     def test_remote_rpc_failures_keep_codes_and_omit_node_paths(self):
-        from hey_my_buddy.buddy.node.workspace import repository_path
-
         key, _, state = self.attempt(BOARD_A)
         fact = key.fact()
-        repository = ensure_private_dir(repository_path(state, "a" * 64))
-        with patch("hey_my_buddy.buddy.node.daemon.subprocess.run",
-                   side_effect=subprocess.CalledProcessError(1, ["git", str(repository)])):
+        _, repository = self.node.workspaces.git_cache(state, BOARD_A, "a" * 64, None, None, create_for="b" * 40)
+        with (patch.object(self.node.workspaces, "_verified_cache", return_value=repository),
+              patch("hey_my_buddy.buddy.node.daemon.subprocess.run",
+                    side_effect=subprocess.CalledProcessError(1, ["git", str(repository)]))):
             with self.assertRaises(ResourceExecutionError) as failed:
-                self.call("repo_refs", fact | {"projectId": "a" * 64})
+                self.call("repo_refs", {"boardId": BOARD_A, "nodeId": NODE, "projectId": "a" * 64})
         self.assertEqual(failed.exception.details, {"error_code": "NODE_GIT_FAILED"})
         self.assertIn("repository cache query failed", str(failed.exception))
         self.assertNotIn(str(self.root), str(failed.exception))
@@ -361,8 +362,11 @@ class UnifiedNodeIsolationTests(unittest.TestCase):
             files = ensure_private_dir(key.directory(root) / "files")
             fsync_json(files / "execution-input.json", {
                 "stateDir": str(directory), "remote": remote,
-                "claim": {"task": {"spec": {"adapter": "codex"}},
-                          "turn": {"turnId": "t", "input": {"version": 1, "executionWorkspace": {}}}},
+                "claim": {"task": {"spec": {"adapter": "codex", "cwd": str(directory)}},
+                          "turn": {"turnId": "t", "input": {"version": 5, "executionWorkspace": {
+                              "kind": "none", "path": str(directory), "projectId": "fixture",
+                              "projectKind": "folder", "access": "read", "integrator": {"role": "host"},
+                          }}}},
             })
             log_dir = ensure_private_dir(directory / "attempts" / task_id / attempt_id)
             (log_dir / "execution.stdout.log").write_text(str(state / "only-local-visible"), encoding="utf-8")
@@ -375,7 +379,7 @@ class UnifiedNodeIsolationTests(unittest.TestCase):
 
         reference = {"sha256": "b" * 64, "sizeBytes": 1}
         launch_local = local_key.fact() | {"executionInput": reference}
-        launch_remote = remote_key.fact() | {"executionInput": reference}
+        launch_remote = remote_key.fact() | {"executionInput": reference, "allocationId": "ws-" + "a" * 32}
         # The test controls the attempt's execution boundary. The real ledger,
         # RPC admission, archive publication and shutdown/reopen paths run here.
         with patch.object(Supervisor, "tick"):

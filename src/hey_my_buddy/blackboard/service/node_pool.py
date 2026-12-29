@@ -31,6 +31,15 @@ class _NodeHandle:
             raise BoardError("NODE_CONTROL_UNAVAILABLE", f"Could not complete {method} on the execution node",
                              nodeId=self.node_id, transportCode=getattr(error, "code", None)) from error
 
+    def inspect_workspaces(self, allocation_ids):
+        return self.call("inspect_workspaces", allocationIds=list(allocation_ids))
+
+    def cleanup_workspace(self, allocation_id, ledger_id, *, fingerprint=None):
+        fields = {"allocationId": allocation_id, "ledgerId": ledger_id}
+        if fingerprint is not None:
+            fields["fingerprint"] = fingerprint
+        return self.call("cleanup_workspace", **fields)
+
     def get_catalog_snapshot(self):
         try:
             return self.client.get_catalog_snapshot(self.binding)

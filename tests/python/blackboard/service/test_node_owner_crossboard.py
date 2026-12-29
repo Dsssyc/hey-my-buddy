@@ -266,7 +266,7 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
                   f"main(Path({str(native)!r}))\n")
         executable = str(make_fake_executable(self.workdir("owner-bin"), "codex", source=source))
         with bridge(self.directory, test_binary(self)) as mesh, self.owner_daemon(owner, executable):
-            with self.daemon():
+            with self.daemon() as origin:
                 origin_network = self.call(self.directory, "mesh-configure", action="add", network=mesh)
                 owner_network = self.call(owner, "mesh-configure", action="add", network=mesh | {
                     "seeds": [origin_network["bridges"][0]["seedUrl"]]})
@@ -293,6 +293,7 @@ class NodeOwnerCrossBoardTests(BoardTestCase):
                 until((native / "held").exists, timeout=45)
                 restart = self.call(self.directory, "restart", drainSeconds=0)
                 self.assertTrue(restart["restarting"])
+                self.assertEqual(origin.wait(timeout=30), 0)
             self.owner_stop(owner, binding, peer["ledgerId"])
             with self.daemon():
                 row, _, proof = self.settled(run, status="cancelled", reason="node-owner-stop")

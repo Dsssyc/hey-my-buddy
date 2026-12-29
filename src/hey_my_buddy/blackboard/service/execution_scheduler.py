@@ -367,6 +367,23 @@ class ExecutionScheduler:
         with self.store.db.write() as connection:
             return self.store.update_attempt_dispatch(connection, attempt_id, dispatch_state=state, **fields)
 
+    def _accept_dispatch(self, row, *, call_id):
+        with self.store.db.write() as connection:
+            if not self.node.is_local:
+                allocation = json.loads(row["input_ref_json"])["allocationId"]
+                ledger_id = self._pinned_ledger(row)
+                connection.execute(
+                    "UPDATE remote_managed_workspaces SET node_ledger_id=?"
+                    " WHERE workspace_id=? AND node_id=? AND node_ledger_id IS NULL",
+                    (ledger_id, allocation, row["node_id"]),
+                )
+                owner = connection.execute("SELECT node_ledger_id FROM remote_managed_workspaces WHERE workspace_id=?",
+                                           (allocation,)).fetchone()
+                if owner is not None and owner["node_ledger_id"] != ledger_id:
+                    raise BoardError("NODE_LEDGER_MISMATCH", "Workspace dispatch belongs to another node ledger")
+            self.store.update_attempt_dispatch(connection, row["attempt_id"], dispatch_state="accepted",
+                                               current_call_id=call_id)
+
     def _reconcile(self):
         if self.store.upgrading():
             # The Node keeps accepting progress and results while the installer
@@ -500,7 +517,10 @@ class ExecutionScheduler:
         if status != "tombstoned" and digest != row["request_sha256"]:
             raise BoardError("NODE_RESPONSE_BINDING", "Execution Node observation changed the request digest")
         if state != "accepted":
-            self._update(attempt_id, "accepted", current_call_id=row["current_call_id"])
+            if status == "tombstoned" and not digest:
+                self._update(attempt_id, "accepted", current_call_id=row["current_call_id"])
+            else:
+                self._accept_dispatch(row, call_id=row["current_call_id"])
         if not row["force_requested_at"]:
             if observation.get("stopInitiator") == "deadline":
                 self.store.record_execution_deadline(attempt_id, "deadline")
@@ -578,6 +598,14 @@ class ExecutionScheduler:
             if not self.store.node_is_active(attempt["node_id"], connection=connection):
                 raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=attempt["node_id"])
             ledger_id = self._pinned_ledger(row)
+            if not self.node.is_local:
+                allocation = json.loads(row["input_ref_json"])["allocationId"]
+                owner = connection.execute(
+                    "SELECT node_ledger_id,state FROM remote_managed_workspaces WHERE workspace_id=? AND node_id=?",
+                    (allocation, row["node_id"]),
+                ).fetchone()
+                if owner is not None and (owner["state"] != "active" or owner["node_ledger_id"] not in (None, ledger_id)):
+                    raise BoardError("NODE_WORKSPACE_UNAVAILABLE", "Workspace dispatch is fenced by its original allocation")
             if attempt["cancel_requested_at"] or attempt["force_requested_at"]:
                 self.wake()
                 return
@@ -589,8 +617,10 @@ class ExecutionScheduler:
         if reply.get("errorCode") == "NODE_CAPACITY_BUSY":
             retry_after = datetime.now(timezone.utc) + timedelta(milliseconds=reply.get("retryAfterMs", 250))
             self._update(attempt_id, "busy-backoff", current_call_id=call_id, retry_after=retry_after.isoformat())
-        elif reply["status"] in ("accepted", "running", "archived", "sealing", "tombstoned"):
+        elif reply.get("errorCode") == "NODE_CANCEL_TOMBSTONE":
             self._update(attempt_id, "accepted", current_call_id=call_id)
+        elif reply["status"] in ("accepted", "running", "archived", "sealing", "tombstoned"):
+            self._accept_dispatch(row, call_id=call_id)
         else:
             raise BoardError(reply.get("errorCode", "NODE_DISPATCH_REFUSED"), "Execution Node refused dispatch")
 

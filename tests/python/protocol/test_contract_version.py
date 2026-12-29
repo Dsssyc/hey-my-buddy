@@ -79,6 +79,7 @@ def _fact_digest(schemas: dict, pairing_schemas: dict | None = None) -> str:
         "maxI64": node_control.MAX_I64,
         "maxTextBytes": node_control.MAX_TEXT_BYTES,
         "maxFactItems": node_control.MAX_FACT_ITEMS,
+        "maxWorkspaceInspections": node_control.MAX_WORKSPACE_INSPECTIONS,
         "maxSeconds": node_control.MAX_SECONDS,
         "maxWaitMs": node_control.MAX_WAIT_MS,
     })
@@ -115,7 +116,7 @@ class ContractVersionTests(unittest.TestCase):
 
         names = set(vars(BuddyControl))
         self.assertEqual({name for name in names if name.startswith("node_")}, {
-            "node_pair", "node_revoke", "node_list", "node_rename", "node_account_scope",
+            "node_pair", "node_revoke", "node_list", "node_rename", "node_account_scope", "node_workspace_root",
         })
         self.assertEqual({name for name in names if name.startswith("mesh_")}, {
             "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair",

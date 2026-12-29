@@ -573,6 +573,20 @@ class RuntimeRequest(Request):
     destination: AbsolutePath | None = None
 
 
+class NodeWorkspaceRootRequest(Request):
+    """Read, set, or restore the local execution node's workspace root."""
+    path: AbsolutePath | None = Field(
+        default=None, description="Set an absolute root, pass null to restore the default, or omit to inspect."
+    )
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"path"})
+
+
+class StoragePlanRequest(Request):
+    """Preview storage reclamation, optionally for a macro task and node."""
+    macroTaskId: RunId | None = None
+    nodeId: NodeId | None = None
+
+
 class StorageApplyRequest(Request):
     """Apply the named storage plan after explicit confirmation."""
     planId: Annotated[str, Field(pattern=r"^stg-[0-9a-f]{32}$")]
@@ -792,13 +806,13 @@ OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "harness-set": HarnessSetRequest, "cooling-clear": CoolingClearRequest,
     "runtime": RuntimeRequest, "install": EmptyRequest, "paths": EmptyRequest, "c4-install": C4InstallRequest,
     "bridge": BridgeRequest,
-    "storage-plan": EmptyRequest, "storage-apply": StorageApplyRequest,
+    "storage-plan": StoragePlanRequest, "storage-apply": StorageApplyRequest,
     "worker-sessions": EmptyRequest,
     "restart": ServiceControlRequest, "stop": ServiceControlRequest,
     "relocate": RelocateRequest,
     "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
     "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
-    "node-account-scope": NodeAccountScopeRequest,
+    "node-account-scope": NodeAccountScopeRequest, "node-workspace-root": NodeWorkspaceRootRequest,
     "mesh-configure": MeshConfigureRequest, "mesh-invite": MeshInviteRequest,
     "mesh-invite-revoke": MeshInviteRevokeRequest, "mesh-pair": MeshPairRequest,
     "inbound-list": EmptyRequest, "inbound-stop": InboundStopRequest, "inbound-revoke": InboundRevokeRequest,

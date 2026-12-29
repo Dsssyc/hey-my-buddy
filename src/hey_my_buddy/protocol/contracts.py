@@ -14,7 +14,7 @@ connection, so waiting clients occupy no server callback threads.
 import c_two as cc
 
 # Patch releases share the software's major/minor contract (major.minor.0).
-CONTRACT_VERSION = "0.88.0"
+CONTRACT_VERSION = "0.89.0"
 CONTROL_NAME = "hey-my-buddy-control"
 
 
@@ -79,6 +79,9 @@ class BuddyControl:
         ...
 
     def node_rename(self, request_json: str) -> str:
+        ...
+
+    def node_workspace_root(self, request_json: str) -> str:
         ...
 
     def node_account_scope(self, request_json: str) -> str:

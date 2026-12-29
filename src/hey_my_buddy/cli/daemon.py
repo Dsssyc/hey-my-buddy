@@ -153,6 +153,19 @@ class LocalNode:
 
         return Registration()
 
+    def workspace_root(self, **params):
+        return self.runtime.workspace_root(**params)
+
+    def inbound_workspace_leftovers(self):
+        return self.runtime.inbound_workspace_leftovers()
+
+    def cleanup_inbound_workspace(self, board_id, allocation_id, ledger_id, authorization_epoch, *, fingerprint=None):
+        return self.runtime.cleanup_inbound_workspace(board_id, allocation_id, ledger_id, authorization_epoch,
+                                                      fingerprint=fingerprint)
+
+    def cleanup_old_cache(self, board_id, cache_id, ledger_id):
+        return self.runtime.cleanup_old_cache(board_id, cache_id, ledger_id)
+
     def grant_inbound(self, record):
         return self.runtime.grant_inbound(record)
 

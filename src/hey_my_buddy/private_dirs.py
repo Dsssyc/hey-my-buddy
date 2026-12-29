@@ -51,6 +51,19 @@ def _absolute(path: Path) -> Path:
     return path
 
 
+def directory_chain(path: Path) -> bool:
+    """Check every component without stepping through a link or reparse point."""
+    path = _absolute(path)
+    for component in (*reversed(path.parents), path):
+        try:
+            metadata = native_path(component).lstat()
+        except FileNotFoundError:
+            return False
+        if _linked(metadata) or not stat.S_ISDIR(metadata.st_mode):
+            raise BoardError("PRIVATE_PATH_UNSAFE", "Directory chain is unsafe", path=str(component))
+    return True
+
+
 def open_regular_fd(path: Path, flags: int, mode: int = 0o600) -> int:
     """Open an ordinary leaf without following a link or reparse point."""
     path = _absolute(path)

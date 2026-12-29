@@ -11,13 +11,13 @@ from ...protocol.node_control import dispatch_request_digest
 from ...protocol.turn_input import MANAGED_TURN_INPUT_VERSION
 from ...protocol.workspace_manifest import turn_manifest
 from ..store.db import board_id
+from ..tasks.projects import label
 
 
 def freeze_preparation(store, connection, claim, session_group_id):
     attempt = claim["attempt"]
     binding = {"boardId": board_id(connection), "nodeId": attempt["nodeId"],
                "taskId": attempt["taskId"], "attemptId": attempt["attemptId"], "generation": attempt["generation"]}
-    cwd = claim["task"]["cwd"]
     harness = connection.execute("SELECT manual_path FROM harness_health WHERE node_id=? AND harness=?",
                                  (binding["nodeId"], claim["task"]["adapter"])).fetchone()
     material = {"remote": True, "binding": binding,
@@ -32,11 +32,19 @@ def freeze_preparation(store, connection, claim, session_group_id):
                              {key: value for key, value in item.items() if key != "recordPath"}
                              for item in claim["turn"]["priorSessions"]]}}
     claim = material["claim"]
-    if claim["turn"]["input"]["version"] in (4, MANAGED_TURN_INPUT_VERSION):
-        claim["task"].pop("cwd")
-        claim["task"]["spec"].pop("cwd")
-    else:
-        material["cwd"] = cwd
+    turn = claim["turn"]["input"]
+    if turn["version"] not in (4, MANAGED_TURN_INPUT_VERSION):
+        raise ValueError("Remote execution requires a managed workspace")
+    claim["task"].pop("cwd")
+    claim["task"]["spec"].pop("cwd")
+    display = connection.execute(
+        "SELECT p.project_id,p.path,CASE WHEN r.checkout='macro' THEN m.title ELSE r.title END AS title"
+        " FROM workflow_runs r LEFT JOIN macro_tasks m USING(macro_task_id)"
+        " JOIN projects p ON p.project_id=COALESCE(m.project_id,r.standalone_project_id) WHERE r.run_id=?",
+        (binding["taskId"],),
+    ).fetchone()
+    material["workspaceDisplay"] = {"projectLabel": label(display["path"], None, display["project_id"]),
+                                    "title": display["title"]}
     path = dispatch_input_path(store.directory / "dispatch-inputs", binding, portable=True)
     ensure_private_dir(path.parent)
     publish_bytes(path.with_name("preparation.json"), canonical_json(material).encode(), immutable=True)
@@ -45,6 +53,10 @@ def freeze_preparation(store, connection, claim, session_group_id):
 
 def package(store, client, binding):
     path = dispatch_input_path(store.directory / "dispatch-inputs", binding, portable=True)
+    material = decode_strict_json(read_bytes(path.with_name("preparation.json")))
+    turn = material["claim"]["turn"]["input"]
+    manifest = turn_manifest(store.directory, turn) if turn["version"] == 4 else None
+    allocation_id = manifest["portable"]["allocationId"] if manifest else turn["executionWorkspace"]["workspaceId"]
     # A crash after publishing the package and before its SQL transition
     # reuses the exact bytes, including the negotiated prerequisites.
     try:
@@ -52,15 +64,12 @@ def package(store, client, binding):
             digest = hashlib.file_digest(archive, "sha256").hexdigest()
             size = path.stat().st_size
     except FileNotFoundError:
-        material = decode_strict_json(read_bytes(path.with_name("preparation.json")))
         temporary = make_temporary_dir(prefix="dispatch-", directory=store.directory)
         try:
             with tarfile.open(temporary / "input.tar", "w") as archive:
-                turn = material["claim"]["turn"]["input"]
-                if turn["version"] == 4:
-                    manifest = turn_manifest(store.directory, turn)
+                if manifest is not None:
                     bundle = temporary / "workspace.bundle"
-                    material["workspaceBundle"] = _bundle(client, binding, manifest, bundle)
+                    material["workspaceBundle"] = _bundle(client, binding, manifest, bundle, material.pop("workspaceDisplay"))
                     archive.add(bundle, arcname=bundle.name)
                 startup = temporary / "execution-input.json"
                 publish_bytes(startup, canonical_json(material).encode())
@@ -70,15 +79,17 @@ def package(store, client, binding):
             digest, size = saved["sha256"], path.stat().st_size
         finally:
             remove_tree(temporary)
-    launch = {"executionInput": {"sizeBytes": size, "sha256": digest}, "graceSeconds": 8.0}
+    launch = {"allocationId": allocation_id, "executionInput": {"sizeBytes": size, "sha256": digest}, "graceSeconds": 8.0}
     return dispatch_request_digest(binding | launch), launch
 
 
-def _bundle(client, binding, manifest, destination):
+def _bundle(client, binding, manifest, destination, display):
     repository = workspace._repository(manifest)
     snapshot = manifest["snapshot"]
     project = {"boardId": binding["boardId"], "nodeId": binding["nodeId"], "projectId": manifest["projectId"]}
-    offered = client.call("repo_refs", project)["commits"]
+    allocation_id = manifest["portable"]["allocationId"]
+    offer = client.call("repo_refs", project | {"allocationId": allocation_id})
+    offered = offer["commits"]
     objects = workspace._line(repository, "cat-file", "--batch-check=%(objectname) %(objecttype)",
                               data="".join(sha + "\n" for sha in offered).encode("ascii"))
     excluded = "".join("^" + line.split()[0] + "\n"
@@ -100,6 +111,7 @@ def _bundle(client, binding, manifest, destination):
     with open_read(destination) as bundle:
         sha = hashlib.file_digest(bundle, "sha256").hexdigest()
     return {"kind": "portable-git-input.v1", "sha256": sha, "projectId": manifest["projectId"],
+            "cacheId": offer["cacheId"], **display,
             "workspaceId": manifest["workspaceId"], "baseCommit": manifest["baseCommit"],
             "inputCommit": manifest["inputCommit"], "inputTree": manifest["inputTree"],
             "stagedCommit": snapshot["stagedCommit"], "stagedTree": snapshot["stagedTree"],

@@ -37,6 +37,7 @@ UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 MAX_I64 = (1 << 63) - 1
 MAX_TEXT_BYTES = 16 * 1024
 MAX_FACT_ITEMS = 1024
+MAX_WORKSPACE_INSPECTIONS = 64
 MAX_SECONDS = 7 * 24 * 60 * 60
 MAX_WAIT_MS = 120_000
 
@@ -190,7 +191,8 @@ _PROGRESS = {
 }
 _INPUT = {"sha256": "sha256", "sizeBytes": "inputBytes"}
 _LAUNCH = {"command": ["argument"], "startupFile": _FILE, "executionInput": _record(_INPUT), "cwd": "text",
-           "budgetSeconds": "seconds", "graceSeconds": "seconds", "envFile": _FILE}
+           "budgetSeconds": "seconds", "graceSeconds": "seconds", "envFile": _FILE,
+           "allocationId": "workspace"}
 _ARCHIVE_REQUEST = _record({**_ATTEMPT, "archiveSha256": "sha256"})
 _PRIVATE_ROOT = _record({"harness": tuple(sorted(HARNESS_NAMES)), "taskId": "uuid"})
 _SESSION_RECORD = _record({"group": "sessionGroup", "attemptId": "uuid"})
@@ -272,12 +274,20 @@ NODE_FACT_SCHEMAS = {
         }),
     },
     "repo_refs": {
-        "request": _record({**_NODE, "projectId": "sha256"}),
-        "response": _record({"commits": ["commit"]}),
+        "request": _record({**_NODE, "projectId": "sha256"}, {"allocationId": "workspace"}),
+        "response": _record({"commits": ["commit"], "cacheId": "nullableUuid"}),
     },
     "cleanup_workspace": {
-        "request": _record({**_NODE, "workspaceId": "workspace"}),
+        "request": _record({**_NODE, "allocationId": "workspace", "ledgerId": "uuid"}, {"fingerprint": "sha256"}),
         "response": _record({"accepted": "bool", "cleaned": "bool"}),
+    },
+    "inspect_workspaces": {
+        "request": _record({**_NODE, "allocationIds": "workspaceList"}),
+        "response": _record({"workspaces": [_record({
+            "allocationId": "workspace", "state": ("present", "missing", "unknown", "unmounted"),
+            "bytes": "nullableBytes", "fingerprint": "nullableSha256", "measuredAt": "text",
+            "missingAtPath": "bool",
+        })]}),
     },
     "pull_input": {
         "request": _record({**_ATTEMPT, **_INPUT}),
@@ -325,6 +335,19 @@ def _validate_value(value: object, rule: object, field: str) -> None:
             raise ValueError(f"{field} exceeds {MAX_FACT_ITEMS} items")
         for index, item in enumerate(value):
             _validate_value(item, rule[0], f"{field}[{index}]")
+        return
+    if rule == "workspaceList":
+        if not isinstance(value, list) or not 0 < len(value) <= MAX_WORKSPACE_INSPECTIONS:
+            raise ValueError(f"{field} must contain 1 to {MAX_WORKSPACE_INSPECTIONS} allocations")
+        for item in value:
+            _validate_value(item, "workspace", field)
+        if len(set(value)) != len(value):
+            raise ValueError(f"{field} contains duplicate allocations")
+        return
+    nullable = {"nullableUuid": "uuid", "nullableBytes": "nonnegative", "nullableSha256": "sha256"}
+    if isinstance(rule, str) and rule in nullable:
+        if value is not None:
+            _validate_value(value, nullable[rule], field)
         return
     if isinstance(rule, tuple):
         valid = value in rule
@@ -789,6 +812,11 @@ class NodeControl:
 
     @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
     def cleanup_workspace(self, request: Payload) -> Payload:
+        ...
+
+    @cc.read
+    @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)
+    def inspect_workspaces(self, request: Payload) -> Payload:
         ...
 
     @cc.transfer(input=ENVELOPE_SPEC, output=ENVELOPE_SPEC)

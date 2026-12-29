@@ -92,7 +92,7 @@ class NodeNetworkPairingTests(BoardTestCase):
             inbound = client(inbound_board, token)
             binding = {"boardId": inbound_board, "nodeId": info["nodeId"], "taskId": str(uuid.uuid4()),
                        "attemptId": str(uuid.uuid4()), "generation": 1}
-            launch = binding | {"executionInput": {"sha256": "b" * 64, "sizeBytes": 12}}
+            launch = binding | {"executionInput": {"sha256": "b" * 64, "sizeBytes": 12}, "allocationId": "ws-" + "1" * 32}
             self.assertEqual(inbound.dispatch_attempt(launch | {
                 "ledgerId": info["ledgerId"], "requestSha256": dispatch_request_digest(launch),
             })["status"], "accepted")
@@ -458,7 +458,8 @@ class NodeNetworkPairingTests(BoardTestCase):
         # The deliberately invalid launch input proves fetch_input used the remote route.
         # The node retains the downloaded bytes and proves it started no process.
         key = attempt_binding(fact)
-        launch = key | {"executionInput": {field: fact[field] for field in ("sha256", "sizeBytes")}}
+        launch = key | {"executionInput": {field: fact[field] for field in ("sha256", "sizeBytes")},
+                        "allocationId": "ws-" + "1" * 32}
         dispatch = launch | {"requestSha256": dispatch_request_digest(launch), "ledgerId": init["ledgerId"]}
         self.assertEqual(old.dispatch_attempt(dispatch)["status"], "accepted")
 

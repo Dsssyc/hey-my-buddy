@@ -35,6 +35,7 @@ from ...protocol.node_control import (
 from ...state_root import check_state_root
 from .archive import Archives, attempt_material, committed_inquiry
 from .ledger import Attempt, Ledger, archive_view, stop_view
+from .managed_workspaces import ManagedWorkspaces, _MEASURE_SECONDS, _now
 from .supervisor import Supervisor
 
 
@@ -51,28 +52,31 @@ def _board_rpc(method):
 
     @contextmanager
     def errors(control):
+        binding = {}
         try:
-            yield
-        except OSError as error:
-            redactor = RemotePathRedactor(node_root=control.node.root)
-            diagnostic = redactor.redact_text(error.strerror or type(error).__name__)
-            raise cc.error.ResourceExecutionError(f"Node I/O error: {diagnostic}",
-                                                  details={"error_code": "NODE_IO_ERROR"}) from None
-        except BoardError as error:
-            redactor = RemotePathRedactor(node_root=control.node.root)
-            raise cc.error.ResourceExecutionError(redactor.redact_text(error.message),
-                                                  details={"error_code": error.code}) from None
+            yield binding
+        except (OSError, BoardError) as error:
+            board_id = binding.get("boardId")
+            redactor = (control.node.workspace_redactor(board_id) if board_id is not None
+                        else RemotePathRedactor(node_root=control.node.root))
+            if isinstance(error, BoardError):
+                code, message = error.code, error.message
+            else:
+                code, message = "NODE_IO_ERROR", f"Node I/O error: {error.strerror or type(error).__name__}"
+            raise cc.error.ResourceExecutionError(redactor.redact_text(message), details={"error_code": code}) from None
 
     if isgeneratorfunction(method):
         def handler(control, request):
-            with errors(control):
+            with errors(control) as binding:
                 fact = control._decode(method.__name__, request)
+                binding.update(fact)
                 for seq, data in enumerate(method(control, fact)):
                     yield encode_chunk(seq, data)
     else:
         def handler(control, request):
-            with errors(control):
+            with errors(control) as binding:
                 fact = control._decode(method.__name__, request)
+                binding.update(fact)
                 return encode_envelope(method(control, fact))
     handler.operation = method
     return handler
@@ -85,8 +89,11 @@ class _BoardControl:
     def _decode(self, method, request):
         board = cc.current_call_context().extension
         fact = _request(method, request, board, self.node.node_id)
-        if method == "dispatch_attempt" and "executionInput" not in fact:
-            raise ValueError("remote dispatch requires structured executionInput")
+        if method == "dispatch_attempt":
+            if "executionInput" not in fact:
+                raise ValueError("remote dispatch requires structured executionInput")
+            if "allocationId" not in fact:
+                raise ValueError("remote dispatch requires allocationId")
         return self._check_ledger(fact)
 
     def _check_ledger(self, fact):
@@ -130,8 +137,7 @@ class _BoardControl:
                 entry = self.node._configuration()["boards"].get(fact["boardId"])
                 if not isinstance(entry, dict) or entry.get("state") != "active":
                     raise BoardError("NODE_INBOUND_REVOKED", "Inbound authorization is not active")
-            result = self.node.ledger.dispatch(Attempt.from_fact(fact), fact, draining=self.node.draining,
-                                               workspace_cleanup=fact["boardId"] in self.node.cleaning_workspaces)
+            result = self.node.ledger.dispatch(Attempt.from_fact(fact), fact, draining=self.node.draining)
         if result["status"] == "accepted":
             self.node.wake.set()
         return result
@@ -250,13 +256,18 @@ class _BoardControl:
     @_board_rpc
     def repo_refs(self, fact):
         from ... import workspace
-        from .workspace import repository_path
+        board_id = fact["boardId"]
+        with self.node.workspaces.lock:
+            cache_id, repository = self.node.workspaces.git_cache(
+                self.node.attempt_state(board_id), board_id, fact["projectId"], fact.get("allocationId"), None)
+            if repository is None:
+                return {"commits": [], "cacheId": None}
+            return self._repo_commits(repository, cache_id)
 
-        repository = repository_path(self.node.root / "boards" / fact["boardId"], fact["projectId"])
-        if not native_path(repository).exists():
-            return {"commits": []}
-        if linked(repository):
-            raise ValueError("bare repository cache is linked")
+    @staticmethod
+    def _repo_commits(repository, cache_id):
+        from ... import workspace
+
         # The bounded command and clean environment keep deep Windows ref paths
         # inside core.longpaths and free of inherited GIT_ overrides.
         command, git_env = workspace._git_command(
@@ -274,11 +285,16 @@ class _BoardControl:
                 commits.add(sha)
             elif peeled_kind == "commit":
                 commits.add(peeled_sha)
-        return {"commits": sorted(commits)}
+        return {"commits": sorted(commits), "cacheId": cache_id}
 
     @_board_rpc
     def cleanup_workspace(self, fact):
-        return self.node.cleanup_workspace(fact["boardId"], fact["workspaceId"])
+        return self.node.cleanup_workspace(fact["boardId"], fact["allocationId"], fact["ledgerId"],
+                                           fingerprint=fact.get("fingerprint"))
+
+    @_board_rpc
+    def inspect_workspaces(self, fact):
+        return {"workspaces": self.node.workspaces.inspect(fact["boardId"], fact["allocationIds"])}
 
     @_board_rpc
     def delete_sessions(self, fact):
@@ -419,6 +435,7 @@ class NodeRuntime:
         self._admission_lock = threading.Lock()
         self._harness_locks = {name: threading.Lock() for name in registry.adapters()}
         self.cleaning_workspaces = set()
+        self.cleaning_orphans = set()
         self._resources = ExitStack()
         self._publishers = {}
         self._publisher_lock = threading.Lock()
@@ -492,6 +509,8 @@ class NodeRuntime:
         entry = {field: record[field] for field in ("token", "peerNodeId", "peerNodeName", "pairedAt", "state", "bridgeId")}
         with self._admission_lock:
             config = self._configuration()
+            if board_id in self.cleaning_orphans:
+                raise BoardError("NOT_READY", "Inbound workspace reclamation is in progress")
             previous = config["boards"].get(board_id)
             previous_token = previous if isinstance(previous, str) else previous["token"] if previous else None
             if previous_token is not None and previous_token != token:
@@ -499,6 +518,7 @@ class NodeRuntime:
             if isinstance(previous, dict) and previous != entry:
                 raise BoardError("NODE_INBOUND_CONFLICT", "Inbound authorization changed during retry")
             if previous != entry:
+                self.ledger.rotate_inbound_storage_epoch(board_id)
                 updated = dict(config)
                 updated["boards"] = config["boards"] | {board_id: entry}
                 write_private_json(self.root / "node-config.json", updated)
@@ -668,13 +688,20 @@ class NodeRuntime:
             except BaseException:
                 self.ledger.close()
                 raise
+        self.workspaces = ManagedWorkspaces(self.root, self.ledger, self._configuration)
+        try:
+            self.workspaces.import_legacy()
+        except BaseException:
+            self.ledger.close()
+            raise
         for board_id, entry in boards.items():
             if isinstance(entry, str) or (isinstance(entry, dict) and entry.get("state") == "draining-revoked"):
                 self._finish_inbound_revocation(board_id)
 
     def _supervisor(self):
         return Supervisor(self.root, self.ledger, self.archives, self._closing, board_state=self.board_state,
-                          local_board_id=self.local_board_id, fetch_input=self.fetch_input, wake=self.wake.set)
+                          local_board_id=self.local_board_id, fetch_input=self.fetch_input, wake=self.wake.set,
+                          managed=self.workspaces)
 
     def fetch_input(self, key, reference, destination, *, cancelled=None):
         from ...protocol.node_client import pull_board_input
@@ -717,32 +744,90 @@ class NodeRuntime:
         self.wake.set()
         return result
 
-    def cleanup_workspace(self, board_id, workspace_id):
-        from ... import workspace
-        from ...protocol.workspace_manifest import resolve_manifest
+    def workspace_root(self, **params):
+        with self._admission_lock, self.workspaces.lock:
+            config = self._configuration()
+            if "path" in params:
+                self.workspaces.configure_root(config, params["path"])
+                write_private_json(self.root / "node-config.json", config)
+            return self.workspaces.root_view(config, self.local_board_id)
 
-        state = self.attempt_state(board_id)
-        path = private_node_path(state, f"workspaces/{workspace_id}/manifest.json")
-        if not native_path(path.parent).exists():
-            return {"accepted": True, "cleaned": True}
-        # An admitted launch can still acquire a checkout. Fence admissions
-        # from this board while Git removes the allocation outside the lock.
+    def workspace_redactor(self, board_id):
+        redactor = RemotePathRedactor(node_root=self.root)
+        redactor.add_managed_paths(self.workspaces.redaction_paths(board_id))
+        return redactor
+
+    def _inbound_active(self, board_id):
+        entry = self._configuration()["boards"].get(board_id)
+        return self.is_local_board(board_id) or isinstance(entry, dict) and entry["state"] == "active"
+
+    def inbound_workspace_leftovers(self):
         with self._admission_lock:
-            if board_id in self.cleaning_workspaces or self.ledger.active_count(board_id):
-                return {"accepted": False, "cleaned": False}
-            self.cleaning_workspaces.add(board_id)
-        try:
-            if not self.is_local_board(board_id):
-                from .workspace import cleanup
+            with self.ledger.connection() as db:
+                rows = db.execute("SELECT * FROM managed_workspaces WHERE state!='retired'").fetchall()
+            workspaces = [{"boardId": row["board_id"], "allocationId": row["allocation_id"],
+                           "kind": row["kind"], "path": row["work_dir"], "state": row["state"],
+                           "authorizationEpoch": self.ledger.inbound_storage_epoch(row["board_id"]),
+                           "eligible": not self.ledger.active_count_for_workspace(row["board_id"], row["allocation_id"])}
+                          for row in rows if not self._inbound_active(row["board_id"])]
+        caches = [{"boardId": row["board_id"], "cacheId": row["cache_id"], "path": row["path"]}
+                  for row in self.workspaces.old_caches()]
+        return {"ledgerId": self.ledger.ledger_id, "workspaces": workspaces, "caches": caches}
 
-                return {"accepted": True, "cleaned": cleanup(state, workspace_id)}
-            manifest = decode_strict_json(read_bytes(path))
-            manifest = resolve_manifest(state, {"workspaceId": workspace_id, "manifestSha256": manifest["manifestSha256"]})
-            outcome = workspace.cleanup_remove(state, manifest)
-            return {"accepted": True, "cleaned": outcome["removed"]}
+    def cleanup_inbound_workspace(self, board_id, allocation_id, ledger_id, authorization_epoch, *, fingerprint=None):
+        return self.cleanup_workspace(board_id, allocation_id, ledger_id, fingerprint=fingerprint,
+                                      authorization_epoch=authorization_epoch)
+
+    def cleanup_old_cache(self, board_id, cache_id, ledger_id):
+        if ledger_id != self.ledger.ledger_id:
+            raise BoardError("NODE_LEDGER_MISMATCH", "Repository cleanup requires the original node ledger")
+        return self.workspaces.remove_old_cache(board_id, cache_id)
+
+    def cleanup_workspace(self, board_id, allocation_id, ledger_id, *, fingerprint=None, authorization_epoch=None):
+        if ledger_id != self.ledger.ledger_id:
+            raise BoardError("NODE_LEDGER_MISMATCH", "Workspace cleanup requires the original node ledger")
+        binding = (board_id, allocation_id)
+        orphan = authorization_epoch is not None
+        with self._admission_lock:
+            if orphan and self.ledger.inbound_storage_epoch(board_id) != authorization_epoch:
+                return {"accepted": False, "cleaned": False}
+            if orphan == self._inbound_active(board_id):
+                return {"accepted": False, "cleaned": False}
+            if (binding in self.cleaning_workspaces or board_id in self.cleaning_orphans
+                    or self.ledger.active_count_for_workspace(*binding)):
+                return {"accepted": False, "cleaned": False}
+            row = self.ledger.managed_workspace(*binding)
+            if row is None:
+                if orphan or self.workspaces.has_legacy_request(self.attempt_state(board_id), allocation_id):
+                    return {"accepted": False, "cleaned": False}
+                retired = self.ledger.retire_unmaterialized_workspace(*binding, retired_at=_now())
+                return {"accepted": retired, "cleaned": retired}
+            if row["state"] == "retired":
+                return {"accepted": True, "cleaned": True}
+            if row["state"] == "active":
+                if fingerprint is not None:
+                    measured = self.workspaces.measure(row, allocation_id, time.monotonic() + _MEASURE_SECONDS)
+                    if measured["fingerprint"] != fingerprint:
+                        return {"accepted": False, "cleaned": False}
+                with self.ledger.write() as db:
+                    db.execute("UPDATE managed_workspaces SET state='clearing' WHERE board_id=? AND allocation_id=?",
+                               binding)
+                row = self.ledger.managed_workspace(*binding)
+            self.cleaning_workspaces.add(binding)
+            if orphan:
+                self.cleaning_orphans.add(board_id)
+        try:
+            cleaned = self.workspaces.remove(row, check_idle=True)
+            if cleaned:
+                with self.ledger.write() as db:
+                    db.execute("UPDATE managed_workspaces SET state='retired',retired_at=?"
+                               " WHERE board_id=? AND allocation_id=?", (_now(), *binding))
+            return {"accepted": True, "cleaned": cleaned}
         finally:
             with self._admission_lock:
-                self.cleaning_workspaces.remove(board_id)
+                self.cleaning_workspaces.remove(binding)
+                if orphan:
+                    self.cleaning_orphans.remove(board_id)
 
     def _configuration(self):
         config = read_private_json(self.root / "node-config.json")

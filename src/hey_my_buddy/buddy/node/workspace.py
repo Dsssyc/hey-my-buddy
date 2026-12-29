@@ -6,28 +6,19 @@ import re
 import tarfile
 
 from ... import workspace
-from ...checkout_processes import allocation_created_at, require_idle_checkout
 from ...errors import BoardError
 from ...json_codec import decode_strict_json
 from ...paths import native_path
-from ...private_dirs import ensure_private_dir, linked, session_record_path
-from ...private_files import open_read, read_bytes
+from ...private_dirs import ensure_private_dir, session_record_path
+from ...private_files import open_read
 from ...protocol.node_client import private_node_path, publish_node_artifact
-from ...protocol.node_control import GIT_OBJECT_PATTERN, MAX_CONTROL_BYTES, SESSION_GROUP_PATTERN
+from ...protocol.node_control import GIT_OBJECT_PATTERN, MAX_CONTROL_BYTES, SESSION_GROUP_PATTERN, UUID_PATTERN
 from ...protocol.workspace_manifest import manifest_ref
 
 
-def repository_path(state, project_id):
-    if not re.fullmatch(r"[0-9a-f]{64}", project_id):
-        raise ValueError("Invalid portable project identity")
-    # Keep bare cache GIT_DIR and worktree admin paths under Git for Windows'
-    # pre-config MAX_PATH limit; refs/hey-my-buddy/project enforces the full 64-hex id.
-    return private_node_path(state, f"r/{project_id[:24]}")
-
-
-def prepare_input(key, state, download):
+def prepare_input(key, state, download, managed, allocation_id):
     from ...protocol.harness_names import HARNESS_NAMES
-    from ...protocol.turn_input import NONE_TURN_INPUT_VERSION, none_execution_workspace
+    from ...protocol.turn_input import MANAGED_TURN_INPUT_VERSION, managed_execution_workspace
 
     with tarfile.open(download, "r:") as archive:
         members = {}
@@ -50,11 +41,11 @@ def prepare_input(key, state, download):
         if (not isinstance(spec, dict) or not isinstance(turn, dict)
                 or material.get("binding") != key.fact() or material.get("remote") is not True
                 or {"credentialFile", "agentCredential", "stateDir", "sessionRecordPath",
-                    "executionWorkspace"} & material.keys() or "agentCredential" in claim
+                    "executionWorkspace", "remotePaths"} & material.keys() or "agentCredential" in claim
                 or spec.get("adapter") not in HARNESS_NAMES
                 or not isinstance(turn.get("context"), dict)
                 or turn["context"].get("delegationAuthority") is not False
-                or turn.get("version") not in (4, NONE_TURN_INPUT_VERSION)):
+                or turn.get("version") not in (4, MANAGED_TURN_INPUT_VERSION)):
             raise ValueError("Portable input does not belong to this Worker attempt")
         prior_sessions = turn_record.get("priorSessions")
         if (not isinstance(prior_sessions, list)
@@ -74,17 +65,20 @@ def prepare_input(key, state, download):
             if (not isinstance(metadata, dict) or not isinstance(execution, dict)
                     or not isinstance(metadata.get("sha256"), str)
                     or re.fullmatch(r"[0-9a-f]{64}", metadata["sha256"]) is None
-                    or execution.get("workspaceId") != metadata.get("workspaceId") or bundle is None):
+                    or execution.get("workspaceId") != metadata.get("workspaceId")
+                    or metadata.get("allocationId") != allocation_id or bundle is None):
                 raise ValueError("Portable workspace does not bind the turn and bundle")
-            manifest = _materialize(state, key.attempt_id, metadata, archive, bundle)
+            with managed.lock:
+                manifest = _materialize(managed, key, state, metadata, archive, bundle)
             material["executionWorkspace"] = manifest_ref(manifest)
             cwd = manifest["path"]
         else:
-            cwd = material.pop("cwd")
-            if cwd != none_execution_workspace(turn["executionWorkspace"])["path"]:
-                raise ValueError("Portable cwd differs from the frozen turn")
-        if members:
-            raise ValueError("Unexpected bundle on a folder execution")
+            execution = managed_execution_workspace(turn["executionWorkspace"])
+            if execution["workspaceId"] != allocation_id or members:
+                raise ValueError("Managed workspace differs from the dispatch allocation")
+            display = material.pop("workspaceDisplay")
+            cwd = str(managed.allocation(state, key.board_id, allocation_id, execution["kind"],
+                                         _display_text(display, "projectLabel"), _display_text(display, "title")))
     claim["task"]["cwd"] = claim["task"]["spec"]["cwd"] = cwd
     for prior in prior_sessions:
         path = session_record_path(state, group, prior["attemptId"]) if group is not None else None
@@ -93,18 +87,30 @@ def prepare_input(key, state, download):
         if not available and prior.get("unavailableReason") is None:
             prior["unavailableReason"] = "not-recorded"
     record = session_record_path(state, group, key.attempt_id) if group is not None else None
-    material.update(stateDir=str(state), sessionRecordPath=str(record) if record else None)
+    material.update(stateDir=str(state), sessionRecordPath=str(record) if record else None,
+                    remotePaths=managed.redaction_paths(key.board_id))
     return material
 
 
-def _materialize(state, attempt_id, meta, archive, bundle):
+def _display_text(display, key):
+    value = display.get(key) if isinstance(display, dict) else None
+    if not isinstance(value, str) or "\0" in value:
+        raise ValueError("Invalid workspace display metadata")
+    return value
+
+
+def _materialize(managed, key, state, meta, archive, bundle):
+    attempt_id = key.attempt_id
     if not isinstance(meta, dict) or not isinstance(meta.get("cwd"), str):
         raise ValueError("Invalid portable workspace identity or cwd")
     workspace_id, allocation_id = meta.get("workspaceId"), meta.get("allocationId")
     relative = PurePosixPath(meta["cwd"])
     if (meta.get("kind") != "portable-git-input.v1" or not workspace._workspace_identifier(workspace_id)
             or not workspace._workspace_identifier(allocation_id) or relative.is_absolute()
-            or not isinstance(meta.get("projectId"), str)
+            or not isinstance(meta.get("projectId"), str) or re.fullmatch(r"[0-9a-f]{64}", meta["projectId"]) is None
+            or "cacheId" not in meta
+            or (meta["cacheId"] is not None and
+                (not isinstance(meta["cacheId"], str) or re.fullmatch(UUID_PATTERN, meta["cacheId"]) is None))
             or any(not isinstance(meta.get(name), str) or not re.fullmatch(GIT_OBJECT_PATTERN, meta[name])
                    for name in ("baseCommit", "inputCommit", "inputTree", "stagedCommit", "stagedTree"))
             or not isinstance(meta.get("writeScope"), list)
@@ -115,22 +121,14 @@ def _materialize(state, attempt_id, meta, archive, bundle):
             or any(part.lower() in ("..", ".git") for part in relative.parts)
             or os.name == "nt" and ("\\" in meta["cwd"] or ":" in meta["cwd"])):
         raise ValueError("Invalid portable workspace identity or cwd")
+    cache_id, repository = managed.git_cache(state, key.board_id, meta["projectId"], allocation_id,
+                                              meta["cacheId"], create_for=meta["inputCommit"])
+    checkout = managed.allocation(state, key.board_id, allocation_id, "worktree",
+                                  _display_text(meta, "projectLabel"), _display_text(meta, "title"), cache_id=cache_id)
+    managed.bind_turn(key.board_id, workspace_id, allocation_id, meta["inputCommit"])
     directory = ensure_private_dir(private_node_path(state, f"workspaces/{workspace_id}"))
-    checkout = private_node_path(state, f"workspaces/{allocation_id}/checkout")
-    repository = repository_path(state, meta["projectId"])
-    ensure_private_dir(repository.parent)
     with workspace._lock(repository.parent):
-        request = {key: meta[key] for key in ("workspaceId", "allocationId", "projectId", "inputCommit")}
-        workspace._write_once(directory / "request.json", workspace._json(request))
-        if linked(repository):
-            raise BoardError("WORKSPACE_UNSAFE", "Execution node cache is linked")
-        if not native_path(repository).is_dir():
-            workspace._git(repository.parent, "init", "--bare",
-                           "--object-format=" + ("sha256" if len(meta["inputCommit"]) == 64 else "sha1"),
-                           str(repository))
-        if workspace.ensure_project_id(repository, preferred=meta["projectId"]) != meta["projectId"]:
-            raise BoardError("WORKSPACE_CHANGED", "Execution node cache project identity changed")
-        temporary = repository.parent / (attempt_id + ".bundle")
+        temporary = directory / (attempt_id + ".bundle")
         try:
             with archive.extractfile(bundle) as stream:
                 publish_node_artifact(stream, temporary, sha256=meta["sha256"])
@@ -150,8 +148,10 @@ def _materialize(state, attempt_id, meta, archive, bundle):
             workspace._pin(repository, prefix + "retained/" + suffix, commit)
         reason = "hey-my-buddy:" + allocation_id
         if native_path(checkout).exists():
-            registration = workspace._worktree_record(repository, checkout)
-            if not registration or registration.get("locked") != reason or "detached" not in registration:
+            registration, _ = workspace._cleanup_registration(
+                repository, checkout, expected_project_id=meta["projectId"])
+            if (not registration or registration.get("locked") != reason or "detached" not in registration
+                    or not native_path(checkout / ".git").is_file()):
                 raise BoardError("WORKSPACE_CONFLICT", "Execution node does not own the checkout")
             workspace._git(checkout, "checkout", "--detach", "--force", meta["inputCommit"])
             workspace._git(checkout, "clean", "-ffdx")
@@ -173,40 +173,8 @@ def _materialize(state, attempt_id, meta, archive, bundle):
                                  "inputRef": prefix + "input", "stagedRef": prefix + "staged", "excludedEntries": {}}}
         manifest["manifestSha256"] = workspace._sha(workspace._json(manifest))
         workspace._write_once(directory / "manifest.json", workspace._json(manifest))
+    managed.mark_ready(key.board_id, allocation_id, checkout)
     return manifest
-
-
-def cleanup(state, workspace_id):
-    from ...private_dirs import remove_tree
-
-    directory = private_node_path(state, f"workspaces/{workspace_id}")
-    if not native_path(directory).exists():
-        return True
-    request = decode_strict_json(read_bytes(directory / "request.json"))
-    if request["workspaceId"] != workspace_id:
-        raise BoardError("WORKSPACE_CONFLICT", "The cache request belongs to another workspace")
-    repository = repository_path(state, request["projectId"])
-    with workspace._lock(repository.parent):
-        if not native_path(repository).is_dir():
-            if native_path(directory / "checkout").exists():
-                raise BoardError("WORKSPACE_CONFLICT", "A checkout exists without its owning repository")
-            remove_tree(directory)
-            return True
-        if request["allocationId"] == workspace_id:
-            checkout = directory / "checkout"
-            workspace._recover_windows_removal_sibling(checkout)
-            if native_path(checkout).is_dir():
-                require_idle_checkout(checkout, allocated_at=allocation_created_at(directory))
-            reasons = workspace.deletion_remove_checkout(repository, checkout, workspace_id=workspace_id,
-                                                         project_id=request["projectId"],
-                                                         input_commit=request["inputCommit"])
-            if reasons:
-                return False
-        for prefix in (f"refs/hey-my-buddy/inputs/{workspace_id}/", f"refs/hey-my-buddy/workspaces/{workspace_id}/"):
-            for ref in workspace._line(repository, "for-each-ref", "--format=%(refname)", prefix).splitlines():
-                workspace._git(repository, "update-ref", "-d", ref)
-        remove_tree(directory)
-    return True
 
 
 def portable_seal(manifest, output, *, partial):
@@ -233,7 +201,7 @@ def portable_seal(manifest, output, *, partial):
         try:
             stream = open_read(destination)
         except FileNotFoundError:
-            temporary = make_temporary_dir(prefix="bundle-", directory=repository.parent)
+            temporary = make_temporary_dir(prefix="bundle-", directory=directory)
             try:
                 bundle = temporary / destination.name
                 workspace._git(repository, "bundle", "create", str(bundle),

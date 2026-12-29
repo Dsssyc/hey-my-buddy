@@ -47,7 +47,7 @@ def read_marker(directory: Path, key: Attempt):
 
 
 class Supervisor:
-    def __init__(self, root, ledger, archives, draining, *, board_state=None, local_board_id=None, fetch_input=None, wake=lambda: None):
+    def __init__(self, root, ledger, archives, draining, *, board_state=None, local_board_id=None, fetch_input=None, wake=lambda: None, managed=None):
         self.root = root
         self.ledger = ledger
         self.archives = archives
@@ -55,6 +55,7 @@ class Supervisor:
         self.board_state = board_state
         self.local_board_id = local_board_id
         self.fetch_input = fetch_input
+        self.managed = managed
         self.wake = wake
         self._files = ThreadPoolExecutor(max_workers=min(4, ledger.capacity), thread_name_prefix="node-files")
         self._file_jobs = {}
@@ -461,7 +462,7 @@ class Supervisor:
         if not self.is_local_board(key.board_id):
             from .workspace import prepare_input
 
-            return prepare_input(key, state, download)
+            return prepare_input(key, state, download, self.managed, self.ledger.get(key)["workspace_id"])
         with native_path(download).open("rb") as stream:
             raw = stream.read(8 * MAX_CONTROL_BYTES + 1)
         if len(raw) > 8 * MAX_CONTROL_BYTES:

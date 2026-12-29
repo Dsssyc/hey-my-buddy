@@ -25,6 +25,7 @@ from hey_my_buddy.buddy.harnesses.inquiry_bridge import InquiryBridge
 from hey_my_buddy.buddy.harnesses.session_record import SessionRecord
 from hey_my_buddy.buddy.node.archive import Archives
 from hey_my_buddy.buddy.node.ledger import Attempt, Ledger, archive_view, stop_view
+from hey_my_buddy.buddy.node.managed_workspaces import ManagedWorkspaces
 from hey_my_buddy.buddy.node.workspace import _materialize, portable_seal
 from hey_my_buddy.buddy.roles.attention import AttentionRecorder
 from hey_my_buddy.buddy.roles.run_execution import _artifacts, _worker_result
@@ -160,14 +161,15 @@ class RemotePathRedactionTests(WorkflowTestCase):
             "base": {"kind": "working-tree"}, "integrator": {"role": "host"},
         }, portable_target={"platform": "Linux", "arch": "aarch64"})
         client = Mock()
-        client.call.return_value = {"commits": []}
+        client.call.return_value = {"commits": [], "cacheId": None}
         bundle = self.directory / "isolated-input.bundle"
-        metadata = _bundle(client, key.fact(), original, bundle)
+        metadata = _bundle(client, key.fact(), original, bundle, {"projectLabel": "portable", "title": "Redaction fixture"})
         transfer = self.directory / "isolated-input.tar"
         with tarfile.open(transfer, "w") as archive:
             archive.add(bundle, arcname="workspace.bundle")
         with tarfile.open(transfer) as archive:
-            materialized = _materialize(state, key.attempt_id, metadata, archive, archive.getmember("workspace.bundle"))
+            materialized = _materialize(ManagedWorkspaces(root, ledger, dict), key, state, metadata, archive,
+                                        archive.getmember("workspace.bundle"))
         checkout = Path(materialized["checkoutRoot"])
         bare = materialized["snapshot"]["repositoryPath"]
         (checkout / "output.txt").write_bytes(b"business data\n")

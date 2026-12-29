@@ -82,6 +82,12 @@ class RemotePathRedactor:
         self._add(checkout_root, ".")
         self.add_bare_cache(repository_path)
 
+    def add_managed_paths(self, paths):
+        for root in paths["roots"]:
+            self.add_workspace_root(root)
+        for cache in paths["caches"]:
+            self.add_bare_cache(cache)
+
     def add_discovery(self, record):
         for path in discovery_paths(record):
             self._add(path, "<remote-harness>")

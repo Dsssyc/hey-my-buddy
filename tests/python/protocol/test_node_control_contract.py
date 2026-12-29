@@ -153,6 +153,27 @@ class NodeWireTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "inquiryId"):
                 nc.decode_request("send_inquiry", request, board_id=BOARD_ID)
 
+    def test_workspace_wire_bounds_and_frozen_allocation_binding(self):
+        allocation = "ws-" + "a" * 32
+        clean = NODE | {"ledgerId": ATTEMPT["attemptId"], "allocationId": allocation}
+        with nc.encode_envelope(clean) as payload:
+            self.assertEqual(nc.decode_request("cleanup_workspace", payload, board_id=BOARD_ID), clean)
+        with nc.encode_envelope(NODE | {"allocationId": allocation}) as payload:
+            with self.assertRaisesRegex(ValueError, "ledgerId"):
+                nc.decode_request("cleanup_workspace", payload, board_id=BOARD_ID)
+        with nc.encode_envelope(NODE | {"allocationIds": [allocation]}) as payload:
+            self.assertEqual(nc.decode_request("inspect_workspaces", payload, board_id=BOARD_ID)["allocationIds"],
+                             [allocation])
+        for ids in ([], [allocation, allocation], [f"ws-{index:032x}" for index in range(nc.MAX_WORKSPACE_INSPECTIONS + 1)]):
+            with nc.encode_envelope(NODE | {"allocationIds": ids}) as payload, self.assertRaises(ValueError):
+                nc.decode_request("inspect_workspaces", payload, board_id=BOARD_ID)
+        launch = ATTEMPT | {"ledgerId": ATTEMPT["attemptId"], "allocationId": allocation,
+                            "executionInput": {"sha256": DIGEST, "sizeBytes": 1}}
+        launch["requestSha256"] = nc.dispatch_request_digest(launch)
+        with nc.encode_envelope(launch | {"allocationId": "ws-" + "b" * 32}) as payload:
+            with self.assertRaisesRegex(ValueError, "dispatch digest"):
+                nc.decode_request("dispatch_attempt", payload, board_id=BOARD_ID)
+
     def test_delete_sessions_boundary_bounds_its_cleanup_scope(self):
         base = {**NODE, "sessions": [{"harness": "codex", "sessionId": "native-1"}]}
         with nc.encode_envelope(base) as payload:
@@ -294,7 +315,7 @@ class _Node:
         raise AssertionError("unexpected operation")
 
     query_attempt = cancel_attempt = send_inquiry = _unused
-    cleanup_archive = delete_sessions = repo_refs = cleanup_workspace = _unused
+    cleanup_archive = delete_sessions = repo_refs = cleanup_workspace = inspect_workspaces = _unused
 
     def _empty_snapshot(self):
         facts = {"harnesses": [], "catalogCurrent": [], "modelServices": [], "buddies": []}

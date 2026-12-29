@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 import c_two as cc
@@ -21,15 +22,16 @@ from support import BoardTestCase
 
 from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
+from hey_my_buddy.buddy.node.daemon import NodeRuntime
 from hey_my_buddy.blackboard.service.node_pool import NodePool
 from hey_my_buddy.blackboard.store.db import board_id, local_node_id
 from buddy.node.fixture_daemon import configure_peer
-from hey_my_buddy.buddy.node.workspace import repository_path
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.protocol.c4_relay import read_private_json
 from hey_my_buddy.protocol.execution import RECEIPT, fsync_json
-from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, attempt_directory
+from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, attempt_directory, dispatch_input_path
+from hey_my_buddy.protocol.node_control import dispatch_request_digest
 from hey_my_buddy.protocol.transport import call_service
 
 
@@ -88,6 +90,18 @@ class NodeProcess:
             if self.child.wait(timeout=15) != 0:
                 raise AssertionError((self.root / "matrix-node.log").read_text(errors="replace"))
         self.process = self.relay = None
+
+    @contextmanager
+    def offline_runtime(self):
+        self.stop()
+        with closing(sqlite3.connect(self.root / "board" / "board.sqlite3")) as db:
+            local = board_id(db)
+        runtime = NodeRuntime(self.root, local_board_id=local)
+        runtime._load()
+        try:
+            yield runtime
+        finally:
+            runtime.ledger.close()
 
     def close(self):
         try:
@@ -321,7 +335,7 @@ class NodeFaultMatrixTests(BoardTestCase):
                 yield node, remote_fixture, (local_fixture, local_codex), second
             finally:
                 for path in (remote_fixture / "release", local_fixture / "release",
-                             root / "release-portable-seal", root / "release-stream"):
+                             root / "release-portable-seal", root / "release-stream", root / "release-input"):
                     path.touch()
                 if isinstance(second, NodeClient):
                     second.close()
@@ -382,7 +396,8 @@ class NodeFaultMatrixTests(BoardTestCase):
                 issues = db.execute("SELECT stage,code,message FROM execution_issues").fetchall()
             raise AssertionError((self.row(run), issues)) from failure
         if state:
-            self.assertEqual(self.call("get", runId=run)["state"], state)
+            view = self.call("get", runId=run)
+            self.assertEqual(view["state"], state, view)
         return row
 
     def test_remote_portable_seal_resumes_after_node_is_killed_during_sealing(self):
@@ -438,24 +453,25 @@ class NodeFaultMatrixTests(BoardTestCase):
             with closing(sqlite3.connect(node.root / "node.sqlite3")) as db:
                 self.assertEqual(db.execute("SELECT board_id,harness,session_id FROM board_sessions").fetchall(),
                                  [(owner, "codex", session["sessionId"])])
-            state = node.root / "boards" / owner
-            allocation, = native_path(state / "workspaces").glob("ws-*")
-            request = read_private_json(allocation / "request.json")
-            cache = repository_path(state, request["projectId"])
+            with closing(sqlite3.connect(node.root / "node.sqlite3")) as db:
+                allocation_id, work, cache = db.execute(
+                    "SELECT w.allocation_id,w.work_dir,c.path FROM managed_workspaces w JOIN managed_caches c USING(cache_id)"
+                    " WHERE w.board_id=?", (owner,)).fetchone()
+            checkout = Path(work)
             session_file = fixture / "sessions" / f'{session["sessionId"]}.json'
             session_bytes = session_file.read_bytes()
             refs = workspace._git(cache, "show-ref")
             worktrees = workspace._git(cache, "worktree", "list", "--porcelain")
-            self.assertEqual((allocation / "checkout" / "tracked.txt").read_bytes(), b"matrix portable edit\n")
+            self.assertEqual((checkout / "tracked.txt").read_bytes(), b"matrix portable edit\n")
 
             foreign = node.binding | {"boardId": other.board_id}
             self.assertEqual(other.call("node_info", foreign)["boardId"], other.board_id)
             self.assertEqual(other.call("delete_sessions", foreign | {"sessions": [session]}), {"deleted": []})
-            clean = {"workspaceId": request["workspaceId"]}
-            self.assertEqual(other.call("cleanup_workspace", foreign | clean), {"accepted": True, "cleaned": True})
+            ledger_id = node.client.call("node_info", node.binding)["ledgerId"]
+            clean = {"allocationId": allocation_id, "ledgerId": ledger_id}
+            self.assertEqual(other.call("cleanup_workspace", foreign | clean), {"accepted": False, "cleaned": False})
             self.assertEqual(session_file.read_bytes(), session_bytes)
-            self.assertEqual(read_private_json(allocation / "request.json"), request)
-            self.assertEqual((allocation / "checkout" / "tracked.txt").read_bytes(), b"matrix portable edit\n")
+            self.assertEqual((checkout / "tracked.txt").read_bytes(), b"matrix portable edit\n")
             self.assertEqual(workspace._git(cache, "show-ref"), refs)
             self.assertEqual(workspace._git(cache, "worktree", "list", "--porcelain"), worktrees)
 
@@ -464,11 +480,225 @@ class NodeFaultMatrixTests(BoardTestCase):
             self.assertFalse(session_file.exists())
             self.assertEqual(node.client.call("cleanup_workspace", node.binding | clean),
                              {"accepted": True, "cleaned": True})
-            self.assertFalse(allocation.exists())
-            self.assertTrue(native_path(cache).is_dir())
+            self.assertFalse(checkout.exists())
+            self.assertTrue(native_path(Path(cache)).is_dir())
             self.assertEqual(workspace._git(cache, "for-each-ref", "--format=%(refname)",
-                                          f"refs/hey-my-buddy/workspaces/{clean['workspaceId']}/",
-                                          f"refs/hey-my-buddy/inputs/{clean['workspaceId']}/"), b"")
+                                          f"refs/hey-my-buddy/workspaces/{allocation_id}/",
+                                          f"refs/hey-my-buddy/inputs/{allocation_id}/"), b"")
+
+    def managed_submit(self, node, source, task, *, kind="scratch", macro_id="standalone"):
+        return self.call("submit", cwd=str(source), title=task, task=task, macroTaskId=macro_id,
+                         checkout=kind, access="write", expectedSeconds=90, executionTarget=node.binding["nodeId"],
+                         buddy="matrix / codex / openai / fixture-model / low")["runId"]
+
+    def continue_from(self, run, prompt):
+        view = self.call("get", runId=run)
+        self.call("continue", runId=run, artifactId=view["finalArtifactId"], input=prompt)
+
+    def allocation(self, node, run):
+        binding = self.binding(node, run)
+        with closing(sqlite3.connect(node.root / "node.sqlite3")) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute("SELECT w.* FROM managed_workspaces w JOIN dispatches d"
+                             " ON w.board_id=d.board_id AND w.allocation_id=d.workspace_id WHERE d.attempt_id=?",
+                             (binding["attemptId"],)).fetchone()
+        return dict(row)
+
+    def test_v6_scratch_and_macro_reuse_and_keep_physical_paths_off_the_board(self):
+        with self.remote_node() as (node, fixture, _local, _other):
+            root = self.workdir("remote physical space")
+            with node.offline_runtime() as runtime:
+                runtime.workspace_root(path=str(root))
+            node.start()
+            source = self.workdir("local-project")
+            macro = self.call("create", cwd=str(source), title="Simulation", goal="Compare two turns")["macroTaskId"]
+            for kind, group in (("scratch", "standalone"), ("macro", macro)):
+                with self.subTest(kind=kind):
+                    run = self.managed_submit(node, source, "MATRIX_MANAGED", kind=kind, macro_id=group)
+                    first = self.settled(run, state="delivered")
+                    allocation = self.allocation(node, run)
+                    work = Path(allocation["work_dir"])
+                    self.assertEqual(work.parent.parent, root / "hmb")
+                    self.assertEqual((fixture / "managed-cwd").read_text(), str(work))
+                    status, = node.client.call("inspect_workspaces", node.binding | {
+                        "allocationIds": [allocation["allocation_id"]]})["workspaces"]
+                    self.assertEqual((status["state"], status["bytes"]), ("present", len("folder evidence")))
+                    self.assertTrue(status["fingerprint"])
+                    with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                        self.assertEqual(db.execute(
+                            "SELECT node_ledger_id FROM remote_managed_workspaces WHERE workspace_id=?",
+                            (allocation["allocation_id"],)).fetchone()[0],
+                            node.client.call("node_info", node.binding)["ledgerId"])
+                    self.continue_from(run, "MATRIX_MANAGED MATRIX_REUSE")
+                    until(lambda: self.row(run).get("attempt_id") != first["attempt_id"] and self.row(run))
+                    self.settled(run, state="delivered")
+                    self.assertEqual(self.allocation(node, run)["work_dir"], str(work))
+                    binding = self.binding(node, run)
+                    receipt = (self.retained(binding) / RECEIPT).read_text()
+                    self.assertIn("<remote-workspace-root>", receipt)
+                    self.assertNotIn(str(root), receipt)
+                    self.assertNotIn(str(work), json.dumps(self.call("get", runId=run, includeAudit=True)))
+                    self.assertNotIn("workspaceSeal", read_private_json(self.retained(binding) / RECEIPT)["report"]["result"])
+                    view = self.call("get", runId=run)
+                    self.call("accept", runId=run, artifactId=view["finalArtifactId"], note="Reviewed fixture",
+                              notRequired="The fixture produces a summary")
+
+            (fixture / "held").unlink(missing_ok=True)
+            paused = self.managed_submit(node, source, "MATRIX_MANAGED MATRIX_REUSE MATRIX_HOLD", kind="macro",
+                                         macro_id=macro)
+            until((fixture / "held").exists)
+            self.assertEqual(self.allocation(node, paused)["work_dir"], str(work))
+            self.call("interrupt", runId=paused, note="Stop the active fixture")
+            binding = self.binding(node, paused)
+            stopped = self.settled(paused, state="interrupted")
+            receipt = read_private_json(self.retained(binding) / RECEIPT)["report"]
+            self.assertNotIn("partialWorkspaceSeal", receipt["result"])
+            self.assertNotIn(str(root), json.dumps(receipt))
+            self.assertTrue(stopped["shutdown_confirmed"])
+            self.call("cancel", runId=paused, note="Close the stopped fixture")
+            self.assertEqual(self.call("get", runId=paused)["state"], "cancelled")
+
+    def test_zero_object_bundle_keeps_old_cache_and_worktree_when_root_changes(self):
+        with self.remote_node() as (node, fixture, _local, _other):
+            original_root = self.workdir("old-root")
+            next_root = self.workdir("next-root")
+            with node.offline_runtime() as runtime:
+                runtime.workspace_root(path=str(original_root))
+            node.start()
+            source = self.source()
+            run = self.submit(source, node.binding["nodeId"], "matrix", "Cache seed")
+            first = self.settled(run, state="delivered")
+            original = self.allocation(node, run)
+            with closing(sqlite3.connect(node.root / "node.sqlite3")) as db:
+                old_cache, = db.execute("SELECT path FROM managed_caches WHERE cache_id=?",
+                                        (original["cache_id"],)).fetchone()
+            work = Path(original["work_dir"])
+            lock = "hey-my-buddy:" + original["allocation_id"]
+            self.assertEqual(workspace._worktree_record(old_cache, work)["locked"], lock)
+            (node.root / "block-input").touch()
+            self.continue_from(run, "Continue with the exact cached commit")
+            until(lambda: self.row(run).get("attempt_id") != first["attempt_id"] and self.row(run))
+            until((node.root / "input-blocked").exists)
+            binding = self.binding(node, run)
+            package = dispatch_input_path(self.directory / "dispatch-inputs", binding, portable=True)
+            with tarfile.open(native_path(package)) as archive:
+                meta = json.load(archive.extractfile("execution-input.json"))["workspaceBundle"]
+                bundled = archive.extractfile("workspace.bundle").read()
+            self.assertEqual(meta["cacheId"], original["cache_id"])
+            self.assertEqual(meta["allocationId"], original["allocation_id"])
+            self.assertNotEqual(meta["workspaceId"], original["allocation_id"])
+            self.assertEqual(bundled.split(b"\n\n", 1)[1],
+                             workspace._git(source, "pack-objects", "--stdout", data=b""))
+            node.stop(kill=True)
+            with node.offline_runtime() as runtime:
+                runtime.workspace_root(path=str(next_root))
+            (node.root / "block-input").unlink()
+            node.start()
+            self.settled(run, state="delivered")
+            continued = self.allocation(node, run)
+            self.assertEqual((continued["cache_id"], continued["work_dir"]), (original["cache_id"], str(work)))
+            self.assertEqual(workspace._worktree_record(old_cache, work)["locked"], lock)
+
+            new_run = self.submit(source, node.binding["nodeId"], "matrix", "New physical allocation")
+            self.settled(new_run, state="delivered")
+            new = self.allocation(node, new_run)
+            self.assertEqual(Path(new["work_dir"]).parent.parent, next_root / "hmb")
+            self.assertNotEqual(new["cache_id"], original["cache_id"])
+            token = node.client.call("node_info", node.binding)["ledgerId"]
+            cleaned = node.client.call("cleanup_workspace", node.binding | {
+                "allocationId": original["allocation_id"], "ledgerId": token})
+            self.assertEqual(cleaned, {"accepted": True, "cleaned": True})
+            with node.offline_runtime() as runtime:
+                self.assertTrue(runtime.cleanup_old_cache(node.binding["boardId"], original["cache_id"], token))
+            self.assertFalse(Path(old_cache).exists())
+            self.assertTrue(Path(new["work_dir"]).exists())
+
+    def test_accepted_download_fences_cleanup_and_retirement_survives_replay(self):
+        with self.remote_node() as (node, _fixture, _local, _other):
+            source = self.workdir("fence-project")
+            (node.root / "block-input").touch()
+            run = self.managed_submit(node, source, "MATRIX_MANAGED")
+            until((node.root / "input-blocked").exists)
+            binding = self.binding(node, run)
+            with closing(sqlite3.connect(node.root / "node.sqlite3")) as db:
+                allocation, launch = db.execute("SELECT workspace_id,launch FROM dispatches WHERE attempt_id=?",
+                                                (binding["attemptId"],)).fetchone()
+            token = node.client.call("node_info", node.binding)["ledgerId"]
+            clean = node.binding | {"allocationId": allocation, "ledgerId": token}
+            self.assertEqual(node.client.call("cleanup_workspace", clean), {"accepted": False, "cleaned": False})
+            self.assertEqual(node.client.query_attempt(binding)["status"], "accepted")
+            (node.root / "release-input").touch()
+            (node.root / "block-input").unlink()
+            self.settled(run, state="delivered")
+            work = Path(self.allocation(node, run)["work_dir"])
+            with self.assertRaises(cc.error.ResourceExecutionError) as wrong_ledger:
+                node.client.call("cleanup_workspace", clean | {"ledgerId": str(uuid.uuid4())})
+            self.assertEqual(wrong_ledger.exception.details["error_code"], "NODE_LEDGER_MISMATCH")
+            self.assertTrue(work.is_dir())
+            node.client.call("cleanup_workspace", clean)  # The caller loses this confirmation.
+            node.stop()
+            node.start()
+            self.assertEqual(node.client.call("cleanup_workspace", clean), {"accepted": True, "cleaned": True})
+            self.assertFalse(work.exists())
+            old = json.loads(launch)
+            self.assertEqual(node.client.dispatch_attempt(old)["status"], "cleaned")
+            forged = old | {"attemptId": str(uuid.uuid4()), "generation": old["generation"] + 1}
+            forged["requestSha256"] = dispatch_request_digest(forged)
+            self.assertEqual(node.client.dispatch_attempt(forged)["errorCode"], "NODE_WORKSPACE_RETIRED")
+            fresh = self.managed_submit(node, source, "MATRIX_MANAGED fresh allocation")
+            self.settled(fresh, state="delivered")
+            self.assertNotEqual(self.allocation(node, fresh)["allocation_id"], allocation)
+            self.assertFalse(work.exists())
+
+    def test_cancelled_before_download_retires_only_the_proven_allocation(self):
+        with self.remote_node() as (node, _fixture, _local, _other):
+            ledger_id = node.client.call("node_info", node.binding)["ledgerId"]
+            workspaces = node.root / "boards" / node.binding["boardId"] / "workspaces"
+
+            def cancel_at_download(allocation_id):
+                blocked = node.root / "block-input"
+                reached = node.root / "input-blocked"
+                release = node.root / "release-input"
+                reached.unlink(missing_ok=True)
+                release.unlink(missing_ok=True)
+                blocked.touch()
+                binding = node.binding | {"taskId": str(uuid.uuid4()), "attemptId": str(uuid.uuid4()), "generation": 1}
+                launch = binding | {"allocationId": allocation_id, "ledgerId": ledger_id,
+                                    "executionInput": {"sha256": "0" * 64, "sizeBytes": 1}}
+                launch["requestSha256"] = dispatch_request_digest(launch)
+                self.assertEqual(node.client.dispatch_attempt(launch)["status"], "accepted")
+                until(reached.exists)
+                cleanup = node.binding | {"allocationId": allocation_id, "ledgerId": ledger_id}
+                self.assertEqual(node.client.call("cleanup_workspace", cleanup), {"accepted": False, "cleaned": False})
+                node.client.call("cancel_attempt", binding | {"ledgerId": ledger_id, "force": True})
+                blocked.unlink()
+                release.touch()
+                node.observation(binding, stopped=True, status="tombstoned", stopReason="spawn-not-started")
+                self.assertFalse((node.attempt(binding) / "spawn.intent").exists())
+                return launch, cleanup
+
+            allocation = "ws-" + uuid.uuid4().hex
+            launch, cleanup = cancel_at_download(allocation)
+            self.assertFalse(workspaces.exists())
+            self.assertEqual(node.client.call("cleanup_workspace", cleanup), {"accepted": True, "cleaned": True})
+            node.stop()
+            node.start()
+            self.assertEqual(node.client.call("cleanup_workspace", cleanup), {"accepted": True, "cleaned": True})
+            result, = node.client.call("inspect_workspaces", node.binding | {"allocationIds": [allocation]})["workspaces"]
+            self.assertEqual((result["state"], result["missingAtPath"], result["bytes"]), ("missing", True, None))
+            self.assertEqual(node.client.dispatch_attempt(launch)["status"], "tombstoned")
+            late = launch | {"attemptId": str(uuid.uuid4()), "generation": 2}
+            late["requestSha256"] = dispatch_request_digest(late)
+            self.assertEqual(node.client.dispatch_attempt(late)["errorCode"], "NODE_WORKSPACE_RETIRED")
+            self.assertFalse(workspaces.exists())
+
+            legacy = "ws-" + uuid.uuid4().hex
+            request = ensure_private_dir(workspaces / legacy) / "request.json"
+            fsync_json(request, {"allocationId": legacy})
+            original = native_path(request).read_bytes()
+            _, legacy_cleanup = cancel_at_download(legacy)
+            self.assertEqual(node.client.call("cleanup_workspace", legacy_cleanup), {"accepted": False, "cleaned": False})
+            self.assertEqual(native_path(request).read_bytes(), original)
 
     def test_offline_remote_holds_only_its_shared_concurrency_group(self):
         with self.remote_node() as (node, fixture, (_local_state, executable), _other):

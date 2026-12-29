@@ -14,6 +14,7 @@ import sys
 
 from hey_my_buddy import workspace
 from hey_my_buddy.buddy.node import archive, daemon, supervisor
+from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.protocol.c4_relay import C4RelaySupervisor, read_private_json, write_private_json
 from hey_my_buddy.protocol.node_control import MAX_CHUNK_BYTES, NodeControl
@@ -67,9 +68,16 @@ class CutpointControl(daemon._BoardControl):
 
 
 class CutpointNode(daemon.NodeRuntime):
+    def fetch_input(self, key, reference, destination, *, cancelled=None):
+        if (self.root / "block-input").exists():
+            (self.root / "input-blocked").touch()
+            wait_for(self.root / "release-input")
+        return super().fetch_input(key, reference, destination, cancelled=cancelled)
+
     def _supervisor(self):
         return CutpointSupervisor(self.root, self.ledger, self.archives, self._closing,
-                                  board_state=self.board_state, local_board_id=self.local_board_id, fetch_input=self.fetch_input, wake=self.wake.set)
+                                  board_state=self.board_state, local_board_id=self.local_board_id, fetch_input=self.fetch_input,
+                                  wake=self.wake.set, managed=self.workspaces)
 
 
 def configure_peer(params):
@@ -153,8 +161,13 @@ def run_node(root, *, board_state=None, strict=False):
                 "buddy_enable": lambda changes: local_sync.local_set_buddy_enabled(store, changes),
                 "catalog_digest": lambda: local_sync.local_catalog_digest(store),
             }
+        def relay_endpoint(_bridge_id):
+            if relay is None:
+                raise BoardError("NODE_INPUT_UNAVAILABLE", "Fixture bridge is starting")
+            return relay.endpoint()
+
         node = CutpointNode(root, board_state=board_state, local_board_id=local_board,
-                            local_input=local_input, relay_endpoint=lambda _bridge_id: relay.endpoint(),
+                            local_input=local_input, relay_endpoint=relay_endpoint,
                             **catalog_callbacks)
         node.start()
         resources.callback(node.close)
