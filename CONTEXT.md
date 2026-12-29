@@ -44,6 +44,10 @@ _Avoid_: 撤销信任 / revoke trust, 撤销入站授权 / revoke inbound author
 The private directory where one blackboard keeps its data on disk. It lies under the user's home by default; `HMB_STATE_DIR` selects another one.
 _Avoid_: 状态根 / state root
 
+**受管工作区根目录 / managed workspace root**:
+The node-local parent directory (`workspaceRoot`) configured on an execution node to hold all newly allocated inbound remote execution directories (`worktree` checkouts, per-board isolated remote bare caches, `scratch` and `macro`); when unset, it defaults under the node's private state directory. It stays local to the execution node, never crosses the blackboard protocol, and hey-my-buddy never claims or cleans pre-existing unmanaged contents inside it.
+_Avoid_: 挂载目录 / mount point, 共享目录
+
 **升级下限 / upgrade floor**:
 The oldest stored form of a blackboard that the current version can still upgrade; every newer form is reached from it one step at a time. It moves only by an explicit decision, and a blackboard older than it is refused with the release that can upgrade it.
 _Avoid_: 升级基点 / upgrade base (it named a start that moved at every release)
@@ -231,7 +235,7 @@ _Avoid_: run controller, Worker runtime, Worker (for this process)
 
 **项目 / project**:
 Where a macro task's work belongs: a Git repository, or an ordinary folder known by its path. A repository stays the same project when it is renamed, moved or copied; a fresh clone is a different project. Every worktree and checkout of one repository belongs to the same project; a worktree or a checkout is not a project. A folder that is moved or renamed becomes a new project, and a folder that later becomes a Git repository stays the same project.
-_Avoid_: 工作区, workspace (an execution workspace is a checkout, not a project); 仓库, repository (for every project: a project may be a folder)
+_Avoid_: 工作区, workspace (a checkout or remote managed directory is not a project); 仓库, repository (for every project: a project may be a folder)
 
 **宏任务 / macro task**:
 A user's overall piece of work: it carries a goal statement and groups the micro tasks submitted for it for browsing; it holds none until the first is submitted. It is the unit by which the user deletes records, pauses, resumes and ends work; a micro task that belongs to no macro task is deleted on its own. It grants no control authority and schedules nothing, except that a paused macro task holds its work until it is resumed.
@@ -260,12 +264,20 @@ A question the micro task's Host or Lead puts to its running turn through the bl
 _Avoid_: 询问, 消息 (the stored record is a message; the act is an inquiry)
 
 **检出 / checkout**:
-The working copy of a project's Git repository in which a Worker executes a micro task: a worktree the blackboard creates for that micro task, or the Host's existing checkout. It isolates nothing at the operating system level.
-_Avoid_: 工作区, workspace (for the checkout itself)
+The working copy of a project's Git repository in which a Worker executes a micro task: a worktree the blackboard creates for that micro task (`worktree`), or the Host's existing local checkout (`existing`). It isolates nothing at the operating system level. As a submission field, `checkout` selects the execution directory mode: local targets allow `existing`, `worktree` or `none`; remote targets allow `worktree`, `scratch` or `macro`.
+_Avoid_: 工作区, workspace (for a Git checkout itself)
 
 **不带检出的微任务 / micro task without a checkout**:
-A micro task whose Worker works directly in the folder the Host names, a Git repository or an ordinary folder, with nothing copied and nothing sealed. Each of its turns ends in a fixed result; with write access the Worker changes the folder itself, and the blackboard keeps no copy of those changes.
-_Avoid_: 无仓库的微任务 (it may run in a repository)
+A micro task that copies and seals no Git checkout (`none` on local, or `scratch` / `macro` on a remote execution node). On a local target, `none` works directly in the local folder the Host names (本机直接目录 / local direct folder), which the blackboard never deletes; on a remote target, `scratch` or `macro` runs in a node-managed directory. Each turn ends in a fixed result; writable turns mark `unsealedChanges`, and acceptance binds the fixed result with `notRequired`.
+_Avoid_: 无仓库的微任务 (it may run in a Git project)
+
+**临时工作区 / scratch workspace**:
+A remote node-managed empty directory created for one micro task submitted with `checkout: "scratch"`. Retries, send-backs and continuations of that micro task reuse it, and acceptance or terminal cancellation reclaims it. Its outputs are not sealed, so any unique files must be copied out before acceptance.
+_Avoid_: 远端无检出目录, micro 工作区
+
+**宏任务工作区 / macro workspace**:
+A remote node-managed shared directory created for `(boardId, nodeId, macroTaskId)` when a macro task first submits `checkout: "macro"` to that remote execution node. One ownership key may hold successive independent allocations over time, and only the current active allocation is reused across `macro` micro tasks of that macro task until the user clears that remote workspace or deletes the macro task. Forbidden for `standalone` micro tasks.
+_Avoid_: 远端项目, 命名工作区
 
 **固定结果 / fixed result**:
 The result the Worker delivered at the end of a turn of a micro task without a checkout, kept by the blackboard with its digest. Acceptance binds it; the files it names are not part of it.

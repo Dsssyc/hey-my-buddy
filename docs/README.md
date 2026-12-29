@@ -103,6 +103,7 @@ Each ADR records the decision at its own point in time, with its dated amendment
 | [040](decisions/040-self-contained-bridge-and-multi-bridge-mesh.md) | Self-contained `c4` acquisition (`c4-install`), first-class `hey-my-buddy bridge` supervision (`hmb-bridge://`), multi-bridge mesh with per-bridge CRM isolation, and symmetric `0.86.0` upgrade rollback |
 | [041](decisions/041-directed-mesh-pairing-and-c4-rc8.md) | Initiator-directed pairing (`hmb-pair://`), seamless one-way to bidirectional upgrade, real invite countdown/revocation, peer auth-revocation sync and `c4 0.9.0-rc.8` |
 | [042](decisions/042-flat-worker-outcome-and-same-session-router-corrections.md) | Flat three-field Worker outcome contract (`v3`, schema 52), single active Worker request form, ZCode/DSH same-session format corrections, explicit no-fence prompts and `taskNextOffset` |
+| [043](decisions/043-remote-managed-workspaces-and-project-attribution.md) | Local-only project attribution, five-value local/remote `checkout` (`worktree`/`scratch`/`macro`), configurable node `workspaceRoot`, ASCII readable managed allocations, zero-RPC global `storage-plan`, per-macro remote clearing and schema 53 |
 
 ## Acceptance records
 
