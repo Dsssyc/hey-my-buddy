@@ -246,8 +246,8 @@ const TrackView = memo(function Track({ row, spans, events, scale, nowMs, onOpen
     .filter(entry => entry.end >= entry.start);
   const ownedLabel = (entry: { wait: OwnedWait; duration: string }) => t("drawing.waiting", { kind: i18n.t("console:waitingForOwnedMicroTasks"), duration: entry.duration });
   const acceptanceLabel = acceptance ? t("drawing.waiting", { kind: t("review"), duration: acceptance.duration }) : "";
-  const candidates = [t("drawing.inquiry"), t("review"), ...positioned.flatMap(item => [`${modelLabel(item.span)} · ${fullLabel(item)}`, fullLabel(item), duration(item)!, waitingKind(item.span)]),
-    ...owned.map(entry => ownedLabel(entry)),
+  const candidates = [t("drawing.inquiry"), t("review"), ...positioned.flatMap(item => [`${modelLabel(item.span)} · ${fullLabel(item)}`, modelLabel(item.span), `· ${fullLabel(item)}`, fullLabel(item), duration(item)!, waitingKind(item.span)]),
+    ...(owned.length ? [i18n.t("console:waitingForOwnedMicroTasks"), ...owned.flatMap(entry => [ownedLabel(entry), entry.duration])] : []),
     ...markerGroups.filter(group => group.length > 1).map(group => String(group.length)),
     ...positioned.map(item => named(item.span.buddy)?.alias ?? ""), ...markers.map(marker => eventName(marker.event)), acceptanceLabel, acceptance?.duration ?? ""];
   const { measure, ruler } = useTextMeasure(candidates);
@@ -273,7 +273,7 @@ const TrackView = memo(function Track({ row, spans, events, scale, nowMs, onOpen
   const crosses = positioned.filter(item => item.span.kind === "execution" && item.outcome === "failed")
     .map(item => ({ item, left: item.end - item.start >= 14 ? item.end - 10 : item.end + 8 }));
   const crossObstacles: Occupancy[] = crosses.map(cross => ({ kind: "obstacle", left: cross.left - 2.4, right: cross.left + 8.4 }));
-  const labels: (Label & { alias?: string; aliasWidth?: number; aliasModel?: string })[] = [];
+  const labels: (Label & { alias?: string; aliasWidth?: number; aliasModel?: string; aliasModelWidth?: number; aliasSuffix?: string })[] = [];
   const markObstacles = markerGroups.map(group => {
     const x = group.reduce((sum, mark) => sum + mark.x, 0) / group.length;
     const radius = group.length > 1 ? clusterHalfWidth(group.length, measure(String(group.length))) + 3 : 8;
@@ -281,11 +281,16 @@ const TrackView = memo(function Track({ row, spans, events, scale, nowMs, onOpen
   });
   const occupied: Record<number, Occupancy[]> = { [topTextY]: [], [barTextY]: [...crossObstacles, ...markObstacles] };
   const add = (texts: string[], left: number, right: number, y: number, className: string, preferred = left, blocks: Occupancy[] = [], alias?: string | null, aliasModel?: string) => {
-    const aliasWidth = alias ? measure(alias) + 22 : 0;
+    const aliasWidth = alias ? (Number.isFinite(measure(alias)) ? Math.min(measure(alias) + 22, 144) : Infinity) : 0;
+    const aliasModelWidth = alias && aliasModel ? measure(aliasModel) : 0;
     const hasName = (text: string) => texts.length > 1 && text === texts[0];
     const label = fitLabel(texts, { left: Math.max(0, left), right: Math.min(scale.widthPx, right) }, [...occupied[y]!, ...blocks],
-      text => measure(text) + (hasName(text) ? aliasWidth : 0), preferred);
-    if (label) { labels.push({ ...label, y, className, ...(alias && hasName(label.text) ? { alias, aliasWidth, aliasModel } : {}) }); occupied[y]!.push(label); }
+      text => alias && aliasModel && hasName(text) ? aliasModelWidth + aliasWidth + 6 + measure(text.slice(aliasModel.length).trimStart()) : measure(text), preferred);
+    if (label) {
+      const withAlias = alias && aliasModel && hasName(label.text);
+      labels.push({ ...label, y, className, ...(withAlias ? { alias, aliasWidth, aliasModel, aliasModelWidth, aliasSuffix: label.text.slice(aliasModel.length).trimStart() } : {}) });
+      occupied[y]!.push(label);
+    }
   };
   for (const { x } of singletonInquiries) {
     const labelWidth = measure(t("drawing.inquiry"));
@@ -396,10 +401,10 @@ const TrackView = memo(function Track({ row, spans, events, scale, nowMs, onOpen
     })}
     {labels.map((label, index) => <g aria-hidden="true" pointerEvents="none" key={index}>
       <text data-slot="track-label" data-event-key={label.eventKey} x={label.left} y={label.y} className={label.className}>{label.alias ? label.aliasModel : label.text}</text>
-      {label.alias && <foreignObject x={label.left + measure(label.aliasModel!)} y={label.y! - 14} width={label.aliasWidth} height={20} className="overflow-visible">
+      {label.alias && <foreignObject x={label.left + label.aliasModelWidth!} y={label.y! - 14} width={label.aliasWidth} height={20} className="overflow-visible">
         <div className="flex h-5 items-center"><AliasTag alias={label.alias} /></div>
       </foreignObject>}
-      {label.alias && <text data-slot="track-label-duration" x={label.left + measure(label.aliasModel!) + label.aliasWidth!} y={label.y} className={label.className}>{label.text.slice(label.aliasModel!.length)}</text>}
+      {label.alias && <text data-slot="track-label-duration" x={label.left + label.aliasModelWidth! + label.aliasWidth! + 6} y={label.y} className={label.className}>{label.aliasSuffix}</text>}
     </g>)}
   </svg>;
 });
