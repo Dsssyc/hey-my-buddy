@@ -385,7 +385,7 @@ for (const { locale, theme, confirmed } of [
       await expect(count.locator('[data-slot=state-mark]')).toHaveAttribute("data-kind", "paused");
       await expect(page.locator("[data-slot=macro-pause-state]")).toHaveCount(0);
       await expect(entry(page)).toBeVisible();
-      await expect(page.locator("[data-slot=macro-list-total]")).toHaveText("14");
+      await expect(page.locator("[data-slot=macro-list-total]")).toHaveText("17");
       await expectNoSidewaysScroll(page);
       await page.screenshot({ path: join(shots, `round4-pause-wide-${locale}-${theme}.png`) });
     });
@@ -395,7 +395,7 @@ for (const { locale, theme, confirmed } of [
       await pausedViews(page, { [A]: true }, { [A]: 0 });
       await open(page, `#tasks/${A}`);
       await expect(entry(page)).toBeVisible();
-      await expect(page.locator("[data-slot=macro-list-total]")).toHaveText("14");
+      await expect(page.locator("[data-slot=macro-list-total]")).toHaveText("17");
       const status = page.locator("[data-slot=macro-overview-count-paused]");
       await expect(status).toContainText(locale === "zh-CN" ? "已暂停" : "Paused");
       await expect(status.locator("dd")).toHaveCount(0);

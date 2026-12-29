@@ -303,9 +303,9 @@ for (const w of words) for (const width of [1280, 390]) for (const theme of ["li
       await expect(page).toHaveURL(new RegExp(`#tasks/${B}$`));
       const list = page.locator("[data-slot=macro-list]");
       await expect(list).toBeVisible();
-      await expect(list.locator("[data-slot=macro-entry]")).toHaveCount(9);
-      await expect(list.locator("[data-slot=macro-group-heading]")).toHaveCount(3);
-      await expect(list.locator('[data-slot=macro-group-heading][aria-expanded="true"]')).toHaveCount(3);
+      await expect(list.locator("[data-slot=macro-entry]")).toHaveCount(12);
+      await expect(list.locator("[data-slot=macro-group-heading]")).toHaveCount(4);
+      await expect(list.locator('[data-slot=macro-group-heading][aria-expanded="true"]')).toHaveCount(4);
       await assertListGeometry(page, width);
       await assertSelectedTabUnderline(page);
       await list.locator("[data-slot=macro-group-heading]").nth(1).click();
@@ -332,7 +332,7 @@ for (const w of words) for (const width of [1280, 390]) for (const theme of ["li
       await expect(list.getByText(w.noMatch)).toBeVisible();
       await photograph(page, "unmatched", w.locale, width, theme);
       await list.getByRole("textbox", { name: w.search }).fill("");
-      await expect(list.locator("[data-slot=macro-entry]")).toHaveCount(9);
+      await expect(list.locator("[data-slot=macro-entry]")).toHaveCount(12);
 
       await list.locator(`[data-macro-task-id="${A}"] [data-slot=macro-entry]`).click();
       await expect(page).toHaveURL(new RegExp(`#tasks/${A}$`));
@@ -387,11 +387,11 @@ for (const w of words) for (const width of [1280, 390]) for (const theme of ["li
       await photograph(page, "empty", w.locale, width, theme);
       await page.unrouteAll();
       await page.reload();
-      await expect(page.locator("[data-slot=macro-entry]")).toHaveCount(9);
+      await expect(page.locator("[data-slot=macro-entry]")).toHaveCount(12);
       await page.route(/\/api\/macro-tasks(?:\?|$)/, route => route.fulfill({ json: { malformed: true } }));
       await expect(page.getByRole("alert").filter({ hasText: w.offline })).toBeVisible({ timeout: 7000 });
       await expect(page.locator("[data-slot=macro-offline]")).toBeVisible();
-      await expect(page.locator("[data-slot=macro-entry]")).toHaveCount(9);
+      await expect(page.locator("[data-slot=macro-entry]")).toHaveCount(12);
       await expect(page.getByRole("button", { name: w.retry })).toBeVisible();
       await photograph(page, "offline", w.locale, width, theme);
     });
@@ -408,7 +408,7 @@ for (const { locale, width, theme } of [
     await themeBeforeLoad(page, theme);
     await open(page, "#tasks");
     const list = page.locator("[data-slot=macro-list]");
-    await expect(list.locator("[data-slot=macro-group]")).toHaveCount(3);
+    await expect(list.locator("[data-slot=macro-group]")).toHaveCount(4);
     const beta = list.locator('[data-group-id="project:synthetic-preview-beta"]');
     await expect(beta.locator("[data-slot=macro-group-heading]")).toHaveAttribute("aria-expanded", "true");
     await expect(beta.locator('[data-macro-task-id="run:preview-run-c1"][data-kind=standalone] [data-slot=standalone-mark]')).toBeVisible();

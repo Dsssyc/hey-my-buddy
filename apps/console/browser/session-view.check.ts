@@ -473,7 +473,7 @@ test.describe("four harness preview records", () => {
     const answer = row(page, "answer");
     await expect(answer).toHaveCount(1);
     await expect(answer).toContainText("独立核对完成：路径示例与说明一致。");
-    await expect(answer.locator('[data-slot="session-answer-fields"] dt')).toHaveText(["disposition", "summary", "artifacts", "decisions", "remaining", "request"]);
+    await expect(answer.locator('[data-slot="session-answer-fields"] dt')).toHaveText(["disposition", "summary", "needed"]);
     await expect(answer).not.toContainText('"outcome"');
     await expect(tool(page, "claude-structured-output")).toHaveCount(0);
     await answer.scrollIntoViewIfNeeded();
@@ -600,7 +600,7 @@ for (const language of ["en", "zh"] as const) test.describe(`structured answers 
     await page.addInitScript(() => localStorage.setItem("hey-my-buddy.console.theme", "light"));
     await openSession(page, session("preview-run-b10", 2, B));
     const claude = row(page, "answer");
-    await expect(claude.locator('[data-slot="session-answer-fields"] dt')).toHaveText(["disposition", "summary", "artifacts", "decisions", "remaining", "request"]);
+    await expect(claude.locator('[data-slot="session-answer-fields"] dt')).toHaveText(["disposition", "summary", "needed"]);
     await expectNoSidewaysScroll(page);
     await claude.scrollIntoViewIfNeeded();
     mkdirSync(screenshots, { recursive: true });
