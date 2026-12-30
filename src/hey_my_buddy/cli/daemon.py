@@ -61,8 +61,13 @@ class LocalNode:
         if fact["boardId"] != self.board_id or fact["nodeId"] != self.node_id:
             raise ValueError("Local node request belongs to another board or node")
 
-    def dispatch_attempt(self, fact, *, suffix=None):
-        return self.call("dispatch_attempt", fact)
+    def dispatch_attempt(self, fact, *, suffix=None, on_sending=None):
+        control = self.runtime.control
+        self._require_binding(fact)
+        control._check_ledger(fact)
+        if on_sending is not None and on_sending() is False:
+            return None
+        return control.dispatch_attempt.operation(control, fact)
 
     def query_attempt(self, fact):
         return self.call("query_attempt", fact)

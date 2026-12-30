@@ -3077,6 +3077,8 @@ class BoardStore:
             if not attempt["cleanup_pending"]:
                 return
             connection.execute("UPDATE attempts SET cleanup_pending=0 WHERE attempt_id=?", (attempt_id,))
+            for stage in ("node-stop", "node-reconciliation"):
+                self._clear_execution_issue(connection, attempt_id, stage)
             activity = self._cleanup_updates_activity(connection, attempt_id)
             self._append_event(connection, "execution.materials_cleaned", task_id=attempt["task_id"],
                                attempt_id=attempt_id, payload={}, activity=activity, wake_owned=activity)
@@ -3106,17 +3108,22 @@ class BoardStore:
 
     def clear_execution_issue(self, attempt_id: str, stage: str) -> None:
         with self.db.write() as connection:
-            removed = connection.execute("DELETE FROM execution_issues WHERE attempt_id=? AND stage=?",
-                                         (attempt_id, stage)).rowcount
-            if not removed:
+            if not self._clear_execution_issue(connection, attempt_id, stage):
                 return
-            task_id = self._attempt_row(connection, attempt_id)["task_id"]
-            activity = (stage not in ('endpoint-cleanup', 'credential-cleanup')
-                        or self._cleanup_updates_activity(connection, attempt_id))
-            self._append_event(connection, "execution.issue_resolved", task_id=task_id, attempt_id=attempt_id,
-                               payload={"stage": stage}, activity=activity, wake_owned=activity)
             head = self._head_of(connection)
         self._notify(head)
+
+    def _clear_execution_issue(self, connection, attempt_id: str, stage: str) -> bool:
+        removed = connection.execute("DELETE FROM execution_issues WHERE attempt_id=? AND stage=?",
+                                     (attempt_id, stage)).rowcount
+        if not removed:
+            return False
+        task_id = self._attempt_row(connection, attempt_id)["task_id"]
+        activity = (stage not in ('endpoint-cleanup', 'credential-cleanup')
+                    or self._cleanup_updates_activity(connection, attempt_id))
+        self._append_event(connection, "execution.issue_resolved", task_id=task_id, attempt_id=attempt_id,
+                           payload={"stage": stage}, activity=activity, wake_owned=activity)
+        return True
 
     def _record_runtime_issue(self, stage: str, error, *, attempt_id: str | None = None) -> None:
         with self.db.write() as connection:
@@ -3130,14 +3137,23 @@ class BoardStore:
         code = error.code if isinstance(error, BoardError) else type(error).__name__
         message = (error.message if isinstance(error, BoardError) else str(error))[:4000]
         attempt_id = attempt['attempt_id'] if attempt is not None else None
-        if attempt is not None and stage == 'connection' and attempt['execution_state'] in ('finalizing', 'finished'):
-            return False
+        if attempt is not None:
+            state = attempt['execution_state']
+            if (stage == 'connection' and state in ('finalizing', 'finished')
+                    or stage == 'node-stop' and state == 'finished'):
+                return False
         table = 'execution_issues' if attempt is not None else 'service_issues'
         selector = 'attempt_id=? AND stage=?' if attempt is not None else 'stage=?'
         keys = (attempt_id, stage) if attempt is not None else (stage,)
         previous = connection.execute(f'SELECT * FROM {table} WHERE {selector}', keys).fetchone()
-        if previous is not None and (previous['code'], previous['message']) == (code, message):
-            return False
+        if previous is not None:
+            if (previous['code'], previous['message']) == (code, message):
+                return False
+            transient = ("NODE_RECONNECT_BACKOFF", "NODE_CONNECT_PENDING")
+            if (code in transient and previous['code'] not in transient
+                    and (stage in ("node-reconciliation", "node-stop")
+                         or stage.startswith(("reconnection", "catalog-sync", "node-stop:")))):
+                return False
         task_id = attempt['task_id'] if attempt is not None else None
         kind = 'execution.issue' if attempt is not None else 'service.issue'
         activity = (attempt_id is None or stage not in ('endpoint-cleanup', 'credential-cleanup')
@@ -3187,9 +3203,9 @@ class BoardStore:
                         " AND (node_ledger_id IS NULL OR node_ledger_id=?)",
                         (now, allocation, attempt["node_id"], stop_evidence["ledgerId"]),
                     )
-                elif (dispatch is None or dispatch["dispatch_state"] != "preparing-input"
+                elif (dispatch is None or dispatch["dispatch_state"] not in ("preparing-input", "pending-unstarted")
                       or not (attempt["cancel_requested_at"] or attempt["force_requested_at"])):
-                    raise BoardError("CONFLICT", "Only a cancelled, unsent preparation can be released locally")
+                    raise BoardError("CONFLICT", "Only a cancelled, unsent dispatch can be released locally")
             self._transition_attempt(connection, attempt, "finished")
             connection.execute(
                 "UPDATE attempts SET finished_at=?, updated_at=?, shutdown_confirmed=1,"
@@ -3206,7 +3222,7 @@ class BoardStore:
             task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
             micro_task = self.workflow._run_optional(connection, task["task_id"])
             cancelled = (task["state"] == "cancelling" or attempt["cancel_requested_at"] is not None
-                         or node_owner_stop
+                         or attempt["force_requested_at"] is not None or node_owner_stop
                          or micro_task is not None and micro_task["state"] == "interrupted")
             stopped_state = "interrupted" if micro_task is not None else "cancelled"
             self._transition_task(connection, task, stopped_state if cancelled else "failed")

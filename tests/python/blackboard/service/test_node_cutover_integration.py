@@ -129,23 +129,24 @@ class NodeCutoverIntegrationTests(BoardTestCase):
             self.assertNotEqual(completed["current_call_id"], refused["current_call_id"])
             self.assertEqual(len(second_starts.read_text().splitlines()), 1)
 
-    def test_cancel_pending_admission_installs_a_tombstone(self):
+    def test_cancel_pending_admission_releases_board_input(self):
         hold = self.directory / "hold-dispatch"
         hold.touch()
         with self.start_board(cutpoints=True):
             try:
                 run_id, starts, _ = self.submit("cancel-pending")
                 self.until((self.directory / "admitted-before-dispatch").exists)
+                self.assertEqual(self.row(run_id)["dispatch_state"], "pending-unstarted")
                 self.client.cancel(runId=run_id, note="cancel before dispatch")
             finally:
                 hold.unlink(missing_ok=True)
             done = self.finished(run_id)
             node = self.node()
             observation = node.query_attempt(self.binding(node, done))
-            self.assertTrue(observation["stopped"])
-            self.assertEqual(observation["status"], "cleaned")
-            self.assertIn(observation["stopReason"], ("tombstoned", "spawn-not-started"))
-            self.assertEqual(json.loads(done["result_json"])["status"], "cancelled")
+            self.assertEqual(observation["status"], "unknown")
+            self.assertEqual(done["dispatch_state"], "pending-unstarted")
+            self.assertIsNone(done["current_call_id"])
+            self.assertEqual(self.client.get(runId=run_id)["state"], "cancelled")
             self.assertFalse(starts.exists())
 
     def test_cleanup_receipt_loss_retries_after_blackboard_restart(self):

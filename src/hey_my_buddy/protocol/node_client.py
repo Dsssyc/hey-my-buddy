@@ -1,6 +1,6 @@
 """Blackboard-side connections to execution nodes, independent of Board state."""
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 import hashlib
 import os
@@ -462,13 +462,14 @@ class _Target:
             drained = not self.transition and self._slots() == 0
         return drained and self.runtime.shutdown(timeout=self.close_timeout)["completed"]
 
-    def unary(self, raw, method, fact, *, timeout, call_id=None):
+    def unary(self, raw, method, fact, *, timeout, call_id=None, request=None):
         with cc.with_call_options(raw, timeout=timeout, metadata=self.metadata) as client:
             operation = getattr(client, method)
             if call_id is not None:
                 operation = cc.with_call_id(operation, call_id)
-            with encode_envelope(fact) as request, operation(request) as response:
-                result = decode_response(method, response)
+            with (encode_envelope(fact) if request is None else nullcontext(request)) as payload:
+                with operation(payload) as response:
+                    result = decode_response(method, response)
         for key in _ATTEMPT_FIELDS:
             if key in result and result[key] != fact[key]:
                 raise BoardError("NODE_RESPONSE_BINDING", f"Execution node changed response {key}")
@@ -519,13 +520,16 @@ class NodeClient:
                 target.observations.pop(key, None)
         return result
 
-    def dispatch_attempt(self, fact: dict, *, suffix=None):
+    def dispatch_attempt(self, fact: dict, *, suffix=None, on_sending=None):
         target = self._target(fact)
         call_id = f"{self.board_id}_{uuid.uuid4().hex if suffix is None else suffix}"
         validate_call_id(call_id, board_id=self.board_id)
-        target.track(fact)
-        with target.lease() as lease:
-            return target.unary(lease.raw, "dispatch_attempt", fact, timeout=target.timeout, call_id=call_id)
+        with encode_envelope(fact) as request, target.lease() as lease:
+            if on_sending is not None and on_sending() is False:
+                return None
+            target.track(fact)
+            return target.unary(lease.raw, "dispatch_attempt", fact, timeout=target.timeout,
+                                call_id=call_id, request=request)
 
     def query_attempt(self, fact: dict):
         target = self._target(fact)

@@ -6,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from c_two.error import ResourceNotFound
+
 from blackboard.tasks.test_workflow import BUDDY, WorkflowTestCase
 from support import FIXTURE_NODE_ID, settle_fixture_receipt
 from hey_my_buddy.blackboard.catalog import catalog_store
@@ -14,13 +16,14 @@ from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionSchedul
 from hey_my_buddy.blackboard.service import portable_dispatch
 from hey_my_buddy.private_dirs import attempt_root, ensure_private_dir
 from hey_my_buddy.protocol.execution import RECEIPT, fsync_json, receipt_reference
-from hey_my_buddy.protocol.node_client import dispatch_input_path
+from hey_my_buddy.protocol.node_client import NodeClient, NodeTarget, dispatch_input_path
 from hey_my_buddy.protocol.workspace_manifest import turn_manifest
 from hey_my_buddy.blackboard.store.db import board_id, execution_target
 from hey_my_buddy.blackboard.tasks import reminders, storage
 from hey_my_buddy.errors import BoardError
 
 REMOTE = "00000000-0000-4000-8000-000000000045"
+LEDGER = "00000000-0000-4000-8000-000000000089"
 NAME = "local / dsh / deepseek-official / deepseek-flash / off"
 
 
@@ -107,23 +110,113 @@ class ExecutionTargetTests(WorkflowTestCase):
             self.assertEqual(self.board_.service.admit_execution(task_id=run["runId"]),
                              {"claim": None, "reason": "service-stopping"})
 
-    def test_cancelled_input_preparation_settles_without_calling_the_node(self):
-        run = self.submit_target(executionTarget=REMOTE, buddy="remote / " + NAME.removeprefix("local / "))
-        attempt = self.board_.service.admit_execution(task_id=run["runId"])["claim"]["attempt"]
-        self.board_.call("workflow_interrupt", {"runId": run["runId"]})
+    def test_interrupted_unsent_attempts_settle_without_a_pinned_ledger(self):
         with self.store.db.read() as db:
             binding = {"boardId": board_id(db), "nodeId": REMOTE}
         client = Mock()
+        client.call.side_effect = ResourceNotFound("Node is offline")
         node = SimpleNamespace(node_id=REMOTE, is_local=False, binding=binding, client=client)
         scheduler = ExecutionScheduler(self.board_.service, node, live_registry=None)
-        prepared, = self.store.dispatch_snapshots(REMOTE)
-        scheduler._observe(prepared)
+        for state in ("preparing-input", "pending-unstarted"):
+            with self.subTest(state=state):
+                run = self.submit_target(executionTarget=REMOTE, title=state,
+                                         buddy="remote / " + NAME.removeprefix("local / "))
+                self.board_.service.admit_execution(task_id=run["runId"])
+                row, = self.store.dispatch_snapshots(REMOTE)
+                if state == "pending-unstarted":
+                    scheduler._prepare(row, scheduler._binding(row))
+                    row, = self.store.dispatch_snapshots(REMOTE)
+                self.assertEqual((row["dispatch_state"], row["ledger_id"]), (state, None))
+                self.assert_remote_interrupt(scheduler, row)
         client.call.assert_not_called()
         client.dispatch_attempt.assert_not_called()
+
+    def ready_remote_dispatch(self):
+        with self.store.db.read() as db:
+            identity = board_id(db)
+        self.store.bind_node_ledger(REMOTE, LEDGER)
+        client = NodeClient(identity, {REMOTE: NodeTarget("test-token", Mock())})
+        self.addCleanup(client.close)
+        node = SimpleNamespace(board_id=identity, node_id=REMOTE, is_local=False,
+                               binding={"boardId": identity, "nodeId": REMOTE}, client=client)
+        scheduler = ExecutionScheduler(self.board_.service, node, live_registry=None)
+        scheduler._next_node_info = float("inf")
+        run = self.submit_target(executionTarget=REMOTE, buddy="remote / " + NAME.removeprefix("local / "))
+        self.board_.service.admit_execution(task_id=run["runId"])
+        row, = self.store.dispatch_snapshots(REMOTE)
+        scheduler._prepare(row, scheduler._binding(row))
+        pending, = self.store.dispatch_snapshots(REMOTE)
+        self.assertEqual(pending["dispatch_state"], "pending-unstarted")
+        return scheduler, pending
+
+    def assert_remote_interrupt(self, scheduler, row, *, already_requested=False):
+        path = dispatch_input_path(self.store.directory / "dispatch-inputs", scheduler._binding(row), portable=True)
+        self.assertTrue(path.with_name("preparation.json").is_file())
+        if row["dispatch_state"] == "pending-unstarted":
+            self.assertTrue(path.is_file())
+        if not already_requested:
+            self.board_.call("workflow_interrupt", {"runId": row["task_id"]})
+        scheduler._reconcile()
+        self.assertFalse(path.parent.exists())
+        self.assertEqual(self.board_.call("workflow_get", {"runId": row["task_id"]})["state"], "interrupted")
         with self.store.db.read() as db:
             settled = db.execute("SELECT execution_state,shutdown_confirmed,cleanup_pending FROM attempts"
-                                 " WHERE attempt_id=?", (attempt["attemptId"],)).fetchone()
+                                 " WHERE attempt_id=?", (row["attempt_id"],)).fetchone()
             self.assertEqual(tuple(settled), ("finished", 1, 0))
+
+    def test_pre_send_connection_failures_leave_remote_input_undispatched(self):
+        scheduler, row = self.ready_remote_dispatch()
+        target = scheduler.client.targets[REMOTE]
+        with patch.object(target, "connection") as connection, patch.object(target, "unary") as unary:
+            for error in (ResourceNotFound("Node is offline"),
+                          BoardError("NODE_RECONNECT_BACKOFF", "Node is in backoff"),
+                          BoardError("C4_UNAVAILABLE", "Relay is offline")):
+                with self.subTest(error=error):
+                    connection.side_effect = error
+                    scheduler._reconcile()
+                    pending, = self.store.dispatch_snapshots(REMOTE)
+                    self.assertEqual((pending["dispatch_state"], pending["execution_state"], pending["current_call_id"]),
+                                     ("pending-unstarted", "starting", None))
+                    self.assertEqual(target.tracked, {})
+            self.assert_remote_interrupt(scheduler, row)
+            self.assertEqual(connection.call_count, 3)
+            unary.assert_not_called()
+
+    def test_interrupt_during_connection_wait_aborts_remote_send(self):
+        scheduler, row = self.ready_remote_dispatch()
+        target = scheduler.client.targets[REMOTE]
+
+        def connect():
+            self.board_.call("workflow_interrupt", {"runId": row["task_id"]})
+            return object()
+
+        with patch.object(target, "connection", side_effect=connect) as connection, patch.object(target, "unary") as unary:
+            scheduler._reconcile()
+            pending, = self.store.dispatch_snapshots(REMOTE)
+            self.assertEqual((pending["dispatch_state"], pending["current_call_id"]), ("pending-unstarted", None))
+            self.assertEqual(target.tracked, {})
+            connection.side_effect = ResourceNotFound("Node went offline")
+            self.assert_remote_interrupt(scheduler, row, already_requested=True)
+            connection.assert_called_once()
+            unary.assert_not_called()
+
+    def test_lost_remote_reply_after_send_retains_uncertainty(self):
+        scheduler, row = self.ready_remote_dispatch()
+        target = scheduler.client.targets[REMOTE]
+
+        def lose_reply(raw, method, fact, *, timeout, call_id, request):
+            in_flight, = self.store.dispatch_snapshots(REMOTE)
+            self.assertEqual((in_flight["dispatch_state"], in_flight["current_call_id"]), ("inflight-unknown", call_id))
+            raise ResourceNotFound("Dispatch reply was lost")
+
+        with patch.object(target, "connection", return_value=object()), patch.object(
+                target, "unary", side_effect=lose_reply) as unary:
+            scheduler._reconcile()
+            unary.assert_called_once()
+        in_flight, = self.store.dispatch_snapshots(REMOTE)
+        self.assertEqual((in_flight["dispatch_state"], in_flight["execution_state"], in_flight["shutdown_confirmed"]),
+                         ("inflight-unknown", "uncertain", 0))
+        self.assertEqual(list(target.tracked.values()), [scheduler._binding(row)])
 
     def test_checkout_depends_on_resolved_node_and_cwd_is_local(self):
         self.publish("rename-local", nodeSettings=[{"nodeId": FIXTURE_NODE_ID, "alias": "main"}])
@@ -330,17 +423,13 @@ class ExecutionTargetTests(WorkflowTestCase):
         board = self.board_
         macro = board.call("workflow_create", {"cwd": self.params()["cwd"], "title": "Tombstones",
                                                "goal": "Retire locally"})["macroTaskId"]
-        ledger_id = "00000000-0000-4000-8000-000000000089"
         with self.store.db.write() as db:
-            db.execute("UPDATE execution_nodes SET ledger_id=? WHERE node_id=?", (ledger_id, REMOTE))
+            db.execute("UPDATE execution_nodes SET ledger_id=? WHERE node_id=?", (LEDGER, REMOTE))
             binding = {"boardId": board_id(db), "nodeId": REMOTE}
         client = Mock()
-        client.call.side_effect = [
-            {"accepted": True, "ledgerId": ledger_id, "status": "tombstoned", "stopped": True,
-             "stopReason": "tombstoned"}, {"accepted": True},
-        ] * 2
         node = SimpleNamespace(node_id=REMOTE, is_local=False, binding=binding, client=client)
         scheduler = ExecutionScheduler(board.service, node, live_registry=None)
+        scheduler._next_node_info = float("inf")
         for checkout, state in (("scratch", "pending-unstarted"), ("macro", "busy-backoff")):
             run = self.submit_target(executionTarget=REMOTE, macroTaskId=macro, checkout=checkout,
                                      title=checkout, buddy="remote / " + NAME.removeprefix("local / "))["runId"]
@@ -351,11 +440,25 @@ class ExecutionTargetTests(WorkflowTestCase):
                            " retry_after=? WHERE attempt_id=?",
                            ("1" * 64, state, self.store.now() if state == "busy-backoff" else None, attempt_id))
             board.call("workflow_interrupt", {"runId": run})
-            pending, = self.store.dispatch_snapshots(REMOTE)
-            scheduler._observe(pending)
+            if state == "busy-backoff":
+                client.call.side_effect = ResourceNotFound("Node is offline before creating the tombstone")
+                scheduler._reconcile()
+                pending, = self.store.dispatch_snapshots(REMOTE)
+                self.assertEqual((pending["dispatch_state"], pending["shutdown_confirmed"], pending["cleanup_pending"]),
+                                 ("busy-backoff", 0, 1))
+                self.assertEqual([call.args[0] for call in client.call.call_args_list], ["cancel_attempt"])
+                client.call.reset_mock()
+                client.call.side_effect = [
+                    {"accepted": True, "ledgerId": LEDGER, "status": "tombstoned", "stopped": True,
+                     "stopReason": "tombstoned"}, {"accepted": True},
+                ]
+            scheduler._reconcile()
+            self.assertEqual(board.call("workflow_get", {"runId": run})["state"], "interrupted")
+            if state == "pending-unstarted":
+                client.call.assert_not_called()
             board.call("workflow_cancel", {"runId": run, "note": "Close the stopped attempt"})
         client.dispatch_attempt.assert_not_called()
-        self.assertEqual([call.args[0] for call in client.call.call_args_list], ["cancel_attempt", "cleanup_archive"] * 2)
+        self.assertEqual([call.args[0] for call in client.call.call_args_list], ["cancel_attempt", "cleanup_archive"])
         with self.store.db.read() as db:
             self.assertEqual(db.execute("SELECT state FROM remote_managed_workspaces WHERE run_id IS NOT NULL")
                              .fetchone()[0], "cleaned")

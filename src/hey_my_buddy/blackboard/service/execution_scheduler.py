@@ -28,6 +28,9 @@ from ...protocol.node_client import (
 from ..tasks.interruption import attempt_private_adapter
 
 
+_UNSENT_DISPATCH_STATES = ("preparing-input", "pending-unstarted")
+
+
 def _auth_denied(error):
     if isinstance(error, rpc_error.AdmissionDenied):
         return True
@@ -346,6 +349,8 @@ class ExecutionScheduler:
                     for row in self.store.dispatch_snapshots(self.node.node_id):
                         if self._stopping.is_set():
                             break
+                        if row["dispatch_state"] in _UNSENT_DISPATCH_STATES:
+                            continue
                         try:
                             reply = self._send_stop(row, self._binding(row), node_requested=True)
                             if reply is not None:
@@ -390,17 +395,29 @@ class ExecutionScheduler:
             # fences the Blackboard. Import them after the fence is released.
             return
         node_id = self.node.node_id
+        snapshots = self.store.dispatch_snapshots(node_id)
+        dispatches = []
+        for row in snapshots:
+            if self._stopping.is_set() or self.service.control.get("restart_requested"):
+                return
+            if row["dispatch_state"] in _UNSENT_DISPATCH_STATES and (
+                    row["cancel_requested_at"] or row["force_requested_at"] or row["execution_state"] == "finished"):
+                self._reconcile_attempt(row)
+            else:
+                dispatches.append(row)
+        if snapshots and not dispatches:
+            return
         ledger_id = self.store.node_ledger_id(node_id)
         if ledger_id is None:
             if self._auth_revoked.is_set() and time.monotonic() < self._next_catalog_sync:
                 return
             info = self._node_info()
-            self.store.bind_node_ledger(node_id, info["ledgerId"])
+            ledger_id = info["ledgerId"]
+            self.store.bind_node_ledger(node_id, ledger_id)
             if not self.node.is_local:
-                self.store.reconcile_node_name(node_id, info["nodeName"], info["ledgerId"])
+                self.store.reconcile_node_name(node_id, info["nodeName"], ledger_id)
                 self._next_node_info = time.monotonic() + self.NODE_INFO_SECONDS
-        dispatches = self.store.dispatch_snapshots(node_id)
-        if (ledger_id is not None and dispatches and not self.node.is_local
+        elif (dispatches and not self.node.is_local
                 and (now := time.monotonic()) >= self._next_node_info):
             self._next_node_info = now + self.NODE_INFO_SECONDS
             try:
@@ -417,17 +434,27 @@ class ExecutionScheduler:
         for row in dispatches:
             if self._stopping.is_set() or self.service.control.get("restart_requested"):
                 return
-            try:
-                self._observe(row)
-                self.store.clear_execution_issue(row["attempt_id"], "node-reconciliation")
-            except (BoardError, rpc_error.CCBaseError, OSError, ValueError, KeyError,
-                    sqlite3.OperationalError, tarfile.TarError) as error:
-                if not self._stopping.is_set():
-                    if not self.node.is_local and _auth_denied(error):
-                        self._mark_auth_revoked()
-                    elif not self.node.is_local and self._lost_contact(error):
-                        self.store.execution_connection(row["attempt_id"], connected=False)
-                    self._issue("node-reconciliation", error, attempt_id=row["attempt_id"])
+            self._reconcile_attempt(row | {"ledger_id": ledger_id})
+
+    def _reconcile_attempt(self, row):
+        attempt_id = row["attempt_id"]
+        try:
+            self._observe(row)
+            self.store.clear_execution_issue(attempt_id, "node-reconciliation")
+        except (BoardError, rpc_error.CCBaseError, OSError, ValueError, KeyError,
+                sqlite3.OperationalError, tarfile.TarError) as error:
+            if self._stopping.is_set():
+                return
+            if not self.node.is_local and _auth_denied(error):
+                self._mark_auth_revoked()
+            elif not self.node.is_local and self._lost_contact(error):
+                # A failed reply can follow a committed send from an unsent
+                # snapshot. Use the current dispatch state to project the loss.
+                with self.store.db.read() as connection:
+                    dispatch = self.store.attempt_dispatch(connection, attempt_id)
+                if dispatch is not None and dispatch["dispatch_state"] not in _UNSENT_DISPATCH_STATES:
+                    self.store.execution_connection(attempt_id, connected=False)
+            self._issue("node-reconciliation", error, attempt_id=attempt_id)
 
     @staticmethod
     def _lost_contact(error):
@@ -441,9 +468,6 @@ class ExecutionScheduler:
         if not row["cancel_requested_at"] and not row["force_requested_at"]:
             return None
         if row["execution_state"] == "finished":
-            return None
-        if row["dispatch_state"] == "preparing-input":
-            self._release_preparation(row["attempt_id"])
             return None
         if node_requested and row["force_reason"] == "deadline":
             return None
@@ -480,12 +504,16 @@ class ExecutionScheduler:
             self._cleanup(row, binding)
             return
 
+        if state in _UNSENT_DISPATCH_STATES and (row["cancel_requested_at"] or row["force_requested_at"]):
+            self._release_unsent(row, binding)
+            return
+
         if state == "preparing-input":
             self._prepare(row, binding)
             return
 
         if state in ("pending-unstarted", "busy-backoff"):
-            cancelled = self._send_stop(row, binding)
+            cancelled = self._send_stop(row, binding) if state == "busy-backoff" else None
             if cancelled and cancelled.get("stopped"):
                 self._settle_stop(row, binding, cancelled)
                 return
@@ -557,19 +585,16 @@ class ExecutionScheduler:
         if response.get("ledgerId") != self._pinned_ledger(row):
             raise BoardError("NODE_LEDGER_MISMATCH", "Attempt observation has a different or missing node ledger identity")
 
-    def _release_preparation(self, attempt_id):
-        self.store.release_execution(attempt_id, reason="execution-process-not-created",
+    def _release_unsent(self, row, binding):
+        self.store.release_execution(row["attempt_id"], reason="execution-process-not-created",
                                      stop_evidence={"kind": "board-input-not-dispatched"})
+        self._cleanup(row, binding)
         self.wake()
 
     def _prepare(self, row, binding):
         from .portable_dispatch import package
 
         attempt_id = row["attempt_id"]
-        if row["cancel_requested_at"] or row["force_requested_at"]:
-            self._release_preparation(attempt_id)
-            self._cleanup(row, binding)
-            return
         if not self._admitting() or not self.store.node_is_active(row["node_id"]):
             return
         request, launch = package(self.store, self.client, binding)
@@ -588,32 +613,46 @@ class ExecutionScheduler:
         self.wake()
 
     def _dispatch(self, row, binding):
+        node_id = row["node_id"]
+        if not self.store.node_is_active(node_id):
+            raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=node_id)
         attempt_id = row["attempt_id"]
         suffix = uuid.uuid4().hex
         call_id = f"{self.node.board_id}_{suffix}"
-        # Write uncertainty before invoking the transport. If the reply or this
-        # process is lost, the same node must answer Query before another send.
-        with self.store.db.write() as connection:
-            attempt = self.store._attempt_row(connection, attempt_id)
-            if not self.store.node_is_active(attempt["node_id"], connection=connection):
-                raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=attempt["node_id"])
-            ledger_id = self._pinned_ledger(row)
-            if not self.node.is_local:
-                allocation = json.loads(row["input_ref_json"])["allocationId"]
-                owner = connection.execute(
-                    "SELECT node_ledger_id,state FROM remote_managed_workspaces WHERE workspace_id=? AND node_id=?",
-                    (allocation, row["node_id"]),
-                ).fetchone()
-                if owner is not None and (owner["state"] != "active" or owner["node_ledger_id"] not in (None, ledger_id)):
-                    raise BoardError("NODE_WORKSPACE_UNAVAILABLE", "Workspace dispatch is fenced by its original allocation")
-            if attempt["cancel_requested_at"] or attempt["force_requested_at"]:
-                self.wake()
-                return
-            self.store.update_attempt_dispatch(connection, attempt_id, dispatch_state="inflight-unknown",
-                                               current_call_id=call_id)
-        fact = binding | json.loads(row["input_ref_json"]) | {
+        ledger_id = self._pinned_ledger(row)
+        launch = json.loads(row["input_ref_json"])
+        fact = binding | launch | {
             "requestSha256": row["request_sha256"], "ledgerId": ledger_id}
-        reply = self.client.dispatch_attempt(fact, suffix=suffix)
+
+        def commit():
+            # Once this commits, loss of the reply or the service leaves the
+            # same node responsible for answering whether the attempt started.
+            with self.store.db.write() as connection:
+                attempt = self.store._attempt_row(connection, attempt_id)
+                if not self.store.node_is_active(attempt["node_id"], connection=connection):
+                    raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=attempt["node_id"])
+                dispatch = self.store.attempt_dispatch(connection, attempt_id)
+                if (not self._admitting() or attempt["execution_state"] == "finished"
+                        or dispatch["dispatch_state"] not in ("pending-unstarted", "busy-backoff", "inflight-unknown")):
+                    return False
+                if attempt["cancel_requested_at"] or attempt["force_requested_at"]:
+                    self.wake()
+                    return False
+                if not self.node.is_local:
+                    owner = connection.execute(
+                        "SELECT node_ledger_id,state FROM remote_managed_workspaces WHERE workspace_id=? AND node_id=?",
+                        (launch["allocationId"], node_id),
+                    ).fetchone()
+                    if owner is not None and (owner["state"] != "active"
+                                              or owner["node_ledger_id"] not in (None, ledger_id)):
+                        raise BoardError("NODE_WORKSPACE_UNAVAILABLE", "Workspace dispatch is fenced by its original allocation")
+                self.store.update_attempt_dispatch(connection, attempt_id, dispatch_state="inflight-unknown",
+                                                   current_call_id=call_id)
+            return True
+
+        reply = self.client.dispatch_attempt(fact, suffix=suffix, on_sending=commit)
+        if reply is None:
+            return
         if reply.get("errorCode") == "NODE_CAPACITY_BUSY":
             retry_after = datetime.now(timezone.utc) + timedelta(milliseconds=reply.get("retryAfterMs", 250))
             self._update(attempt_id, "busy-backoff", current_call_id=call_id, retry_after=retry_after.isoformat())

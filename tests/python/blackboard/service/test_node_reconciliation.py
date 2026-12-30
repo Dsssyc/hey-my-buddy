@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 import uuid
 
 import c_two as cc
-from c_two.error import AdmissionDenied
+from c_two.error import AdmissionDenied, ResourceNotFound
 
 from hey_my_buddy.blackboard.service.daemon import _BoardInput
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
@@ -56,14 +56,80 @@ class NodeReconciliationTests(BoardTestCase):
         return self.store.dispatch_snapshots(self.node_id)[0]
 
     def lose_dispatch_reply(self):
-        self.client.dispatch_attempt.side_effect = BoardError('ACK_LOST', 'Response was lost')
+        def lose_reply(fact, *, suffix, on_sending):
+            self.assertTrue(on_sending())
+            raise BoardError('ACK_LOST', 'Response was lost')
+
+        def accept(fact, *, suffix, on_sending):
+            return {'status': 'accepted'} if on_sending() else None
+
+        self.client.dispatch_attempt.side_effect = lose_reply
         with self.assertRaisesRegex(BoardError, 'Response was lost'):
             self.scheduler._observe(self.row())
         self.first_dispatch = self.client.dispatch_attempt.call_args.args[0]
         self.assertEqual(self.row()['dispatch_state'], 'inflight-unknown')
         self.client.dispatch_attempt.reset_mock()
-        self.client.dispatch_attempt.side_effect = None
-        self.client.dispatch_attempt.return_value = {'status': 'accepted'}
+        self.client.dispatch_attempt.side_effect = accept
+
+    def test_pre_send_failure_leaves_dispatch_pending(self):
+        self.scheduler.node.is_local = False
+        self.scheduler._next_node_info = float('inf')
+        self.client.dispatch_attempt.side_effect = ResourceNotFound('Remote node is offline')
+        self.scheduler._reconcile()
+        row = self.row()
+        self.assertEqual((row['dispatch_state'], row['execution_state'], row['current_call_id']),
+                         ('pending-unstarted', 'starting', None))
+        self.client.query_attempt.assert_not_called()
+
+    def test_transient_connection_issues_preserve_the_transport_error_until_recovery(self):
+        for stage in ('node-reconciliation', 'node-stop', 'reconnection:remote', 'catalog-sync:remote',
+                      'node-stop:remote'):
+            with self.subTest(stage=stage):
+                if stage in ('node-reconciliation', 'node-stop'):
+                    record = lambda error: self.store.record_execution_issue(self.attempt_id, stage, error)
+                    clear = lambda: self.store.clear_execution_issue(self.attempt_id, stage)
+                    kind = 'execution.issue'
+                else:
+                    record = lambda error: self.store.record_service_issue(stage, error)
+                    clear = lambda: self.store.clear_service_issue(stage)
+                    kind = 'service.issue'
+                record(ResourceNotFound('Remote node is offline'))
+                for code in ('NODE_RECONNECT_BACKOFF', 'NODE_CONNECT_PENDING') * 3:
+                    record(BoardError(code, 'Waiting for a connection'))
+                record(BoardError('C4_UNAVAILABLE', 'Remote route was removed'))
+                clear()
+                record(BoardError('NODE_CONNECT_PENDING', 'Opening a new connection'))
+                with self.store.db.read() as connection:
+                    events = connection.execute(
+                        "SELECT kind,json_extract(payload_json,'$.code')"
+                        " FROM events WHERE kind LIKE ? AND json_extract(payload_json,'$.stage')=? ORDER BY seq",
+                        (kind + '%', stage),
+                    ).fetchall()
+                self.assertEqual([tuple(event) for event in events], [
+                    (kind, 'ResourceNotFound'),
+                    (kind + '_updated', 'C4_UNAVAILABLE'),
+                    (kind + '_resolved', None),
+                    (kind, 'NODE_CONNECT_PENDING'),
+                ])
+
+    def test_force_only_releases_unsent_attempt_and_resolves_node_issues(self):
+        for stage in ('node-stop', 'node-reconciliation'):
+            self.store.record_execution_issue(self.attempt_id, stage, ResourceNotFound('Node is offline'))
+        with self.store.db.write() as connection:
+            connection.execute("UPDATE attempts SET force_requested_at=?,force_reason='forced-stop' WHERE attempt_id=?",
+                               (self.store.now(), self.attempt_id))
+        self.scheduler._reconcile()
+        self.assertEqual(self.store.task_get({'runId': self.task_id})['task']['state'], 'cancelled')
+        self.client.call.assert_not_called()
+        self.client.dispatch_attempt.assert_not_called()
+        self.store.record_execution_issue(self.attempt_id, 'node-stop', ResourceNotFound('Late stop reply'))
+        self.store.record_execution_issue(self.attempt_id, 'credential-cleanup', OSError('Retained cleanup error'))
+        with self.store.db.read() as connection:
+            self.assertEqual([row['stage'] for row in connection.execute(
+                'SELECT stage FROM execution_issues WHERE attempt_id=?', (self.attempt_id,))], ['credential-cleanup'])
+            self.assertEqual([row[0] for row in connection.execute(
+                "SELECT json_extract(payload_json,'$.stage') FROM events WHERE kind='execution.issue_resolved'"
+                " AND attempt_id=? ORDER BY seq", (self.attempt_id,))], ['node-stop', 'node-reconciliation'])
 
     def test_unknown_after_lost_ack_requires_the_original_ledger_before_retry_or_cancel(self):
         self.lose_dispatch_reply()
