@@ -75,5 +75,6 @@
 | 2026-12-02 | [Antigravity 条款更新与 CLI 接入前置调查](2026-12-02-antigravity-terms-and-integration-survey.md) | Antigravity harness 接入决定与执行计划（待开发者定）；续查 10-27、10-28 与 11-05 三份 |
 | 2026-12-02 | [Antigravity CLI 1.5.22 经 ACP 通道的 Track 0 原生探针实测](2026-12-02-antigravity-acp-track0-probes.md) | Antigravity harness 接入 ADR 与执行计划（Track 0 实测门禁）；续查同日前置调查 |
 | 2026-12-14 | [分布式执行节点基础设施与故障切换的 Track 0 实测（c-two 0.13.0rc6 与 c4 0.9.0-rc.6）](2026-12-14-distributed-execution-nodes-track0-probes.md) | ADR-038（路线 A 的 Track 0A、Track 0B 与 macOS ↔ Windows 11 跨系统实测门禁） |
+| 2026-12-30 | [登录自启在三个系统上的做法：借鉴桌面代理客户端与无头守护进程的边界](2026-12-30-autostart-across-systems.md) | ADR-045（三端用户级登录自启选型与升级同步机制） |
 
 2026-10-11 之前的四份是从各自的决定里移过来的，当时没有按上面的写法记录读到哪里为止，这一点在各份记录里照实写明。

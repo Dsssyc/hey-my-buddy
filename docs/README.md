@@ -105,6 +105,7 @@ Each ADR records the decision at its own point in time, with its dated amendment
 | [042](decisions/042-flat-worker-outcome-and-same-session-router-corrections.md) | Flat three-field Worker outcome contract (`v3`, schema 52), single active Worker request form, ZCode/DSH same-session format corrections, explicit no-fence prompts and `taskNextOffset` |
 | [043](decisions/043-remote-managed-workspaces-and-project-attribution.md) | Local-only project attribution, five-value local/remote `checkout` (`worktree`/`scratch`/`macro`), configurable node `workspaceRoot`, ASCII readable managed allocations, zero-RPC global `storage-plan`, per-macro remote clearing and schema 53 |
 | [044](decisions/044-router-selection-submit-tool-and-zcode-mcp-readiness.md) | Router selection private tool delivery (`submit_decision`) across all five harnesses, single-ledger atomic commit, protocol 21 byte-bounded validation, `router-no-answer` tool-evidence hardening and ZCode MCP readiness barrier |
+| [045](decisions/045-login-autostart.md) | User-level login autostart (`hey-my-buddy autostart` CLI and Console Settings toggle) via macOS `LaunchAgent`, Windows `HKCU\...\Run` with windowless `pythonw.exe`, and Linux `systemd --user`, refreshed on install without changing `CONTRACT_VERSION` |
 
 ## Acceptance records
 
