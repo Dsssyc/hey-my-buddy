@@ -34,6 +34,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..errors import BoardError
+from ..install import autostart
 from .console_sessions import BrowserSession, ConsoleSessions, ENTRY_SECONDS, COOKIE_SECONDS
 from .read_cache import ReadCache, encoding_unacceptable, select_encoding
 from . import reads, session_content
@@ -147,6 +148,11 @@ CONSOLE_OPERATIONS = (
 BROWSER_REFUSED_FIELDS = frozenset({"consoleAuthority"})
 
 STATUS_BY_CODE = {
+    "AUTOSTART_UNAVAILABLE": 409,
+    "AUTOSTART_CONFLICT": 409,
+    "AUTOSTART_PATH_TOO_LONG": 400,
+    "AUTOSTART_FAILED": 500,
+    "UPGRADE_IN_PROGRESS": 503,
     "INVALID_ARGUMENT": 400,
     "INVALID_RESPONSE": 502,
     "STATE_INTEGRITY": 500,
@@ -462,6 +468,14 @@ class Console:
         # Network calls must not hold the console lock. The service verifies the
         # console authority again at the operation boundary.
         return self._command(operation, params, session=session)
+
+    def set_autostart(self, params: object, *, session: BrowserSession) -> dict:
+        if not isinstance(params, dict) or set(params) != {"enabled"} or type(params["enabled"]) is not bool:
+            raise BoardError("INVALID_ARGUMENT", "autostart_set requires only a boolean enabled field")
+        with self._lock:
+            self._authenticate(session)
+        change = autostart.enable if params["enabled"] else autostart.disable
+        return change(state_dir=self.store.directory, blocking=False)
 
     def _command(self, operation: str, params: dict, *, session: BrowserSession) -> dict:
         if operation not in CONSOLE_OPERATIONS:
@@ -803,6 +817,11 @@ class Console:
                     return self._nodes_live()
                 if relative == "/api/runtime-version":
                     return self._runtime_version()
+                if relative == "/api/autostart":
+                    try:
+                        return self._json(200, autostart.status(state_dir=console.store.directory))
+                    except BoardError as error:
+                        return self._board_error(error)
                 if relative == "/api/published-version":
                     from .published_version import published_version
                     return self._json(200, published_version())
@@ -971,6 +990,8 @@ class Console:
                     if operation in ACCESS_OPERATIONS:
                         result, self.browser_session = console.access_command(operation, value.get("params", {}), self.browser_session)
                         self.clear_cookie = self.browser_session is None or not console.require_login
+                    elif operation == "autostart_set":
+                        result = console.set_autostart(value.get("params", {}), session=self.browser_session)
                     else:
                         result = console.command(operation, value.get("params", {}), session=self.browser_session)
                 except BoardError as error:

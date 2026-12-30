@@ -208,15 +208,31 @@ def _link_harnesses(target: Path, facts: dict) -> dict:
     return reports
 
 
+def _finish_autostart_sync(state: Path) -> dict:
+    from . import autostart
+    if (state / "upgrade.json").exists():
+        return {"action": "deferred", "reason": "upgrade-journal-present"}
+    try:
+        return autostart.sync_after_install(state)
+    except (BoardError, OSError) as error:
+        failure = error.payload() if isinstance(error, BoardError) else {
+            "code": "AUTOSTART_FAILED", "message": str(error)}
+        return {"action": "failed", "error": failure}
+
+
 def install(params: dict) -> dict:
     schemas.reject_unknown(params, set(), "install")
     if os.environ.get("HMB_AGENT_CREDENTIAL_FILE"):
         raise BoardError("UNAUTHORIZED", "A Worker cannot install the shared skill")
     home = agent_skills_home()
     state = check_state_root(get_state_dir(), create=True)
+    from . import autostart
     from .runtime import runtime_root
     planned_paths = [str(home / SKILL), *(fact["path"] for fact in _link_facts().values() if fact["enabled"]),
                      str(state), str(runtime_root())]
+    autostart_path = autostart.planned_write_path(state)
+    if autostart_path is not None:
+        planned_paths.append(autostart_path)
     from ..protocol.contracts import CONTRACT_VERSION
     print(json.dumps({'contractVersion': CONTRACT_VERSION, 'action': 'install-plan', 'writePaths': planned_paths}), file=sys.stderr, flush=True)
     native_path(home).mkdir(parents=True, exist_ok=True)
@@ -256,6 +272,7 @@ def install(params: dict) -> dict:
                     raise
                 return {'skill': {'path': str(target), 'version': marker['version'], 'contract': marker['contract'], 'placement': 'already-current'},
                         'harnessLinks': links, 'service': {'action': 'none', 'reason': 'same complete generation'}, 'writePaths': planned_paths,
+                        'autostart': _finish_autostart_sync(state),
                         **({'recovery': recovery_result} if recovery_result is not None else {}),
                         'diagnostics': {'skillInstalled': True, 'harnessLinks': links, 'runtimeMaterialized': True,
                                         'launcher': str(target / 'scripts/hey-my-buddy')}}
@@ -314,6 +331,7 @@ def install(params: dict) -> dict:
                 except OSError as error:
                     skill_cleanup_error = f'{previous_skill}: {error}'
             service = {"action": "none", "reason": "the first command starts the installed runtime"}
+        autostart_result = _finish_autostart_sync(state)
     except BoardError as error:
         if recovery_result is not None:
             error.details['recovery'] = recovery_result
@@ -324,7 +342,7 @@ def install(params: dict) -> dict:
         os.close(lock)
     result = {"skill": {"path": str(target), "version": marker["version"], "contract": marker["contract"],
                         "placement": placement},
-              "harnessLinks": links, "service": service,
+              "harnessLinks": links, "service": service, "autostart": autostart_result,
               **({'recovery': recovery_result} if recovery_result is not None else {}),
               **({'skillCleanupError': skill_cleanup_error} if skill_cleanup_error is not None else {})}
     result['writePaths'] = planned_paths

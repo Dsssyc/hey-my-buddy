@@ -28,7 +28,8 @@ class SurfaceTests(unittest.TestCase):
             "accept", "interrupt", "cancel", "console",
         })
         self.assertEqual(set(cli.METHODS), set(HOST_REQUESTS) | set(OPERATIONS_REQUESTS) | set(ROLE_REQUESTS))
-        self.assertEqual(set(transport.METHOD_MAP), set(cli.METHODS) - {"await", "install", "paths", "c4-install", "bridge"})
+        self.assertEqual(set(transport.METHOD_MAP),
+                         set(cli.METHODS) - {"await", "install", "paths", "c4-install", "bridge", "autostart"})
         for retired in ("conclude", "decide", "takeover", "reclaim", "goal-amend", "scope-amend",
                         "workspace-resolve", "status", "result", "events", "wait", "watch",
                         "execution-retry", "execution-acknowledge", "wait-capacity"):
@@ -56,6 +57,29 @@ class SurfaceTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(result['state'], 'stopped')
             self.assertFalse((Path(directory) / 'board.sqlite3').exists())
+
+    def test_autostart_validates_local_requests_and_refuses_execution_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "absent-state"
+            with mock.patch.object(cli, "get_state_dir", return_value=state), \
+                    mock.patch.object(cli, "_call_service", side_effect=AssertionError("must not call")), \
+                    mock.patch("hey_my_buddy.install.autostart.status", return_value={"supported": False}) as status, \
+                    mock.patch("hey_my_buddy.install.autostart.enable", return_value={"enabled": True}) as enable, \
+                    mock.patch("hey_my_buddy.install.autostart.disable", return_value={"enabled": False}) as disable:
+                self.assertEqual(invoke("autostart", {})[0], 0)
+                status.assert_called_once_with(state_dir=state, backend=None)
+                for action, call, expected in (("enable", enable, True), ("disable", disable, False)):
+                    code, result = invoke("autostart", {"action": action})
+                    self.assertEqual((code, result["enabled"]), (0, expected))
+                    call.assert_called_once_with(state_dir=state, backend=None)
+                for params in ({"action": "restart"}, {"action": 1}, {"enabled": True}):
+                    code, result = invoke("autostart", params)
+                    self.assertEqual((code, result["error"]["code"]), (1, "INVALID_ARGUMENT"))
+                document = {"token": "private", "stateDir": str(state), "taskId": "worker"}
+                code, result = invoke("autostart", {}, document=document)
+                self.assertEqual((code, result["error"]["code"]), (1, "FORBIDDEN"))
+                status.assert_called_once()
+                self.assertFalse(state.exists())
 
     def test_mesh_operations_are_owner_commands(self):
         operations = {"mesh-configure", "mesh-invite", "mesh-invite-revoke", "mesh-pair",

@@ -131,6 +131,11 @@ class EmptyRequest(Request):
     """No parameters."""
 
 
+class AutostartRequest(Request):
+    """Inspect or change this installation's login registration."""
+    action: Literal["status", "enable", "disable"] = "status"
+
+
 class C4InstallRequest(Request):
     """Inspect or install the compatible c4 binary on this machine."""
     action: Literal["status", "install"] = "install"
@@ -811,6 +816,7 @@ OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "health": EmptyRequest, "harnesses": HarnessesRequest,
     "harness-set": HarnessSetRequest, "cooling-clear": CoolingClearRequest,
     "runtime": RuntimeRequest, "install": EmptyRequest, "paths": EmptyRequest, "c4-install": C4InstallRequest,
+    "autostart": AutostartRequest,
     "bridge": BridgeRequest,
     "storage-plan": StoragePlanRequest, "storage-apply": StorageApplyRequest,
     "worker-sessions": EmptyRequest,

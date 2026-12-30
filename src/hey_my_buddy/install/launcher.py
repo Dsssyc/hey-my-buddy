@@ -322,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8", newline="\n")
     args = list(sys.argv[1:] if argv is None else argv)
+    state = None
     try:
         clean_host_environment()
         from hey_my_buddy.home import default_state_dir
@@ -338,8 +339,15 @@ def main(argv: list[str] | None = None) -> int:
                 raise BoardError('UPGRADE_IN_PROGRESS', 'Installation verification or recovery is in progress; rerun install to recover an interrupted installation, then retry the same command and identity')
             target = selected_runtime(state)
             if target is not None:
-                from hey_my_buddy.install.runtime import runtime_python
-                python = str(runtime_python(target))
+                from hey_my_buddy.install.runtime import runtime_python, runtime_pythonw
+                interpreter = runtime_python(target)
+                if os.name == 'nt' and Path(sys.executable).stem.lower() == 'pythonw':
+                    from hey_my_buddy.errors import BoardError
+                    from hey_my_buddy.paths import native_path
+                    interpreter = runtime_pythonw(target)
+                    if not native_path(interpreter).is_file():
+                        raise BoardError('ACTIVE_RUNTIME_UNAVAILABLE', 'Selected runtime has no pythonw.exe; reinstall the runtime')
+                python = str(interpreter)
                 environment = runtime_environment(target)
                 if credential is not None:
                     # The source file was read once. Transfer its validated contents
@@ -356,7 +364,23 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:
         from hey_my_buddy.errors import BoardError
         payload = error.payload() if isinstance(error, BoardError) else {'code':'LAUNCH_FAILED', 'message':str(error)}
-        print(json.dumps({'contractVersion': bootstrap_contract_version(), 'error':payload}))
+        if sys.stdout is None and sys.stderr is None:
+            from hey_my_buddy.home import default_state_dir
+            from hey_my_buddy.private_dirs import open_regular_fd
+            try:
+                fd = open_regular_fd((state or default_state_dir()) / 'autostart.log',
+                                     os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, 'wb') as log:
+                    if hasattr(os, 'fchmod'):
+                        os.fchmod(log.fileno(), 0o600)
+                    message = ' '.join(f"{payload['code']}: {payload['message'][:2000]}".splitlines())
+                    line = message.encode('utf-8', errors='replace')[:2047].decode('utf-8', errors='ignore')
+                    log.write(line.encode('utf-8') + b'\n')
+            except (OSError, BoardError):
+                # A failed diagnostic must preserve the launcher exit status.
+                pass
+        else:
+            print(json.dumps({'contractVersion': bootstrap_contract_version(), 'error':payload}))
         return 1
 
 

@@ -1793,6 +1793,7 @@ class PreviewState:
     def __init__(self, *, multinode=False, mesh_topology=False):
         self.multinode = multinode
         self.mesh_topology = mesh_topology
+        self.autostart_enabled = False
         self.mesh_bridges = ([
             {'bridgeId': PREVIEW_BRIDGE_ID, 'label': 'Home Bridge', 'bridge': PREVIEW_BRIDGE,
              'bridgeToken': 'synthetic-preview-token', 'clusterSecret': 'f' * 64, 'seeds': [PREVIEW_SEED]},
@@ -4135,6 +4136,7 @@ def endpoint_lines(port: int) -> tuple[str, ...]:
         f"GET  {base}/api/tasks/{SESSION_ZCODE_OLD[0]}/attempts/{SESSION_ZCODE_OLD[1]}/session",
         f"GET  {base}/api/tasks/{SESSION_DSH[0]}/attempts/{SESSION_DSH[1]}/session",
         f"GET  {base}/api/runtime-version",
+        f"GET  {base}/api/autostart",
         f"POST {base}/api/command  workflow_get · message_list · selection_get · selection_list · "
         f"buddy_list · user_policy_publish · profile_start · macro_task_deletion_preview · macro_task_delete "
         f"(policy and deletion use synthetic state; profile unavailable)",
@@ -4281,6 +4283,11 @@ class PreviewHandler(BaseHTTPRequestHandler):
         with self.state.lock:
             self._read()
 
+    def _autostart(self) -> dict:
+        enabled = self.state.autostart_enabled
+        return {"supported": True, "enabled": enabled, "upToDate": enabled, "mechanism": "launchd",
+                "location": "~/Library/LaunchAgents/io.hey-my-buddy.service.plist", "reason": None}
+
     def _read(self) -> None:
         if not self._trusted_host():
             return
@@ -4298,6 +4305,10 @@ class PreviewHandler(BaseHTTPRequestHandler):
                 return self._json(200, macro_task_page(params, self.state))
             if path == "/api/runtime-version":
                 return self._json(200, runtime_version_report())
+            if path == "/api/autostart":
+                with self.state.lock:
+                    result = self._autostart()
+                return self._json(200, result)
             session_match = re.fullmatch(r"/api/tasks/([A-Za-z0-9._:-]{1,128})/attempts/"
                                          r"([A-Za-z0-9._:-]{1,128})/session", path)
             if session_match:
@@ -4364,7 +4375,14 @@ class PreviewHandler(BaseHTTPRequestHandler):
             return self._error(400, "INVALID_ARGUMENT", "operation is required")
         try:
             with self.state.lock:
-                result = command_result(self.server.scenario, operation, value.get("params", {}), self.state)
+                params = value.get("params", {})
+                if operation == "autostart_set":
+                    if not isinstance(params, dict) or set(params) != {"enabled"} or type(params["enabled"]) is not bool:
+                        raise PreviewError("INVALID_ARGUMENT", "autostart_set requires only a boolean enabled field")
+                    self.state.autostart_enabled = params["enabled"]
+                    result = self._autostart()
+                else:
+                    result = command_result(self.server.scenario, operation, params, self.state)
         except PreviewError as error:
             return self._preview_error(error)
         except Exception:  # noqa: BLE001 - no traceback crosses the boundary

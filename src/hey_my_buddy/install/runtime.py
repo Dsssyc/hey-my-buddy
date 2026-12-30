@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import BoardError
+from ..protocol.service_process import service_creation_flags
 
 RUNTIME_FORMAT = 1
 READY_FILE = "READY.json"
@@ -268,6 +269,11 @@ def runtime_root() -> Path:
 def runtime_python(directory: Path) -> Path:
     """The interpreter inside a materialized runtime on this platform."""
     return Path(directory) / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def runtime_pythonw(directory: Path) -> Path:
+    """The login launcher's windowless interpreter on Windows."""
+    return directory / "venv/Scripts/pythonw.exe" if os.name == "nt" else runtime_python(directory)
 
 
 def runtime_dir(root: Path | None = None, destination: Path | None = None) -> Path:
@@ -627,6 +633,7 @@ def _runtime_site_packages(python: str) -> list[Path]:
         [python, "-I", "-c", "import json, sysconfig; print(json.dumps([sysconfig.get_path(key) "
          "for key in ('purelib', 'platlib')]))"],
         capture_output=True, text=True, encoding="utf-8", check=True, timeout=30,
+        creationflags=service_creation_flags(),
     )
     paths = json.loads(result.stdout)
     if (not isinstance(paths, list) or len(paths) != 2

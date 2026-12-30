@@ -22,6 +22,7 @@ from ..json_codec import canonical_json, decode_strict_json
 from ..private_dirs import ensure_private_dir, open_regular_fd
 from ..private_files import publish_bytes, read_bytes
 from .owned_process import owned_popen
+from .service_process import service_creation_flags
 
 _VERSION = re.compile(r"c4 (\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?")
 _SEED = re.compile(rb"C-Two relay mesh seed (iroh://[0-9a-f]+)\b")
@@ -48,7 +49,8 @@ def _find_c4_binary(c4_path=None):
 def _probe_c4_binary(binary):
     try:
         result = subprocess.run([binary, "--version"], capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=5, check=False)
+                                encoding="utf-8", errors="replace", timeout=5, check=False,
+                                creationflags=service_creation_flags())
     except (OSError, subprocess.TimeoutExpired) as error:
         raise BoardError("C4_UNAVAILABLE", f"Could not run {binary} --version") from error
     observed = result.stdout.strip() or result.stderr.strip()

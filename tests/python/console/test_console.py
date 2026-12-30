@@ -161,6 +161,81 @@ class ConsoleTestCase(BoardTestCase):
 
 
 class ConsoleSecurityTests(ConsoleTestCase):
+    def test_autostart_requires_current_session_and_csrf(self):
+        from hey_my_buddy.install import autostart
+
+        board = self.board()
+        opened, browser = self.open_console(board)
+        csrf = browser.bootstrap()["csrfToken"]
+        unauthenticated = Browser(opened["url"], redeem=False)
+        unauthenticated.prefix = browser.prefix
+        params = {"enabled": True}
+        report = {"supported": True, "enabled": True, "upToDate": True,
+                  "mechanism": "launchd", "location": "fixture.plist", "reason": None}
+        with mock.patch.object(autostart, "status", return_value=report) as status, \
+                mock.patch.object(autostart, "enable", return_value=report) as enable, \
+                mock.patch("hey_my_buddy.console.server.call_operation", side_effect=AssertionError("must stay local")):
+            self.assertEqual(unauthenticated.get("/api/autostart")[0], 401)
+            self.assertEqual(unauthenticated.command("autostart_set", params, csrf=csrf)[0], 401)
+            self.assertEqual(browser.command("autostart_set", params)[0], 403)
+            self.assertEqual(browser.command("autostart_set", params, csrf="forged")[0], 403)
+            status.assert_not_called()
+            enable.assert_not_called()
+            code, headers, body = browser.get("/api/autostart")
+            self.assertEqual((code, headers["cache-control"], json.loads(body)), (200, "no-store", report))
+            status.assert_called_once_with(state_dir=board.directory)
+            cookie = browser.cookie
+            code, _, body = browser.command("autostart_set", params, csrf=csrf)
+            self.assertEqual((code, json.loads(body)), (200, {"ok": True, "result": report}))
+            self.assertEqual(browser.cookie, cookie)
+            enable.assert_called_once_with(state_dir=board.directory, blocking=False)
+
+    def test_autostart_cookie_free_strict_params_and_upgrade_fence(self):
+        from hey_my_buddy.install import autostart
+
+        self.require_login = False
+        board = self.board()
+        _opened, browser = self.open_console(board)
+        csrf = browser.bootstrap()["csrfToken"]
+        disabled = {"supported": True, "enabled": False, "upToDate": False,
+                    "mechanism": "windows-run", "location": "fixture", "reason": None}
+
+        def disable_unlocked(**options):
+            self.assertFalse(board.console._lock._is_owned())
+            return disabled
+
+        with mock.patch.object(autostart, "status", return_value=disabled) as status, \
+                mock.patch.object(autostart, "disable", side_effect=disable_unlocked) as disable, \
+                mock.patch.object(autostart, "enable", side_effect=BoardError(
+                    "CONFLICT", "An installation is in progress; retry shortly")) as enable:
+            code, headers, body = browser.get("/api/autostart")
+            self.assertEqual((code, json.loads(body)), (200, disabled))
+            self.assertNotIn("set-cookie", headers)
+            for params in ({}, {"enabled": 0}, {"enabled": 1}, {"enabled": "true"},
+                           {"enabled": True, "extra": False}, [False]):
+                with self.subTest(params=params):
+                    code, _, body = browser.command("autostart_set", params, csrf=csrf)
+                    self.assertEqual((code, json.loads(body)["error"]["code"]), (400, "INVALID_ARGUMENT"))
+            disable.assert_not_called()
+            enable.assert_not_called()
+            code, headers, body = browser.command("autostart_set", {"enabled": False}, csrf=csrf)
+            self.assertEqual((code, json.loads(body)["result"]), (200, disabled))
+            self.assertNotIn("set-cookie", headers)
+            disable.assert_called_once_with(state_dir=board.directory, blocking=False)
+            code, _, body = browser.command("autostart_set", {"enabled": True}, csrf=csrf)
+            self.assertEqual((code, json.loads(body)["error"]["code"]), (409, "CONFLICT"))
+            enable.assert_called_once_with(state_dir=board.directory, blocking=False)
+            journal = board.directory / "upgrade.json"
+            journal.touch()
+            try:
+                self.assertEqual(browser.get("/api/autostart")[0], 503)
+                code, _, body = browser.command("autostart_set", {"enabled": False}, csrf=csrf)
+                self.assertEqual((code, json.loads(body)["error"]["code"]), (503, "UPGRADE_IN_PROGRESS"))
+            finally:
+                journal.unlink()
+            status.assert_called_once()
+            disable.assert_called_once()
+
     def test_inbound_revoke_keeps_relay_peer_while_outbound_remains(self):
         board = self.board()
         peer, peer_board, bridge = (str(uuid.uuid4()) for _ in range(3))
@@ -1137,6 +1212,7 @@ class ConsoleDecisionBrowseTests(ConsoleTestCase):
                         "mesh_approve", "mesh_reject", "mesh_discover"}
         self.assertTrue(set(CONSOLE_OPERATIONS).isdisjoint(retired_mesh))
         self.assertTrue((set(preview.ALLOWED_OPERATIONS) - retired_mesh) <= set(CONSOLE_OPERATIONS))
+        self.assertNotIn("autostart_set", preview.ALLOWED_OPERATIONS)
         self.assertIn("message_list", preview.ALLOWED_OPERATIONS)
         self.assertEqual(preview.validate_fixtures(), [])
         nodes = preview.console_snapshot("nodes", True)["executionNodes"]
@@ -1148,6 +1224,20 @@ class ConsoleDecisionBrowseTests(ConsoleTestCase):
                          (f"node-{preview.EXECUTION_NODE_ID[:4]}", "local", "shared", None))
         self.assertEqual((remote["userAlias"], remote["accountScope"], remote["peerBoardId"]),
                          (None, "separate", preview.REMOTE_BOARD_ID))
+        with preview.PreviewHTTPServer(("127.0.0.1", 0), assets=self.directory,
+                                       scenario="nodes", verbose=False) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                browser = Browser(f"http://127.0.0.1:{server.server_port}")
+                csrf = preview.SYNTHETIC_CSRF
+                self.assertFalse(json.loads(browser.get("/api/autostart")[2])["enabled"])
+                self.assertEqual(browser.command("autostart_set", {"enabled": 1}, csrf=csrf)[0], 400)
+                self.assertEqual(browser.command("autostart_set", {"enabled": True}, csrf=csrf)[0], 200)
+                self.assertTrue(json.loads(browser.get("/api/autostart")[2])["enabled"])
+            finally:
+                server.shutdown()
+                thread.join()
 
 
 if __name__ == "__main__":

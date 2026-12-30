@@ -135,6 +135,9 @@ def main(argv: list[str] | None = None, *, credential_document=_NO_CREDENTIAL_DO
             elif args.method == "c4-install":
                 from ..install.c4_install import install
                 result = install(wire)
+            elif args.method == "autostart":
+                from ..install.autostart import run_cli
+                result = run_cli(parsed.action, state_dir=state_dir)
             elif args.method == "bridge":
                 from ..protocol.bridge_supervisor import run
                 result = run(wire, state_dir=state_dir, on_ready=lambda ready: print(_dumps(ready), flush=True))
