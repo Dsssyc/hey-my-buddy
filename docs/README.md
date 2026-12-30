@@ -104,6 +104,7 @@ Each ADR records the decision at its own point in time, with its dated amendment
 | [041](decisions/041-directed-mesh-pairing-and-c4-rc8.md) | Initiator-directed pairing (`hmb-pair://`), seamless one-way to bidirectional upgrade, real invite countdown/revocation, peer auth-revocation sync and `c4 0.9.0-rc.8` |
 | [042](decisions/042-flat-worker-outcome-and-same-session-router-corrections.md) | Flat three-field Worker outcome contract (`v3`, schema 52), single active Worker request form, ZCode/DSH same-session format corrections, explicit no-fence prompts and `taskNextOffset` |
 | [043](decisions/043-remote-managed-workspaces-and-project-attribution.md) | Local-only project attribution, five-value local/remote `checkout` (`worktree`/`scratch`/`macro`), configurable node `workspaceRoot`, ASCII readable managed allocations, zero-RPC global `storage-plan`, per-macro remote clearing and schema 53 |
+| [044](decisions/044-router-selection-submit-tool-and-zcode-mcp-readiness.md) | Router selection private tool delivery (`submit_decision`) across all five harnesses, single-ledger atomic commit, protocol 21 byte-bounded validation, `router-no-answer` tool-evidence hardening and ZCode MCP readiness barrier |
 
 ## Acceptance records
 
