@@ -52,7 +52,7 @@
 ## `c-two 0.13.0rc9` 与 `c4 0.9.0-rc.9` 兼容性与模型无关套件验证
 
 - **真实 `c4 0.9.0-rc.9` 二进制验证：** 下载并校验官方 `c4-aarch64-apple-darwin`（`16,095,936` 字节，SHA-256 `1bd8e5c215ec85df72e69c3f62d929ac89e58450036318cf333868ed652a3ff2`）与 `c4-x86_64-pc-windows-msvc.exe`（`22,227,456` 字节，SHA-256 `ea96fc863cf5bc6c0780906552eea4c1c89935c265a7b239200e618a76335f71`），在 `c-two[fastdb]==0.13.0rc9` 与真实 `c4 0.9.0-rc.9` 下跑通 `protocol.test_c4_relay`（`29.3 s`）与 `blackboard.service.test_mesh_real_c4`（`20.8 s`），零跳过通过；确认 `contract_signatures.json` 仅因 `CONTRACT_VERSION` 升至 `0.90.0` 而更新 4 个 `Node*` 描述符摘要，其余 AST、Payload 与事实摘要未变。
-- **全量离线与浏览器检查：** 在提交 `0.90.0` 之前执行全量 `uv run --frozen python -m hey_my_buddy.cli.checks --jobs 6`（真实 `c4 0.9.0-rc.9` 在 `PATH` 内），全部 `477 / 477` 份 Python 测试文件（`6,554` 项运行、`36` 项平台跳过，含真实 `c4 0.9.0-rc.9` 套件零跳过）与前端套件（`tsc --noEmit`、`134` 份 Vitest 共 `1,627` 项及生产静态资产字节一致校验）一次通过，私有根清场退出码 `0`；随后执行全量无头 Chromium Playwright 套件 `npm --prefix apps/console run test:browser`，全部 `1,258 / 1,258` 项检查通过。双机实装结果待安装完成后记入 [安装记录目录](../installs/)。
+- **全量离线与浏览器检查：** 在提交 `0.90.0` 之前执行全量 `uv run --frozen python -m hey_my_buddy.cli.checks --jobs 6`（真实 `c4 0.9.0-rc.9` 在 `PATH` 内）与全量无头 Chromium Playwright 套件 `npm --prefix apps/console run test:browser`（`1,258 / 1,258` 通过）；连同随 `0.90.0` 合并的 3 项远端派发／取消／退避修复（`d420e50f3`、`aaaf3abfc`）合计 `478 / 478` 份 Python 测试文件（`6,563` 项运行、`36` 项平台跳过，真实 `c4 0.9.0-rc.9` 零跳过）与前端套件（`tsc --noEmit`、`134` 份 Vitest 共 `1,627` 项及生产静态资产字节一致校验）全绿，双机与公共桥接器实装及首次实战路由观察记入 [0.90.0 安装记录](../installs/0.90.0.md)。
 
 ## 验证的边界
 
