@@ -208,6 +208,51 @@ class SessionContentTests(ConsoleTestCase, WorkflowTestCase):
         ended = self.get(browser, route + f'?after={cursor}')
         self.assertEqual((ended['events'], ended['state'], ended['stopped']), ([appended], 'ended', stopped))
 
+    def test_session_page_projects_only_an_accepted_router_submission(self):
+        board, browser, route, _, _, _, _ = self.fixture(count=2)
+        running = self.get(browser, route)
+        decision = {'buddyId': None, 'domainNodeId': None, 'taskType': 'change',
+                    'note': 'No suitable candidate', 'evidence': []}
+        accepted = {'callId': 'submit-1', 'decision': decision}
+        submission = {'status': 'ok', 'decisionCallId': accepted['callId'], 'decision': decision}
+        for name, result, expected in (
+            ('accepted', submission, accepted),
+            ('worker', {'status': 'ok', 'turn': {'outcome': {'disposition': 'completed'}}}, None),
+            ('failed', {**submission, 'status': 'error'}, None),
+            ('rejected', {**submission, 'code': 'answer-shape'}, None),
+            ('unsubmitted', {'status': 'error', 'code': 'router-no-answer'}, None),
+            ('empty call ID', {**submission, 'decisionCallId': ''}, None),
+            ('non-object decision', {**submission, 'decision': []}, None),
+        ):
+            with self.subTest(name=name):
+                report = AdapterOutcome(status='ok', result=result, shutdown_confirmed=True).to_report()
+                with board.store.db.write() as connection:
+                    connection.execute("UPDATE attempts SET execution_state='finished', result_json=?, result_form=?",
+                                       (json.dumps(report), 'current-report-v2'))
+                for query in ('?limit=1', f'?after={running["after"]}'):
+                    page = self.get(browser, route + query)
+                    self.assertEqual(page['state'], 'ended')
+                    if expected is None:
+                        self.assertEqual(set(page), set(running))
+                    else:
+                        self.assertEqual(page['acceptedDecision'], expected)
+
+    def test_remote_session_redacts_the_accepted_decision(self):
+        board, browser, route, _, _, _, run = self.fixture(count=1)
+        remote_root = '/checkout/remote-fixture'
+        decision = {'note': f'Read {remote_root}/report.md'}
+        report = AdapterOutcome(status='ok', shutdown_confirmed=True, result={
+            'status': 'ok', 'decisionCallId': 'submit-1', 'decision': decision,
+        }).to_report()
+        with board.store.db.write() as connection:
+            connection.execute("UPDATE attempts SET execution_state='finished', result_json=?, result_form=?",
+                               (json.dumps(report), 'current-report-v2'))
+        owner = session_content.tasks.identity(board.store, run['runId'], 'session-attempt')
+        with mock.patch.object(session_content.tasks, 'identity',
+                               return_value={**owner, 'remote': True, 'checkout_root': remote_root}):
+            page = self.get(browser, route)
+        self.assertEqual(page['acceptedDecision'], {'callId': 'submit-1', 'decision': {'note': 'Read ./report.md'}})
+
     def test_empty_and_partial_header_pages_keep_polling_until_events_arrive(self):
         _, browser, route, path, _, _, _ = self.fixture()
         for body in (b'', b'{"protocol":'):

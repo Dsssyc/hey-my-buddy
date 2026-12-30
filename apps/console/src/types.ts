@@ -265,7 +265,7 @@ type Decision = {
   buddyId: string | null;
   reason: Reason | null;
   note: string | null;
-  evidence?: { kind: "annotation" | "preference" | "file"; ref: string }[] | null;
+  evidence?: { kind: "annotation" | "preference" | "statistics" | "summary" | "modelProfile" | "file"; ref: string }[] | null;
   createdAt: string;
   updatedAt?: string;
   routingMode?: RoutingMode | null;

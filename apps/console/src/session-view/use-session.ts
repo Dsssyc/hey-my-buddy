@@ -60,7 +60,8 @@ export function useSession(client: SessionClient, taskId: string, attemptId: str
           const startsMidCall = page.events[0]?.update.sessionUpdate === "tool_call_update";
           const earlier = startsMidCall && page.hasEarlier ? await read({ before: page.before }, controller).catch(() => null) : null;
           if (controller.signal.aborted) return;
-          update(() => ({ ...page, before: earlier?.before ?? page.before, hasEarlier: earlier?.hasEarlier ?? page.hasEarlier,
+          update(() => ({ ...page, acceptedDecision: earlier?.acceptedDecision ?? page.acceptedDecision,
+            before: earlier?.before ?? page.before, hasEarlier: earlier?.hasEarlier ?? page.hasEarlier,
             events: earlier ? [...records(earlier), ...records(page)] : records(page), change: "initial" }));
           return;
         }
@@ -68,6 +69,7 @@ export function useSession(client: SessionClient, taskId: string, attemptId: str
           const page = await read({ after: cursor }, controller);
           if (controller.signal.aborted) return;
           update(previous => ({ ...previous!, state: page.events.length < SESSION_PAGE_SIZE ? page.state : "running", stopped: page.stopped, coverage: page.coverage, after: page.after,
+            acceptedDecision: page.acceptedDecision ?? previous!.acceptedDecision,
             events: page.events.length ? [...previous!.events, ...records(page)] : previous!.events, change: "later" }));
           received ||= page.events.length > 0;
           cursor = page.after;
@@ -120,6 +122,7 @@ export function useSession(client: SessionClient, taskId: string, attemptId: str
     try {
       const page = await read({ before: latest.current.before }, controller);
       if (!controller.signal.aborted) update(previous => ({ ...previous!, before: page.before, hasEarlier: page.hasEarlier,
+        acceptedDecision: page.acceptedDecision ?? previous!.acceptedDecision,
         events: [...records(page), ...previous!.events], change: "earlier" }));
     } catch (failure) {
       if (!controller.signal.aborted && !isAbortError(failure)) setEarlierError(failure);

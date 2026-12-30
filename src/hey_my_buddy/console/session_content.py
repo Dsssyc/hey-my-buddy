@@ -51,6 +51,10 @@ def read(store, task_id: str, attempt_id: str, params: dict) -> dict:
     stopped = result.get('sessionRecordFailure')
     response = {'state': 'ended' if owner['execution_state'] == 'finished' else 'running',
                 'stopped': stopped, 'coverage': {kind: declaration.to_payload() for kind, declaration in session_coverage(harness).items()}}
+    call_id, decision = result.get('decisionCallId'), result.get('decision')
+    if (result.get('status') == 'ok' and 'code' not in result
+            and isinstance(call_id, str) and call_id and isinstance(decision, dict)):
+        response['acceptedDecision'] = {'callId': call_id, 'decision': decision}
     path = private_dirs.session_record_path(store.directory, owner['session_group_id'], attempt_id)
     try:
         page = read_raw_page(path, params)

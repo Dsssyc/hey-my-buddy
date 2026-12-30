@@ -15,7 +15,11 @@ const coverageStatus = z.discriminatedUnion("status", [
 ]);
 export const sessionContentKinds = ["messages", "reasoning", "tool-input", "tool-output", "plan"] as const;
 const coverage = z.record(z.enum(sessionContentKinds), coverageStatus);
-const page = z.object({ state: z.enum(["running", "ended"]), stopped: reason.nullable(), coverage, events: z.array(notification), before: z.number().int().nonnegative(), after: z.number().int().nonnegative(), hasEarlier: z.boolean() });
+const page = z.object({
+  state: z.enum(["running", "ended"]), stopped: reason.nullable(), coverage, events: z.array(notification),
+  before: z.number().int().nonnegative(), after: z.number().int().nonnegative(), hasEarlier: z.boolean(),
+  acceptedDecision: z.object({ callId: z.string().min(1), decision: z.json() }).optional(),
+});
 export type JsonValue = z.infer<ReturnType<typeof z.json>>;
 export type SessionPage = z.infer<typeof page>;
 export type SessionEvent = z.infer<typeof notification>;

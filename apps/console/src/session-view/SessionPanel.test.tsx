@@ -61,6 +61,26 @@ function renderPanel(client: SessionClient) {
   return render(<TooltipProvider><I18nextProvider i18n={i18n}><SessionPanel client={client} taskId="task" attemptId="attempt" harness="zcode" taskText="任务" checkoutRoot="/project" active/></I18nextProvider></TooltipProvider>);
 }
 
+it("uses the verified call when a final poll adds the decision without adding events", async () => {
+  const call = (toolCallId: string, title: string, status: string) => ({
+    sessionId: "attempt", update: { sessionUpdate: "tool_call", toolCallId, title, kind: "other", status },
+  });
+  const events = [
+    call("rejected", "submit_decision", "failed"),
+    call("accepted", "Submit a routing decision", "completed"),
+    event("Done."),
+  ];
+  const decision = { buddyId: "chosen", note: "Verified routing decision", evidence: [{ kind: "modelProfile", ref: "fixture-model" }] };
+  const session = vi.fn().mockResolvedValueOnce({ ...page(0, events.length, false), state: "running", events })
+    .mockResolvedValueOnce({ ...page(events.length, 0, false), acceptedDecision: { callId: "accepted", decision } });
+  const { container } = renderPanel({ session });
+  const answer = await screen.findByText(decision.note);
+  expect(answer.closest('[data-session-row="answer"]')?.getAttribute("data-session-block")).toBe("tool:accepted");
+  expect(container.querySelectorAll('[data-session-row="answer"]')).toHaveLength(1);
+  expect(screen.getByText("Done.").closest('[data-session-row="note"]')).toBeTruthy();
+  expect(container.querySelector('[data-session-tool="tool:rejected"] [data-status="failed"]')).toBeTruthy();
+});
+
 describe("reaching the top of the transcript", () => {
   it("reads the earlier page once, announces it quietly and stops at the beginning", async () => {
     let deliverEarlier!: (value: unknown) => void;

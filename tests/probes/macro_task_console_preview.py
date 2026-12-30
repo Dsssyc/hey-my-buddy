@@ -295,6 +295,14 @@ SESSION_LONG = ("preview-run-a1", "att-a1-2")
 SESSION_VERY_LONG = ("preview-run-a1-h1", "att-h1-2")
 SESSION_RUNNING = ("preview-run-a3", "att-a3-1")
 SESSION_ROUTER = ("preview-run-a1-router", "att-router-a1")
+SESSION_ROUTER_DECISION = {
+    "callId": "router-submit-accepted",
+    "decision": {
+        "domainNodeId": "preview-domain-ui", "taskType": "change",
+        "buddyId": "dsh:deepseek-official:deepseek-flash:max", "note": "合成任务由 DeepSeek Flash 执行。",
+        "evidence": [{"kind": "modelProfile", "ref": "deepseek-flash"}],
+    },
+}
 SESSION_ROUTER_REVIEW = ("preview-run-a2-router-abstention", "att-router-a2-abstention")
 SESSION_CLAUDE = ("preview-run-b10", "att-b10-1")
 SESSION_ZCODE = ("preview-run-b1", "att-b1-2")
@@ -2068,13 +2076,19 @@ def session_events(pair: tuple[str, str]) -> list[dict]:
     if pair == SESSION_MACRO_REMOTE:
         return [session_event(attempt_id, "agent_message_chunk", content=session_text("远端计算完成，固定结果已交付。"))]
     if pair == SESSION_ROUTER:
+        title = "mcp__hey_my_buddy_snapshot__submit_decision"
+        accepted_id = SESSION_ROUTER_DECISION["callId"]
         return [session_event(attempt_id, "user_message_chunk",
                               content=session_text("ROLE: Router buddy\n为合成任务选择执行 buddy。")),
-                session_event(attempt_id, "agent_message_chunk",
-                              content=session_text(json.dumps({"domainNodeId": "preview-domain-ui", "taskType": "change", "buddyId": "dsh:deepseek-official:deepseek-flash:max",
-                                                               "note": "合成任务由 DeepSeek Flash 执行。",
-                                                               "evidence": ["符合本次合成路由约束。"]},
-                                                              ensure_ascii=False)))]
+                session_event(attempt_id, "tool_call", toolCallId="router-submit-rejected", title=title,
+                              kind="other", status="in_progress", rawInput={"buddyId": "outside-candidates"}),
+                session_event(attempt_id, "tool_call_update", toolCallId="router-submit-rejected", status="failed",
+                              rawOutput={"response": {"error": {"code": "router-out-of-bounds", "remainingRetries": 3}}}),
+                session_event(attempt_id, "tool_call", toolCallId=accepted_id, title=title,
+                              kind="other", status="in_progress", rawInput=SESSION_ROUTER_DECISION["decision"]),
+                session_event(attempt_id, "tool_call_update", toolCallId=accepted_id, status="completed",
+                              rawOutput={"response": {"data": {"accepted": True}}}),
+                session_event(attempt_id, "agent_message_chunk", content=session_text("Done."))]
     if pair == SESSION_ROUTER_REVIEW:
         return [session_event(attempt_id, "user_message_chunk",
                               content=session_text("ROLE: Router buddy\nReview the synthetic Claude-only routing request.")),
@@ -2123,6 +2137,10 @@ def session_coverage(pair: tuple[str, str]) -> dict:
 
 def session_page(pair: tuple[str, str], params: dict[str, int], state: PreviewState) -> dict:
     """Page by JSONL byte boundaries, with bounded future appends for the running fixture."""
+    metadata = {"state": "running" if pair == SESSION_RUNNING else "ended",
+                "coverage": session_coverage(pair), "stopped": None}
+    if pair == SESSION_ROUTER:
+        metadata["acceptedDecision"] = SESSION_ROUTER_DECISION
     events = session_events(pair) + (state.session_appends if pair == SESSION_RUNNING else [])
     start = len(session_line(SESSION_HEADER))
     boundaries = [start]
@@ -2131,8 +2149,7 @@ def session_page(pair: tuple[str, str], params: dict[str, int], state: PreviewSt
     cursor = params.get("before", params.get("after"))
     if cursor == 0:
         if "before" in params:
-            return {"state": "running" if pair == SESSION_RUNNING else "ended", "coverage": session_coverage(pair),
-                    "events": [], "before": 0, "after": 0, "hasEarlier": False, "stopped": None}
+            return {**metadata, "events": [], "before": 0, "after": 0, "hasEarlier": False}
         cursor = start
     if cursor is not None and cursor not in boundaries:
         raise PreviewError("INVALID_ARGUMENT", "Session offset is outside the event area or not a line boundary")
@@ -2153,9 +2170,8 @@ def session_page(pair: tuple[str, str], params: dict[str, int], state: PreviewSt
     else:
         last = boundaries.index(cursor) if cursor is not None else len(events)
         first = max(0, last - limit)
-    return {"state": "running" if pair == SESSION_RUNNING else "ended", "coverage": session_coverage(pair),
-            "events": events[first:last], "before": boundaries[first], "after": boundaries[last],
-            "hasEarlier": first > 0, "stopped": None}
+    return {**metadata, "events": events[first:last], "before": boundaries[first], "after": boundaries[last],
+            "hasEarlier": first > 0}
 
 
 def session_read(task_id: str, attempt_id: str, params: dict[str, int], state: PreviewState) -> dict:
