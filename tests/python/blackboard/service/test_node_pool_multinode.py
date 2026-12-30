@@ -88,7 +88,7 @@ class NodePoolTests(BoardTestCase):
     def test_scheduler_observes_active_dispatch_when_the_name_refresh_loses_contact(self):
         scheduler = self.remote_scheduler()
         scheduler.client.call.side_effect = BoardError("NODE_CONTROL_UNAVAILABLE", "Remote node is offline")
-        dispatch = {"attempt_id": "attempt"}
+        dispatch = {"attempt_id": "attempt", "dispatch_state": "accepted", "ledger_id": self.info["ledgerId"]}
         with patch.object(self.store, "dispatch_snapshots", return_value=[dispatch]), \
              patch.object(scheduler, "_observe") as observe:
             scheduler._reconcile()
@@ -100,7 +100,8 @@ class NodePoolTests(BoardTestCase):
     def test_scheduler_refreshes_original_name_without_displacing_another_display_name(self):
         self.store.rename_node(FIXTURE_NODE_ID, "Workshop")
         scheduler = self.remote_scheduler()
-        self.enterContext(patch.object(self.store, "dispatch_snapshots", return_value=[{"attempt_id": "attempt"}]))
+        self.enterContext(patch.object(self.store, "dispatch_snapshots", return_value=[
+            {"attempt_id": "attempt", "dispatch_state": "accepted", "ledger_id": self.info["ledgerId"]}]))
         self.enterContext(patch.object(scheduler, "_observe"))
 
         def reconcile(name):
@@ -196,7 +197,7 @@ class NodePoolTests(BoardTestCase):
         with patch.object(ExecutionScheduler, "_reconcile", reconcile), \
              patch.object(ExecutionScheduler, "_admit_available", lambda self: admitted.set()), \
              patch.object(self.store, "dispatch_snapshots", return_value=[
-                 {"task_id": "task", "attempt_id": "attempt", "generation": 1}]), \
+                 {"task_id": "task", "attempt_id": "attempt", "generation": 1, "dispatch_state": "accepted"}]), \
              patch.object(ExecutionScheduler, "_send_stop",
                           lambda self, *a, **k: stopped.set() if self.node.is_local else None):
             scheduler.start()
@@ -243,7 +244,7 @@ class NodePoolTests(BoardTestCase):
             stop_finished.set()
 
         stopper = Thread(target=stop, daemon=True)
-        row = {"task_id": "task", "attempt_id": "attempt", "generation": 1}
+        row = {"task_id": "task", "attempt_id": "attempt", "generation": 1, "dispatch_state": "accepted"}
         with patch.object(ExecutionScheduler, "_reconcile", reconcile), \
              patch.object(ExecutionScheduler, "_send_stop", send_stop), \
              patch.object(self.store, "dispatch_snapshots", return_value=[row]):
