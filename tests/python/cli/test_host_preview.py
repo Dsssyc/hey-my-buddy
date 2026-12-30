@@ -487,7 +487,19 @@ class SessionFixtureTest(unittest.TestCase):
                 self.assertEqual(run["attempts"][0]["buddy"], recorded["routing"]["routerBuddy"])
                 updates = [event["update"] for event in preview.session_events(pair)]
                 self.assertTrue(updates[0]["content"]["text"].startswith("ROLE: Router buddy"))
-                answer = json.loads(updates[-1]["content"]["text"])
+                if pair == preview.SESSION_ROUTER:
+                    page = preview.session_page(pair, {}, preview.PreviewState())
+                    accepted = page["acceptedDecision"]
+                    self.assertEqual(preview.SESSION_ROUTER_DECISION, accepted)
+                    answer = accepted["decision"]
+                    self.assertEqual("Done.", updates[-1]["content"]["text"])
+                    submit_calls = [update for update in updates if update["sessionUpdate"] == "tool_call"
+                                    and update["title"].endswith("__submit_decision")]
+                    self.assertEqual(["router-submit-rejected", accepted["callId"]],
+                                     [call["toolCallId"] for call in submit_calls])
+                    self.assertEqual(answer, submit_calls[-1]["rawInput"])
+                else:
+                    answer = json.loads(updates[-1]["content"]["text"])
                 self.assertEqual(buddy_id, answer["buddyId"])
                 self.assertTrue(answer["note"])
                 self.assertTrue(answer["evidence"])

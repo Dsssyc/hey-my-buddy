@@ -58,16 +58,16 @@
 
 ## 考虑过的方案
 
-- **仅在原有纯文本终答路径上修补（补 `"modelProfile"`、放宽 `MAX_NOTE`、放开 `FastCorrection` 到 3 轮并允许 `router-out-of-bounds` 重试）。** 最强理由是改动最小、零契约变更、无需工具调用后的短收尾步。未采用：无法从根源消除无原生 Schema 通道上的必填字段遗漏（`7 / 14`）与前缀文本（`5 / 14`），每次纠偏仍消耗完整新 turn 上下文重发；对无同会话纠错的 Claude 仍需冷启进程。
-- **仅对 ZCode、DSH 与 Antigravity 启用 `submit_decision`，Codex 与 Claude 保留原生 `outputSchema`。** 最强理由是 Codex 与 Claude 在原生 Schema 通道上语法错极少且省去收尾步。未采用：违背 `0.x` 单一机制原则，被迫长期维护两套并存的交付、校验与纠偏实现，且 Codex 与 Claude 仍无法在回合内即时自纠候选或领域拼写与探索样本越界。
+- **仅在原有纯文本终答路径上修补（补 `"modelProfile"`、放宽 `MAX_NOTE`、放开 `FastCorrection` 到 3 轮并允许 `router-out-of-bounds` 重试）。** 最强理由是改动最小、零契约变更、无需工具调用后的短结束步。未采用：无法从根源消除无原生 Schema 通道上的必填字段遗漏（`7 / 14`）与前缀文本（`5 / 14`），每次纠偏仍消耗完整新 turn 上下文重发；对无同会话纠错的 Claude 仍需冷启进程。
+- **仅对 ZCode、DSH 与 Antigravity 启用 `submit_decision`，Codex 与 Claude 保留原生 `outputSchema`。** 最强理由是 Codex 与 Claude 在原生 Schema 通道上语法错极少且省去结束步。未采用：违背 `0.x` 单一机制原则，被迫长期维护两套并存的交付、校验与纠偏实现，且 Codex 与 Claude 仍无法在回合内即时自纠候选或领域拼写与探索样本越界。
 - **保留独立的 `submitted-decision.json` 文件存放已接受决策。** 最强理由是不依赖从原生工具调用参数反推规范化决策，结果与账本物理分离。未采用：引入双文件提交崩溃窗口（结果文件先落盘而账本未追加会导致重提交 `FileExistsError`），且与已保存完整 `arguments` 并受 `argsDigest` 与 HMAC 保护的原生调用重复；协议 21 不改写字段值，单账本原子提交更简洁、更稳健。
 - **本期一并将维护面（`maintain`）迁入 `submit_maintenance`。** 最强理由是可同步删除 `MaintenanceCorrection` 与维护面纯文本终答，并将 `missingReads` 反馈前移到回合内。未采用：维护面当前已达 `30 / 30`（100%），其 `stage_answer` 依赖黑板实时 SQLite 查询与跨轮增量暂存；塞入无凭据的 `snapshot_mcp` 会打破只读隔离。
 - **ZCode 固定等待 `process/mcpTelemetry`（`kind == "session_startup"`）作为 MCP 就绪条件（方案 Z2）。** 最强理由是构成客户端已完成本轮 MCP 启动的严格协议证明，零跨管道窗口。未采用：ZCode CLI `0.18.0` 在 `none` 档仍会初始化全部内置插件与用户 MCP，本机 7 个服务固定耗时 `1.2–1.4 s`，且用户若配置慢或不可达的外部 MCP 会将每次路由与 Worker 拖慢至其超时上限；方案 Z1 以自有 `mcp-ready.json` 加短宽限兼容 `session_startup` 抢跑，在零耦合外部服务的前提下解决核心启动竞态。
-- **在 `submit_decision` 接受后由驱动立刻中断或强杀 harness 以省去模型收尾步。** 最强理由是省去模型回复短结束语的最后一步。未采用：会破坏五家 harness 的完整 `tokenUsage` 归档与 `streamComplete` 正常流结证据。
+- **在 `submit_decision` 接受后由驱动立刻中断或强杀 harness 以省去模型结束步。** 最强理由是省去模型回复短结束语的最后一步。未采用：会破坏五家 harness 的完整 `tokenUsage` 归档与 `streamComplete` 正常流结证据。
 
 ## 影响
 
 - **收益。** 从机制上根除纯文本 JSON 终答引发的缺字段、前缀说明、语法错与漏枚举问题，并允许候选或领域拼写失误与探索样本误判在同回合内零冷启自纠；五家 harness 收敛为单一 `submit_decision` 签名账本交付与单一校验真源，删除 `FastCorrection` 与多处重复解析代码且无双文件窗口；堵住黑板 `router-no-answer` 跳过工具证据核验的漏洞；修复 ZCode MCP 启动竞态、Worker 观察器前置缺失与参数槽工具标记误判；控制台准确呈现结构化路由决策卡。
-- **代价。** `router_selection.VERSION` 升至 `21`、`CONTRACT_VERSION` 升至 `0.90.0`（SQLite 保持 schema `53` 无需数据迁移），跨契约安装需排空活跃执行与排队中的自主工作并同步升级 Mesh 双端节点；每次路由选择在 `submit_decision` 接受后增加一次前缀缓存命中的收尾步；需配套改造执行结果投影、五家驱动与控制台会话视图。
+- **代价。** `router_selection.VERSION` 升至 `21`、`CONTRACT_VERSION` 升至 `0.90.0`（SQLite 保持 schema `53` 无需数据迁移），跨契约安装需排空活跃执行与排队中的自主工作并同步升级 Mesh 双端节点；每次路由选择在 `submit_decision` 接受后增加一次前缀缓存命中的结束步；需配套改造执行结果投影、五家驱动与控制台会话视图。
 - **冲突核查结论。** 已显式列明对 ADR-035 第 5、6、8 条与 ADR-042 第 3、4 条的修订，严守 ADR-007（0.x 无兼容外观与单一校验边界）、ADR-021（不破坏历史封存与路由证据平面）、ADR-023（声明能力与复用原生路径）、ADR-025（AST 跨侧导入门禁）、ADR-030（不改写用户 harness 配置）与 ADR-031（跨契约停服围栏）；与长期协作约定无冲突。
-- **验证边界。** 本决定仅落盘为架构决策文档，尚未修改源码、递增 `0.90.0` 或安装至日常环境；实施后须跑通全量 Python 与前端检查、控制台无头浏览器与像素核验，并经受控原生探针实测下列尚未验证的外部 CLI 行为后再作交叉审查与装机结论：（1）Codex 省略 `outputSchema` 与 Claude Code 省略 `--json-schema` 挂载 `hey_my_buddy_snapshot` 的真实事件流、`contentItems` / `is_error` 错误包装与 `streamComplete`；（2）DSH 与 Antigravity 在大数据量合法参数下的 `rawInput` 完整回显与错误状态映射；（3）五家 harness 在模型传入违反 `inputSchema` 参数时是否发生客户端本地拒收并发出无签名调用事件；（4）ZCode CLI `0.18.0` 是否存在可回读已注册 MCP 工具的客户端 RPC，以及 `submit_decision` 接受后收尾步的实际延迟与成功率。
+- **验证边界。** 本决定仅落盘为架构决策文档，尚未修改源码、递增 `0.90.0` 或安装至日常环境；实施后须跑通全量 Python 与前端检查、控制台无头浏览器与像素核验，并经受控原生探针实测下列尚未验证的外部 CLI 行为后再作交叉审查与装机结论：（1）Codex 省略 `outputSchema` 与 Claude Code 省略 `--json-schema` 挂载 `hey_my_buddy_snapshot` 的真实事件流、`contentItems` / `is_error` 错误包装与 `streamComplete`；（2）DSH 与 Antigravity 在大数据量合法参数下的 `rawInput` 完整回显与错误状态映射；（3）五家 harness 在模型传入违反 `inputSchema` 参数时是否发生客户端本地拒收并发出无签名调用事件；（4）ZCode CLI `0.18.0` 是否存在可回读已注册 MCP 工具的客户端 RPC，以及 `submit_decision` 接受后结束步的实际延迟与成功率。

@@ -41,7 +41,7 @@
 
 - **受控原生探针（付费／原生调用前逐次请开发者批准）**：
   1. ZCode CLI `0.18.0` 零模型调用探针：核查是否存在客户端已注册 MCP 工具读回 RPC，并验证方案 Z1 就绪屏障在冷启动与重连路径上的稳定性。
-  2. 五家 harness 受控原生探针：覆盖缺必填字段、错误类型、未知字段、非法枚举、过长文本、超量引用及同回合随后合法提交，实测 `contentItems`/`is_error`/`rawInput` 回显、空终段文本流结与收尾延迟；若任一家本地拒收并发出无签名调用事件，按 ADR-044 第 5 条统一放宽对外 `inputSchema`（绝不豁免 `verify_calls`）。
+  2. 五家 harness 受控原生探针：覆盖缺必填字段、错误类型、未知字段、非法枚举、过长文本、超量引用及同回合随后合法提交，实测 `contentItems`/`is_error`/`rawInput` 回显、空终段文本流结与结束步延迟；若任一家本地拒收并发出无签名调用事件，按 ADR-044 第 5 条统一放宽对外 `inputSchema`（绝不豁免 `verify_calls`）。
 - **收口与升版**：
   - 全量跑通 `uv run --frozen python -m hey_my_buddy.cli.checks` 与控制台 Playwright 套件。
   - 委派 `Mastra` 做一轮只读交叉审查并自主筛选收口。
