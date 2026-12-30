@@ -4,8 +4,8 @@ import type { NodesLive } from "./types";
 export const emptyLive: NodesLive = {
   boardId: "00000000-0000-4000-8000-000000000048",
   bridges: [],
-  c4: { available: true, version: "0.9.0-rc.8", pinnedVersion: "0.9.0-rc.8",
-    minimumVersion: "0.9.0-rc.8", source: "private" },
+  c4: { available: true, version: "0.9.0-rc.9", pinnedVersion: "0.9.0-rc.9",
+    minimumVersion: "0.9.0-rc.9", source: "private" },
   inboundPeers: [], inboundExecutions: [], activeExecutionsByNode: {}, activeInvites: [], authRevokedNodeIds: [],
   workspaceRoot: null,
 };

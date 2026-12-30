@@ -113,9 +113,9 @@ class LeadStopPreviewTests(unittest.TestCase):
                           for bridge in live['bridges']},
                          {preview.PREVIEW_BRIDGE_ID: {preview.REMOTE_NODE_ID},
                           preview.SECOND_BRIDGE_ID: {preview.BRIDGE_NODE_ID}})
-        self.assertEqual(live['c4'], {'available': True, 'version': '0.9.0-rc.8',
-                                      'pinnedVersion': '0.9.0-rc.8',
-                                      'minimumVersion': '0.9.0-rc.8', 'source': 'private'})
+        self.assertEqual(live['c4'], {'available': True, 'version': '0.9.0-rc.9',
+                                      'pinnedVersion': '0.9.0-rc.9',
+                                      'minimumVersion': '0.9.0-rc.9', 'source': 'private'})
         self.assertEqual(nodes[preview.REMOTE_NODE_ID]['bridgeId'], preview.PREVIEW_BRIDGE_ID)
         self.assertEqual(nodes[preview.BRIDGE_NODE_ID]['bridgeId'], preview.SECOND_BRIDGE_ID)
 

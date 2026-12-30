@@ -464,7 +464,7 @@ it("counts remote outbound work on the local card excluding local-node attempts"
 
 it("keeps Add Bridge reachable on a clean canvas, shows the component install hint, and removes jargon from the UI", async () => {
   const user = userEvent.setup();
-  const live: NodesLive = { ...liveMesh, c4: { ...liveMesh.c4, available: false, pinnedVersion: "0.9.0-rc.8" } };
+  const live: NodesLive = { ...liveMesh, c4: { ...liveMesh.c4, available: false, pinnedVersion: "0.9.0-rc.9" } };
   open(live);
   const stage = document.querySelector('[data-slot="mesh-stage"]') as HTMLElement;
   expect(stage.querySelector(".mesh-hud")).toBeNull();
@@ -480,7 +480,7 @@ it("keeps Add Bridge reachable on a clean canvas, shows the component install hi
   expect(stage.textContent).not.toContain("个人信任网格");
   expect(stage.textContent).not.toContain("滚轮缩放");
   expect(stage.textContent).toContain("hey-my-buddy c4-install");
-  expect(stage.textContent).toContain("0.9.0-rc.8");
+  expect(stage.textContent).toContain("0.9.0-rc.9");
   await user.click(within(stage).getByRole("button", { name: "添加桥接" }));
   const inspector = screen.getByLabelText("节点检查器");
   const headings = [...inspector.querySelectorAll("h3")].map(el => el.textContent);

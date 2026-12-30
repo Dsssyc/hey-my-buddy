@@ -32,7 +32,7 @@ _UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 
 
 def _selected_path(peer: dict) -> dict | None:
-    """Extract the active transport path from real c4 0.9.0-rc.8 /_peers connection telemetry."""
+    """Extract the active transport path from real c4 0.9.0-rc.8+ /_peers connection telemetry."""
     connections = peer.get("connections")
     if not isinstance(connections, list):
         return None

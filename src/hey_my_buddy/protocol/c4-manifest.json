@@ -1,13 +1,13 @@
 {
-  "version": "0.9.0-rc.8",
-  "minimumVersion": "0.9.0-rc.8",
-  "baseUrl": "https://github.com/world-in-progress/c-two/releases/download/c4-v0.9.0-rc.8/",
+  "version": "0.9.0-rc.9",
+  "minimumVersion": "0.9.0-rc.9",
+  "baseUrl": "https://github.com/world-in-progress/c-two/releases/download/c4-v0.9.0-rc.9/",
   "platforms": {
-    "darwin-arm64": {"filename": "c4-aarch64-apple-darwin", "bytes": 16028064, "sha256": "08355cc0c7144c3e1d248db0a6ccd08adeb9b3d105c8d08a82be81925d5f96c5"},
-    "darwin-x64": {"filename": "c4-x86_64-apple-darwin", "bytes": 17620472, "sha256": "6d6d9f43df92bfaa168f64b87c99af82887b1b463be61a9f89f17802b59baafa"},
-    "linux-arm64": {"filename": "c4-aarch64-unknown-linux-gnu", "bytes": 18121072, "sha256": "af649696e26bb1027a46fb423ab17dffc5fb8fe212b545893ff859754b9f883c"},
-    "linux-x64": {"filename": "c4-x86_64-unknown-linux-gnu", "bytes": 20504464, "sha256": "58cc0ef06aa8abbc12377ef407eb478478eebf414253107229e4ad944b7d0319"},
-    "win32-arm64": {"filename": "c4-aarch64-pc-windows-msvc.exe", "bytes": 18857984, "sha256": "c7a4f8cf54d32f7a944c06d745d7607ac89352b88c7b6c47fd65475b0d4b8601"},
-    "win32-x64": {"filename": "c4-x86_64-pc-windows-msvc.exe", "bytes": 22186496, "sha256": "f36c1eb371e2d44605136a53c0324078d07139bb65e2679c334f760a6f6ddc6b"}
+    "darwin-arm64": {"filename": "c4-aarch64-apple-darwin", "bytes": 16095936, "sha256": "1bd8e5c215ec85df72e69c3f62d929ac89e58450036318cf333868ed652a3ff2"},
+    "darwin-x64": {"filename": "c4-x86_64-apple-darwin", "bytes": 17667336, "sha256": "c783904d111b13e25dda6935edaef796c47fb1c79752c6a9997f66ea4166cc55"},
+    "linux-arm64": {"filename": "c4-aarch64-unknown-linux-gnu", "bytes": 18252224, "sha256": "04a7475046fa246c141e88fc2606524c5ca49a21ac2b17d753e42cbff593662c"},
+    "linux-x64": {"filename": "c4-x86_64-unknown-linux-gnu", "bytes": 20584968, "sha256": "97f38437a00acdd77d8014aedced07a332aaca3375a1fbf007421889436d7a96"},
+    "win32-arm64": {"filename": "c4-aarch64-pc-windows-msvc.exe", "bytes": 18975232, "sha256": "55ea022b73d87e4c999afd6eafbc97594628ae98ae614c120480235bd7444bca"},
+    "win32-x64": {"filename": "c4-x86_64-pc-windows-msvc.exe", "bytes": 22227456, "sha256": "ea96fc863cf5bc6c0780906552eea4c1c89935c265a7b239200e618a76335f71"}
   }
 }

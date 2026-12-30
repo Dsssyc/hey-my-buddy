@@ -501,8 +501,8 @@ def workspace_root_view(path: str | None) -> dict:
 def nodes_live(state: PreviewState | None = None) -> dict:
     bridges = bridge_views(state)
     result = {"boardId": PREVIEW_BOARD_ID, 'bridges': bridges,
-              'c4': {'available': True, 'version': '0.9.0-rc.8', 'pinnedVersion': '0.9.0-rc.8',
-                     'minimumVersion': '0.9.0-rc.8', 'source': 'private'}, "inboundPeers": [],
+              'c4': {'available': True, 'version': '0.9.0-rc.9', 'pinnedVersion': '0.9.0-rc.9',
+                     'minimumVersion': '0.9.0-rc.9', 'source': 'private'}, "inboundPeers": [],
               "inboundExecutions": [], "activeExecutionsByNode": {}, "activeInvites": [], "authRevokedNodeIds": [],
               "workspaceRoot": workspace_root_view(state.workspace_root if state is not None else None)}
     if state is None or not bridges:
