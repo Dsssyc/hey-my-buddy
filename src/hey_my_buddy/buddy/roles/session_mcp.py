@@ -29,6 +29,7 @@ from ...private_files import read_text
 from ...json_codec import canonical_json, decode_strict_json
 from ...protocol.turn_output import MAX_OUTCOME_BYTES
 from . import worker_services
+from .snapshot_mcp import publish_mcp_ready
 
 
 def respond(message: dict, configuration: dict) -> dict | None:
@@ -62,7 +63,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     args = parser.parse_args()
-    configuration = json.loads(read_text(Path(args.config)))
+    config_path = Path(args.config)
+    configuration = json.loads(read_text(config_path))
+    ready = False
     while raw := sys.stdin.buffer.readline(MAX_OUTCOME_BYTES + 16384):
         try:
             message = decode_strict_json(raw)
@@ -72,6 +75,9 @@ def main() -> int:
             if response is not None:
                 sys.stdout.buffer.write((canonical_json(response) + "\n").encode("utf-8"))
                 sys.stdout.buffer.flush()
+                if not ready and message.get("method") == "tools/list":
+                    publish_mcp_ready(config_path.parent)
+                    ready = True
         except (ValueError, TypeError, KeyError, RecursionError):
             return 1
     return 0

@@ -14,6 +14,7 @@ from hey_my_buddy.buddy.harnesses.session_receipts import (
     ReceiptError,
     refusal_shaped,
     sign_receipt,
+    snapshot_result_failed,
     verify_inquiry_receipt,
     verify_receipt,
     verify_tool_refusal,
@@ -26,6 +27,20 @@ from hey_my_buddy.json_codec import decode_strict_json
 # against this set, never a fixed global one.
 MOUNTED_TOOLS = ("hey_my_buddy_checkpoint", "hey_my_buddy_answer_inquiry", "hey_my_buddy_finish_turn")
 
+
+class SnapshotResultTests(unittest.TestCase):
+    def test_malformed_wrappers_have_no_failure_status(self):
+        for wrapper in (
+            {"contentItems": [{"type": "inputText", "text": "{}"}]},
+            {"success": True, "contentItems": []},
+            {"success": True, "contentItems": [{"text": "{}"}]},
+            {"success": True, "contentItems": [{"type": "inputText"}]},
+            {"success": True, "contentItems": [None]},
+            {"success": True, "contentItems": ["{}"]},
+            {"success": True, "content": [{}]},
+        ):
+            with self.subTest(wrapper=wrapper):
+                self.assertIsNone(snapshot_result_failed(wrapper))
 
 
 class ReceiptTests(unittest.TestCase):

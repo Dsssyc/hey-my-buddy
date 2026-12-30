@@ -9,6 +9,7 @@ receipt, late-answer and held-queue choreography.
 """
 import json
 from inquiry_queue import InquiryQueue
+from mcp import list_private_tools
 import hashlib
 import os
 import subprocess
@@ -416,6 +417,7 @@ def handle_message(message):
     global pending_create, workspace, mcp, session_id, selection, prompt_input_id, sequence, permission_mode, plan_active
     if "method" not in message:
         if pending_create:
+            list_private_tools(mcp)
             send({"id": pending_create, "result": snapshot()})
             pending_create = None
         return

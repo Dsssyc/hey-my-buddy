@@ -12,6 +12,7 @@ The finish receipt is minted by the real private MCP bridge, exactly like
 import hashlib
 import json
 from inquiry_queue import InquiryQueue
+from mcp import list_private_tools
 import os
 import subprocess
 import sys
@@ -181,6 +182,7 @@ for line in sys.stdin:
     elif method == "session/create":
         workspace = params.get("workspace") or {}
         mcp = params.get("mcpServers") or []
+        list_private_tools(mcp)
         requested_mode = params.get("mode", "build")
         plan_active = requested_mode == "plan"
         permission_mode = "build" if plan_active else requested_mode
@@ -192,6 +194,7 @@ for line in sys.stdin:
         assert stored["sessionId"] == params["sessionId"]
         session_id, selection, permission_mode = stored["sessionId"], stored["selection"], stored["permissionMode"]
         plan_active = False
+        list_private_tools(mcp)
         send({"id": request_id, "result": snapshot()})
     elif method == "session/setMode":
         assert params == {"sessionId": session_id, "mode": params["mode"]}

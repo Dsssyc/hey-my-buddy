@@ -364,7 +364,7 @@ def snapshot_result_failed(raw: object) -> bool | None:
     """
     try:
         return _snapshot_transport(raw)[1]
-    except ValueError:
+    except (ValueError, KeyError, TypeError, IndexError):
         return None
 
 

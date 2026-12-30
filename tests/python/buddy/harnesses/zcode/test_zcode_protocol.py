@@ -893,7 +893,8 @@ class NativeConnectionShapeTests(unittest.TestCase):
         connection.messages.put({"id": 17, "result": {}})
         connection.responses = {index: {"result": {}} for index in range(1, 17)}
         connection.ordinal = 0
-        connection._pump()
+        connection.after_pump = lambda: None
+        connection.pump()
         self.assertEqual(len(connection.responses), 17)
 
 

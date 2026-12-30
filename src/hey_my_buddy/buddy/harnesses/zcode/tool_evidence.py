@@ -69,6 +69,8 @@ def carries_tool_marker(value) -> bool:
         if (any(isinstance(kind, str) and kind.startswith(
                 ('tool', 'agent.', 'permission.', 'userInput.', 'subagent.', 'workflow.')) for kind in kinds)
                 or value.get('toolCallId') is not None or value.get('role') == 'tool'
+                or any(value.get(key) not in (None, False, "")
+                       for key in ("parentToolCallId", "childToolCallId", "childSessionId"))
                 or any(key in value and value[key] is not None
                        and not (type(value[key]) is int and value[key] == 0)
                        for key in ('toolCalls', 'toolCallCount'))
@@ -444,7 +446,8 @@ class ZcodeToolFacts:
 
     def explains_tool_frame(self, message: dict, *, read: bool) -> bool:
         params = message.get("params")
-        if not isinstance(params, dict) or _child_tool_frame(params):
+        if (not isinstance(params, dict) or _child_tool_frame(params)
+                or carries_tool_marker({k: v for k, v in message.items() if k not in ("method", "params")})):
             return False
         method = message.get("method")
         identity = _identity_of(params)
@@ -527,17 +530,36 @@ class ZcodeToolFacts:
                     and self._allowed_tool(name, read=read)):
                 return False
             rest_params = {k: v for k, v in params.items() if k != "payload"}
-            rest_payload = {k: v for k, v in payload.items() if k not in ("kind", "toolCallId", "toolName")}
+            fields = {"kind", "toolCallId", "toolName"}
+            if payload["kind"] == "tool_call" and name in self.session_tools:
+                fields.update(("input", "arguments"))
+            rest_payload = {k: v for k, v in payload.items() if k not in fields}
             return not carries_tool_marker(rest_params) and not carries_tool_marker(rest_payload)
         if kind != "tool.updated":
             return False
-        ids = payload.get("toolCallIds") if payload.get("kind") == "batch" else [payload.get("toolCallId")]
+        phase = payload.get("kind")
+        if phase == "batch":
+            ids = payload.get("toolCallIds")
+            fields = {"toolCallIds"}
+        elif phase in ("scheduled", "started", "progress", "result", "error"):
+            call_id = _tool_call_id(payload)
+            name = self._names.get((*root, call_id))
+            if payload.get("toolName") not in (None, name):
+                return False
+            ids = [call_id]
+            fields = {"toolCallId", "toolName"}
+            if phase in ("scheduled", "started", "progress") and name in self.session_tools:
+                # The identified call's arguments are model data. Only this
+                # slot is opaque to the native tool-marker scan.
+                fields.update(("input", "arguments"))
+        else:
+            return False
         if not (isinstance(ids, list) and bool(ids) and all(
                 isinstance(call_id, str) and (*root, call_id) in names
                 and self._allowed_tool(self._names.get((*root, call_id)), read=read) for call_id in ids)):
             return False
         rest_params = {k: v for k, v in params.items() if k not in ("payload", "type")}
-        rest_payload = {k: v for k, v in payload.items() if k not in ("toolCallId", "toolCallIds", "toolName")}
+        rest_payload = {k: v for k, v in payload.items() if k not in fields}
         return not carries_tool_marker(rest_params) and not carries_tool_marker(rest_payload)
 
     @property

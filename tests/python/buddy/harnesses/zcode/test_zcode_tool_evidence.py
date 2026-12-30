@@ -9,6 +9,7 @@ assertions against the same server.
 from __future__ import annotations
 
 import json
+import inspect
 import os
 import tempfile
 import textwrap
@@ -17,6 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 from buddy.harnesses.fixture_selection import select_fixture
+from buddy.harnesses.zcode.fixtures.mcp import list_private_tools
 
 from hey_my_buddy.protocol import tool_evidence
 from hey_my_buddy.buddy.harnesses.base import ExecutionContext, NoToolStructuredRequest
@@ -36,8 +38,9 @@ BINDING = {"harness": "zcode", "taskId": "task-1", "attemptId": "attempt-1", "ge
 ROOT = {"sessionId": "s-1", "turnId": "t-1"}
 
 FAKE = '''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 from pathlib import Path
+''' + inspect.getsource(list_private_tools) + '''
 sys.stdin.reconfigure(encoding='utf-8')
 if '--version' in sys.argv:
     print('fixture-0.16.9'); sys.exit(0)
@@ -89,6 +92,8 @@ for line in sys.stdin:
         else:
             assert p['toolAllowlist'] == [] and p['mcpServers'] == []
             assert p['offPeakToolEnabled'] is False and p['dynamicWorkflowEnabled'] is False
+        if p.get('mcpServers'):
+            list_private_tools(p['mcpServers'])
         session += 1; workspace = p['workspace']; subscribed = False; closed = False; prompt_count = 0; messages = []
         result = {'session':{'sessionId':f's-{session}','sessionKind':'interactive','workspace':workspace},
           'settings':{'model':{'available':[{'ref':{'providerId':provider,'modelId':'fixture-model'},
@@ -388,6 +393,35 @@ class ProjectionTests(unittest.TestCase):
                     fragment = frame({"kind": kind, "toolCallId": "call", "toolName": None},
                                      kind="model.streaming")
                     self.assertTrue(facts.explains_tool_frame(fragment, read=read))
+
+    def test_only_mounted_call_arguments_are_opaque_to_tool_marker_detection(self):
+        from copy import deepcopy
+        from hey_my_buddy.buddy.harnesses.zcode.native_run import _Classifier, _RunFacts
+
+        name = "mcp__hey_my_buddy_snapshot__query_task"
+        facts = ZcodeToolFacts(dict(BINDING), state_dir=self.state_dir, session_tools=(name,))
+        facts.add_root("s-1", "t-1")
+        for event_type, phase in (("model.streaming", "tool_call"), ("tool.updated", "scheduled")):
+            for slot in ("input", "arguments"):
+                call = {"kind": phase, "toolCallId": "call", "toolName": name,
+                        slot: {"evidence": [{"kind": "tool", "toolCallId": "model-data"}]}}
+                message = frame(call, kind=event_type)
+                facts.observe(message)
+                for where, extra in ((None, {}), ("outer", {"toolCallId": "hidden"}),
+                                     ("params", {"extra": {"type": "tool.unrecognized"}}),
+                                     ("payload", {"extra": {"childToolCallId": "child"}}),
+                                     ("payload", {"toolCallIds": ["unknown"]})):
+                    with self.subTest(event_type=event_type, slot=slot, where=where, extra=extra):
+                        candidate = deepcopy(message)
+                        envelope = {"outer": candidate, "params": candidate["params"],
+                                    "payload": candidate["params"]["payload"]}
+                        if where is not None:
+                            envelope[where].update(extra)
+                        run_facts = _RunFacts()
+                        classifier = _Classifier(run_facts)
+                        if not facts.explains_tool_frame(candidate, read=False):
+                            classifier.observe(candidate)
+                        self.assertEqual(run_facts.markers, int(where is not None))
 
     def test_metadata_start_counts_for_the_observer_but_still_requires_a_canonical_start(self):
         name = "mcp__hey_my_buddy_snapshot__query_task"
@@ -1044,11 +1078,11 @@ class NoToolReceiptWiringTests(FakeAppServerTests):
         expired_at_prompt = []
         original_pump = native_run.NativeConnection._pump
 
-        def pump(connection):
+        def pump(connection, wait_seconds):
             if not expired_at_prompt and ready.exists() and ready.read_text(encoding="utf-8"):
                 expired_at_prompt.append(True)
                 connection.deadline = time.monotonic() - 1
-            return original_pump(connection)
+            return original_pump(connection, wait_seconds)
 
         with mock.patch.dict(os.environ, {**self.environment, "HMB_ZCODE_TEST_CASE": "timeout"}, clear=True), \
                 mock.patch.object(native_run.NativeConnection, "_pump", pump):

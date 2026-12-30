@@ -47,6 +47,7 @@ from ....json_codec import canonical_json, decode_strict_json
 from ....private_dirs import ensure_private_dir
 from ....paths import native_path
 from ....private_files import read_bytes
+from ...roles.snapshot_mcp import MCP_READY_NAME
 from ...roles.turn_io import private_json
 from ...roles.attention import AttentionRecorder
 from ..snapshot_mount import snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
@@ -129,6 +130,9 @@ from ....harness_selection import environment_for
 
 _END_FACTS_FILE = "run-end-facts.json"
 _NATIVE_STDERR_FILE = "native.stderr.log"
+_MCP_READY_TIMEOUT = 10.0
+_MCP_STARTUP_GRACE = 0.5
+_MCP_READY_POLL_INTERVAL = 0.02
 
 
 def _model_settings(snapshot: dict) -> dict:
@@ -898,6 +902,69 @@ def _open_root(connection: NativeConnection, workspace: dict, *, create_params: 
     return connection.call("session/create", {"workspace": workspace, **create_params})
 
 
+class _McpStartup:
+    """Retain startup facts before the opening RPC confirms the root session."""
+
+    def __init__(self, config_path: str | None):
+        self.marker = native_path(Path(config_path).with_name(MCP_READY_NAME)) if config_path else None
+        self.sessions: dict[str, tuple[float, bool]] = {}
+
+    def observe(self, message: dict, _ordinal: int) -> None:
+        if self.marker is None or message.get("method") != "process/mcpTelemetry":
+            return
+        params = message.get("params")
+        if not isinstance(params, dict) or params.get("kind") != "session_startup":
+            return
+        session_id = params.get("sessionId")
+        if not isinstance(session_id, str) or not session_id:
+            return
+        first_seen, failed = self.sessions.get(session_id, (time.monotonic(), False))
+        count = params.get("failedCount")
+        reports_failure = (type(count) is int and count > 0) or params.get("status") == "failed"
+        self.sessions[session_id] = (first_seen, failed or reports_failure)
+
+    def wait(self, connection: NativeConnection, session_id: str) -> None:
+        if self.marker is None:
+            return
+        execution_end = connection.deadline
+        ready_deadline = time.monotonic() + _MCP_READY_TIMEOUT
+        timeout_message = "the private MCP service did not publish its tools/list readiness marker"
+        failure_message = "ZCode reported MCP startup failure before the private tools were ready"
+        while True:
+            if connection.cancelled.is_set():
+                raise NativeError("cancelled", "the owned ZCode execution was cancelled")
+            if self.marker.is_file():
+                return
+            now = time.monotonic()
+            if now >= execution_end:
+                raise NativeRpcError("timeout", "the owned ZCode execution exceeded its deadline")
+            startup = self.sessions.get(session_id)
+            # The startup notification (even with an unrelated user MCP failure)
+            # can reach this pipe before our private MCP carrier finishes
+            # publishing its marker after flushing tools/list.
+            limit = min(ready_deadline, execution_end)
+            if startup is not None:
+                limit = min(limit, startup[0] + _MCP_STARTUP_GRACE)
+            remaining = limit - now
+            if remaining <= 0:
+                if startup is not None and startup[1]:
+                    raise NativeError("mcp-startup-failed", failure_message)
+                raise NativeError("mcp-ready-timeout", timeout_message)
+            # Reverse-request responses share the readiness limit if native
+            # input is blocked while the connection is pumping.
+            connection.deadline = limit
+            try:
+                connection.pump(wait_seconds=min(remaining, _MCP_READY_POLL_INTERVAL))
+            except NativeRpcError as error:
+                if error.code == "timeout" and limit < execution_end:
+                    if startup is not None and startup[1]:
+                        raise NativeError("mcp-startup-failed", failure_message) from error
+                    raise NativeError("mcp-ready-timeout", timeout_message) from error
+                raise
+            finally:
+                connection.deadline = execution_end
+
+
 def _configure_root(connection: NativeConnection, *, session_id: str, snapshot: dict,
                     spec: dict, mode: str, classifier: _Classifier, state: _RunState,
                     on_configured: Callable[[str, dict], None]) -> None:
@@ -1331,6 +1398,7 @@ def _final_message_rounds(*, connection: NativeConnection, request: RunRequest,
     else:
         create_params = {"mode": _session_mode(), "mcpServers": []}
     state.create_params = create_params
+    startup = _McpStartup(request.snapshot_query.config_path if request.snapshot_query is not None else None)
     protocol: NoToolProtocol | None = None
     usage: ZcodeAttemptUsage | None = None
 
@@ -1339,6 +1407,7 @@ def _final_message_rounds(*, connection: NativeConnection, request: RunRequest,
         state.configured = True
 
     def observe(message: dict, ordinal: int) -> None:
+        startup.observe(message, ordinal)
         tools.observe(message)
         _project_session(session, state, message)
         first_output = False
@@ -1362,6 +1431,7 @@ def _final_message_rounds(*, connection: NativeConnection, request: RunRequest,
     session_id = _checked_root_session(snapshot, request.cwd, previous=None, mode="initial",
                                        require_interactive=False)
     outcome.session_id = session_id
+    startup.wait(connection, session_id)
     protocol = NoToolProtocol(session_id, tools=tools, on_unknown=connection.on_unknown)
     outcome.last_protocol = protocol
     _configure_root(connection, session_id=session_id, snapshot=snapshot, spec=buddy_spec(request),
@@ -1405,7 +1475,8 @@ def _micro_task_turn(*, connection: NativeConnection, request: RunRequest, servi
     mode, previous = _continuation_of(request)
     create_params = {"mode": _session_mode(), "mcpServers": list(mount.mcp_servers)}
     state.create_params = create_params
-    snapshot = None
+    startup = _McpStartup(mount.bridge_config_path if mount.mcp_servers else None)
+    connection.observe = startup.observe
     if mode == "native-session":
         outcome.binding_path = native_root / (hashlib.sha256(previous.encode()).hexdigest() + ".json")
         try:
@@ -1419,8 +1490,8 @@ def _micro_task_turn(*, connection: NativeConnection, request: RunRequest, servi
     else:
         snapshot = _open_root(connection, workspace, create_params=create_params)
     state.session_opened = True
-    # The per-run observers exist before the session opens; the session
-    # identity is bound onto them the moment the root is opened.
+    # Worker turn evidence is bound only after the checked session is ready
+    # and configured.
     outcome.projection = ActivityProjection(None)
     outcome.attempt_usage = ZcodeAttemptUsage(None, resumed=mode == "native-session")
     outcome.usage_rounds.append(outcome.attempt_usage)
@@ -1444,6 +1515,7 @@ def _micro_task_turn(*, connection: NativeConnection, request: RunRequest, servi
         state.inquiry = outcome.inquiry_bridge.report()
 
     def observe(message: dict, ordinal: int) -> None:
+        startup.observe(message, ordinal)
         if outcome.evidence is None:
             return
         # Projection precedes everything and keeps every observed
@@ -1521,6 +1593,7 @@ def _micro_task_turn(*, connection: NativeConnection, request: RunRequest, servi
     try:
         session_id = _checked_root_session(snapshot, request.cwd, previous=previous, mode=mode,
                                            require_interactive=True)
+        startup.wait(connection, session_id)
         _configure_root(connection, session_id=session_id, snapshot=snapshot, spec=buddy_spec(request),
                         mode=mode, classifier=classifier, state=state, on_configured=note_configured)
         bind_worker_session(session_id)

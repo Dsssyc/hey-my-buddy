@@ -3,8 +3,11 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+import os
 from pathlib import Path
+import stat
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import ANY, patch
 
@@ -13,10 +16,59 @@ from hey_my_buddy.buddy.harnesses.snapshot_mount import (
     mounted_micro_task_coverage, mounted_snapshot, prepare_snapshot_mount,
 )
 from hey_my_buddy.buddy.harnesses.session_receipts import ReceiptError, SNAPSHOT_MCP_SERVER_NAME
+from hey_my_buddy.buddy.roles import session_mcp
 from hey_my_buddy.buddy.roles.snapshot_mcp import SnapshotService, serve
 from hey_my_buddy.json_codec import canonical_json, decode_strict_json
 from hey_my_buddy.private_files import publish_bytes, publish_snapshot
 from hey_my_buddy.protocol.snapshot_query import SnapshotQuery
+
+
+class McpReadinessPublicationTests(unittest.TestCase):
+    def test_both_carriers_publish_once_after_flushing_the_listing(self):
+        for carrier in ("snapshot", "session"):
+            with self.subTest(carrier=carrier), TemporaryDirectory() as directory:
+                root = Path(directory)
+                marker = root / "mcp-ready.json"
+                source = BytesIO(b"".join(canonical_json(item).encode() + b"\n" for item in (
+                    {"jsonrpc": "2.0", "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 4, "method": "ping"},
+                )))
+                flushed = []
+
+                class Wire(BytesIO):
+                    def flush(self):
+                        super().flush()
+                        reply = decode_strict_json(self.getvalue().splitlines()[-1])
+                        published = (marker.read_bytes(), marker.stat()) if marker.exists() else None
+                        flushed.append((reply, published))
+
+                wire = Wire()
+                if carrier == "snapshot":
+                    query = SnapshotQuery({"task": "fixture", "domainNodes": [], "buddies": [], "preferences": []})
+                    serve(SnapshotService(query, root, {}), source, wire)
+                else:
+                    config = root / "finish-bridge.json"
+                    publish_bytes(config, b'{"toolNames":["hey_my_buddy_finish_turn"]}')
+                    with patch("sys.argv", ["session-mcp", "--config", str(config)]), patch.object(
+                        session_mcp, "sys", SimpleNamespace(stdin=SimpleNamespace(buffer=source),
+                                                            stdout=SimpleNamespace(buffer=wire))
+                    ):
+                        self.assertEqual(session_mcp.main(), 0)
+                self.assertEqual([reply["id"] for reply, _ in flushed], [1, 2, 3, 4])
+                self.assertIsNone(flushed[0][1])
+                self.assertIsNone(flushed[1][1])
+                self.assertTrue(flushed[1][0]["result"]["tools"])
+                first, first_stat = flushed[2][1]
+                last, last_stat = flushed[3][1]
+                self.assertEqual(first, b'{"ready":true}')
+                self.assertEqual(last, first)
+                self.assertEqual((last_stat.st_ino, last_stat.st_mtime_ns),
+                                 (first_stat.st_ino, first_stat.st_mtime_ns))
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(last_stat.st_mode), 0o600)
 
 
 class SnapshotServiceTests(unittest.TestCase):

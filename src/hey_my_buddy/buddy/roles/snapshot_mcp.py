@@ -7,7 +7,7 @@ import sys
 
 from ... import locking, private_dirs
 from ...json_codec import canonical_json, decode_strict_json
-from ...private_files import read_snapshot, read_text
+from ...private_files import publish_bytes, read_snapshot, read_text
 from ...protocol.snapshot_query import QueryError, SnapshotQuery
 from ...protocol.tool_evidence import TOOL_EVIDENCE_UNVERIFIED
 from ..harnesses.session_receipts import (
@@ -19,6 +19,7 @@ from ..harnesses.session_receipts import (
     verify_snapshot_reply,
 )
 
+MCP_READY_NAME = "mcp-ready.json"
 _LEDGER_NAME = "snapshot-queries.jsonl"
 _MCP_PREFIX = f"mcp__{SNAPSHOT_MCP_SERVER_NAME}__"
 _MAX_REQUEST_BYTES = 64 * 1024
@@ -229,9 +230,16 @@ def _rpc(service: SnapshotService, request: dict) -> dict | None:
     return {**response, "result": result}
 
 
+def publish_mcp_ready(directory: Path) -> None:
+    """Publish the flushed tools/list fact once per private configuration directory."""
+    publish_bytes(directory / MCP_READY_NAME, b'{"ready":true}', immutable=True)
+
+
 def serve(service: SnapshotService, source, destination) -> None:
     """Serve newline-framed MCP on binary streams."""
+    ready = False
     while line := source.readline(_MAX_REQUEST_BYTES + 1):
+        listed = False
         if len(line) > _MAX_REQUEST_BYTES:
             while line and not line.endswith(b"\n"):
                 line = source.readline(_MAX_REQUEST_BYTES + 1)
@@ -245,9 +253,13 @@ def serve(service: SnapshotService, source, destination) -> None:
                 reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
             else:
                 reply = _rpc(service, request)
+                listed = reply is not None and "result" in reply and request["method"] == "tools/list"
         if reply is not None:
             destination.write(canonical_json(reply).encode() + b"\n")
             destination.flush()
+            if listed and not ready:
+                publish_mcp_ready(service.ledger.parent)
+                ready = True
 
 
 if __name__ == "__main__":

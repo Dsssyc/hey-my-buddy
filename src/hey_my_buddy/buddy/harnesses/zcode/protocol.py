@@ -714,7 +714,7 @@ class NativeConnection:
         except (OSError, ValueError):
             raise NativeError("transport-error", "the native app server input closed") from None
 
-    def pump(self) -> None:
+    def pump(self, *, wait_seconds: float = 0.2) -> None:
         """Dispatch feedback after each I/O step, including a call's reply wait.
 
         Reverse requests record facts and finish their same-id refusal before
@@ -722,18 +722,18 @@ class NativeConnection:
         waiting call without bypassing the refusal or the attention recorder.
         """
         try:
-            self._pump()
+            self._pump(wait_seconds)
         finally:
             self.after_pump()
 
-    def _pump(self) -> None:
+    def _pump(self, wait_seconds: float) -> None:
         if self.cancelled.is_set():
             raise NativeError("cancelled", "the owned ZCode execution was cancelled")
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise NativeRpcError("timeout", "the owned ZCode execution exceeded its deadline")
         try:
-            message = self.messages.get(timeout=min(remaining, 0.2))
+            message = self.messages.get(timeout=min(remaining, wait_seconds))
         except queue.Empty:
             return
         if message is None:
