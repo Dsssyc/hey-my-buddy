@@ -430,6 +430,48 @@ class ToolFactsTests(unittest.TestCase):
                           for row in rows], [(FINISH, "call-2", True, True, {"disposition": "completed"})])
         self.assertEqual(facts.roots, [{"sessionId": "session-1"}])
 
+    def test_call_mcp_tool_wrapper_resolves_only_exact_mounted_server_and_tool(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        binding = {"harness": HARNESS, "taskId": "task", "attemptId": "attempt", "generation": 1}
+        submit = "mcp_hey_my_buddy_snapshot_submit_decision"
+        routes = {("hey_my_buddy_snapshot", "submit_decision"): submit}
+        decision = {"buddyId": None, "domainNodeId": None, "taskType": "change", "note": "ok", "evidence": []}
+        facts = protocol.AntigravityToolFacts(binding, state_dir=state, session_tools=(submit,), mcp_routes=routes)
+        facts.add_root("session-1")
+        facts.observe(message("session-1", update(
+            "tool_call", toolCallId="call-ok", name="call_mcp_tool", title="MCP Tool submit_decision",
+            status="in_progress", rawInput={"ServerName": "hey_my_buddy_snapshot", "ToolName": "submit_decision",
+                                            "Arguments": decision})))
+        facts.observe(message("session-1", update(
+            "tool_call_update", toolCallId="call-ok", status="completed", rawOutput={"response": {"data": {"accepted": True}}})))
+        # Underscore-split spoofing and foreign servers must stay unresolved.
+        for cid, server, tool in (
+                ("call-spoof", "hey_my_buddy", "snapshot_submit_decision"),
+                ("call-foreign", "other_server", "submit_decision")):
+            facts.observe(message("session-1", update(
+                "tool_call", toolCallId=cid, name="call_mcp_tool", title="MCP Tool submit_decision",
+                status="in_progress", rawInput={"ServerName": server, "ToolName": tool, "Arguments": decision})))
+            facts.observe(message("session-1", update("tool_call_update", toolCallId=cid, status="failed")))
+        self.assertEqual((facts.tool_calls, facts.session_tool_calls), (3, 1))
+        rows = facts.snapshot_calls.calls()
+        self.assertEqual([(r["toolName"], r["callId"], r["arguments"]) for r in rows], [(submit, "call-ok", decision)])
+
+        policy = protocol.AntigravityPermissionPolicy()
+        policy.arm(tools=(submit,), mcp_routes=routes)
+        options = [{"optionId": "allow", "kind": "allow_once", "name": "Allow"},
+                   {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]
+        ok_outcome, ok_basis = policy.decide({"sessionId": "session-1", "options": options, "toolCall": {
+            "toolCallId": "call-ok", "name": "call_mcp_tool",
+            "rawInput": {"ServerName": "hey_my_buddy_snapshot", "ToolName": "submit_decision", "Arguments": decision}}},
+            operation="session/request_permission")
+        self.assertEqual((ok_outcome, ok_basis), ({"outcome": "selected", "optionId": "allow"}, protocol.ALLOWED))
+        for server, tool in (("hey_my_buddy", "snapshot_submit_decision"), ("other_server", "submit_decision")):
+            _, basis = policy.decide({"sessionId": "session-1", "options": options, "toolCall": {
+                "toolCallId": "call-bad", "name": "call_mcp_tool",
+                "rawInput": {"ServerName": server, "ToolName": tool, "Arguments": decision}}},
+                operation="session/request_permission")
+            self.assertNotEqual(basis, protocol.ALLOWED)
+
 
 class ActivityTests(unittest.TestCase):
     def test_the_last_tool_name_is_the_canonical_name_never_the_human_title(self):

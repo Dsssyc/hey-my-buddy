@@ -108,6 +108,14 @@ describe("session rows", () => {
       message("Done."),
     ], undefined, "ended");
     expect(endedUnverified.map(row => row.type)).toEqual(["tool", "note"]);
+    const wrappedAgy = rows([
+      tool("accepted", "other", { title: "MCP Tool submit_decision",
+        rawInput: { ServerName: "hey_my_buddy_snapshot", ToolName: "submit_decision", Arguments: argumentsValue },
+        rawOutput: { response: { data: { accepted: true } } } }),
+      message("Done."),
+    ], undefined, "running");
+    expect(wrappedAgy.map(row => row.type)).toEqual(["answer", "note"]);
+    expect(wrappedAgy[0]).toMatchObject({ content: { format: "fields", value: fallbackDecision } });
   });
   it("keeps wrapped ZCode errors and calls without a usable acceptance receipt out of the answer", () => {
     const title = "mcp__hey_my_buddy_snapshot__submit_decision";

@@ -101,7 +101,7 @@ from ..run_contract import (
     fold_unknown_events,
     unknown_event_name,
 )
-from ..session_receipts import ReceiptError
+from ..session_receipts import ReceiptError, SNAPSHOT_MCP_SERVER_NAME
 from ..session_record import SessionRecord
 from ..snapshot_mount import selection_delivery, snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
 from ....harness_selection import environment_for
@@ -538,6 +538,8 @@ class _RunState:
     policy_requested: dict | None = None
     #: The session tools this run mounted, as the agent presents them.
     mounted_tools: tuple[str, ...] = ()
+    #: Exact (ServerName, ToolName) -> qualified tool name routes for mounted session tools.
+    mounted_mcp_routes: dict[tuple[str, str], str] = dataclasses.field(default_factory=dict)
     interrupt_requested: bool = False
     interrupt_basis: str | None = None
     deadline_hit: bool = False
@@ -663,7 +665,24 @@ def _snapshot_tools(request: RunRequest) -> tuple[str, ...]:
         if request.snapshot_query is not None else ()
 
 
+def _snapshot_mcp_routes(request: RunRequest) -> dict[tuple[str, str], str]:
+    """Exact (ServerName, ToolName) routes for the mounted snapshot service."""
+    if request.snapshot_query is None:
+        return {}
+    return {(SNAPSHOT_MCP_SERVER_NAME, bare): _qualified(SNAPSHOT_MCP_SERVER_NAME, bare)
+            for bare in request.snapshot_query.tool_names}
+
+
+def _service_mcp_routes(services: SessionServices | None) -> dict[tuple[str, str], str]:
+    """Exact (ServerName, ToolName) routes for the mounted micro task session service."""
+    if services is None:
+        return {}
+    mount = services.mount
+    return {(mount.server_name, bare): _qualified(mount.server_name, bare) for bare in mount.bare_tools}
+
+
 def _arm(policy: AntigravityPermissionPolicy, request: RunRequest, *, tools,
+         mcp_routes: Mapping[tuple[str, str], str] | None = None,
          mode_values: list[str] | None) -> None:
     """Name what this run's permission level admits, as far as it is known at this point.
 
@@ -672,6 +691,8 @@ def _arm(policy: AntigravityPermissionPolicy, request: RunRequest, *, tools,
     stricter of its two rules. ``full`` admits everything because the agent itself was
     started with permissions skipped.
     """
+    snapshot_routes = _snapshot_mcp_routes(request)
+    all_routes = {**(mcp_routes or {}), **snapshot_routes}
     mounted = {*tools, *_snapshot_tools(request)}
     if request.permission == "full":
         policy.allow_everything()
@@ -679,13 +700,16 @@ def _arm(policy: AntigravityPermissionPolicy, request: RunRequest, *, tools,
         if mode_values is not None and AUTO_MODE not in mode_values:
             # The host offers no OS sandbox and so no ``auto`` mode: allowances are
             # bounded to commands, workspace writes and the mounted tools.
-            policy.arm(tools=mounted, commands=True, writes=True, cwd=request.cwd)
+            policy.arm(tools=mounted, mcp_routes=all_routes, commands=True, writes=True, cwd=request.cwd)
         else:
-            policy.arm(tools=mounted)
+            policy.arm(tools=mounted, mcp_routes=all_routes)
     else:
         # ``none`` mounts the snapshot service alone; ``read`` also mounts the session
         # service. Both refuse every other request.
-        policy.arm(tools=mounted if request.permission == "read" else _snapshot_tools(request))
+        policy.arm(
+            tools=mounted if request.permission == "read" else _snapshot_tools(request),
+            mcp_routes=all_routes if request.permission == "read" else snapshot_routes,
+        )
 
 
 def _policy_fact(request: RunRequest, mode_values: list[str]) -> dict:
@@ -1246,12 +1270,16 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
     native_root = ensure_private_dir(Path(request.private_state.native_root))
     state = _RunState()
     facts = _RunFacts(state.unknown_counts)
+    service_routes = _service_mcp_routes(services) if micro_task else {}
+    all_mcp_routes = {**service_routes, **_snapshot_mcp_routes(request)}
+    state.mounted_mcp_routes = service_routes
     tools = AntigravityToolFacts({"harness": HARNESS, "taskId": request.identity.task_id,
                                   "attemptId": request.identity.attempt_id,
                                   "generation": request.identity.generation},
                                  state_dir=Path(request.private_state.state_dir),
-                                 session_tools=_snapshot_tools(request))
-    activity = AntigravityActivity()
+                                 session_tools=_snapshot_tools(request),
+                                 mcp_routes=all_mcp_routes)
+    activity = AntigravityActivity(mcp_routes=all_mcp_routes)
     session_record = (SessionRecord(request.session_record_path, request.identity.attempt_id,
                                     redactor=request._redactor,
                                     failure=request.session_record_failure.to_payload()
@@ -1276,7 +1304,8 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
         level_policy = AntigravityPermissionPolicy()
         policy = level_policy
         if micro_task:
-            _arm(level_policy, request, tools=services.mount.qualified_tools, mode_values=None)
+            _arm(level_policy, request, tools=services.mount.qualified_tools,
+                 mcp_routes=service_routes, mode_values=None)
             # Refused native requests are attention, so the role's completion rule can
             # refuse a ``completed`` outcome while one is unresolved.
             policy = _AttentionPolicy(level_policy, AttentionRecorder(
@@ -1520,7 +1549,8 @@ def _prepare_turn(*, client: AcpClient, request: RunRequest, session_id: str, sn
     # modes read here come from the same declared list that admitted the model.
     state.checked = _configure(client, session_id, snapshot, request.buddy, state.native_facts, deadline, cancel)
     mode_values = _option_values(_session_options(snapshot), MODE_OPTION)
-    _arm(policy, request, tools=state.mounted_tools, mode_values=mode_values)
+    _arm(policy, request, tools=state.mounted_tools,
+         mcp_routes=state.mounted_mcp_routes, mode_values=mode_values)
     state.policy_requested = _policy_fact(request, mode_values)
     if request.permission != "full":
         _set_mode(client, session_id, state.policy_requested["mode"], state.native_facts, deadline, cancel)
@@ -1629,7 +1659,8 @@ def _micro_task_round(*, client: AcpClient, pump: _Pump, request: RunRequest,
         session_id, mount.finish_tool, mount.bridge,
         answer_name=mount.answer_tool,
         validate_outcome=services.validate_outcome, mounted_tools=mount.bare_tools,
-        on_finish_receipt=accept_finish_receipt)
+        on_finish_receipt=accept_finish_receipt,
+        mcp_routes=_service_mcp_routes(services))
     state.round_evidence = evidence
     if inquiry_bridge is not None:
         inquiry_bridge.activate(session_id)

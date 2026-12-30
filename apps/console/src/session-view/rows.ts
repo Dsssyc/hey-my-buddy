@@ -76,13 +76,14 @@ export function sessionRows(blocks: SessionBlock[], acceptedDecision?: SessionPa
   let submission = acceptedDecision;
   let sawSubmission = false;
   for (const block of blocks) {
-    if (block.type !== "tool" || !/(^|_)submit_decision$/.test(block.update.title ?? "")) continue;
+    if (block.type !== "tool" || !/(^|[_ ])submit_decision$/.test(block.update.title ?? "")) continue;
     sawSubmission = true;
     const reply = submissionReply(block.update.rawOutput);
     if (reply === "rejected") rejected.add(block);
     if (!submission && sessionState === "running" && block.update.status !== "failed" && reply === "accepted") {
       const input = jsonObject(block.update.rawInput);
-      const decision = input && "arguments" in input ? jsonObject(input.arguments) : input;
+      const decision = input && "arguments" in input ? jsonObject(input.arguments)
+        : input && "Arguments" in input ? jsonObject(input.Arguments) : input;
       if (decision) submission = { callId: block.update.toolCallId, decision };
     }
   }

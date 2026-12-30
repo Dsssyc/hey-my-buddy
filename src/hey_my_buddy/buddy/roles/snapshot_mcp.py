@@ -91,15 +91,10 @@ class SnapshotService:
             exploration = (document.get("exploration") or {}).get("quota") is True
             self.tools.append({
                 "name": SUBMIT_DECISION,
-                "description": (
-                    "Submit the final Router decision. Use null buddyId to abstain. "
-                    f"Use at most {router_selection.MAX_NOTE} characters and "
-                    f"{router_selection.MAX_NOTE_BYTES} UTF-8 bytes in note, and at most "
-                    f"{router_selection.MAX_REFERENCES} evidence entries. Each ref can contain at most "
-                    f"{router_selection.MAX_REF} characters and {router_selection.MAX_REF_BYTES} UTF-8 bytes. "
-                    "Correct a rejected submission while retries remain. After acceptance, end the turn immediately."
-                ),
-                "inputSchema": router_selection.submit_decision_schema(document["routingMode"], exploration=exploration),
+                "description": router_selection.submit_decision_description(
+                    document["routingMode"], exploration=exploration),
+                "inputSchema": router_selection.submit_decision_schema(
+                    document["routingMode"], exploration=exploration),
             })
         self.tool_names = {tool["name"] for tool in self.tools}
 

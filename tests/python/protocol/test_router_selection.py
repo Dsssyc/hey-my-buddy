@@ -131,7 +131,11 @@ class SelectionContractTests(unittest.TestCase):
                      "evidence": [{"kind": "modelProfile", "ref": "😀" * 1024}] * 32}
             self.assertEqual(router_selection.validate_answer(legal, self.document), legal)
             tool = router_selection.submit_decision_schema(mode, exploration=True)
-            self.assertNotIn("maxLength", tool["properties"]["note"])
+            self.assertEqual(tool, {"type": "object", "properties": {}, "additionalProperties": True})
+            description = router_selection.submit_decision_description(mode, exploration=True)
+            for token in ("buddyId", "domainNodeId", "taskType", "note", "evidence", "preferredBuddyId", "modelProfile"):
+                self.assertIn(token, description)
+            self.assertEqual("|file" in description, mode == "review")
             self.assertIn("maxLength", router_selection.answer_schema(mode)["properties"]["note"])
             oversized = {**legal, "note": "😀" * 4097,
                          "evidence": [{"kind": "modelProfile", "ref": "😀" * 1025}] * 33}

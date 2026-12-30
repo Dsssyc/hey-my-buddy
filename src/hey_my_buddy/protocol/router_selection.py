@@ -30,7 +30,7 @@ def routing_facts(request: dict, *, actor: dict | None = None, include_wait: boo
     return facts
 
 
-def answer_schema(routing_mode: str, *, exploration: bool = False, _length_limits: bool = True) -> dict:
+def answer_schema(routing_mode: str, *, exploration: bool = False) -> dict:
     """The model's protocol-21 schema, independent of the frozen input's size."""
     evidence_kinds = ["preference", "statistics", "summary", "modelProfile"]
     if routing_mode == "review":
@@ -39,12 +39,12 @@ def answer_schema(routing_mode: str, *, exploration: bool = False, _length_limit
         "buddyId": {"type": ["string", "null"], "minLength": 1},
         "domainNodeId": {"type": ["string", "null"], "minLength": 1},
         "taskType": {"type": "string", "enum": list(TASK_TYPES)},
-        "note": {"type": "string", "minLength": 1, **({"maxLength": MAX_NOTE} if _length_limits else {})},
+        "note": {"type": "string", "minLength": 1, "maxLength": MAX_NOTE},
         "evidence": {"type": "array", "maxItems": MAX_REFERENCES, "items": {
             "type": "object", "additionalProperties": False, "required": ["kind", "ref"],
             "properties": {
                 "kind": {"type": "string", "enum": evidence_kinds},
-                "ref": {"type": "string", "minLength": 1, **({"maxLength": MAX_REF} if _length_limits else {})},
+                "ref": {"type": "string", "minLength": 1, "maxLength": MAX_REF},
             },
         }},
     }
@@ -55,7 +55,37 @@ def answer_schema(routing_mode: str, *, exploration: bool = False, _length_limit
 
 
 def submit_decision_schema(routing_mode: str, *, exploration: bool = False) -> dict:
-    return answer_schema(routing_mode, exploration=exploration, _length_limits=False)
+    """Permissive exposed tool schema (ADR-044 §5).
+
+    Harnesses such as ZCode CLI 0.18.0 validate MCP tool inputs locally before
+    invoking the private server and emit an unsigned failure frame on mismatch.
+    Accepting any JSON object at the wire schema keeps every malformed attempt
+    inside SnapshotService for HMAC-signed in-turn correction without relaxing
+    tool-evidence verification.
+    """
+    return {"type": "object", "properties": {}, "additionalProperties": True}
+
+
+def submit_decision_description(routing_mode: str, *, exploration: bool = False) -> str:
+    """Concise contract description paired with the permissive tool schema."""
+    evidence_kinds = ["preference", "statistics", "summary", "modelProfile"]
+    if routing_mode == "review":
+        evidence_kinds.append("file")
+    fields = (
+        f"Submit the final Router decision as a JSON object with exact keys: "
+        f"buddyId (legal candidate buddyId string, or null to abstain), "
+        f"domainNodeId (active domain nodeId string, or null), "
+        f"taskType (one of: {', '.join(TASK_TYPES)}), "
+        f"note (nonempty explanation, at most {MAX_NOTE} characters and {MAX_NOTE_BYTES} UTF-8 bytes), "
+        f"evidence (array of 0..{MAX_REFERENCES} objects {{\"kind\": {'|'.join(evidence_kinds)}, "
+        f"\"ref\": nonempty string <= {MAX_REF} chars and <= {MAX_REF_BYTES} UTF-8 bytes}})"
+    )
+    if exploration:
+        fields += ", preferredBuddyId (legal candidate buddyId string; required for exploration quota)"
+    return (
+        f"{fields}. No extra keys are allowed. "
+        "Correct a rejected submission while retries remain. After acceptance, end the turn immediately."
+    )
 
 
 def _relative_path(ref: str) -> bool:
