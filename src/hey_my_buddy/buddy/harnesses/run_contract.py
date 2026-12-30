@@ -23,6 +23,7 @@ from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Callable, Literal, Mapping, Optional, Protocol, runtime_checkable
 
+from ...protocol.router_selection import SUBMIT_DECISION
 from ...errors import BoardError
 from ...json_codec import canonical_json
 from ...protocol import activity as activity_protocol
@@ -38,7 +39,6 @@ from ...protocol.internal_models import (
     ExitCode,
     FormatVersion,
     FrozenJson,
-    FrozenJsonAt,
     Hex64,
     Identifier,
     InternalModel,
@@ -65,7 +65,7 @@ from ...protocol.harness_names import HARNESS_NAMES
 HarnessName = Literal[*HARNESS_NAMES]
 PermissionLevel = Literal["none", "web", "read", "write", "full"]
 EndStatus = Literal["ok", "error", "cancelled", "unknown"]
-SchemaStatus = Literal["valid", "invalid", "unknown"]
+SchemaStatus = Literal["valid", "invalid", "unknown", "unsubmitted"]
 GroupState = Literal["gone", "alive", "unknown"]
 ContinuationMode = Literal["native-session", "reconstructed-new-session"]
 #: The closed unconfirmed-fact vocabulary. Every harness's unconfirmed
@@ -277,12 +277,16 @@ class RunRequest(InternalModel):
     session_record_failure: Optional[SessionRecordFailure] = None
     input_text: NonEmptyInputText
     permission: PermissionLevel
-    output_schema: FrozenJsonAt(MAX_SCHEMA_BYTES)
+    output_schema: OptionalFrozenJsonAt(MAX_SCHEMA_BYTES) = None
     budget: RunBudget
     continuation: Optional[RunContinuation] = None
     session_services: JsonTuple(SessionService, max_items=MAX_SESSION_SERVICES) = ()
     snapshot_query: Optional[SnapshotQueryMount] = None
     capture_evidence: bool = False
+
+    @property
+    def submits_decision(self) -> bool:
+        return self.snapshot_query is not None and SUBMIT_DECISION in self.snapshot_query.tool_names
 
     @model_validator(mode="after")
     def _check_native_bindings(self) -> "RunRequest":
@@ -292,7 +296,10 @@ class RunRequest(InternalModel):
         if self.snapshot_query is not None and (self.permission not in ("none", "read")
                                                 or self.identity.turn_id is not None or self.session_services):
             raise fail("snapshot queries require a structured none or read run", field="snapshotQuery")
+        if self.submits_decision == (self.output_schema is not None):
+            raise fail("provide outputSchema only for runs without submit_decision", field="outputSchema")
         return self
+
 
 class NativeIdentity(InternalModel):
     """One native-provided root identity; no field is ever fabricated.
@@ -378,15 +385,18 @@ class ResultBuddy(InternalModel):
 class RunValue(InternalModel):
     """The final value and its schema status.
 
-    ``raw`` keeps the delivery's own text even when it is not the parsed
-    value; schema verdicts stay with the role, so no per-error list travels
-    here.
+    Text carriers can retain raw and parsed values. A mounted submission
+    carries its accepted value and call ID, its signed rejection, or the
+    fact that the turn ended without submitting.
     """
 
     schema_status: SchemaStatus
     raw: Optional[RawText(MAX_VALUE_BYTES)] = None
     parsed: OptionalFrozenJsonAt(MAX_VALUE_BYTES) = None
     correction_count: NonNegativeInt = 0
+    rejection_code: OptionalText(128) = None
+    rejection_bound: OptionalText(64) = None
+    call_id: OptionalText(512) = None
 
 
 class CompletionEvidence(InternalModel):

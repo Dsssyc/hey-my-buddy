@@ -33,7 +33,7 @@ class RouterPromptTests(DecisionTestCase):
         document = claim["decisionInput"]
         source = document["snapshot"]
         self.assertEqual((source["namespace"], source["owner"], source["round"]), ("routing", selected["decisionId"], 1))
-        self.assertEqual(document["protocolVersion"], 20)
+        self.assertEqual(document["protocolVersion"], 21)
         self.assertTrue(document["taskTruncated"])
         self.assertEqual(document["taskCharacters"], len(task))
         self.assertEqual(document["taskBytes"], len(task.encode()))
@@ -48,9 +48,9 @@ class RouterPromptTests(DecisionTestCase):
         self.assertLess(len(prompt.encode()), 12 * 1024)
         for field in ("buddies", "domainNodes", "routingBasis", "resultTime", "firstPassRateInterval"):
             self.assertNotIn(f'"{field}"', prompt)
-        self.assertNotIn("enum", document["outputSchema"]["properties"]["buddyId"])
+        self.assertNotIn("outputSchema", document)
         base = read_snapshot(board.directory, "routing", source["owner"], source["reference"], round=1)
-        self.assertEqual(base["protocolVersion"], 20)
+        self.assertEqual(base["protocolVersion"], 21)
         self.assertNotIn("outputSchema", base)
         self.assertGreaterEqual(len(base["buddies"]), 2)
         query = SnapshotQuery(base)
@@ -97,6 +97,22 @@ class RouterPromptTests(DecisionTestCase):
                                          mode == "review")
                         self.assertEqual(prompt.parts.task, canonical_json(document))
                         self.assertNotIn(document["task"], prompt.parts.role)
+
+    def test_historical_protocol_20_snapshot_is_read_as_written(self):
+        import json
+
+        board = self.board()
+        self.seed(board)
+        selected = self.request(board)
+        with board.store.db.write() as connection:
+            row = connection.execute("SELECT snapshot_json FROM router_requests WHERE decision_id=?",
+                                     (selected["decisionId"],)).fetchone()
+            sealed = json.loads(row[0])
+            base = sealed["baseInput"]
+            base["protocolVersion"] = 20
+            connection.execute("UPDATE router_requests SET snapshot_json=? WHERE decision_id=?",
+                               (canonical_json(sealed), selected["decisionId"]))
+        self.assertEqual(self.decision(board, selected["decisionId"])["input"]["protocolVersion"], 20)
 
     def test_historical_protocol_19_dispatch_remains_readable_without_a_snapshot_file(self):
         import json

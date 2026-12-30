@@ -425,7 +425,7 @@ class SnapshotReceiptTests(unittest.TestCase):
                         {"is_error": True, "content": items},
                         {"success": False, "contentItems": [{"type": "inputText", "text": raw}]}):
             with self.subTest(wrapper=type(wrapper).__name__):
-                self.assertEqual(verify_snapshot_reply(wrapper, configuration, "query_task", ok=False)["receiptSeq"], 2)
+                self.assertEqual(verify_snapshot_reply(wrapper, configuration, "query_task", ok=False)[0]["receiptSeq"], 2)
                 with self.assertRaises(ReceiptError):
                     verify_snapshot_reply(wrapper, configuration, "query_task", ok=True)
         for wrapper in ({"success": True, "content": raw},

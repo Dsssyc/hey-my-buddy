@@ -183,7 +183,7 @@ class BoundaryReadingTests(RouterDispatchTestCase):
         second = self.next_claim(request)
         self.report(second, self.failure(second, "provider-error"), status="failed")
         trials = self.boundary(request["decisionId"])["routerTrials"]
-        self.assertEqual(trials[0]["usage"], {"elapsedMs": 100, "toolCalls": 0})
+        self.assertEqual(trials[0]["usage"], {"elapsedMs": 100, "toolCalls": 1})
         with self.board_.store.db.read() as db:
             receipt = json.loads(db.execute("SELECT result_json FROM attempts WHERE attempt_id=?",
                                             (first["attempt"]["attemptId"],)).fetchone()[0])

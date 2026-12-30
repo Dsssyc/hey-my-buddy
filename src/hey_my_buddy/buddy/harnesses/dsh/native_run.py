@@ -55,7 +55,7 @@ from ..input_admission import admission_error
 from ....protocol.input_failure import is_input_too_large
 from ....protocol.session_reader import PRIOR_SESSION_TOOL_NAMES
 from ..session_receipts import ReceiptError
-from ..snapshot_mount import snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
+from ..snapshot_mount import selection_delivery, snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
 from ..c_two_live import CTwoLiveEndpoint
 from ....protocol.activity import ActivityPublisher, MAX_SESSION_ID
 from ..run_contract import (
@@ -1644,20 +1644,19 @@ def _build_result(request: RunRequest, *, state: _RunState,
     # and never stand in for stream evidence.
     stream_complete = bool(drained is True and sessions and state.prompt_stop_reason)
     exclude = evidence.verified_delivery() if evidence is not None else frozenset()
-    verified_session_calls: frozenset[tuple[str, str]] = frozenset()
-    snapshot_coverage: list[dict] = []
+    mounted = None
     if state.session_opened and request.snapshot_query is not None:
-        # The mounted snapshot calls are verified against the signed ledger in
-        # both directions only now, after the stream drained: a mismatch leaves
-        # every mounted call unverified for the publication judge instead of
-        # failing the driver.
-        verified_session_calls, snapshot_coverage = verify_mounted_calls(
+        mounted = verify_mounted_calls(
             request.snapshot_query, tools.snapshot_calls, tools.roots)
-    tool_package = tools.finish(stream_complete and snapshot_coverage is not None, exclude_calls=exclude,
-                                verified_session_calls=verified_session_calls
+        stream_complete = stream_complete and mounted is not None
+    tool_package = tools.finish(stream_complete, exclude_calls=exclude,
+                                verified_session_calls=mounted.keys if mounted is not None else ()
                                 ) if state.session_opened else None
-    value, completion = _value_and_completion(evidence, raw_answer,
-                                              correction_count, stream_complete)
+    if request.submits_decision:
+        value, completion = selection_delivery(
+            mounted, bool(tool_package and tool_package["streamComplete"] and state.status == "ok"))
+    else:
+        value, completion = _value_and_completion(evidence, raw_answer, correction_count, stream_complete)
     record_failure = record.get("failure") if record else None
     from ....protocol.usage import classify_provider_rejection_code
     failure_code = record_failure.get("code") if record_failure else None
@@ -1714,8 +1713,8 @@ def _build_result(request: RunRequest, *, state: _RunState,
         stop_evidence=StopEvidence(native=stop_native, interrupt=interrupt),
         evidence_refs=(*_evidence_refs(client, invocation_root, state,
                                        record=record, stderr_mirror=stderr_mirror),
-                       *snapshot_coverage_refs(invocation_root, snapshot_coverage
-                                               if tool_package and tool_package["streamComplete"] else None)))
+                       *snapshot_coverage_refs(invocation_root, mounted.coverage
+                                               if mounted is not None and tool_package["streamComplete"] else None)))
 
 
 def _value_and_completion(evidence: RootTurnEvidence | None,
@@ -1727,7 +1726,7 @@ def _value_and_completion(evidence: RootTurnEvidence | None,
             return None, None
         completion = CompletionEvidence(stream_end=stream_complete)
         return (RunValue(schema_status="valid",
-                         parsed=_json_package(evidence.receipt["outcome"]),
+                         parsed=evidence.receipt["outcome"],
                          correction_count=0),
                 completion)
     if raw_answer is None:

@@ -16,7 +16,7 @@ from pathlib import Path
 from hey_my_buddy.buddy.harnesses.zcode.native_run import NoToolProtocol
 from hey_my_buddy.buddy.harnesses.zcode import native_run
 from hey_my_buddy.buddy.harnesses.zcode.protocol import NativeError
-from hey_my_buddy.buddy.roles.run_observers import FastCorrection, worker_observer
+from hey_my_buddy.buddy.roles.run_observers import NoToolObserver, worker_observer
 from hey_my_buddy.protocol import tool_evidence
 
 from buddy.harnesses.zcode.test_zcode_tool_evidence import FakeAppServerTests
@@ -45,7 +45,7 @@ class NoToolPolicyTests(unittest.TestCase):
         ):
             with self.subTest(kind=kind, session=session):
                 facts, classifier = self.chain()
-                correction = FastCorrection({"type": "object"}, "base")
+                correction = NoToolObserver()
                 self.assertTrue(classifier.observe(self.event(kind, payload, session=session)))
                 mapping = facts.mapping(tool_calls=0, settled=False, raw_answer=None)
                 self.assertEqual(correction.observer(mapping), FEEDBACK_STOP)
@@ -59,7 +59,7 @@ class NoToolPolicyTests(unittest.TestCase):
         protocol.start_prompt("input")
         protocol.observe(self.event("turn.started", {"inputId": "input"}, seq=1), 1)
         self.assertTrue(classifier.observe(self.event("future.event")))
-        correction = FastCorrection({"type": "object"}, "base")
+        correction = NoToolObserver()
         self.assertEqual(correction.observer(
             facts.mapping(tool_calls=0, settled=False, raw_answer=None)).action, "continue")
         self.assertIsNone(correction.stop_reason)
@@ -76,7 +76,7 @@ class NoToolPolicyTests(unittest.TestCase):
         ):
             with self.subTest(kind=kind):
                 facts, classifier = self.chain()
-                correction = FastCorrection({"type": "object"}, "base")
+                correction = NoToolObserver()
                 self.assertTrue(classifier.observe({"method": method, "params": {
                     "sessionId": "child", "turnId": "other", "kind": kind, key: 1}}))
                 self.assertEqual(correction.observer(
@@ -94,6 +94,18 @@ class NoToolPolicyTests(unittest.TestCase):
             evidence.observe(self.event("turn.completed", {"inputId": "input"}, turn="foreign", seq=2), 3)
         self.assertEqual(caught.exception.code, "wrong-native-turn")
 
+    def test_decision_submission_allows_missing_or_empty_terminal_text(self):
+        for response in ({}, {"response": ""}):
+            with self.subTest(response=response):
+                unknown = []
+                protocol = NoToolProtocol("root", submits_decision=True, on_unknown=unknown.append)
+                protocol.start_prompt("input")
+                protocol.observe(self.event("turn.started", {"inputId": "input"}, seq=1), 1)
+                protocol.observe(self.event("turn.completed",
+                    {"inputId": "input", "resultType": "success", **response}, seq=2), 2)
+                self.assertTrue(protocol.completed)
+                self.assertEqual(unknown, [])
+
     def test_metadata_does_not_decide_the_no_tool_turn(self):
         unknown = []
         evidence = NoToolProtocol("root", on_unknown=unknown.append)
@@ -110,14 +122,6 @@ class NoToolPolicyTests(unittest.TestCase):
 
 
 class NoToolFakeProtocolTests(FakeAppServerTests):
-    def test_zero_tool_and_one_format_correction(self):
-        for case, count in (("ok", 0), ("correct", 1), ("native-stream", 0)):
-            with self.subTest(case=case):
-                outcome = self.execute(case)
-                self.assertEqual(outcome.status, "ok", outcome.to_report())
-                self.assertEqual(outcome.result["usage"]["toolCalls"], 0)
-                self.assertEqual(outcome.result["correctionCount"], count)
-                self.assertNotIn("private-test-secret", json.dumps(outcome.to_report()))
 
     def test_out_of_bounds_choice_is_not_corrected(self):
         outcome = self.execute("enum")

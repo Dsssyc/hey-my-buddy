@@ -11,7 +11,7 @@ from hey_my_buddy.buddy.harnesses.base import ExecutionContext
 from hey_my_buddy.buddy.harnesses.registry import RUN_SEAMS
 from hey_my_buddy.buddy.roles.prompts import PromptText
 from hey_my_buddy.buddy.roles import inline_run, router, run_execution, structured_call, turn_io
-from hey_my_buddy.buddy.roles.run_observers import FastCorrection
+from hey_my_buddy.buddy.roles.run_observers import NoToolObserver
 from hey_my_buddy.protocol.capabilities import PERMISSION_LEVELS
 from buddy.harnesses.test_run_contract import full_request, full_result
 
@@ -170,16 +170,13 @@ class NativeEvidenceRoleTests(unittest.TestCase):
         self.assertNotIn("workspaceManifest", outcome.result)
         self.assertEqual(outcome.artifacts, partial)
 
-    def router_collect(self, payload, mode="fast", domain_nodes=()):
-        source = {"namespace": "routing", "owner": "decision", "reference": {"sha256": "a" * 64}, "round": 1}
-        frozen = {"domainNodes": list(domain_nodes), "routingMode": mode, "buddies": [{"buddyId": "chosen"}]}
-        context = SimpleNamespace(decision_input={"buddy": {}, "routingMode": mode, "snapshot": source},
+    def router_collect(self, payload, mode="fast"):
+        context = SimpleNamespace(decision_input={"buddy": {}, "routingMode": mode},
                                   environment={"HMB_STATE_DIR": "/fixture"})
         handle = SimpleNamespace(role_run_control={"operation": mode},
                                  exit_code=0, shutdown_confirmed=lambda: True)
         project = "read_review_result" if mode == "review" else "read_fast_result"
         with mock.patch("hey_my_buddy.buddy.roles.run_execution." + project, return_value=payload), \
-                mock.patch.object(router, "read_snapshot", return_value=frozen), \
                 mock.patch.object(router.router_selection, "routing_facts", return_value={}):
             return router.DecisionAdapter().collect(handle, context)
 
@@ -197,37 +194,25 @@ class NativeEvidenceRoleTests(unittest.TestCase):
                              {"unknownEvents": evidence.unknown_events.to_payload()})
 
     def test_unknown_fast_events_continue_to_an_adopted_router_answer(self):
-        correction = FastCorrection({"type": "object"}, "Choose")
+        correction = NoToolObserver()
         facts = {"unknownEvents": {"countsByType": {"future": 1}, "total": 1}}
         self.assertEqual(correction.observer(facts).action, "continue")
         self.assertEqual(correction.observer(facts | {"settled": True, "rawAnswer": "{}"}).action, "continue")
         self.assertIsNone(correction.stop_reason)
         evidence = rc.NativeEvidence(unknown_events=facts["unknownEvents"])
         payload = self.project(self.result(evidence=evidence))[0]
-        payload["rawAnswer"] = {"domainNodeId": None, "taskType": "change", "buddyId": "chosen", "note": "fits", "evidence": []}
+        payload["decisionCallId"] = "fixture-submit"
+        payload["decision"] = {"domainNodeId": None, "taskType": "change", "buddyId": "chosen", "note": "fits", "evidence": []}
         outcome = self.router_collect(payload)
         self.assertEqual(outcome.status, "ok")
         self.assertEqual(outcome.result["decision"]["buddyId"], "chosen")
         self.assertEqual(outcome.result["nativeEvidence"]["unknownEvents"], facts["unknownEvents"])
 
-    def test_router_role_uses_the_frozen_domains_in_both_modes(self):
-        for mode, payload in zip(("fast", "review"), self.project(self.result())):
-            answer = {"buddyId": "chosen", "domainNodeId": "ipc", "taskType": "debug",
-                      "note": "fits", "evidence": [{"kind": "statistics", "ref": "chosen — IPC history"}]}
-            payload["rawAnswer"] = answer
-            nodes = [{"nodeId": "ipc", "name": "IPC"}]
-            outcome = self.router_collect(payload, mode, nodes)
-            self.assertEqual(outcome.status, "ok", outcome.result)
-            self.assertEqual(outcome.result["decision"], answer)
-            payload["rawAnswer"] = {**answer, "domainNodeId": "merged-ipc"}
-            rejected = self.router_collect(payload, mode, nodes)
-            self.assertEqual(rejected.status, "failed")
-            self.assertEqual(rejected.result["code"], "router-out-of-bounds")
-            self.assertEqual(rejected.result["bound"], "not-an-active-domain")
 
     def test_router_results_keep_the_harness_reported_token_usage_in_both_modes(self):
         for mode, payload in zip(("fast", "review"), self.project(self.result())):
-            payload["rawAnswer"] = {"buddyId": "chosen", "domainNodeId": None, "taskType": "change",
+            payload["decisionCallId"] = "fixture-submit"
+            payload["decision"] = {"buddyId": "chosen", "domainNodeId": None, "taskType": "change",
                                     "note": "fits", "evidence": []}
             outcome = self.router_collect(payload, mode)
             self.assertEqual(outcome.status, "ok", outcome.result)
@@ -236,21 +221,33 @@ class NativeEvidenceRoleTests(unittest.TestCase):
     def test_router_token_usage_stays_unknown_when_the_harness_reported_none(self):
         for mode, payload in zip(("fast", "review"),
                                  self.project(self.result().model_copy(update={"usage": None}))):
-            payload["rawAnswer"] = {"buddyId": "chosen", "domainNodeId": None, "taskType": "change",
+            payload["decisionCallId"] = "fixture-submit"
+            payload["decision"] = {"buddyId": "chosen", "domainNodeId": None, "taskType": "change",
                                     "note": "fits", "evidence": []}
             outcome = self.router_collect(payload, mode)
             self.assertIsNone(outcome.result["tokenUsage"])
 
-    def test_unknown_events_use_the_ordinary_format_correction_rule(self):
-        correction = FastCorrection({"type": "object"}, "Choose")
-        facts = {"unknownEvents": {"total": 1}, "settled": True, "rawAnswer": "{"}
-        self.assertEqual(correction.observer(facts).action, "correct")
-        self.assertEqual(correction.observer(facts).action, "continue")
-        self.assertEqual(correction.correction_count, 1)
-        self.assertIsNone(correction.stop_reason)
+
+    def test_both_selection_projections_deliver_the_verified_value_or_rejection(self):
+        request = self.request().model_copy(update={
+            "output_schema": None,
+            "snapshot_query": rc.SnapshotQueryMount(config_path=self.request().cwd, tool_names=("submit_decision",)),
+        })
+        decision = {"buddyId": None, "domainNodeId": None, "taskType": "change", "note": "fixture", "evidence": []}
+        for project in (run_execution._fast_result, run_execution._review_result):
+            with self.subTest(project=project.__name__):
+                valid = rc.RunValue(schema_status="valid", parsed=decision, call_id="fixture-submit", correction_count=1)
+                payload = project(self.result().model_copy(update={"value": valid}), request, {"elapsedMs": 1})
+                self.assertEqual((payload["decision"], payload["decisionCallId"], payload["correctionCount"]),
+                                 (decision, "fixture-submit", 1))
+                invalid = rc.RunValue(schema_status="invalid", rejection_code="router-out-of-bounds",
+                                      rejection_bound="not-an-active-domain", correction_count=3)
+                payload = project(self.result().model_copy(update={"value": invalid}), request, {"elapsedMs": 1})
+                self.assertEqual((payload["status"], payload["code"], payload["bound"], payload["correctionCount"]),
+                                 ("error", "router-out-of-bounds", "not-an-active-domain", 3))
 
     def test_tool_facts_markers_and_denied_interactions_still_stop_immediately(self):
         for field in ("toolCalls", "toolMarkerFrames", "deniedInteractions"):
-            correction = FastCorrection({"type": "object"}, "Choose")
+            correction = NoToolObserver()
             self.assertEqual(correction.observer({field: 1, "unknownEvents": {"total": 1}}).action, "stop")
             self.assertEqual(correction.stop_reason, "no-tool-violation")

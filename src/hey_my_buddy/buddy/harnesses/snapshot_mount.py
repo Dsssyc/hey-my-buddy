@@ -25,9 +25,9 @@ from ...errors import BoardError
 from ...json_codec import canonical_json
 from ...private_files import read_bytes
 from ...private_dirs import ensure_private_dir
-from ..roles.snapshot_mcp import SNAPSHOT_MCP_SERVER_NAME, SnapshotService
+from ..roles.snapshot_mcp import SNAPSHOT_MCP_SERVER_NAME, SnapshotService, VerifiedSnapshotCalls
 from ..roles.turn_io import private_json
-from .run_contract import EvidenceRef, SnapshotQueryMount
+from .run_contract import CompletionEvidence, EvidenceRef, RunValue, SnapshotQueryMount
 from .session_receipts import ReceiptError
 
 SNAPSHOT_CONFIG_NAME = "snapshot-mcp.json"
@@ -146,7 +146,7 @@ class ObservedSnapshotCalls:
 
 
 def verify_mounted_calls(mount: SnapshotQueryMount, observed: ObservedSnapshotCalls,
-                         native_roots, *, separator: str = "__") -> tuple[frozenset[tuple[str, str]], list[dict] | None]:
+                         native_roots, *, separator: str = "__") -> VerifiedSnapshotCalls | None:
     """Verify the ledger against the native root calls, or verify nothing.
 
     A receipt mismatch is a publication fact, never a driver crash: an
@@ -157,7 +157,14 @@ def verify_mounted_calls(mount: SnapshotQueryMount, observed: ObservedSnapshotCa
         return mounted_snapshot(mount).verify_calls(
             observed.calls(), list(native_roots), mcp_prefix=f"mcp{separator}{SNAPSHOT_MCP_SERVER_NAME}{separator}")
     except ReceiptError:
-        return frozenset(), None
+        return None
+
+
+def selection_delivery(verified: VerifiedSnapshotCalls | None,
+                       stream_complete: bool) -> tuple[RunValue | None, CompletionEvidence]:
+    """Project the signed submission only after the native root stream closes."""
+    return (verified.submission if verified is not None and stream_complete else None,
+            CompletionEvidence(stream_end=stream_complete))
 
 
 def snapshot_coverage_refs(invocation_root: Path, coverage: list[dict] | None) -> tuple[EvidenceRef, ...]:
@@ -173,5 +180,5 @@ def snapshot_coverage_refs(invocation_root: Path, coverage: list[dict] | None) -
 __all__ = [
     "SNAPSHOT_CONFIG_NAME", "ObservedSnapshotCalls", "SnapshotQueryMount",
     "claude_mcp_config", "mounted_micro_task_coverage", "mounted_snapshot", "prepare_snapshot_mount",
-    "stdio_mcp_entry", "stdio_tool_names", "verify_mounted_calls",
+    "selection_delivery", "stdio_mcp_entry", "stdio_tool_names", "verify_mounted_calls",
 ]

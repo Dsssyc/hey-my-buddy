@@ -191,8 +191,18 @@ for line in sys.stdin:
             lang_reply = json.loads(sys.stdin.readline())
             assert lang_reply['error']['code'] == -32601
             seq = 1
-            for call_id, args in (('page', {'limit': 5}), ('error', {'offset': 999})):
-                name = 'rogue_tool' if snapshot_fault == 'rogue' else snapshot_name
+            calls = [('page', 'query_task', {'limit': 5}), ('error', 'query_task', {'offset': 999})]
+            if not snapshot_fault:
+                decision = {"buddyId": None, "domainNodeId": None, "taskType": "change",
+                            "note": "fixture decision",
+                            "evidence": [{"kind": "modelProfile", "ref": "fixture profile"}]}
+                args = decision
+                if case == 'snapshot-route':
+                    args['buddyId'] = 'legal'
+                calls.extend([('rejected', 'submit_decision', {'evidence': [{'kind': 'tool'}]}),
+                              ('submitted', 'submit_decision', args)])
+            for call_id, bare_name, args in calls:
+                name = 'rogue_tool' if snapshot_fault == 'rogue' else 'mcp__hey_my_buddy_snapshot__' + bare_name
                 tool = {'toolCallId': call_id, 'toolName': name}
                 start = {'kind': 'tool_input_start', **tool}
                 if snapshot_fault == 'child':
@@ -217,7 +227,7 @@ for line in sys.stdin:
                     send({'method': 'v4/telemetry/event', 'params': {
                         **root, **tool, 'kind': 'permission.lifecycle', 'phase': 'requested',
                         'eventSeq': seq + 3}})
-                reply = service.mcp_call('query_task', args)
+                reply = service.mcp_call(bare_name, args)
                 send({'method': 'v4/telemetry/event', 'params': {
                     **root, **tool, 'kind': 'tool.lifecycle', 'phase': 'completed', 'eventSeq': seq + 4}})
                 prefix = 'MCP tool returned an error:' + chr(10) if reply['isError'] else ''
@@ -228,17 +238,8 @@ for line in sys.stdin:
                 seq += 8
             send({'method': 'v4/telemetry/event', 'params': {
                 **root, 'kind': 'turn.terminal', 'eventSeq': seq,
-                'toolCallCount': 3 if snapshot_fault == 'count' else 2}})
-            if case == 'snapshot-route':
-                answer = '{"buddyId":"legal","domainNodeId":null,"taskType":"change","note":"fixture","evidence":[]}'
-            elif prompt_count == 1:
-                answer = 'wrong'
-            elif snapshot_scope == 'read':
-                answer = '{"buddyId":null,"domainNodeId":null,"taskType":"change","note":"fixture","evidence":[]}'
-            else:
-                answer = '{"choice":"a"}'
-            event('turn.completed', seq + 1, {'resultType': 'success', 'inputId': ident, 'response': answer,
-                  'toolCalls': 2})
+                'toolCallCount': 3 if snapshot_fault == 'count' else len(calls)}})
+            event('turn.completed', seq + 1, {'resultType': 'success', 'inputId': ident, 'toolCalls': len(calls)})
             send({'method':'state.updated','params':{'sessionId':f's-{session}','reason':'prompt_completed'}})
             continue
         if case in ('usage-quota', 'usage-projection-quota', 'usage-correct-quota'):
@@ -776,13 +777,13 @@ class ProjectionOrderingTests(unittest.TestCase):
 
     def chain(self, facts: ZcodeToolFacts):
         from hey_my_buddy.buddy.harnesses.zcode import native_run
-        from hey_my_buddy.buddy.roles.run_observers import FastCorrection
+        from hey_my_buddy.buddy.roles.run_observers import NoToolObserver
         run_facts = native_run._RunFacts()
         classifier = native_run._Classifier(run_facts)
         classifier.admitted = True
         protocol = native_run.NoToolProtocol("s-1", facts)
         protocol.start_prompt("input")
-        correction = FastCorrection({"type": "object"}, "base prompt")
+        correction = NoToolObserver()
         return protocol, classifier, run_facts, correction
 
     def test_correction_preserves_subscription_sequence_and_requires_settlement(self):
@@ -981,17 +982,6 @@ class NoToolReceiptWiringTests(FakeAppServerTests):
         self.assertEqual(outcome.result["usage"]["toolCalls"], 0)
         self.assertIsNone(tool_evidence.judge_tool_evidence(package, "none", state_dir=self.state_dir))
 
-    def test_format_correction_accumulates_roots_counts_and_one_stream(self):
-        outcome = self.execute("correct")
-        self.assertEqual(outcome.status, "ok", outcome.to_report())
-        package = outcome.result["toolEvidence"]
-        self.assertEqual(package["nativeIdentity"], [{"sessionId": "s-1", "turnId": "t-1"},
-                                                     {"sessionId": "s-1", "turnId": "t-2"}])
-        self.assertEqual(package["toolCalls"], 0)
-        self.assertTrue(package["streamComplete"])
-        self.assertEqual(outcome.result["correctionCount"], 1)
-        self.assertIn(outcome.result["nativeIdentity"], package["nativeIdentity"])
-
     def test_tool_call_receipt_keeps_the_fact_and_fails_the_judge(self):
         outcome = self.execute("tool")
         self.assertEqual(outcome.status, "failed")
@@ -1059,7 +1049,7 @@ class NoToolReceiptWiringTests(FakeAppServerTests):
             PrivateStatePaths, RunBudget, RunBuddy, RunIdentity, RunRequest,
         )
         from hey_my_buddy.buddy.harnesses.zcode import native_run
-        from hey_my_buddy.buddy.roles.run_observers import FastCorrection
+        from hey_my_buddy.buddy.roles.run_observers import NoToolObserver
         from hey_my_buddy.buddy.roles.structured_call import structured_prompt
 
         prompt = structured_prompt("Choose a buddy", SCHEMA)
@@ -1086,7 +1076,7 @@ class NoToolReceiptWiringTests(FakeAppServerTests):
 
         with mock.patch.dict(os.environ, {**self.environment, "HMB_ZCODE_TEST_CASE": "timeout"}, clear=True), \
                 mock.patch.object(native_run.NativeConnection, "_pump", pump):
-            result = native_run.run(request, observer=FastCorrection(SCHEMA, prompt).observer,
+            result = native_run.run(request, observer=NoToolObserver().observer,
                                     services=None, cancelled=lambda: False)
 
         self.assertTrue(expired_at_prompt, "fake native turn never received the prompt")

@@ -45,14 +45,14 @@ from hey_my_buddy.buddy.harnesses.zcode.native_run import (
 )
 from hey_my_buddy.protocol import tool_evidence
 from hey_my_buddy.buddy.roles import worker_services
-from hey_my_buddy.buddy.roles.run_observers import FastCorrection, MaintenanceCorrection, worker_observer
+from hey_my_buddy.buddy.roles.run_observers import NoToolObserver, MaintenanceCorrection, worker_observer
 from hey_my_buddy.buddy.roles.structured_call import structured_prompt
 from hey_my_buddy.protocol.turn_checkpoint import input_hash
 from hey_my_buddy.protocol.turn_output import validate_outcome
 from hey_my_buddy.errors import BoardError
 
 from buddy.harnesses.zcode.test_zcode import ZcodeFixtureCase
-from buddy.harnesses.fixture_selection import select_fixture
+from buddy.harnesses.fixture_selection import select_fixture, correct_once
 from buddy.harnesses.zcode.test_zcode_tool_evidence import FakeAppServerTests, SCHEMA
 from buddy.runtime.test_windows_process import FakeAPI, FakeProcess
 from hey_my_buddy.protocol import owned_process as windows_process
@@ -231,7 +231,7 @@ class FastSeamTests(NativeRunCase):
             with self.subTest(case=case):
                 os.environ["HMB_ZCODE_TEST_CASE"] = case
                 seen = []
-                correction = FastCorrection(SCHEMA, prompt)
+                correction = NoToolObserver()
 
                 def observer(facts):
                     seen.append((facts["settled"], facts["modelResponded"]))
@@ -253,7 +253,7 @@ class FastSeamTests(NativeRunCase):
         os.environ.update(self.environment)
         os.environ["HMB_ZCODE_TEST_CASE"] = "input-too-large"
         prompt = structured_prompt("Choose a buddy", SCHEMA)
-        result = run(self.fast_request(prompt), observer=FastCorrection(SCHEMA, prompt).observer,
+        result = run(self.fast_request(prompt), observer=NoToolObserver().observer,
                      services=None, cancelled=lambda: False)
         self.assertIs(result.native_request_sent, True)
         self.assertIs(result.model_responded, False)
@@ -271,7 +271,7 @@ class FastSeamTests(NativeRunCase):
         prompt = structured_prompt("Choose a buddy", SCHEMA)
         with mock.patch("hey_my_buddy.buddy.harnesses.zcode.protocol.ZcodeAttemptUsage.capture_final",
                         side_effect=native_run.NativeError("transport-error", "fixture disconnect")) as final:
-            result = run(self.fast_request(prompt), observer=FastCorrection(SCHEMA, prompt).observer,
+            result = run(self.fast_request(prompt), observer=NoToolObserver().observer,
                          services=None, cancelled=lambda: False)
         final.assert_not_called()
         self.assertEqual(result.end.reason_code, "native-turn-failed")
@@ -289,7 +289,7 @@ class FastSeamTests(NativeRunCase):
                                ("quota-read-error", "before-model")):
             with self.subTest(case=case):
                 os.environ["HMB_ZCODE_TEST_CASE"] = case
-                result = run(self.fast_request(prompt), observer=FastCorrection(SCHEMA, prompt).observer,
+                result = run(self.fast_request(prompt), observer=NoToolObserver().observer,
                              services=None, cancelled=lambda: False)
                 self.assertEqual(result.end.reason_code, "native-turn-failed")
                 failure = result.provider_rejection.value
@@ -309,7 +309,7 @@ class FastSeamTests(NativeRunCase):
     def test_a_settled_answer_is_a_final_message_fact_with_role_checked_schema(self):
         os.environ["HMB_ZCODE_TEST_CASE"] = "ok"
         prompt = structured_prompt("Choose a buddy", SCHEMA)
-        correction = FastCorrection(SCHEMA, prompt)
+        correction = NoToolObserver()
         seen = []
 
         def observer(facts):
@@ -346,39 +346,11 @@ class FastSeamTests(NativeRunCase):
         self.assertEqual(len({prompt["inputId"] for prompt in prompts}), rounds)
         return prompts
 
-    def test_one_format_correction_runs_a_second_turn_on_the_same_session(self):
-        os.environ["HMB_ZCODE_TEST_CASE"] = "correct"
-        prompt = structured_prompt("Choose a buddy", SCHEMA)
-        request = self.fast_request(prompt)
-        correction = FastCorrection(SCHEMA, prompt, session_preserved=True)
-        result = run(request, observer=correction.observer, services=None, cancelled=lambda: False)
-        self.assertEqual(result.end.status, "ok", result.end.message)
-        self.assertEqual(result.value.correction_count, 1)
-        self.assertEqual(result.value.raw, '{"choice":"a"}')
-        self.assertEqual(correction.correction_count, 1)
-        prompts = self.assert_session_rounds(2)
-        self.assertIn("Keep your previous judgment", prompts[1]["content"])
-        self.assertNotIn("Choose a buddy", prompts[1]["content"])
-        self.assertEqual(result.native_event_count, 4)
-        roots = result.tool_evidence.value["nativeIdentity"]
-        self.assertEqual(roots, [{"sessionId": "s-1", "turnId": "t-1"}, {"sessionId": "s-1", "turnId": "t-2"}])
-        rows = updates(native_path(Path(request.session_record_path)))
-        for kind, expected in (("user_message_chunk", [item["content"] for item in prompts]),
-                               ("agent_message_chunk", ["bad JSON", '{"choice":"a"}'])):
-            chunks = [row for row in rows if row.get("sessionUpdate") == kind]
-            self.assertEqual([row["content"]["text"] for row in chunks], expected)
-            self.assertEqual(len({row["_meta"]["contentSegment"] for row in chunks}), 2)
 
     def test_cancel_at_settlement_closes_without_sending_the_correction(self):
         os.environ["HMB_ZCODE_TEST_CASE"] = "correct"
         cancelled = threading.Event()
-        correction = FastCorrection(SCHEMA, "prompt", session_preserved=True)
-
-        def observer(facts):
-            feedback = correction.observer(facts)
-            if feedback.action == "correct":
-                cancelled.set()
-            return feedback
+        observer = correct_once(cancel=cancelled.set)
 
         result = run(self.fast_request("prompt"), observer=observer, services=None, cancelled=cancelled.is_set)
         self.assertEqual(result.end.status, "cancelled")
@@ -390,8 +362,8 @@ class FastSeamTests(NativeRunCase):
         for case, phase in (("correct-quota-before", "before-model"), ("usage-correct-quota", "during-model")):
             with self.subTest(case=case):
                 os.environ["HMB_ZCODE_TEST_CASE"] = case
-                correction = FastCorrection(SCHEMA, "prompt", session_preserved=True)
-                result = run(self.fast_request("prompt"), observer=correction.observer,
+                observer = correct_once()
+                result = run(self.fast_request("prompt"), observer=observer,
                              services=None, cancelled=lambda: False)
                 self.assertEqual(result.end.reason_code, "native-turn-failed")
                 self.assertEqual(result.provider_rejection.value["rejectionPhase"], phase)
@@ -400,20 +372,11 @@ class FastSeamTests(NativeRunCase):
                 self.assertIsNone(result.completion_evidence)
                 self.assert_session_rounds(2)
 
-    def test_failed_close_cannot_publish_a_successful_correction(self):
-        os.environ["HMB_ZCODE_TEST_CASE"] = "correct-close-fail"
-        correction = FastCorrection(SCHEMA, "prompt", session_preserved=True)
-        result = run(self.fast_request("prompt"), observer=correction.observer,
-                     services=None, cancelled=lambda: False)
-        self.assertEqual(result.end.reason_code, "session-close-unconfirmed")
-        self.assertEqual(result.end.status, "error")
-        self.assertFalse(result.tool_evidence.value["streamComplete"])
-        self.assert_session_rounds(2)
 
     def test_a_tool_fact_stops_the_run_through_the_observer_feedback(self):
         os.environ["HMB_ZCODE_TEST_CASE"] = "tool"
         prompt = structured_prompt("Choose a buddy", SCHEMA)
-        correction = FastCorrection(SCHEMA, prompt)
+        correction = NoToolObserver()
         result = run(self.fast_request(prompt), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "cancelled")
@@ -435,7 +398,7 @@ class FastSeamTests(NativeRunCase):
             return {"errors": [{"field": "$.summaries"}] if index < 2 else [],
                     "missingReads": [], "staged": {}}
 
-        correction = MaintenanceCorrection(SCHEMA, "prompt", publisher, session_preserved=True)
+        correction = MaintenanceCorrection("prompt", publisher, session_preserved=True)
         result = run(self.fast_request("prompt"), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
@@ -495,7 +458,7 @@ class FastSeamTests(NativeRunCase):
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertTrue(result.completion_evidence.stream_end)
         self.assertEqual(result.tool_evidence.value["toolCalls"], 1)
-        stopping = FastCorrection(SCHEMA, prompt)
+        stopping = NoToolObserver()
         os.environ["HMB_ZCODE_TEST_CASE"] = "post-close-tool"
         stopped = run(self.fast_request(prompt), observer=stopping.observer,
                       services=None, cancelled=lambda: False)
@@ -510,7 +473,7 @@ class FastSeamTests(NativeRunCase):
         from unittest import mock as _mock
         os.environ["HMB_ZCODE_TEST_CASE"] = "ok"
         prompt = structured_prompt("Choose a buddy", SCHEMA)
-        correction = FastCorrection(SCHEMA, prompt)
+        correction = NoToolObserver()
         with _mock.patch("hey_my_buddy.buddy.harnesses.zcode.native_run.NativeConnection",
                          side_effect=OSError("pipe gone")):
             result = run(self.fast_request(prompt), observer=correction.observer,
@@ -536,7 +499,7 @@ class FastSeamTests(NativeRunCase):
                 setattr(target, attribute, _mock.Mock(side_effect=OSError("fixture member scan failed")))
         os.environ["HMB_ZCODE_TEST_CASE"] = "ok"
         prompt = structured_prompt("Choose a buddy", SCHEMA)
-        correction = FastCorrection(SCHEMA, prompt)
+        correction = NoToolObserver()
         try:
             with _mock.patch.object(ProcessHandle, "__init__", fail_scan):
                 result = run(self.fast_request(prompt), observer=correction.observer,
@@ -563,7 +526,7 @@ class FastSeamTests(NativeRunCase):
         # so the bound sits with multiples of margin on both sides.
         os.environ["HMB_ZCODE_TEST_CASE"] = "reverse-request"
         prompt = structured_prompt("Choose a buddy", SCHEMA)
-        correction = FastCorrection(SCHEMA, prompt)
+        correction = NoToolObserver()
         started = time.monotonic()
         result = run(self.fast_request(prompt, timeout=30), observer=correction.observer,
                      services=None, cancelled=lambda: False)
@@ -591,7 +554,7 @@ class FastSeamTests(NativeRunCase):
         # slow Windows CI runner — far below the bound.
         os.environ["HMB_ZCODE_TEST_CASE"] = "reverse-before-send-reply"
         prompt = structured_prompt("Choose a buddy", SCHEMA)
-        correction = FastCorrection(SCHEMA, prompt)
+        correction = NoToolObserver()
         started = time.monotonic()
         result = run(self.fast_request(prompt, timeout=30), observer=correction.observer,
                      services=None, cancelled=lambda: False)
@@ -620,7 +583,7 @@ class FastSeamTests(NativeRunCase):
         # reason instead of the protocol layer's foreign-session code.
         os.environ["HMB_ZCODE_TEST_CASE"] = "post-close-foreign"
         prompt = structured_prompt("Choose a buddy", SCHEMA)
-        correction = FastCorrection(SCHEMA, prompt)
+        correction = NoToolObserver()
         result = run(self.fast_request(prompt), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "error")
@@ -659,7 +622,7 @@ class FastSeamTests(NativeRunCase):
             with self.subTest(case=case):
                 os.environ["HMB_ZCODE_TEST_CASE"] = case
                 prompt = structured_prompt("Choose a buddy", SCHEMA)
-                correction = FastCorrection(SCHEMA, prompt)
+                correction = NoToolObserver()
                 started = time.monotonic()
                 result = run(self.fast_request(prompt, timeout=30), observer=correction.observer,
                              services=None, cancelled=lambda: False)
@@ -680,7 +643,7 @@ class FastSeamTests(NativeRunCase):
         from hey_my_buddy.buddy.harnesses.zcode.protocol import NativeError as _NativeError
         os.environ["HMB_ZCODE_TEST_CASE"] = "ok"
         prompt = structured_prompt("Choose a buddy", SCHEMA)
-        correction = FastCorrection(SCHEMA, prompt)
+        correction = NoToolObserver()
         with _mock.patch("hey_my_buddy.buddy.harnesses.zcode.native_run._spawn_app_server",
                          side_effect=_NativeError("harness-unavailable", "no native start")):
             result = run(self.fast_request(prompt), observer=correction.observer,
@@ -701,27 +664,6 @@ class FastSeamTests(NativeRunCase):
         self.assertIsNone(result.end.native_exit_code)
         self.assertEqual(result.stop_evidence.native.group_state, "gone")
 
-    def test_the_role_rule_corrects_only_once_and_never_for_an_enum(self):
-        # The at-most-once and enum decisions live in FastCorrection: after one
-        # correction a still-invalid settle continues, and an enum violation is
-        # never corrected at all.
-        schema = SCHEMA
-        correction = FastCorrection(schema, "base prompt")
-        first = correction.observer({"settled": True, "rawAnswer": "bad JSON",
-                                     "toolCalls": 0, "toolMarkerFrames": 0,
-                                     "unknownEvents": {"total": 0}, "deniedInteractions": 0})
-        self.assertEqual((first.action, correction.correction_count), ("correct", 1))
-        second = correction.observer({"settled": True, "rawAnswer": "still bad",
-                                      "toolCalls": 0, "toolMarkerFrames": 0,
-                                      "unknownEvents": {"total": 0}, "deniedInteractions": 0})
-        self.assertEqual(second.action, "continue")
-        self.assertEqual(correction.correction_count, 1)
-        enum_rule = FastCorrection(schema, "base prompt")
-        enum = enum_rule.observer({"settled": True, "rawAnswer": '{"choice":"b"}',
-                                   "toolCalls": 0, "toolMarkerFrames": 0,
-                                   "unknownEvents": {"total": 0}, "deniedInteractions": 0})
-        self.assertEqual(enum.action, "continue")
-        self.assertEqual(enum_rule.correction_count, 0)
 
 
 def evidence_call(result):

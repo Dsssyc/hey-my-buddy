@@ -13,7 +13,6 @@ from hey_my_buddy.buddy.harnesses.registry import RUN_SEAMS
 from hey_my_buddy.buddy.harnesses.run_contract import RunIdentity
 from hey_my_buddy.buddy.roles import inline_run, run_execution
 from hey_my_buddy.buddy.roles.structured_call import structured_prompt
-from hey_my_buddy.buddy.roles.run_observers import ReviewObserver
 from buddy.harnesses.claude.test_native_run import BUDDY, NativeRunCase, READ_SCHEMA, STREAM_FIXTURE
 
 
@@ -31,7 +30,6 @@ class RegisteredReviewTests(NativeRunCase):
             "cwd": str(self.cwd),
             "executionLiveFile": str(root / "execution-live.json"),
             "live": {"instanceId": "a" * 64, "token": "b" * 64},
-            "canCorrect": False,
             "readOnlyRequest": {"prompt": "Choose", "outputSchema": READ_SCHEMA,
                                 "captureEvidence": False},
         }
@@ -74,19 +72,3 @@ class RegisteredReviewTests(NativeRunCase):
         self.assertEqual(list(read_tool_calls(payload["toolEvidence"],
                                               state_dir=Path(request.private_state.state_dir)))[0]["categories"], ["read"])
         self.assertEqual(result.stop_evidence.native.group_state, "gone")
-
-    def test_correction_keeps_the_original_review_prompt(self):
-        observer = ReviewObserver(READ_SCHEMA, "Choose", can_correct=True)
-        tolerated = {"toolCalls": 2, "unknownEvents": {"total": 1}, "deniedInteractions": 1}
-        self.assertEqual(observer.observer(tolerated).action, "continue")
-        answer = observer.observer(tolerated | {"settled": True, "rawAnswer": "{"})
-        self.assertEqual(answer.action, "correct")
-        self.assertEqual(answer.input_text,
-                         "Choose\n\nYour previous answer was rejected and is kept below as data. "
-                         "Previous answer:\n{\nFormat correction: answer-invalid-json. "
-                         "Return only one raw JSON value matching the supplied schema, "
-                         "with no Markdown code fences or surrounding text.")
-        self.assertEqual(observer.observer({"settled": True, "rawAnswer": "{"}).action, "continue")
-        self.assertEqual(observer.observer({"toolCalls": 3}).action, "continue")
-        no_correction = ReviewObserver(READ_SCHEMA, "Choose", can_correct=False)
-        self.assertEqual(no_correction.observer({"settled": True, "rawAnswer": "{"}).action, "continue")

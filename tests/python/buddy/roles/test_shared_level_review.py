@@ -1,7 +1,7 @@
 """DSH and ZCode Router review through the shared role and native run seams.
 
 Both native processes are private offline fixtures. The Router receives a
-structured answer through its final-message carrier and verifies its frozen
+decision through its mounted submission tool and verifies its frozen
 input only after the native process has stopped.
 """
 from __future__ import annotations
@@ -21,20 +21,16 @@ from hey_my_buddy.buddy.harnesses.base import ExecutionContext
 from hey_my_buddy.buddy.harnesses.run_contract import RunIdentity
 from hey_my_buddy.buddy.roles import inline_run, run_execution
 from hey_my_buddy.buddy.roles.router import DecisionAdapter
-from hey_my_buddy.buddy.roles.structured_call import structured_prompt
 from hey_my_buddy.protocol.tool_evidence import judge_tool_evidence
+from buddy.harnesses.snapshot_support import decision
 from hey_my_buddy.protocol import router_selection
 from hey_my_buddy.private_files import publish_snapshot
-
-
-ANSWER = '{"buddyId":"legal","note":"fixture","evidence":[],"domainNodeId":null,"taskType":"change"}'
-SCHEMA = router_selection.answer_schema("review")
 
 
 class _ReviewCases:
     harness: str
 
-    def prepare_fixture(self, *, correction=False):
+    def prepare_fixture(self):
         raise NotImplementedError
 
     def native_prompts(self):
@@ -53,30 +49,32 @@ class _ReviewCases:
 
     def document(self) -> dict:
         base = {"domainNodes": [], "routingMode": "review", "task": "Choose the legal buddy",
-                "preferences": [], "buddies": [router_candidate()], "protocolVersion": 20}
+                "preferences": [], "buddies": [router_candidate()], "protocolVersion": router_selection.VERSION}
         owner = uuid.uuid4().hex
         state = Path(os.environ["HMB_STATE_DIR"])
         reference, _ = publish_snapshot(state, "routing", owner, base, round=1)
         return {"routingMode": "review", "task": base["task"], "buddy": {"harness": self.harness},
                 "snapshot": {"namespace": "routing", "owner": owner, "reference": reference, "round": 1},
-                "inputSha256": reference["sha256"], "outputSchema": SCHEMA}
+                "inputSha256": reference["sha256"]}
 
     def test_inline_review_returns_a_structured_answer_under_read(self):
         self.prepare_fixture()
         root = self.base / ("inline-review-" + uuid.uuid4().hex)
         root.mkdir(mode=0o700)
         cwd = self.base / "cwd" if self.harness == "dsh" else self.cwd
+        document = self.document()
         control = {
             "operation": "review", "harness": self.harness,
             "spec": {"provider": self.provider, "model": self.model, "effort": self.effort},
             "taskId": "task", "attemptId": "attempt", "generation": 1,
             "invocationId": uuid.uuid4().hex, "privateRoot": str(root),
-            "stateDir": str(self.base / "state"),
+            "stateDir": os.environ["HMB_STATE_DIR"],
             "directory": str(root), "nativeRoot": str(root / "native"),
             "sessionRecordPath": str(root / "session.jsonl"), "cwd": str(cwd),
-            "canCorrect": False,
+            "snapshot": document["snapshot"],
+            "inputSha256": document["inputSha256"],
             "readOnlyRequest": {"prompt": "Choose the legal buddy",
-                                "outputSchema": SCHEMA,
+                                "outputSchema": None,
                                 "captureEvidence": False},
         }
         identity = RunIdentity(task_id="task", attempt_id="attempt", generation=1,
@@ -85,39 +83,18 @@ class _ReviewCases:
         with mock.patch.object(inline_run, "_inline_live", return_value=nullcontext(None)):
             result, request, verdict, code = inline_run.execute(control, handle)
         payload = run_execution._review_result(result, request, verdict)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 0, result.end)
         self.assertEqual(request.permission, "read")
-        self.assertEqual(request.input_text, structured_prompt("Choose the legal buddy", SCHEMA))
+        self.assertEqual(request.input_text, "Choose the legal buddy")
+        self.assertIsNone(request.output_schema)
         self.assertEqual(self.native_prompts(), [request.input_text])
-        self.assertEqual(json.loads(payload["rawAnswer"]),
-                         {"domainNodeId": None, "taskType": "change", "buddyId": "legal", "note": "fixture", "evidence": []})
-        self.assertEqual(payload["usage"]["toolCalls"], 0)
+        self.assertEqual(payload["decision"], decision())
+        self.assertEqual(payload["usage"]["toolCalls"], 4)
         self.assertIsNone(judge_tool_evidence(payload["toolEvidence"], "read",
                                                state_dir=Path(control["stateDir"])))
-        self.assertEqual(result.effective_policy.tools.requested.value, self.native_policy)
+        self.assertEqual(result.effective_policy.tools.requested.value["mode" if self.harness == "zcode" else "permissionMode"],
+                         "yolo" if self.harness == "zcode" else "read-only")
         self.assertEqual(result.stop_evidence.native.group_state, "gone")
-
-    def test_review_correction_reuses_the_native_session_schema(self):
-        self.prepare_fixture(correction=True)
-        context = self.review_context(self.document())
-        adapter = DecisionAdapter()
-        with mock.patch.object(inline_run, "_inline_live", return_value=nullcontext(None)):
-            adapter.prepare(context)
-            handle = adapter.start(context)
-            self.addCleanup(lambda: handle.terminate(grace_seconds=0.1) if not handle.finished else None)
-            self.assertEqual(handle.wait(20), 0, handle.error or handle.result.end)
-            outcome = adapter.collect(handle, context)
-        self.assertEqual(outcome.status, "ok", outcome.result)
-        self.assertEqual(outcome.result["correctionCount"], 1)
-        prompts = self.native_prompts()
-        self.assertEqual(len(prompts), 2)
-        marker = "Return only one raw JSON value matching this schema, with no Markdown code fences or surrounding text: "
-        self.assertEqual(json.loads(prompts[0].split(marker, 1)[1]), SCHEMA)
-        self.assertTrue(prompts[1].startswith('Format correction: {"code":"answer-invalid-json"'))
-        self.assertIn("Keep your previous judgment and fix only the answer format.", prompts[1])
-        self.assertIn("Do not repeat snapshot queries or exploration.", prompts[1])
-        self.assertNotIn(marker, prompts[1])
-        self.assertNotIn("Choose the legal buddy", prompts[1])
 
     def test_router_accepts_an_unchanged_frozen_copy(self):
         self.prepare_fixture()
@@ -132,8 +109,10 @@ class _ReviewCases:
             frozen = handle.router_input[1]
             outcome = adapter.collect(handle, context)
         self.assertEqual(outcome.status, "ok", outcome.result)
-        self.assertEqual(outcome.result["decision"],
-                         {"domainNodeId": None, "taskType": "change", "buddyId": "legal", "note": "fixture", "evidence": []})
+        self.assertEqual(outcome.result["decision"], decision())
+        self.assertEqual(outcome.result["correctionCount"], 1)
+        self.assertEqual(len(self.native_prompts()), 1)
+        self.assertIn("submit_decision", self.native_prompts()[0])
         self.assertTrue(outcome.result["inputVerification"]["unchanged"])
         self.assertNotIn("budget", outcome.result)
         self.assertIsNone(judge_tool_evidence(outcome.result["toolEvidence"], "read",
@@ -165,13 +144,9 @@ class _ReviewCases:
 class DshSharedLevelReviewTests(_ReviewCases, DshNativeCase):
     harness = "dsh"
     provider, model, effort = "fake", "m1", "high"
-    native_policy = {"permissionMode": "read-only"}
 
-    def prepare_fixture(self, *, correction=False):
-        self.extra_agent_args = ["--prompt-mode", "final"]
-        if correction:
-            self.extra_agent_args += ["--final-answer", "not json"]
-        self.extra_agent_args += ["--final-answer", ANSWER]
+    def prepare_fixture(self):
+        self.extra_agent_args = ["--prompt-mode", "final", "--no-answer-chunk"]
         os.environ["HMB_STATE_DIR"] = str(self.base / "state")
 
     def native_prompts(self):
@@ -183,22 +158,9 @@ class DshSharedLevelReviewTests(_ReviewCases, DshNativeCase):
 class ZcodeSharedLevelReviewTests(_ReviewCases, ZcodeNativeCase):
     harness = "zcode"
     provider, model, effort = "fixture-api", "fixture-model", "low"
-    native_policy = {"mode": "yolo"}
 
-    def prepare_fixture(self, *, correction=False):
-        # This copy of the offline fake app server gives the Router's own
-        # schema-shaped answer while retaining its native yolo-mode assertion.
-        source = self.fake.read_text(encoding="utf-8")
-        source = source.replace('{"choice":"a"}', ANSWER)
-        source = source.replace("elif case in ('write-final', 'write-post-close'):",
-                                "elif case in ('write-final', 'write-post-close', 'correct'):")
-        source = source.replace("assert p.get('mode') == 'yolo' and p['mcpServers'] == []",
-                                "assert p.get('mode') == 'yolo'\n"
-                                "            if p['mcpServers']:\n"
-                                "                assert p['mcpServers'][0]['name'] == 'hey_my_buddy_snapshot'\n"
-                                "                assert 'mcp__hey_my_buddy_snapshot__query_task' in p['toolAllowlist']")
-        self.fake.write_text(source, encoding="utf-8", newline="\n")
-        os.environ["HMB_ZCODE_TEST_CASE"] = "correct" if correction else "write-final"
+    def prepare_fixture(self):
+        os.environ["HMB_ZCODE_TEST_CASE"] = "snapshot-read"
 
     def native_prompts(self):
         trace = json.loads(self.fake.with_name("rpc-trace.json").read_text(encoding="utf-8"))

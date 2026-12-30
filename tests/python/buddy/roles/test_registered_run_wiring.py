@@ -12,6 +12,8 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+from blackboard.routing.fixtures.selection import fast_document
+from buddy.harnesses.snapshot_support import decision
 from hey_my_buddy.protocol.turn_checkpoint import input_hash
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.buddy.harnesses.base import Adapter, ExecutionContext, NoToolStructuredRequest
@@ -201,21 +203,25 @@ class NativeEvidenceProjectionTests(unittest.TestCase):
 
 class FastRegisteredRunTests(FakeAppServerTests):
 
-    def invoke(self, case="ok", *, capture_evidence=False):
+    def invoke(self, case="ok", *, capture_evidence=False, submit=False):
         context = ExecutionContext("task", "attempt", 1,
             {"provider": "fixture-api", "model": "fixture-model", "effort": "low",
              "cwd": str(self.cwd), "modelResponseWaitSeconds": WIRING_TIMEOUT}, self.root / "attempt", {},
             {**self.environment, "HMB_ZCODE_TEST_CASE": case},
             session_record_path=str(self.root / "session.jsonl"))
-        request = NoToolStructuredRequest(str(self.cwd), "Choose a buddy", SCHEMA,
+        if submit:
+            buddy = {key: context.spec[key] for key in ("provider", "model", "effort")}
+            context.decision_input = fast_document(Path(context.environment["HMB_STATE_DIR"]), "fixture",
+                                                   {"harness": "zcode", **buddy}, [])
+        request = NoToolStructuredRequest(str(self.cwd), "Choose a buddy", None if submit else SCHEMA,
                                           capture_evidence=capture_evidence)
         handle = start_router_preparation(FastPreparation("zcode",  request, context, self.cwd))
         self.addCleanup(lambda: handle.terminate(grace_seconds=0.1) if not handle.finished else None)
         self.assertIsNotNone(handle.wait(WIRING_TIMEOUT + 10))
         return context, handle, structured_call.collect(handle)
 
-    def test_fast_consumes_public_frames_and_corrects_on_the_registered_process(self):
-        context, handle, outcome = self.invoke("correct", capture_evidence=True)
+    def test_fast_projects_the_verified_submission_from_the_registered_process(self):
+        context, handle, outcome = self.invoke("snapshot-none", capture_evidence=True, submit=True)
         self.assertEqual(outcome.status, "ok", outcome.to_report())
         request = handle.request
         result = handle.result
@@ -225,10 +231,14 @@ class FastRegisteredRunTests(FakeAppServerTests):
         self.assertEqual(request.session_services, ())
         self.assertIsNone(request.identity.turn_id)
         self.assertEqual(result.value.correction_count, 1)
-        self.assertEqual(outcome.result["rawAnswer"], result.value.raw)
-        self.assertEqual(outcome.result["nativeEvidence"], {"eventCount": result.native_event_count,
-                                                         "toolAllowlist": [],
-                                                         "streamEof": True})
+        self.assertIsNone(request.output_schema)
+        self.assertEqual(outcome.result["decision"], decision())
+        self.assertEqual(outcome.result["decisionCallId"], "submitted")
+        evidence = outcome.result["nativeEvidence"]
+        self.assertEqual(evidence["eventCount"], result.native_event_count)
+        self.assertIn("mcp__hey_my_buddy_snapshot__submit_decision", evidence["toolAllowlist"])
+        self.assertTrue(evidence["streamEof"])
+        self.assertEqual(len(result.tool_evidence.value["nativeIdentity"]), 1)
         self.assertTrue(outcome.shutdown_confirmed)
         self.assertFalse((context.directory / "role-run-control.json").exists())
         self.assertFalse((context.directory / "no-tool-control.json").exists())

@@ -17,14 +17,14 @@ from pathlib import Path
 from unittest import mock
 
 from buddy.harnesses.antigravity.support import AntigravityRunCase
-from buddy.harnesses.snapshot_support import mount_snapshot
+from buddy.harnesses.snapshot_support import assert_snapshot_run, mount_snapshot
 from hey_my_buddy.buddy.harnesses import run_contract
 from hey_my_buddy.buddy.harnesses.acp import AcpCancelled, AcpClient, AcpConnectionClosed, AcpTimeout
 from hey_my_buddy.buddy.harnesses.acp.connection import AcpConnection
 from hey_my_buddy.buddy.harnesses.antigravity import native_run
 from hey_my_buddy.buddy.harnesses.antigravity.native_run import CHECKPOINT_NAME, validate_checkpoint, validate_turn_provenance
 from hey_my_buddy.buddy.roles import run_execution
-from hey_my_buddy.buddy.roles.run_observers import FastCorrection, worker_observer
+from hey_my_buddy.buddy.roles.run_observers import NoToolObserver, worker_observer
 from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.protocol.tool_evidence import judge_tool_evidence, read_tool_calls
@@ -387,13 +387,11 @@ class FinalMessageCarrierTests(AntigravityRunCase):
         self.prompt_mode = "final"
 
     def test_the_fast_call_mounts_the_snapshot_service_under_its_single_underscore_name(self):
-        self.extra_agent_args = ["--final-answer", '{"choice":"a"}']
+        self.extra_agent_args = ["--final-answer", ""]
         request = mount_snapshot(self.fast_request("Choose a buddy", scope="none"))
         result = native_run.run(request, observer=lambda _facts: run_contract.FEEDBACK_CONTINUE,
                                 services=None, cancelled=lambda: False)
-        self.assertEqual(result.end.status, "ok", result.end.message)
-        self.assertEqual(result.value.raw, '{"choice":"a"}')
-        self.assertEqual(result.value.correction_count, 0)
+        assert_snapshot_run(self, request, result)
         self.assertEqual(self.agent_events("launch-face", run=0)[0]["flags"], [])
         self.assertEqual([(entry["configId"], entry["value"]) for entry in self.agent_events("config-set", run=0)],
                          [("model", "gemini-4-pro"), ("thought_level", "high"), ("mode", "default")])
@@ -407,12 +405,13 @@ class FinalMessageCarrierTests(AntigravityRunCase):
         # The snapshot calls were announced under human summaries and are verified against
         # the signed ledger under the `_` separator by their canonical names.
         self.assertEqual([(frame["name"], frame["title"]) for frame in self.announced_tools(run=0)],
-                         [("mcp_hey_my_buddy_snapshot_query_task", "Run mcp_hey_my_buddy_snapshot_query_task")] * 2)
+                         [(f"mcp_hey_my_buddy_snapshot_{name}", f"Run mcp_hey_my_buddy_snapshot_{name}")
+                          for name in ("query_task", "query_task", "submit_decision", "submit_decision")])
         tools = result.tool_evidence.value
         self.assertIsNone(judge_tool_evidence(tools, "none", state_dir=Path(request.private_state.state_dir)))
         # Every call of this turn is one the mounted service verified in both directions.
         calls = list(read_tool_calls(tools, state_dir=Path(request.private_state.state_dir)))
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 4)
         self.assertEqual({call["sessionServiceVerified"] for call in calls}, {True})
         self.assertEqual({call["outcome"] for call in calls}, {"success", "failure"})
         self.assertEqual({tuple(call["categories"]) for call in calls}, {("other",)})
@@ -421,30 +420,12 @@ class FinalMessageCarrierTests(AntigravityRunCase):
         self.assertEqual(len(json.loads(native_path(Path(coverage.location)).read_text(encoding="utf-8"))), 1)
         # Nothing asked for permission: the none scope mounts the snapshot service alone.
         self.assertEqual(result.native_requests.permission_denials, 0)
-        self.assertEqual(result.tool_evidence.value["toolCalls"], 2)
+        self.assertEqual(result.tool_evidence.value["toolCalls"], 4)
         self.assertEqual(result.usage.value["nativeRecords"], 1)
         self.assertIsNone(result.continuation)
         # Ephemeral Router call cleans up its own conversation after confirmed stop.
         self.assertEqual(sorted(path.name for path in (self.store / "conversations").iterdir()), [])
 
-    def test_a_correction_is_the_next_prompt_on_the_same_native_session(self):
-        self.extra_agent_args = ["--final-answer", "not json", "--final-answer", '{"choice":"a"}']
-        request = mount_snapshot(self.fast_request("Choose a buddy", scope="none"))
-        correction = FastCorrection(SCHEMA, request.input_text)
-        result = native_run.run(request, observer=correction.observer, services=None,
-                                cancelled=lambda: False)
-        self.assertEqual(result.end.status, "ok", result.end.message)
-        self.assertEqual(result.value.raw, '{"choice":"a"}')
-        self.assertEqual(result.value.correction_count, 1)
-        self.assertEqual(self.methods(run=0).count("session/new"), 1)
-        self.assertEqual(self.methods(run=0).count("session/prompt"), 2)
-        self.assertEqual(self.methods(run=0).count("session/close"), 1)
-        # Both prompts' usage counts toward the attempt.
-        self.assertEqual(result.usage.value["nativeRecords"], 2)
-        self.assertEqual(result.usage.value["inputTokens"], 2 * (1200 + 800 + 64))
-        starts = self.agent_events("turn-start", run=0)
-        self.assertEqual([(row["sessionId"], row["ordinal"]) for row in starts],
-                         [(starts[0]["sessionId"], 1), (starts[0]["sessionId"], 2)])
 
     def test_a_protocol_fault_makes_settled_router_tool_evidence_incomplete(self):
         self.extra_agent_args = ["--garbage-on", "session/prompt"]

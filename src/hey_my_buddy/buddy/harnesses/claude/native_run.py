@@ -87,6 +87,7 @@ from ....protocol.owned_process import WindowsCommandLineTooLong, WorkingDirecto
 from ....protocol.usage import classify_claude_result_rejection
 from ..snapshot_mount import (
     SNAPSHOT_MCP_SERVER_NAME, claude_mcp_config, snapshot_coverage_refs, stdio_tool_names,
+    selection_delivery,
     verify_mounted_calls,
 )
 from ..run_contract import (
@@ -321,7 +322,8 @@ def _prepare(request: RunRequest, inquiry: InquiryServices | None, *,
     args = execution_args(session_id=session_id, model=request.buddy.model,
                           effort=request.buddy.effort,
                           settings_path=str(native_root / _SETTINGS_FILE),
-                          read_only=read_only, output_schema=request.output_schema.value,
+                          read_only=read_only,
+                          output_schema=request.output_schema.value if request.output_schema is not None else None,
                           web_only=request.permission == "web",
                           no_tools=request.permission == "none",
                           snapshot_mcp=request.snapshot_query is not None,
@@ -952,7 +954,8 @@ def _incomplete_result_provider_rejection(collector: _TurnCollector | None,
             "resetsAt": None, "rejectionPhase": "unknown"}
 
 
-def _native_turn_facts(collector: _TurnCollector, session_id: str, subtype: str) -> dict:
+def _native_turn_facts(collector: _TurnCollector, session_id: str, subtype: str,
+                       *, has_output_schema: bool) -> dict:
     """The native fact parts of the micro task turn's provenance.
 
     The role judgments of the old provenance document — whether the structured
@@ -968,7 +971,6 @@ def _native_turn_facts(collector: _TurnCollector, session_id: str, subtype: str)
                              # exactly false; that observed native fact travels with
                              # the record the role assembles.
                              "resultIsError": False,
-                             "structuredOutputSource": "json-schema",
                              "initObserved": True, "backgroundSettled": True,
                              "eventSeq": evidence.event_seq,
                              "sessionModel": evidence.session_model,
@@ -977,6 +979,8 @@ def _native_turn_facts(collector: _TurnCollector, session_id: str, subtype: str)
                              "deniedControlRequestIds": [item["requestId"] for item in collector.denied],
                              "deniedToolUseIds": [item["toolUseId"] for item in collector.denied
                                                   if item["toolUseId"]]}
+    if has_output_schema:
+        facts["structuredOutputSource"] = "json-schema"
     if collector.denied:
         facts["deniedToolNames"] = [item["toolName"] for item in collector.denied]
         facts["deniedOperationSummary"] = collector.denied_operation_summary
@@ -1055,7 +1059,7 @@ def _build_result(request: RunRequest, *, state: _RunState, collector: _TurnColl
     stream_ended = state.drained is True
     value = None
     completion = None
-    if native_result is not None and "structured_output" in native_result:
+    if request.output_schema is not None and native_result is not None and "structured_output" in native_result:
         value = _representable_value(native_result.get("structured_output"))
     if state.terminal_ok and native_result is not None:
         # The delivery facts report what the transport and the terminal checks
@@ -1100,7 +1104,8 @@ def _build_result(request: RunRequest, *, state: _RunState, collector: _TurnColl
                     _native_observations(collector, native_result, state))
         if state.status == "ok" and native_result is not None:
             _retain(evidence_refs, invocation_root, "native-turn-facts", "native-turn-facts.json",
-                    _native_turn_facts(collector, session_id, native_result.get("subtype")))
+                    _native_turn_facts(collector, session_id, native_result.get("subtype"),
+                                       has_output_schema=request.output_schema is not None))
         if state.inquiry_report is not None:
             _retain(evidence_refs, invocation_root, "inquiry-report", "inquiry-report.json", state.inquiry_report)
     if spawn is None:
@@ -1236,24 +1241,28 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
                 break
             round_root = root / f"correction-{len(results)}"
             round_request = request.model_copy(update={"input_text": feedback.input_text})
-        verified, coverage = (), []
+        mounted = None
         if spawned and request.snapshot_query is not None:
-            verified, coverage = verify_mounted_calls(request.snapshot_query, tools.snapshot_calls, tools.roots)
+            mounted = verify_mounted_calls(request.snapshot_query, tools.snapshot_calls, tools.roots)
+            stream_complete = stream_complete and mounted is not None
         tool_package = shape_guard(ToolEvidencePackage)(tools.finish(
-            stream_complete and coverage is not None, verified_session_calls=verified)) if spawned else None
-        value = result.value
-        if value is not None:
+            stream_complete, verified_session_calls=mounted.keys if mounted is not None else ())) if spawned else None
+        value, completion = result.value, result.completion_evidence
+        if request.submits_decision:
+            value, completion = selection_delivery(
+                mounted, bool(tool_package and tool_package.value["streamComplete"] and result.end.status == "ok"))
+        elif value is not None:
             value = value.model_copy(update={"correction_count": sum(
                 entry.native_request_sent is True for entry in results[1:])})
         return result.model_copy(update={
-            "value": value, "tool_evidence": tool_package,
+            "value": value, "completion_evidence": completion, "tool_evidence": tool_package,
             "native_event_count": sum(entry.native_event_count or 0 for entry in results) or None,
             "model_responded": True if any(entry.model_responded is True for entry in results) else result.model_responded,
             "native_request_sent": True if any(entry.native_request_sent is True for entry in results)
             else result.native_request_sent,
             "usage": _aggregate_usage(results),
             "evidence_refs": (*result.evidence_refs, *snapshot_coverage_refs(
-                root, coverage if tool_package is not None and tool_package.value["streamComplete"] else None)),
+                root, mounted.coverage if mounted is not None and tool_package.value["streamComplete"] else None)),
             "session_record_failure": SessionRecordFailure(**session_record.failure)
             if session_record is not None and session_record.failure is not None else request.session_record_failure,
         })
@@ -1355,8 +1364,9 @@ def _run_round(request: RunRequest, *, observer, services, cancelled, tools: Rea
         # candidate; the settled callback is the one place the role's last
         # count and the package must not diverge.
         if state.terminal_ok:
-            collector.tools.settle_delivery(
-                native_result.get("structured_output"), {"sessionId": preparation.session_id})
+            if request.output_schema is not None:
+                collector.tools.settle_delivery(
+                    native_result.get("structured_output"), {"sessionId": preparation.session_id})
             if inquiry_bridge is not None:
                 inquiry_bridge.close()
                 state.inquiry_report = inquiry_bridge.report()

@@ -8,7 +8,6 @@ from ...errors import BoardError
 from ...protocol.capabilities import PERMISSION_LEVELS, adapter_capabilities
 from ...private_dirs import context_root, ensure_private_dir
 from ...paths import native_path
-from ...private_files import read_snapshot
 from ...protocol import router_selection
 from ...protocol.workspace_manifest import resolve_manifest
 from ...json_codec import canonical_json
@@ -60,7 +59,7 @@ def selection_prompt(document: dict) -> PromptText:
         guidance.append("Read the rest with query_task, using taskNextOffset as the initial offset and following nextOffset.")
     mode = document.get("routingMode")
     if mode == "fast":
-        guidance.append("Use only the frozen query tools.")
+        guidance.append("Use only the frozen query tools and submit_decision.")
     elif mode == "review":
         guidance.append("Inspect the frozen checkout read-only when useful. Cite files by checkout-relative path without a :line suffix.")
     return router_prompt(render_selection_prompt(document), resources=resources,
@@ -75,9 +74,11 @@ def prepare_router_fast(document: dict, buddy: dict, native: Adapter,
         raise BoardError("CONFLICT", "The private no-tool cwd already contains files")
     if document.get("kind") == "maintain":
         prompt = router_prompt(canonical_json(document["request"]), resources=("roles.router_maintain",))
+        schema = document["outputSchema"]
     else:
         prompt = selection_prompt(document)
-    request = NoToolStructuredRequest(str(root), prompt, document["outputSchema"],
+        schema = None
+    request = NoToolStructuredRequest(str(root), prompt, schema,
                                       capture_evidence=document.get("captureEvidence") is True)
     child_context = replace(context, spec={**context.spec, **buddy, "cwd": str(root)}, turn=None, agent_credential=None)
     return role_seam.FastPreparation(harness=native.name, request=request, context=child_context,
@@ -96,7 +97,7 @@ def prepare_router_review(document: dict, buddy: dict, native: Adapter,
         manifest, ensure_private_dir(context_root(context, native.name)),
         state_dir=Path(context.environment["HMB_STATE_DIR"]))
     try:
-        request = ReadOnlyStructuredRequest(str(root), selection_prompt(document), document["outputSchema"],
+        request = ReadOnlyStructuredRequest(str(root), selection_prompt(document),
                                             capture_evidence=document.get("captureEvidence") is True)
         child_context = replace(context, spec={**context.spec, **buddy, "cwd": str(root)}, turn=None, agent_credential=None)
         return role_seam.ReviewPreparation(harness=native.name, native=native, request=request, context=child_context,
@@ -249,16 +250,13 @@ class DecisionAdapter(Adapter):
             result.update(reason="The native review permission policy could not be verified")
         if verification is not None and not verification["unchanged"]:
             code = verification["code"]
-        if code is None and outcome.status == "ok" and document.get("kind", "select") == "select":
-            try:
-                source = document["snapshot"]
-                frozen = read_snapshot(Path(context.environment["HMB_STATE_DIR"]), source["namespace"],
-                                       source["owner"], source["reference"], round=source["round"])
-                result["decision"] = router_selection.validate_answer(native_result.get("rawAnswer"), frozen)
-            except BoardError as failure:
-                code = failure.code
-                if "bound" in failure.details:
-                    result["bound"] = failure.details["bound"]
+        if document.get("kind", "select") == "select":
+            if "bound" in native_result:
+                result["bound"] = native_result["bound"]
+            if code is None and "decision" in native_result:
+                result.update(decision=native_result["decision"], decisionCallId=native_result["decisionCallId"])
+            elif code is None and outcome.status == "ok":
+                code = "router-no-answer"
         if code:
             result.update(status="error", code=code)
             if outcome.status != "cancelled":

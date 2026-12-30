@@ -72,7 +72,6 @@ def _freeze_review_run(harness, context, request, *, mutation, stopped, shutdown
         CheckedBuddy, CheckedValue, EvidenceRef, NativeIdentity, ResultBuddy,
         RunEnd, RunIdentity, RunResult, RunValue, StopEvidence, StopLayer,
         RunResult)
-    from hey_my_buddy.buddy.harnesses.registry import adapter as registry_adapter
     from hey_my_buddy.buddy.roles import run_execution
     from hey_my_buddy.json_codec import canonical_json
     from hey_my_buddy.private_files import publish_bytes
@@ -93,7 +92,6 @@ def _freeze_review_run(harness, context, request, *, mutation, stopped, shutdown
         "taskId": context.task_id, "attemptId": context.attempt_id, "generation": context.generation,
         "spec": {key: context.spec[key] for key in ("provider", "model", "effort")},
         # 生产 start_review 走注册表读本类属性；不用探针可被测试替换的 adapter_for。
-        "canCorrect": registry_adapter(harness).native_resume,
         "readOnlyRequest": {"prompt": request.prompt, "outputSchema": request.output_schema,
                             "captureEvidence": request.capture_evidence},
         # 生产控制文件没有的替身材料：与 5-D1 相同，绝不进入角色读者的键。

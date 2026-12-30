@@ -59,8 +59,7 @@ from hey_my_buddy.buddy.harnesses.run_contract import (
     RunRequest,
     UNLISTED_NATIVE_EVENTS,
 )
-from hey_my_buddy.buddy.roles.run_observers import CORRECTION_SUFFIX, FastCorrection
-from hey_my_buddy.buddy.roles.structured_call import correction_code
+from hey_my_buddy.buddy.roles.run_observers import NoToolObserver
 from hey_my_buddy.buddy.roles.prompts import PromptText
 from hey_my_buddy.protocol.turn_checkpoint import input_hash
 from hey_my_buddy.errors import BoardError
@@ -314,7 +313,7 @@ class SeamCase(unittest.TestCase):
 
 class FastSeamTests(SeamCase):
     def test_model_start_is_reported_live_after_first_root_output(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         seen = []
 
         def observer(facts):
@@ -329,7 +328,7 @@ class FastSeamTests(SeamCase):
     def test_initial_native_input_refusal_keeps_structured_admission_facts(self):
         self.set_case("input-too-large")
         request = self.request(permission="none", output_schema=FAST_SCHEMA, prompt="Pick a buddy")
-        result = run(request, observer=FastCorrection(FAST_SCHEMA, "Pick a buddy").observer,
+        result = run(request, observer=NoToolObserver().observer,
                      services=None, cancelled=lambda: False)
         self.assertIs(result.native_request_sent, True)
         self.assertIs(result.model_responded, False)
@@ -354,7 +353,7 @@ class FastSeamTests(SeamCase):
             "multi_agent_version": "v2"}]}
         (self.home / "models_cache.json").write_text(json.dumps(cache), encoding="utf-8", newline="\n")
 
-    def fast_run(self, case: str, correction: FastCorrection, *, timeout: int = 180,
+    def fast_run(self, case: str, correction: NoToolObserver, *, timeout: int = 180,
                  observer=None):
         self.set_case(case)
         prompt = "Pick a buddy"
@@ -364,7 +363,7 @@ class FastSeamTests(SeamCase):
                    cancelled=lambda: False)
 
     def test_a_settled_no_tool_answer_is_a_final_value_fact(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         result = self.fast_run("ok", correction)
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertEqual(result.value.raw, '{"buddyId": "legal"}')
@@ -382,14 +381,14 @@ class FastSeamTests(SeamCase):
         self.assertIs(result.completion_evidence.stream_end, True)
 
     def test_inherited_native_environment_notifications_keep_the_thread_identity(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         result = self.fast_run("native-metadata", correction)
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertEqual(result.native_identity.session_id, "thread-1")
         self.assertEqual(result.tool_evidence.value["toolCalls"], 0)
 
     def test_thread_scoped_unknown_notification_is_retained_without_stopping_fast_call(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         result = self.fast_run("thread-notification", correction)
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertIsNone(correction.stop_reason)
@@ -397,7 +396,7 @@ class FastSeamTests(SeamCase):
         self.assertEqual(facts, {"countsByType": {"thread/futureNotification": 1}, "total": 1})
 
     def test_connection_unknown_notifications_during_the_turn_keep_answer(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         result = self.fast_run("connection-notification", correction)
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertEqual(result.value.raw, '{"buddyId": "legal"}')
@@ -413,7 +412,7 @@ class FastSeamTests(SeamCase):
         # probe; a turn run's initialization reads the handshake, config and
         # catalog only, so a failing account read can no longer abort the
         # attempt before a thread exists.
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         result = self.fast_run("ok", correction)
         self.assertEqual(result.end.status, "ok", result.end.message)
         trace = json.loads(Path(os.environ["HMB_CODEX_FIXTURE_STATE"]).read_text(encoding="utf-8"))
@@ -433,7 +432,7 @@ class FastSeamTests(SeamCase):
                                    ("foreign-thread", "Unbound native event", "thread/futureNotification"),
                                    ("foreign-thread-started", "Unbound native event", "thread/started")):
             with self.subTest(case=case):
-                correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+                correction = NoToolObserver()
                 result = self.fast_run(case, correction)
                 self.assertEqual(result.end.reason_code, "invalid-native-result")
                 self.assertIn(text, result.end.message)
@@ -441,7 +440,7 @@ class FastSeamTests(SeamCase):
                 self.assertLessEqual(len(result.end.message.encode()), 512)
 
     def test_fast_failed_turn_retains_native_error_in_public_evidence(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         result = self.fast_run("native-failure", correction)
         self.assertEqual(result.end.reason_code, "native-turn-failed")
         self.assertEqual(result.native_error.value["error"]["message"], "Native request failed: invalid_json_schema")
@@ -452,7 +451,7 @@ class FastSeamTests(SeamCase):
                             ("quota-error", "before-model"), ("overload-before", "before-model"),
                             ("overload-text", "during-model"), ("overload-error", "before-model")):
             with self.subTest(case=case):
-                result = self.fast_run(case, FastCorrection(FAST_SCHEMA, "Pick a buddy"))
+                result = self.fast_run(case, NoToolObserver())
                 self.assertEqual(result.end.status, "error")
                 self.assertEqual(result.provider_rejection.value["code"], "overloaded" if case.startswith("overload-") else "quota-exceeded")
                 self.assertEqual(result.provider_rejection.value["rejectionPhase"], phase)
@@ -476,8 +475,8 @@ class FastSeamTests(SeamCase):
                 ("usage-format", 34, 6, 10, "complete"),
                 ("usage-then-missing", 17, 3, 5, "partial")):
             with self.subTest(case=case):
-                correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
-                result = self.fast_run(case, correction)
+                correction = NoToolObserver()
+                result = self.fast_run(case, correction, observer=correct_once_on_settlement() if case != "usage" else None)
                 self.assertEqual(result.end.status, "ok", result.end.message)
                 self.assertEqual(result.usage.value["inputTokens"], input_tokens)
                 self.assertEqual(result.usage.value["completeness"], completeness)
@@ -494,7 +493,7 @@ class FastSeamTests(SeamCase):
         request = self.request(permission="none", output_schema=FAST_SCHEMA, prompt="Pick a buddy")
         (self.home / "config.toml").write_text('[mcp_servers.user]\ncommand = "user-tool"\n', encoding="utf-8", newline="\n")
         self.set_case("ok")
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         result = run(request, observer=correction.observer, services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
         trace = json.loads(Path(os.environ["HMB_CODEX_FIXTURE_STATE"]).read_text(encoding="utf-8"))
@@ -508,29 +507,9 @@ class FastSeamTests(SeamCase):
         self.assertEqual((self.home / "config.toml").read_text(encoding="utf-8"), '[mcp_servers.user]\ncommand = "user-tool"\n')
         self.assertIsNone(result.usage)
 
-    def test_one_format_correction_runs_a_second_turn_on_the_same_thread(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy", session_preserved=True)
-        result = self.fast_run("format", correction)
-        self.assertEqual(result.end.status, "ok", result.end.message)
-        self.assertEqual(result.value.correction_count, 1)
-        self.assertEqual(result.value.raw, '{"buddyId": "legal"}')
-        # Both root turns are listed as native roots of this one run.
-        self.assertEqual(len(result.tool_evidence.value["nativeIdentity"]), 2)
-        trace = json.loads(Path(os.environ["HMB_CODEX_FIXTURE_STATE"]).read_text(encoding="utf-8"))
-        self.assertEqual([turn["input"][0]["text"] for turn in trace["turns"]],
-                         ["Pick a buddy",
-                          "Format correction: answer-invalid-json" + CORRECTION_SUFFIX
-                          + " Keep your previous judgment and fix only the answer format. "
-                          "Do not repeat snapshot queries or exploration."])
-        updates = self.session_updates(result)
-        self.assertEqual([row['content']['text'] for row in updates if row['sessionUpdate'] == 'user_message_chunk'],
-                         [turn['input'][0]['text'] for turn in trace['turns']])
-        answers = [row for row in updates if row['sessionUpdate'] == 'agent_message_chunk']
-        self.assertEqual(answers[-1]['content']['text'], result.value.raw)
-        self.assertEqual(len({row['_meta']['contentSegment'] for row in answers}), 2)
 
     def test_tool_facts_stop_the_run_through_the_observer_feedback(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         result = self.fast_run("typed", correction)
         self.assertEqual(result.end.status, "cancelled")
         self.assertEqual(result.end.reason_code, "observer-interrupt")
@@ -541,7 +520,7 @@ class FastSeamTests(SeamCase):
         self.assertTrue(result.stop_evidence.interrupt.requested)
 
     def test_unknown_events_continue_through_the_observer_to_a_result(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         seen = []
 
         def observer(facts):
@@ -558,7 +537,7 @@ class FastSeamTests(SeamCase):
                         [facts["unknownEvents"] for facts in seen])
 
     def test_a_denied_interaction_is_refused_then_stops_the_run(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         result = self.fast_run("request", correction)
         self.assertEqual(result.end.status, "cancelled")
         self.assertEqual(result.end.reason_code, "observer-interrupt")
@@ -579,7 +558,7 @@ class FastSeamTests(SeamCase):
         # The observed EOF is a stream fact of its own: an unknown group must
         # not overwrite it, and the unknown stays unknown.
         with self.halt_reported_unconfirmed():
-            correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+            correction = NoToolObserver()
             result = self.fast_run("ok", correction)
         self.assertEqual(result.end.status, "error")
         self.assertEqual(result.end.reason_code, "native-shutdown-failed")
@@ -591,7 +570,7 @@ class FastSeamTests(SeamCase):
         self.assertIsNone(result.stop_evidence.interrupt.requested)
 
     def test_eof_without_settlement_fails_the_stream(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         result = self.fast_run("eof", correction)
         self.assertEqual(result.end.status, "error")
         self.assertEqual(result.end.reason_code, "transport-error")
@@ -599,7 +578,7 @@ class FastSeamTests(SeamCase):
         self.assertIsNot(result.completion_evidence.stream_end, True)
 
     def test_deadline_stops_reports_interrupt_and_removes_private_auth(self):
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         request = self.request(permission="none", output_schema=FAST_SCHEMA,
                                prompt="Pick a buddy", timeout=1)
         self.set_case("hang")
@@ -621,7 +600,7 @@ class FastSeamTests(SeamCase):
         self.assertFalse((Path(request.private_state.native_root) / "codex-home" / "auth.json").is_symlink())
 
     def test_unverified_no_tool_policy_continues_with_readback_facts(self):
-        result = self.fast_run("config-mismatch", FastCorrection(FAST_SCHEMA, "Pick a buddy"))
+        result = self.fast_run("config-mismatch", NoToolObserver())
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertTrue(result.model_responded)
         facts = native_run.native_evidence(result)
@@ -631,7 +610,7 @@ class FastSeamTests(SeamCase):
     def test_unreadable_no_tool_model_falls_back_to_the_catalog_basis(self):
         for case in ("missing-model", "unreadable-model"):
             with self.subTest(case=case):
-                result = self.fast_run(case, FastCorrection(FAST_SCHEMA, "Pick a buddy"))
+                result = self.fast_run(case, NoToolObserver())
                 self.assertEqual(result.end.status, "ok", result.end.message)
                 self.assertTrue(result.model_responded)
                 # Without a native readback the on-the-spot catalog's listing is
@@ -642,7 +621,7 @@ class FastSeamTests(SeamCase):
                 self.assertEqual(native_run.native_evidence(result)["policyCheck"]["selectedModel"]["status"], "unknown")
 
     def test_different_no_tool_model_is_refused_before_model_input(self):
-        result = self.fast_run("wrong-model", FastCorrection(FAST_SCHEMA, "Pick a buddy"))
+        result = self.fast_run("wrong-model", NoToolObserver())
         self.assertEqual(result.end.status, "error")
         self.assertEqual(result.end.reason_code, "buddy-mismatch")
         self.assertIs(result.model_responded, False)
@@ -653,7 +632,7 @@ class FastSeamTests(SeamCase):
     def test_fast_provider_mismatch_refuses_and_unreadable_provider_continues(self):
         for case in ("provider-wrong", "provider-missing", "provider-unreadable"):
             with self.subTest(case=case):
-                result = self.fast_run(case, FastCorrection(FAST_SCHEMA, "Pick a buddy"))
+                result = self.fast_run(case, NoToolObserver())
                 trace = json.loads(Path(os.environ["HMB_CODEX_FIXTURE_STATE"]).read_text(encoding="utf-8"))
                 if case == "provider-wrong":
                     self.assertEqual(result.end.reason_code, "buddy-mismatch")
@@ -668,7 +647,7 @@ class FastSeamTests(SeamCase):
         for case, label in (("startup-unknown", "futureThing"),
                             ("startup-unreadable", "turn/start-items-unreadable")):
             with self.subTest(case=case):
-                result = self.fast_run(case, FastCorrection(FAST_SCHEMA, "Pick a buddy"),
+                result = self.fast_run(case, NoToolObserver(),
                                        observer=lambda _facts: FEEDBACK_CONTINUE)
                 self.assertEqual(result.end.status, "ok", result.end.message)
                 facts = result.native_evidence.unknown_events.to_payload()
@@ -678,7 +657,7 @@ class FastSeamTests(SeamCase):
         def observe(facts):
             observations.append(facts)
             return FEEDBACK_CONTINUE
-        result = self.fast_run("startup-tool", FastCorrection(FAST_SCHEMA, "Pick a buddy"), observer=observe)
+        result = self.fast_run("startup-tool", NoToolObserver(), observer=observe)
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertEqual(result.tool_evidence.value["toolCalls"], 1)
         self.assertTrue(any(facts["toolMarkerFrames"] == 1 for facts in observations))
@@ -687,7 +666,7 @@ class FastSeamTests(SeamCase):
         from hey_my_buddy.protocol.tool_evidence import judge_tool_evidence
         for case in ("startup-unreadable", "startup-unreadable-item", "startup-unreadable-type"):
             with self.subTest(case=case):
-                result = self.fast_run(case, FastCorrection(FAST_SCHEMA, "Pick a buddy"),
+                result = self.fast_run(case, NoToolObserver(),
                                        observer=lambda _facts: FEEDBACK_CONTINUE)
                 self.assertEqual(result.end.status, "ok", result.end.message)
                 self.assertFalse(result.tool_evidence.value["streamComplete"])
@@ -696,7 +675,7 @@ class FastSeamTests(SeamCase):
                 self.assertIsNotNone(result.native_evidence.unknown_events)
 
     def test_unfamiliar_drain_frame_continues_and_retains_unknown_shape(self):
-        result = self.fast_run("late-unknown-frame", FastCorrection(FAST_SCHEMA, "Pick a buddy"),
+        result = self.fast_run("late-unknown-frame", NoToolObserver(),
                                observer=lambda _facts: FEEDBACK_CONTINUE)
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertTrue(result.completion_evidence.stream_end)
@@ -709,7 +688,7 @@ class FastSeamTests(SeamCase):
         select_command(os.environ, self.base, "codex", [str(garbage)])
         request = self.request(permission="none", output_schema=FAST_SCHEMA,
                                prompt="Pick a buddy")
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         result = run(request, observer=correction.observer, services=None,
                      cancelled=lambda: False)
         self.assertEqual(result.end.status, "error")
@@ -725,7 +704,7 @@ class FastSeamTests(SeamCase):
         # The no-tool carrier shares the one relaxed initialization check: the
         # selected name reaches the native thread and turn, and the native
         # rejection is the failure; the absence fact stays on the run result.
-        correction = FastCorrection(FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         self.set_case("unlisted-model")
         result = run(self.request(permission="none", output_schema=FAST_SCHEMA,
                                   prompt="Pick a buddy"),
@@ -803,35 +782,19 @@ class ProviderReceiptSeamTests(CodexSeamCase):
         self.assertEqual(len(thread["resumeRequests"]), 1)
 
 
-class ReviewCorrection:
-    """The review call's rule: fail closed on facts, correct once, never enum."""
 
-    SUFFIX = ". Return exactly the supplied JSON Schema; do not repeat exploration."
 
-    def __init__(self, output_schema: dict, base_prompt: str):
-        self.output_schema = output_schema
-        self.base_prompt = base_prompt
-        self.correction_count = 0
-        self.stop_reason: str | None = None
+def correct_once_on_settlement():
+    corrected = False
 
-    def observer(self, facts) -> RunFeedback:
-        if int(facts.get("deniedInteractions") or 0) > 0:
-            return self._stop("no-tool-violation")
-        if int(facts.get("toolMarkerFrames") or 0) > 0 or int(facts.get("toolCalls") or 0) > 0:
-            return self._stop("no-tool-violation")
-        if facts.get("settled") and self.correction_count == 0:
-            raw = facts.get("rawAnswer")
-            code = correction_code(raw, self.output_schema) if isinstance(raw, str) else "answer-invalid-json"
-            if code is not None:
-                self.correction_count += 1
-                return RunFeedback(action="correct",
-                                   input_text=f"{self.base_prompt}\n\nFormat correction: {code}{self.SUFFIX}")
+    def observe(facts):
+        nonlocal corrected
+        if facts["settled"] and not corrected:
+            corrected = True
+            return RunFeedback(action="correct", input_text="Follow-up fixture prompt")
         return FEEDBACK_CONTINUE
 
-    def _stop(self, reason: str) -> RunFeedback:
-        if self.stop_reason is None:
-            self.stop_reason = reason
-        return FEEDBACK_STOP
+    return observe
 
 
 class ReviewSeamTests(CodexSeamCase):
@@ -881,9 +844,9 @@ class ReviewSeamTests(CodexSeamCase):
         prompt = "Select from the frozen packet"
         request = self.request(permission="read", output_schema=REVIEW_SCHEMA, prompt=prompt)
         endpoint = activity_endpoint(request.identity)
-        rule = ReviewCorrection(REVIEW_SCHEMA, prompt)
+        observe = correct_once_on_settlement()
         with mock.patch.object(endpoint, "publish_activity", wraps=endpoint.publish_activity) as publish:
-            result = run(request, observer=rule.observer, services=RunServices(live=endpoint),
+            result = run(request, observer=observe, services=RunServices(live=endpoint),
                          cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertEqual(result.value.correction_count, 1)
@@ -896,9 +859,9 @@ class ReviewSeamTests(CodexSeamCase):
         prompt = "Select from the frozen packet"
         request = self.request(permission="read", output_schema=REVIEW_SCHEMA, prompt=prompt)
         endpoint = activity_endpoint(request.identity)
-        rule = ReviewCorrection(REVIEW_SCHEMA, prompt)
+        observe = correct_once_on_settlement()
         with mock.patch.object(endpoint, "publish_activity", wraps=endpoint.publish_activity) as publish:
-            result = run(request, observer=rule.observer, services=RunServices(live=endpoint),
+            result = run(request, observer=observe, services=RunServices(live=endpoint),
                          cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertEqual(result.value.correction_count, 1)
@@ -1030,7 +993,7 @@ class ReviewSeamTests(CodexSeamCase):
         self.assertEqual(package["binding"]["taskId"], "micro-task-1")
 
     def test_review_tool_facts_stop_through_the_observer_and_interrupt_natively(self):
-        rule = ReviewCorrection(REVIEW_SCHEMA, "Select from the frozen packet")
+        rule = NoToolObserver()
         result = self.review_run("readonly-budget", observer=rule.observer)
         self.assertEqual(result.end.status, "cancelled")
         self.assertEqual(result.end.reason_code, "observer-interrupt")
@@ -1041,24 +1004,6 @@ class ReviewSeamTests(CodexSeamCase):
         self.assertFalse(package["streamComplete"])
         self.assertGreaterEqual(package["toolCalls"], 1)
 
-    def test_review_correction_is_once_and_never_for_enum_violations(self):
-        rule = ReviewCorrection(REVIEW_SCHEMA, "Select from the frozen packet")
-        result = self.review_run("readonly-repair", observer=rule.observer)
-        self.assertEqual(result.end.status, "ok", result.end.message)
-        self.assertEqual(result.value.correction_count, 1)
-        self.assertEqual(rule.correction_count, 1)
-        self.assertEqual(len(result.tool_evidence.value["nativeIdentity"]), 2)
-        updates = self.session_updates(result)
-        self.assertEqual(len([row for row in updates if row['sessionUpdate'] == 'user_message_chunk']), 2)
-        answers = [row for row in updates if row['sessionUpdate'] == 'agent_message_chunk']
-        self.assertEqual(answers[-1]['content']['text'], result.value.raw)
-        self.assertEqual(len({row['_meta']['contentSegment'] for row in answers}), 2)
-        outside = ReviewCorrection(REVIEW_SCHEMA, "Select from the frozen packet")
-        result = self.review_run("readonly-outside", observer=outside.observer)
-        self.assertEqual(result.end.status, "ok", result.end.message)
-        self.assertEqual(result.value.correction_count, 0)
-        self.assertEqual(len(result.tool_evidence.value["nativeIdentity"]), 1)
-        self.assertEqual(outside.correction_count, 0)
 
     def test_review_network_disabled_receipt_admits_turn(self):
         result = self.review_run("readonly-network-disabled")

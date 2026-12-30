@@ -129,6 +129,7 @@ class FakeAgent:
         # -- the native-run driver modes (additive; the legacy path above is unchanged)
         self.prompt_mode = args.prompt_mode
         self.final_answers = list(args.final_answer or [])
+        self.submitted_decision = args.submit_decision
         self.emit_unknown_update = args.emit_unknown_update
         self.bridge_config = args.bridge_config
         self.finish_tool = args.finish_tool
@@ -200,8 +201,6 @@ class FakeAgent:
             arguments = entry["args"]
             self.bridge_config = arguments[arguments.index("--config") + 1]
         name = entry.get("name")
-        if name == "hey_my_buddy_snapshot":
-            self.snapshot_config = Path(entry["args"][-1])
         env = entry.get("env")
         if env is not None and not isinstance(env, list):
             # The installed agent accepts a mapping env and silently fails to
@@ -259,6 +258,8 @@ class FakeAgent:
             names = [tool.get("name") for tool in tools.get("result", {}).get("tools", [])]
         except (OSError, ValueError) as error:
             return {"name": name, "mounted": False, "error": str(error)}
+        if name == "hey_my_buddy_snapshot":
+            self.snapshot_request = stub_round
         log(self.log_path, {"event": "stub-mounted", "name": name, "tools": names,
                             "pid": process.pid})
         return {"name": name, "mounted": True, "tools": names}
@@ -636,18 +637,26 @@ class FakeAgent:
                 "update": {"sessionUpdate": "user_message_chunk",
                            "content": {"type": "text", "text": prompt_text}}})
         self.emit_session_fixture(session_id)
-        if hasattr(self, "snapshot_config"):
-            from hey_my_buddy.buddy.roles.snapshot_mcp import SnapshotService
+        if hasattr(self, "snapshot_request"):
+            decision = {"buddyId": None, "domainNodeId": None, "taskType": "change",
+                        "note": "fixture decision",
+                        "evidence": [{"kind": "modelProfile", "ref": "fixture profile"}]}
 
-            service = SnapshotService.from_file(self.snapshot_config)
-            for key, args in (("page", {"limit": 5}), ("error", {"offset": 999})):
+            if self.submitted_decision is not None:
+                decision = self.submitted_decision
+            calls = (("page", "query_task", {"limit": 5}), ("error", "query_task", {"offset": 999}),
+                     ("rejected", "submit_decision", {}), ("submitted", "submit_decision", decision))
+            for request_id_offset, (key, name, args) in enumerate(calls, start=3):
                 call_id = f"{key}-{round_index}"
-                reply = service.mcp_call("query_task", args)
+                reply = self.snapshot_request({
+                    "jsonrpc": "2.0", "id": request_id_offset, "method": "tools/call",
+                    "params": {"name": name, "arguments": args},
+                })["result"]
                 updates = [
                     {"sessionUpdate": "agent_message_chunk",
                      "content": {"type": "text", "text": "Querying the frozen data."}},
                     {"sessionUpdate": "tool_call", "toolCallId": call_id,
-                     "title": "mcp__hey_my_buddy_snapshot__query_task", "rawInput": args},
+                     "title": f"mcp__hey_my_buddy_snapshot__{name}", "rawInput": args},
                     {"sessionUpdate": "tool_call_update", "toolCallId": call_id,
                      "status": "failed" if reply["isError"] else "completed",
                      "rawOutput": ("Error: " if reply["isError"] else "") + reply["content"][0]["text"]},
@@ -1263,6 +1272,8 @@ def build_parser(*, log_required: bool = True) -> argparse.ArgumentParser:
     parser.add_argument("--echo-prompt", action="store_true")
     parser.add_argument("--bare-final", action="store_true",
                         help="emit no usage snapshot: only the message chunk and the stop")
+    parser.add_argument("--submit-decision", type=json.loads,
+                        help="arguments for the accepted submission in a mounted routing turn")
     parser.add_argument("--no-answer-chunk", action="store_true",
                         help="finish the prompt without an agent message chunk")
     parser.add_argument("--finish-fail-then-retry", action="store_true",

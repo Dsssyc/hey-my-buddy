@@ -25,6 +25,7 @@ from ..json_codec import canonical_json, decode_strict_json
 from ..paths import is_absolute_path
 from .internal_models import MAX_COUNT, MAX_PATH_BYTES, check_text
 from ..private_files import publish_bytes
+from .router_selection import SUBMIT_DECISION
 
 #: The Agent Client Protocol tool-call categories. The fixed per-harness maps
 #: only ever produce read, search, execute, edit, fetch and other; the remaining
@@ -665,7 +666,8 @@ def _allowed_codex_code_mode_call(call: dict) -> bool:
 
 
 
-def judge_tool_evidence(evidence: Any, permission: Any, *, state_dir: Path) -> str | None:
+def judge_tool_evidence(evidence: Any, permission: Any, *, state_dir: Path,
+                        decision_call_id: str | None = None) -> str | None:
     """The one publication matrix over digest-bound per-call facts.
 
     A clearly forbidden call outranks an unclosed stream. Conflicting facts
@@ -688,6 +690,7 @@ def judge_tool_evidence(evidence: Any, permission: Any, *, state_dir: Path) -> s
         keys = set()
         totals: dict = {}
         started = unsettled = 0
+        submissions = []
         for call in read_tool_calls(evidence, state_dir=state_dir):
             key = (canonical_json(call["nativeIdentity"]), call["callId"])
             if key in keys:
@@ -702,6 +705,11 @@ def judge_tool_evidence(evidence: Any, permission: Any, *, state_dir: Path) -> s
                                 and (permission == "web" or (permission == "none" and bool(session_tools)))
                                 and _allowed_codex_code_mode_call(call))
             session_call = permission != "web" and call.get("sessionServiceVerified", False)
+            if decision_call_id is not None and session_call and call["outcome"] == "success":
+                name = _call_name(call)
+                if name in session_tools and (
+                        name == SUBMIT_DECISION or name.endswith(("__" + SUBMIT_DECISION, "_" + SUBMIT_DECISION))):
+                    submissions.append(call["callId"])
             if not session_call and not codex_dispatcher and (
                     permission == "none"
                     or _is_session_service_call(call, session_tools)
@@ -717,6 +725,8 @@ def judge_tool_evidence(evidence: Any, permission: Any, *, state_dir: Path) -> s
             return TOOL_EVIDENCE_UNVERIFIED
         if forbidden:
             return TOOLS_FORBIDDEN
+        if decision_call_id is not None and submissions != [decision_call_id]:
+            return TOOL_EVIDENCE_UNVERIFIED
         if (incomplete or started != evidence["toolCalls"]
                 or unsettled != evidence["unsettledToolCalls"] or unsettled):
             return TOOL_EVIDENCE_UNVERIFIED

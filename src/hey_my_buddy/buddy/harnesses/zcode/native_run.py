@@ -50,7 +50,7 @@ from ....private_files import read_bytes
 from ...roles.snapshot_mcp import MCP_READY_NAME
 from ...roles.turn_io import private_json
 from ...roles.attention import AttentionRecorder
-from ..snapshot_mount import snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
+from ..snapshot_mount import selection_delivery, snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
 from ..version import VersionShutdownError, probe_version
 from ..base import BoundSessionServices, ProcessHandle
 from ..input_admission import admission_error
@@ -561,10 +561,11 @@ class NoToolProtocol:
 
     SESSION_EVENTS = _PRE_ADMITTED_KINDS
 
-    def __init__(self, session_id: str, tools: ZcodeToolFacts | None = None, *,
+    def __init__(self, session_id: str, tools: ZcodeToolFacts | None = None, *, submits_decision: bool = False,
                  on_unknown: Callable[[str], None] = lambda _label: None):
         self.session_id = session_id
         self.tools = tools
+        self.submits_decision = submits_decision
         self.on_unknown = on_unknown
         self.last_seq = -1
         self.events = 0
@@ -636,7 +637,8 @@ class NoToolProtocol:
                 if isinstance(self.raw_answer, str) and len(self.raw_answer.encode()) > 65536:
                     raise NativeError("invalid-native-result", "native answer exceeds the byte limit")
                 if not isinstance(self.raw_answer, str):
-                    self.on_unknown("final-answer-unrecognized")
+                    if not (self.submits_decision and self.raw_answer is None):
+                        self.on_unknown("final-answer-unrecognized")
                     self.raw_answer = None
                 self.completed = True
         elif method == "state.updated":
@@ -1327,8 +1329,7 @@ def _run(request: RunRequest, *, services: Any, no_tool: bool, completion_carrie
             except (OSError, ValueError, BoardError):
                 outcome.binding_save_failed = True
         tool_package = None
-        verified_session_calls: frozenset[tuple[str, str]] = frozenset()
-        snapshot_coverage: list[dict] = []
+        mounted = None
         if state.session_opened:
             # A stream is complete only when it was read to its EOF with the owned
             # group confirmed stopped — the same rule for both carriers; anything
@@ -1338,24 +1339,25 @@ def _run(request: RunRequest, *, services: Any, no_tool: bool, completion_carrie
                                    and not tools.close_pending)
             exclude = outcome.evidence.verified_delivery() if outcome.evidence is not None else frozenset()
             if request.snapshot_query is not None:
-                # The mounted snapshot calls are verified against the signed
-                # ledger in both directions only now, after the stream ended:
-                # a mismatch leaves every mounted call unverified for the
-                # publication judge instead of failing the driver.
-                verified_session_calls, snapshot_coverage = verify_mounted_calls(
-                    request.snapshot_query, tools.snapshot_calls, tools.roots)
-            tool_package = tools.finish(stream_complete and snapshot_coverage is not None, exclude_calls=exclude,
-                                        verified_session_calls=verified_session_calls)
+                mounted = verify_mounted_calls(request.snapshot_query, tools.snapshot_calls, tools.roots)
+                stream_complete = stream_complete and mounted is not None
+            tool_package = tools.finish(stream_complete, exclude_calls=exclude,
+                                        verified_session_calls=mounted.keys if mounted is not None else ())
         evidence_refs = _evidence_refs(invocation_root=invocation_root, stderr_path=stderr_path,
                                        state=state, facts=facts, record=outcome.record)
-        if tool_package and tool_package["streamComplete"]:
-            evidence_refs.extend(snapshot_coverage_refs(invocation_root, snapshot_coverage))
-        return _finish_result(request=request, spawn=spawn, state=state, owned_spawn=owned_spawn,
-                              outcome=outcome, completion_carrier=completion_carrier, drained=drained,
-                              evidence_refs=evidence_refs, tool_package=tool_package, facts=facts).model_copy(
-                                  update={"session_record_failure": SessionRecordFailure(**session_record.failure)
-                                          if session_record is not None and session_record.failure is not None
-                                          else request.session_record_failure})
+        if mounted is not None and tool_package["streamComplete"]:
+            evidence_refs.extend(snapshot_coverage_refs(invocation_root, mounted.coverage))
+        result = _finish_result(request=request, spawn=spawn, state=state, owned_spawn=owned_spawn,
+                                outcome=outcome, completion_carrier=completion_carrier, drained=drained,
+                                evidence_refs=evidence_refs, tool_package=tool_package, facts=facts)
+        updates = {"session_record_failure": SessionRecordFailure(**session_record.failure)
+                   if session_record is not None and session_record.failure is not None
+                   else request.session_record_failure}
+        if request.submits_decision:
+            value, completion = selection_delivery(
+                mounted, bool(tool_package and tool_package["streamComplete"] and result.end.status == "ok"))
+            updates.update(value=value, completion_evidence=completion)
+        return result.model_copy(update=updates)
 
 
 #: The native tools the read plane keeps when a mounted snapshot service
@@ -1432,7 +1434,8 @@ def _final_message_rounds(*, connection: NativeConnection, request: RunRequest,
                                        require_interactive=False)
     outcome.session_id = session_id
     startup.wait(connection, session_id)
-    protocol = NoToolProtocol(session_id, tools=tools, on_unknown=connection.on_unknown)
+    protocol = NoToolProtocol(session_id, tools=tools, submits_decision=request.submits_decision,
+                              on_unknown=connection.on_unknown)
     outcome.last_protocol = protocol
     _configure_root(connection, session_id=session_id, snapshot=snapshot, spec=buddy_spec(request),
                     mode="initial", classifier=classifier, state=state, on_configured=note_configured)
@@ -1862,10 +1865,10 @@ def _build_result(request: RunRequest, *, spawn, state, owned_spawn, resolved, s
         # the mechanism or erases the verified receipt facts already given.
         if verified_outcome is not None and verified_completion is not None:
             value = RunValue(schema_status="valid",
-                             parsed=_json_package(verified_outcome),
+                             parsed=verified_outcome,
                              correction_count=0)
             completion = CompletionEvidence(stream_end=state.shutdown and drained is True)
-    elif tool_package is not None:
+    elif tool_package is not None and not request.submits_decision:
         # The final-message carrier: the role's schema subset rule is the
         # role's; the driver only reports the raw final message, so the schema
         # status stays unknown rather than naming a check that did not run here.

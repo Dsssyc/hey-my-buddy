@@ -420,7 +420,7 @@ class SelectionRequestTests(DecisionTestCase):
                 output = {**claim_tool_receipt(claim, state_dir=board.directory), "status": "ok", "operation": "select",
                           "stopEvidence": {"shutdownConfirmed": True, "native": {"shutdownConfirmed": True}},
                           "inputVerification": {"unchanged": True, "snapshotSha256": "fixture-digest", "manifestSha256": None},
-                          "usage": {"elapsedMs": 100, "toolCalls": 0},
+                          "usage": {"elapsedMs": 100, "toolCalls": 1},
                           "decision": self.valid_decision(claim["decisionInput"], SECOND_BUDDY_ID)}
                 client.submit_result(claim["attempt"]["attemptId"], claim["attempt"]["generation"], "n" * 32, {"status": "ok", "shutdownConfirmed": True, "result": output})
                 decision = self.decision(board, request["decisionId"])
@@ -640,7 +640,7 @@ class DecisionFailureTests(DecisionTestCase):
         clock = FakeClock()
         board = self.board(clock=clock)
         self.seed(board)
-        for mode, code in (("answer_error", "answer-invalid-json"), ("answer_extra", "answer-shape"),
+        for mode, code in (("answer_error", "answer-shape"), ("answer_extra", "answer-shape"),
                            ("answer_bad_evidence", "answer-shape"), ("answer_escape", "answer-shape")):
             clock.advance(601)
             with self.subTest(mode=mode):
@@ -655,12 +655,13 @@ class DecisionFailureTests(DecisionTestCase):
                     self.assertEqual(connection.execute("SELECT COUNT(*) FROM attempts WHERE task_id=?",
                                                         (decision["runId"],)).fetchone()[0], 1)
 
-    def test_json_string_answer_is_parsed_by_the_generic_collector(self):
+    def test_submitted_decision_and_call_id_are_published(self):
         board = self.board()
         self.seed(board)
-        decision = self.outcome(board, "json_answer")
+        decision = self.outcome(board, "select_first")
         self.assertEqual(decision["status"], "completed")
         self.assertEqual(set(decision["output"]["decision"]), {"buddyId", "domainNodeId", "taskType", "note", "evidence"})
+        self.assertEqual(decision["output"]["decisionCallId"], "fixture-submission")
         self.assertEqual(decision["usage"], {"elapsedMs": 200, "toolCalls": 1})
         self.assertEqual(decision["nativeIdentity"]["sessionId"], "mock-native")
 
@@ -812,7 +813,7 @@ class DecisionFailureTests(DecisionTestCase):
             "status": "ok",
             "operation": "select",
             "requested": {"provider": CATALOG_BUDDY["provider"], "model": CATALOG_BUDDY["model"], "reasoningEffort": CATALOG_BUDDY["effort"]},
-            "usage": {"elapsedMs": 100, "toolCalls": 0},
+            "usage": {"elapsedMs": 100, "toolCalls": 1},
             "stopEvidence": {"shutdownConfirmed": True, "native": {"shutdownConfirmed": True}},
             "inputVerification": {"unchanged": True, "manifestSha256": None, "snapshotSha256": "fixture-digest"},
             "decision": self.valid_decision(claim["decisionInput"], BUDDY_ID, reason="survived restart"),
@@ -864,7 +865,7 @@ class DecisionFailureTests(DecisionTestCase):
             "status": "ok",
             "operation": "select",
             "requested": document["buddy"],
-            "usage": {"elapsedMs": 100, "toolCalls": 0},
+            "usage": {"elapsedMs": 100, "toolCalls": 1},
             "stopEvidence": {"shutdownConfirmed": True, "native": {"shutdownConfirmed": True}},
             "inputVerification": {"unchanged": True, "manifestSha256": None, "snapshotSha256": "fixture-digest"},
             "decision": self.valid_decision(document, BUDDY_ID, reason="replayed once"),

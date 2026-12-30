@@ -103,7 +103,7 @@ from ..run_contract import (
 )
 from ..session_receipts import ReceiptError
 from ..session_record import SessionRecord
-from ..snapshot_mount import snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
+from ..snapshot_mount import selection_delivery, snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
 from ....harness_selection import environment_for
 from ....protocol.activity import MAX_SESSION_ID, ActivityPublisher
 from ..version import version_text
@@ -1873,21 +1873,21 @@ def _build_result(request: RunRequest, *, state: _RunState, tools: AntigravityTo
     stream_complete = bool(drained is True and sessions and state.prompt_stop_reason)
     evidence = state.round_evidence
     exclude = evidence.verified_delivery() if evidence is not None else frozenset()
-    verified_session_calls: frozenset[tuple[str, str]] = frozenset()
-    snapshot_coverage: list[dict] = []
+    mounted = None
     if state.session_opened and request.snapshot_query is not None:
-        # The mounted snapshot calls are verified against the signed ledger in both
-        # directions only now, after the stream drained: a mismatch leaves every mounted
-        # call unverified for the publication judge instead of failing the driver.
-        verified_session_calls, snapshot_coverage = verify_mounted_calls(
+        mounted = verify_mounted_calls(
             request.snapshot_query, tools.snapshot_calls, tools.roots, separator=MCP_SEPARATOR)
-    tool_package = tools.finish(stream_complete and snapshot_coverage is not None, exclude_calls=exclude,
-                                verified_session_calls=verified_session_calls
+        stream_complete = stream_complete and mounted is not None
+    tool_package = tools.finish(stream_complete, exclude_calls=exclude,
+                                verified_session_calls=mounted.keys if mounted is not None else ()
                                 ) if state.session_opened else None
-    if evidence is not None:
+    if request.submits_decision:
+        value, completion = selection_delivery(
+            mounted, bool(tool_package and tool_package["streamComplete"] and state.status == "ok"))
+    elif evidence is not None:
         # The value is the signed receipt's outcome and nothing else.
         value, completion = (None, None) if evidence.receipt is None else (
-            RunValue(schema_status="valid", parsed=_json_package(evidence.receipt["outcome"]),
+            RunValue(schema_status="valid", parsed=evidence.receipt["outcome"],
                      correction_count=0), CompletionEvidence(stream_end=stream_complete))
     elif raw_answer is None:
         value, completion = None, None
@@ -1938,8 +1938,8 @@ def _build_result(request: RunRequest, *, state: _RunState, tools: AntigravityTo
         stop_evidence=StopEvidence(native=stop_native, interrupt=interrupt),
         evidence_refs=(*_evidence_refs(client, invocation_root, state, request=request,
                                        stderr_mirror=stderr_mirror),
-                       *snapshot_coverage_refs(invocation_root, snapshot_coverage
-                                               if tool_package and tool_package["streamComplete"] else None)))
+                       *snapshot_coverage_refs(invocation_root, mounted.coverage
+                                               if mounted is not None and tool_package["streamComplete"] else None)))
 
 
 def _evidence_refs(client: AcpClient | None, invocation_root: Path, state: _RunState, *,

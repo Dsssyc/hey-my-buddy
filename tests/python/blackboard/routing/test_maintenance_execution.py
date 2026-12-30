@@ -540,7 +540,7 @@ class MaintenanceExecutionTests(WorkflowTestCase):
             seen.append((raw, round_index, observations))
             return feedbacks[round_index]
 
-        observer = MaintenanceCorrection({}, "frozen prompt", publish)
+        observer = MaintenanceCorrection("frozen prompt", publish)
         for expected in ("correct", "correct", "continue"):
             action = observer.observer({"settled": True, "rawAnswer": "{}", **OBSERVATIONS})
             self.assertEqual(action.action, expected)

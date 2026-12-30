@@ -74,7 +74,6 @@ def execution_document(dispatch: dict, reference: dict, digest: str) -> dict:
         "snapshot": {"namespace": "routing", "owner": dispatch["decisionId"],
                      "round": dispatch["round"], "reference": reference},
         "inputSha256": digest,
-        "outputSchema": router_selection.answer_schema(mode, exploration=quota),
         **({key: document[key] for key in ("executionWorkspace", "executionWorkspaceForm")}
            if mode == "review" else {}),
     }

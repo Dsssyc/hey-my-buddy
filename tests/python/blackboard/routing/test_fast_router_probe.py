@@ -32,7 +32,7 @@ class FastRouterProbeTests(unittest.TestCase):
         self.assertNotIn('executionWorkspace', document)
         self.assertNotIn('evidence', document)
         self.assertEqual(document['modelResponseWaitSeconds'], 60)
-        self.assertEqual(document['protocolVersion'], 20)
+        self.assertEqual(document['protocolVersion'], 21)
         self.assertNotIn('outputSchema', document)
 
     def test_execute_refuses_a_second_call_with_the_same_packet(self):
@@ -62,7 +62,7 @@ class FastRouterProbeTests(unittest.TestCase):
         self.assertIsNone(context.agent_credential)
         head = context.decision_input
         self.assertNotIn('buddies', head)
-        self.assertNotIn('enum', head['outputSchema']['properties']['buddyId'])
+        self.assertNotIn("outputSchema", head)
         source = head['snapshot']
         frozen = read_snapshot(Path(context.environment['HMB_STATE_DIR']), source['namespace'], source['owner'],
                                source['reference'], round=source['round'])

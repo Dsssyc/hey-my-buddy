@@ -53,7 +53,7 @@ class RouterDomainTests(WorkflowTestCase):
     def answer(self, claim, *, buddy_id=BUDDY_ID, domain="ipc", task_type="debug"):
         document = claim["decisionInput"]
         return {**claim_tool_receipt(claim, state_dir=self.board_.directory),
-                "status": "ok", "operation": "select", "usage": {"elapsedMs": 100, "toolCalls": 0},
+                "status": "ok", "operation": "select", "usage": {"elapsedMs": 100, "toolCalls": 1},
                 "stopEvidence": {"shutdownConfirmed": True, "native": {"shutdownConfirmed": True}},
                 "inputVerification": {"unchanged": True, "snapshotSha256": "fixture-digest",
                                       "manifestSha256": (document.get("executionWorkspace") or {}).get("manifestSha256")},

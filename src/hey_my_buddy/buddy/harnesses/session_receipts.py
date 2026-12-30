@@ -368,7 +368,7 @@ def snapshot_result_failed(raw: object) -> bool | None:
         return None
 
 
-def verify_snapshot_reply(raw: object, configuration: dict, tool_name: str, *, ok: bool) -> dict:
+def verify_snapshot_reply(raw: object, configuration: dict, tool_name: str, *, ok: bool) -> tuple[dict, dict]:
     """Verify one reply. The ledger verifier separately consumes its sequence."""
     try:
         text, failed = _snapshot_transport(raw)
@@ -395,6 +395,6 @@ def verify_snapshot_reply(raw: object, configuration: dict, tool_name: str, *, o
         response = envelope["response"]
         if not isinstance(response, dict) or set(response) != ({"data"} if ok else {"error"}):
             raise ValueError
-        return receipt
+        return receipt, response
     except (ValueError, KeyError, TypeError, IndexError, RecursionError):
         raise ReceiptError(TOOL_EVIDENCE_UNVERIFIED, "Snapshot reply failed its signature, status or attempt binding") from None

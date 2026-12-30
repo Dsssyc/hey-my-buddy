@@ -129,7 +129,7 @@ class ReadOnlyStructuredRequest:
 
     cwd: str
     prompt: str
-    output_schema: dict
+    output_schema: dict | None = None
     capture_evidence: bool = False
 
 
@@ -139,7 +139,7 @@ class NoToolStructuredRequest:
 
     cwd: str
     prompt: str
-    output_schema: dict
+    output_schema: dict | None = None
     capture_evidence: bool = False
 
 

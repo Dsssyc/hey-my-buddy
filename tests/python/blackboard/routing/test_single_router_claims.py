@@ -25,7 +25,7 @@ def stopped_answer(claim, *, state_dir, buddy_id=BUDDY_ID):
     """A deterministic native receipt, with each required fact explicit."""
     document = claim['decisionInput']
     return {**claim_tool_receipt(claim, state_dir=state_dir), 'status': 'ok', 'operation': 'select',
-            'requested': document['buddy'], 'usage': {'elapsedMs': 100, 'toolCalls': 0},
+            'requested': document['buddy'], 'usage': {'elapsedMs': 100, 'toolCalls': 1},
             'stopEvidence': {'shutdownConfirmed': True, 'native': {'shutdownConfirmed': True}},
             'inputVerification': {'unchanged': True, 'snapshotSha256': 'private-fixture-digest',
                                   'manifestSha256': (document.get('executionWorkspace') or {}).get('manifestSha256')},
@@ -215,7 +215,7 @@ class SingleRouterClaimTests(DecisionTestCase):
         request = self.request(board)
         claim = self.claim_route(board, request)['claim']
         answer = stopped_answer(claim, state_dir=board.directory)
-        answer['usage'] = {'elapsedMs': 300000, 'toolCalls': 24}
+        answer['usage'] = {'elapsedMs': 300000, 'toolCalls': 25}
         answer.update(claim_tool_receipt(claim, 24, state_dir=board.directory))
         self.report(board, claim, answer)
         self.assertEqual(self.decision(board, request['decisionId'])['status'], 'completed')

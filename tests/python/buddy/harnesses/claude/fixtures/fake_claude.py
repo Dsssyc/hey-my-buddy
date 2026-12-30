@@ -116,7 +116,8 @@ def result_frame(case, session_id):
               "modelUsage": {"claude-opus-5-5[1m]": {"inputTokens": 10}, "claude-haiku-4-5-20251001": {"inputTokens": 2}},
               "total_cost_usd": 0.01}
     if case == "snapshot":
-        result["structured_output"] = {"choice": "a"} if read_state()["runs"] > 1 else {"wrong": 1}
+        result.pop("structured_output")
+        result["result"] = ""
         result["usage"] = {"input_tokens": 12, "output_tokens": 4,
                            "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
     if case == "terminal-only":
@@ -313,11 +314,16 @@ def run_turn(case):
 
         server = json.loads(Path(argv_value("--mcp-config")).read_text())["mcpServers"]["hey_my_buddy_snapshot"]
         service = SnapshotService.from_file(Path(server["args"][-1]))
-        for call_id, args in (("page", {"limit": 5}), ("error", {"offset": 999})):
-            reply = service.mcp_call("query_task", args)
+        decision = {"buddyId": None, "domainNodeId": None, "taskType": "change",
+                    "note": "fixture decision",
+                    "evidence": [{"kind": "modelProfile", "ref": "fixture profile"}]}
+
+        for call_id, name, args in (("page", "query_task", {"limit": 5}), ("error", "query_task", {"offset": 999}),
+                                    ("rejected", "submit_decision", {}), ("submitted", "submit_decision", decision)):
+            reply = service.mcp_call(name, args)
             send({"type": "assistant", "session_id": session_id, "message": {"content": [
                 {"type": "tool_use", "id": call_id,
-                 "name": "mcp__hey_my_buddy_snapshot__query_task", "input": args}]}})
+                 "name": f"mcp__hey_my_buddy_snapshot__{name}", "input": args}]}})
             send({"type": "user", "session_id": session_id, "message": {"content": [
                 {"type": "tool_result", "tool_use_id": call_id, "content": reply["content"],
                  "is_error": reply["isError"]}]}})

@@ -528,9 +528,16 @@ class FakeAgy(fake_agent.FakeAgent):
 
     def snapshot_calls(self, session_id: str) -> None:
         """The mounted read-only snapshot service, called by its single-underscore name."""
-        for call_id, arguments in (("call_page_1", {"limit": 5}), ("call_page_2", {"offset": 999})):
-            frame = tool_frame(call_id, "mcp_hey_my_buddy_snapshot_query_task", arguments)
-            reply = self.call_tool("hey_my_buddy_snapshot", "query_task", arguments)
+        decision = {"buddyId": None, "domainNodeId": None, "taskType": "change",
+                    "note": "fixture decision",
+                    "evidence": [{"kind": "modelProfile", "ref": "fixture profile"}]}
+
+        calls = [("call_page_1", "query_task", {"limit": 5}), ("call_page_2", "query_task", {"offset": 999})]
+        if self.scenario != "permissions":
+            calls.extend([("rejected", "submit_decision", {}), ("submitted", "submit_decision", decision)])
+        for call_id, name, arguments in calls:
+            frame = tool_frame(call_id, f"mcp_hey_my_buddy_snapshot_{name}", arguments)
+            reply = self.call_tool("hey_my_buddy_snapshot", name, arguments)
             self.update(session_id, {"sessionUpdate": "tool_call", **frame, "status": "in_progress"})
             self.update(session_id, end_frame(call_id, frame["name"], frame["title"],
                                               "failed" if reply["isError"] else "completed",
