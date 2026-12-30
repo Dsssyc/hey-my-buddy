@@ -55,15 +55,35 @@ def answer_schema(routing_mode: str, *, exploration: bool = False) -> dict:
 
 
 def submit_decision_schema(routing_mode: str, *, exploration: bool = False) -> dict:
-    """Permissive exposed tool schema (ADR-044 §5).
+    """Exposed tool schema with optional typed hints and server-side validation (ADR-044 §5).
 
-    Harnesses such as ZCode CLI 0.18.0 validate MCP tool inputs locally before
-    invoking the private server and emit an unsigned failure frame on mismatch.
-    Accepting any JSON object at the wire schema keeps every malformed attempt
-    inside SnapshotService for HMAC-signed in-turn correction without relaxing
-    tool-evidence verification.
+    Declaring property types lets provider tool-call parsers (such as BigModel
+    GLM models via ZCode CLI 0.18.0) decode arrays and nulls instead of
+    stringifying undeclared keys, while omitting required/enum/length/item
+    bounds and keeping additionalProperties: true lets missing fields, extra
+    keys, unknown enums and oversized values pass client-side checks into
+    SnapshotService for HMAC-signed in-turn correction.
     """
-    return {"type": "object", "properties": {}, "additionalProperties": True}
+    properties = {
+        "buddyId": {"type": ["string", "null"]},
+        "domainNodeId": {"type": ["string", "null"]},
+        "taskType": {"type": "string"},
+        "note": {"type": "string"},
+        "evidence": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string"},
+                    "ref": {"type": "string"},
+                },
+                "additionalProperties": True,
+            },
+        },
+    }
+    if exploration:
+        properties["preferredBuddyId"] = {"type": "string"}
+    return {"type": "object", "properties": properties, "additionalProperties": True}
 
 
 def submit_decision_description(routing_mode: str, *, exploration: bool = False) -> str:

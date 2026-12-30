@@ -131,7 +131,22 @@ class SelectionContractTests(unittest.TestCase):
                      "evidence": [{"kind": "modelProfile", "ref": "😀" * 1024}] * 32}
             self.assertEqual(router_selection.validate_answer(legal, self.document), legal)
             tool = router_selection.submit_decision_schema(mode, exploration=True)
-            self.assertEqual(tool, {"type": "object", "properties": {}, "additionalProperties": True})
+            self.assertEqual(tool["type"], "object")
+            self.assertTrue(tool["additionalProperties"])
+            self.assertNotIn("required", tool)
+            self.assertEqual(
+                set(tool["properties"]),
+                {"buddyId", "domainNodeId", "taskType", "note", "evidence", "preferredBuddyId"},
+            )
+            self.assertEqual(tool["properties"]["buddyId"], {"type": ["string", "null"]})
+            self.assertEqual(tool["properties"]["domainNodeId"], {"type": ["string", "null"]})
+            self.assertEqual(tool["properties"]["evidence"]["type"], "array")
+            self.assertTrue(tool["properties"]["evidence"]["items"]["additionalProperties"])
+            self.assertNotIn("required", tool["properties"]["evidence"]["items"])
+            self.assertNotIn("preferredBuddyId", router_selection.submit_decision_schema(mode, exploration=False)["properties"])
+            for field_schema in tool["properties"].values():
+                for strict_key in ("enum", "minLength", "maxLength", "maxItems"):
+                    self.assertNotIn(strict_key, field_schema)
             description = router_selection.submit_decision_description(mode, exploration=True)
             for token in ("buddyId", "domainNodeId", "taskType", "note", "evidence", "preferredBuddyId", "modelProfile"):
                 self.assertIn(token, description)

@@ -49,6 +49,10 @@
 
 全部 5 家均产出合法 `modelProfile` + `statistics` 决策、记录真实 `tokenUsage`、零无签名本地 Schema 泄漏（`noUnsignedLocalSchemaLeak = true`）、零残留进程与私有目录。
 
+### `0.90.0` 首次实战路由跟进：非必填类型声明修复与 ZCode 复测
+
+2026-12-30 `0.90.0` 首次实战路由中，空 `properties: {}` 的 `submit_decision` Schema 导致 ZCode 侧工具解析器将未声明数组参数 `evidence` 连续 4 次字符串化（详见 [0.90.0 安装记录](../installs/0.90.0.md)）。随即把 `submit_decision_schema` 调整为**仅声明非必填基础类型提示**（声明 `buddyId`／`domainNodeId` 为 `["string", "null"]`、`taskType`／`note` 为 `"string"`、`evidence` 为 `"array"` 及 `{kind, ref}` 字符串属性、`preferredBuddyId` 仅探索时声明；保持无 `required`、无 `enum`、无长度／条数上限且顶层与项内 `additionalProperties: true`）。在 macOS ARM64 隔离私有根上对 ZCode CLI `0.18.0` 复跑同套三步原生探针一次通过：总耗时 `19.96 s`（接受后结束步 `2.06 s`），第 1 次缺 `taskType` 加多余键 `extraProbe` 穿透本地校验抵达 `SnapshotService`（零无签名泄漏、零 `"additionalProperties"` 幻觉键），`evidence` 正确按 JSON 数组传输，`3` 条账本记录与 `correctionCount = 2` 全部双向验签通过，`toolProblem = null`，进程与私有根清场确认（已在源码验证，待下一小版本安装生效）。
+
 ## `c-two 0.13.0rc9` 与 `c4 0.9.0-rc.9` 兼容性与模型无关套件验证
 
 - **真实 `c4 0.9.0-rc.9` 二进制验证：** 下载并校验官方 `c4-aarch64-apple-darwin`（`16,095,936` 字节，SHA-256 `1bd8e5c215ec85df72e69c3f62d929ac89e58450036318cf333868ed652a3ff2`）与 `c4-x86_64-pc-windows-msvc.exe`（`22,227,456` 字节，SHA-256 `ea96fc863cf5bc6c0780906552eea4c1c89935c265a7b239200e618a76335f71`），在 `c-two[fastdb]==0.13.0rc9` 与真实 `c4 0.9.0-rc.9` 下跑通 `protocol.test_c4_relay`（`29.3 s`）与 `blackboard.service.test_mesh_real_c4`（`20.8 s`），零跳过通过；确认 `contract_signatures.json` 仅因 `CONTRACT_VERSION` 升至 `0.90.0` 而更新 4 个 `Node*` 描述符摘要，其余 AST、Payload 与事实摘要未变。
