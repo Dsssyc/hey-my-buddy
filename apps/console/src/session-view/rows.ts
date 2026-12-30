@@ -70,7 +70,7 @@ export function typeOnlyMarker(block: MessageBlock): boolean {
   return !!block.update._meta?.marker && (!text || text === block.update._meta.nativeType || /^\[[^\]\n]+\]$/.test(text));
 }
 /** View-only grouping: activity markers do not interrupt adjacent calls; real prose does. */
-export function sessionRows(blocks: SessionBlock[], acceptedDecision?: SessionPage["acceptedDecision"]): SessionRow[] {
+export function sessionRows(blocks: SessionBlock[], acceptedDecision?: SessionPage["acceptedDecision"], sessionState?: SessionPage["state"]): SessionRow[] {
   const rows: SessionRow[] = [];
   const rejected = new Set<ToolBlock>();
   let submission = acceptedDecision;
@@ -80,7 +80,7 @@ export function sessionRows(blocks: SessionBlock[], acceptedDecision?: SessionPa
     sawSubmission = true;
     const reply = submissionReply(block.update.rawOutput);
     if (reply === "rejected") rejected.add(block);
-    if (!submission && block.update.status !== "failed" && reply === "accepted") {
+    if (!submission && sessionState === "running" && block.update.status !== "failed" && reply === "accepted") {
       const input = jsonObject(block.update.rawInput);
       const decision = input && "arguments" in input ? jsonObject(input.arguments) : input;
       if (decision) submission = { callId: block.update.toolCallId, decision };

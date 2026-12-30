@@ -51,6 +51,14 @@ PERMISSION_TOOL_CATEGORIES = {
 
 TOOL_EVIDENCE_UNVERIFIED = "router-tool-evidence-unverified"
 TOOLS_FORBIDDEN = "router-tools-forbidden"
+_SNAPSHOT_SERVER = "hey_my_buddy_snapshot"
+_SUBMIT_TOOL_BY_HARNESS = {
+    "codex": SUBMIT_DECISION,
+    "antigravity": f"mcp_{_SNAPSHOT_SERVER}_{SUBMIT_DECISION}",
+    "claude": f"mcp__{_SNAPSHOT_SERVER}__{SUBMIT_DECISION}",
+    "dsh": f"mcp__{_SNAPSHOT_SERVER}__{SUBMIT_DECISION}",
+    "zcode": f"mcp__{_SNAPSHOT_SERVER}__{SUBMIT_DECISION}",
+}
 
 PACKAGE_FIELDS = frozenset({
     "version", "binding", "nativeIdentity", "streamComplete", "calls",
@@ -707,8 +715,7 @@ def judge_tool_evidence(evidence: Any, permission: Any, *, state_dir: Path,
             session_call = permission != "web" and call.get("sessionServiceVerified", False)
             if decision_call_id is not None and session_call and call["outcome"] == "success":
                 name = _call_name(call)
-                if name in session_tools and (
-                        name == SUBMIT_DECISION or name.endswith(("__" + SUBMIT_DECISION, "_" + SUBMIT_DECISION))):
+                if name in session_tools and name == _SUBMIT_TOOL_BY_HARNESS.get(harness):
                     submissions.append(call["callId"])
             if not session_call and not codex_dispatcher and (
                     permission == "none"

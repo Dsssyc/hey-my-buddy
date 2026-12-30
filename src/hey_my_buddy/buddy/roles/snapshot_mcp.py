@@ -182,7 +182,8 @@ class SnapshotService:
             row = {"receiptSeq": len(rows) + 1, "toolName": SUBMIT_DECISION, "argsDigest": args_digest,
                    "ok": False, "coverage": {}, "directCall": list(key) if key is not None else None}
             if any(previous["ok"] is True for previous in submits):
-                error = {"code": "decision-already-accepted", "message": "The decision was already accepted. End the turn now."}
+                error = {"code": "decision-already-accepted", "remainingRetries": 0,
+                         "message": "The decision was already accepted. End the turn now."}
             elif rejected >= MAX_SUBMIT_ATTEMPTS:
                 error = {"code": "submit-retries-exhausted", "remainingRetries": 0,
                          "message": "No submission retries remain. End the turn now."}
@@ -203,7 +204,7 @@ class SnapshotService:
                                      "message": "Decision accepted. End the turn now."}}
                 envelope = sign_snapshot_reply(self.configuration, row, response)
                 wrapped = _result(envelope, ok=True, direct=key is not None)
-                if len(canonical_json(wrapped).encode()) > byte_limit:
+                if len(canonical_json(wrapped).encode()) >= min(byte_limit, 1024):
                     raise ValueError("Snapshot acceptance exceeded its byte limit")
             else:
                 row["errorCode"] = error["code"]

@@ -62,17 +62,19 @@ class RouterToolEvidenceTests(DecisionTestCase):
 
     def test_submission_identifier_must_name_the_only_verified_success(self):
         board = self.board()
-        binding = {"harness": "dsh", "taskId": "submission-task", "attemptId": "submission-attempt",
-                   "generation": 1}
-        for names, expected in (
-                (["lookalikesubmit_decision"], tool_evidence.TOOL_EVIDENCE_UNVERIFIED),
-                (["mcp__hey_my_buddy_snapshot__submit_decision"], None),
-                (["mcp_hey_my_buddy_snapshot_submit_decision"], None),
-                (["submit_decision", "mcp__hey_my_buddy_snapshot__submit_decision"],
+        for harness, names, expected in (
+                ("dsh", ["lookalikesubmit_decision"], tool_evidence.TOOL_EVIDENCE_UNVERIFIED),
+                ("dsh", ["mcp__hey_my_buddy_snapshot__submit_decision"], None),
+                ("antigravity", ["mcp_hey_my_buddy_snapshot_submit_decision"], None),
+                ("codex", ["submit_decision"], None),
+                ("dsh", ["mcp_hey_my_buddy_snapshot_submit_decision"], tool_evidence.TOOL_EVIDENCE_UNVERIFIED),
+                ("dsh", ["mcp__hey_my_buddy_snapshot__submit_decision", "mcp__hey_my_buddy_snapshot__submit_decision"],
                  tool_evidence.TOOL_EVIDENCE_UNVERIFIED)):
-            with self.subTest(names=names):
+            binding = {"harness": harness, "taskId": "submission-task", "attemptId": "submission-attempt",
+                       "generation": 1}
+            with self.subTest(harness=harness, names=names):
                 collector = tool_evidence.ToolEventEvidence(
-                    binding, state_dir=board.directory, session_service_tools=names)
+                    binding, state_dir=board.directory, session_service_tools=list(dict.fromkeys(names)))
                 keys = []
                 for index, name in enumerate(names):
                     call_id = str(index)

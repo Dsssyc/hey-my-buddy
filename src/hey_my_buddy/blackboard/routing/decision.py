@@ -1108,23 +1108,24 @@ class DecisionCoordinator:
             return refuse("router-stop-unconfirmed")
         succeeded = output.get("status") == "ok"
         code = output.get("code")
-        if succeeded or isinstance(code, str) and code in (ANSWER_VALIDATION_CODES | {"router-no-answer"}):
+        if not succeeded and (not isinstance(code, str) or not code.strip() or len(code) > 128
+                              or any(ord(c) < 32 or ord(c) == 127 for c in code)):
+            code = "router-no-answer"
+        if succeeded or code in (ANSWER_VALIDATION_CODES | {"router-no-answer"}):
             if document.get("protocolVersion") != router_selection.VERSION:
                 return refuse(tool_evidence.TOOL_EVIDENCE_UNVERIFIED)
-            call_id = output.get("decisionCallId") if succeeded else None
-            if succeeded and (not isinstance(call_id, str) or not call_id):
-                return refuse(tool_evidence.TOOL_EVIDENCE_UNVERIFIED)
+            raw_call_id = output.get("decisionCallId") if succeeded else None
+            call_id = raw_call_id if isinstance(raw_call_id, str) and raw_call_id else None
             problem = self._tool_evidence_problem(row, document, output, decision_call_id=call_id)
             if problem is not None:
                 return refuse(problem["code"])
+            if succeeded and call_id is None:
+                return refuse(tool_evidence.TOOL_EVIDENCE_UNVERIFIED)
             usage = output.get("usage")
             if (not isinstance(usage, dict) or type(usage.get("elapsedMs")) is not int or usage["elapsedMs"] < 0
                     or type(usage.get("toolCalls")) is not int or usage["toolCalls"] != output["toolEvidence"]["toolCalls"]):
                 return refuse("router-tool-evidence-unverified")
         if not succeeded:
-            if (not isinstance(code, str) or not code.strip() or len(code) > 128
-                    or any(ord(c) < 32 or ord(c) == 127 for c in code)):
-                code = "router-no-answer"
             if code == WorkingDirectoryRejected.code:
                 params = WorkingDirectoryRejected.reason_params(output.get("reason"))
                 return refuse(code, changed=True, **params)

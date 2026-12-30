@@ -141,8 +141,13 @@ class ZcodeSessionProjector:
             self._marker(root, "unknown-tool-phase", call_id)
             return
         payload["status"] = statuses[phase]
-        if phase in ("tool_call", "scheduled") and "input" in data and "raw_input" not in before:
-            payload["raw_input"] = data["input"]
+        if phase in ("tool_call", "scheduled") and "raw_input" not in before:
+            if "input" in data and data["input"] is not None:
+                payload["raw_input"] = data["input"]
+            elif "arguments" in data and data["arguments"] is not None:
+                payload["raw_input"] = data["arguments"]
+            elif "input" in data:
+                payload["raw_input"] = data["input"]
         if phase == "result":
             result = data.get("result")
             payload["raw_output"] = result

@@ -17,8 +17,8 @@ import { sessionRows, toolObject, displayPath, unwrappedCommand, taskExcerpt, an
 const project = "/home/worker/project";
 const tool = (id: string, kind = "read", extra = {}) => ({ sessionUpdate: "tool_call", toolCallId: id, title: id, kind, status: "completed", ...extra });
 const message = (text: string, extra = {}) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...extra });
-const rows = (updates: unknown[], acceptedDecision?: SessionPage["acceptedDecision"]) =>
-  sessionRows(sessionBlocks(records(parseSession({ state: "ended", stopped: null, coverage: fixtureCoverage, before: 0, after: 10, hasEarlier: false, events: updates.map(update => ({ sessionId: "attempt", update })) }))), acceptedDecision);
+const rows = (updates: unknown[], acceptedDecision?: SessionPage["acceptedDecision"], state: SessionPage["state"] = "ended") =>
+  sessionRows(sessionBlocks(records(parseSession({ state, stopped: null, coverage: fixtureCoverage, before: 0, after: 10, hasEarlier: false, events: updates.map(update => ({ sessionId: "attempt", update })) }))), acceptedDecision, state);
 afterEach(cleanup);
 
 describe("session rows", () => {
@@ -93,15 +93,21 @@ describe("session rows", () => {
     expect(result[1]).toMatchObject({ key: "tool:duplicate", tool: { update: { status: "failed" } } });
   });
   const fallbackDecision = { buddyId: "chosen", note: "Fits" };
-  it.each([fallbackDecision, JSON.stringify(fallbackDecision)])("decodes Codex arguments only with an explicit acceptance receipt", argumentsValue => {
+  it.each([fallbackDecision, JSON.stringify(fallbackDecision)])("decodes Codex arguments during a running session only with an explicit acceptance receipt", argumentsValue => {
     const text = JSON.stringify({ response: { data: { accepted: true } } });
     const result = rows([
       tool("accepted", "other", { title: "submit_decision", rawInput: { arguments: argumentsValue },
         rawOutput: { result: { success: true, contentItems: [{ type: "inputText", text }] } } }),
       message("Done."),
-    ]);
+    ], undefined, "running");
     expect(result.map(row => row.type)).toEqual(["answer", "note"]);
     expect(result[0]).toMatchObject({ content: { format: "fields", value: fallbackDecision } });
+    const endedUnverified = rows([
+      tool("accepted", "other", { title: "submit_decision", rawInput: { arguments: argumentsValue },
+        rawOutput: { result: { success: true, contentItems: [{ type: "inputText", text }] } } }),
+      message("Done."),
+    ], undefined, "ended");
+    expect(endedUnverified.map(row => row.type)).toEqual(["tool", "note"]);
   });
   it("keeps wrapped ZCode errors and calls without a usable acceptance receipt out of the answer", () => {
     const title = "mcp__hey_my_buddy_snapshot__submit_decision";

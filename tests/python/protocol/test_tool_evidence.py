@@ -846,6 +846,27 @@ class JudgeToolEvidenceTests(unittest.TestCase):
                 self.assertEqual(tool_evidence.judge_tool_evidence(package, "read", state_dir=STATE_DIR),
                                  tool_evidence.TOOL_EVIDENCE_UNVERIFIED)
 
+    def test_submission_requires_exact_harness_qualified_submit_decision_name(self):
+        key = (canonical_json(IDENTITY), "sub-1")
+        for harness, expected, spoofed in (
+                ("codex", "submit_decision", "mcp__other__submit_decision"),
+                ("antigravity", "mcp_hey_my_buddy_snapshot_submit_decision", "mcp_other_submit_decision"),
+                ("dsh", "mcp__hey_my_buddy_snapshot__submit_decision", "mcp__other__submit_decision"),
+                ("claude", "mcp__hey_my_buddy_snapshot__submit_decision", "submit_decision"),
+                ("zcode", "mcp__hey_my_buddy_snapshot__submit_decision", "mcp_hey_my_buddy_snapshot_submit_decision"),
+        ):
+            binding = {**BINDING, "harness": harness}
+            good = collect(settled_events("other", call_id="sub-1", tool=expected, outcome="success"),
+                           binding=binding, tools=(expected,), verified=(key,))
+            bad = collect(settled_events("other", call_id="sub-1", tool=spoofed, outcome="success"),
+                          binding=binding, tools=(spoofed,), verified=(key,))
+            with self.subTest(harness=harness):
+                self.assertIsNone(tool_evidence.judge_tool_evidence(
+                    good, "none", state_dir=STATE_DIR, decision_call_id="sub-1"))
+                self.assertEqual(tool_evidence.judge_tool_evidence(
+                    bad, "none", state_dir=STATE_DIR, decision_call_id="sub-1"),
+                    tool_evidence.TOOL_EVIDENCE_UNVERIFIED)
+
 
 class ExplicitStateRootTests(unittest.TestCase):
     def test_collection_without_an_environment_root_only_writes_the_explicit_private_root(self):

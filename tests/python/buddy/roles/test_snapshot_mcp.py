@@ -126,7 +126,9 @@ class SnapshotServiceTests(unittest.TestCase):
     def test_rejection_then_acceptance_uses_the_accepted_arguments_and_call_id(self):
         rejected, _ = self.submit("rejected", self.decision(buddyId=[]))
         accepted, _ = self.submit("accepted", self.decision())
-        lock, _ = self.submit("locked", self.decision(note="another selection"))
+        lock, lock_response = self.submit("locked", self.decision(note="another selection"))
+        self.assertEqual(lock_response["error"]["code"], "decision-already-accepted")
+        self.assertEqual(lock_response["error"]["remainingRetries"], 0)
         value = self.service.verify_calls([lock, accepted, rejected], [self.native]).submission
         self.assertEqual((value.parsed.value, value.call_id, value.correction_count),
                          (self.decision(), "accepted", 1))

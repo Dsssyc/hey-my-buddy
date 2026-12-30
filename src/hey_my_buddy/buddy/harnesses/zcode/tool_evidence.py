@@ -202,7 +202,7 @@ class ZcodeToolFacts:
                     # signed ledger after the run ends.
                     self._session_starts.add(key)
                     streamed = self._snapshot_inputs.get(key)
-                    arguments = payload.get("input", payload.get("arguments"))
+                    arguments = payload.get("input") if payload.get("input") is not None else payload.get("arguments")
                     if arguments is None and streamed is not None and streamed[0] == name:
                         arguments = streamed[1]
                     self.snapshot_calls.observe(identity, call_id, name, arguments=arguments, started=True)
@@ -247,7 +247,7 @@ class ZcodeToolFacts:
             return
         key = (identity["sessionId"], identity["turnId"], call_id)
         self._streamed_names.setdefault(key, name)
-        arguments = payload.get("input")
+        arguments = payload.get("input") if payload.get("input") is not None else payload.get("arguments")
         if payload["kind"] == "tool_call" and name in self.session_tools and isinstance(arguments, dict):
             self._snapshot_inputs[key] = (name, arguments)
 
@@ -419,7 +419,8 @@ class ZcodeToolFacts:
 
     def explains_terminal_metadata(self, message: dict, *, read: bool) -> bool:
         params = message.get("params")
-        if not isinstance(params, dict) or _child_tool_frame(params):
+        if (not isinstance(params, dict) or _child_tool_frame(params)
+                or carries_tool_marker({k: v for k, v in message.items() if k not in ("method", "params")})):
             return False
         method = message.get("method")
         identity = _identity_of(params)

@@ -52,8 +52,8 @@ export default function SessionPanel({ routingMode, taskText, checkoutRoot, clie
       if (block.type === "tool") calls++;
       if (block.type === "message" && !block.update._meta?.marker && block.update.sessionUpdate !== "agent_thought_chunk") messages++;
     }
-    return { rows: sessionRows(blocks, data?.acceptedDecision), calls, messages };
-  }, [data?.events, data?.acceptedDecision]);
+    return { rows: sessionRows(blocks, data?.acceptedDecision, data?.state), calls, messages };
+  }, [data?.events, data?.acceptedDecision, data?.state]);
   useLayoutEffect(() => {
     if (!active || !data) return;
     if (data.change === "earlier" && prependEnd.current !== null) {

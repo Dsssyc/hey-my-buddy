@@ -1089,6 +1089,52 @@ class NoToolReceiptWiringTests(FakeAppServerTests):
         self.assertFalse(package["streamComplete"])
         self.assertEqual(package["toolCalls"], 0)
 
+    def test_terminal_drain_rejects_outer_tool_marker_and_streamed_arguments_preserve_input(self):
+        from hey_my_buddy.buddy.harnesses.zcode.session_content import ZcodeSessionProjector
+        from hey_my_buddy.buddy.harnesses.zcode.tool_evidence import ZcodeToolFacts
+        from hey_my_buddy.buddy.harnesses.session_record import SessionRecord
+
+        submit = "mcp__hey_my_buddy_snapshot__submit_decision"
+        facts = ZcodeToolFacts({"harness": "zcode", "taskId": "t", "attemptId": "a", "generation": 1},
+                               state_dir=self.state_dir, session_tools=(submit,))
+        facts.add_root("s-1", "t-1")
+        args = {"buddyId": None, "domainNodeId": None, "taskType": "change", "note": "ok", "evidence": []}
+        streamed = {"method": "session/event", "params": {
+            "sessionId": "s-1", "turnId": "t-1", "type": "model.streaming",
+            "payload": {"kind": "tool_call", "toolCallId": "c-1", "toolName": submit, "arguments": args}}}
+        scheduled = {"method": "session/event", "params": {
+            "sessionId": "s-1", "turnId": "t-1", "type": "tool.updated",
+            "payload": {"kind": "scheduled", "toolCallId": "c-1", "toolName": submit, "inputOmitted": True}}}
+        facts.observe(streamed)
+        facts.observe(scheduled)
+        rows = facts.snapshot_calls.calls()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["arguments"], args)
+
+        class Recorder:
+            def __init__(self):
+                self.events = []
+
+            def append(self, item):
+                self.events.append(item)
+
+        record = Recorder()
+        projector = ZcodeSessionProjector(record)
+        projector.start_prompt("s-1", "in-1", "prompt", "inv-1")
+        projector.observe_notification({"method": "session/event", "params": {
+            "sessionId": "s-1", "turnId": "t-1", "type": "turn.started", "payload": {"inputId": "in-1"}}})
+        projector.observe_notification(streamed)
+        projector.observe_notification(scheduled)
+        tool_calls = [item for item in record.events if getattr(item, "tool_call_id", None) == "c-1"]
+        self.assertEqual(len(tool_calls), 1)
+        self.assertEqual(tool_calls[0].raw_input, args)
+
+        clean_terminal = {"method": "v4/telemetry/event", "params": {
+            "sessionId": "s-1", "turnId": "t-1", "kind": "turn.terminal", "toolCallCount": 1}}
+        smuggled_terminal = {**clean_terminal, "toolCallId": "hidden-call"}
+        self.assertTrue(facts.explains_terminal_metadata(clean_terminal, read=False))
+        self.assertFalse(facts.explains_terminal_metadata(smuggled_terminal, read=False))
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
