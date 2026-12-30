@@ -146,6 +146,7 @@ These top-level commands have separate `help operations` documentation. [Host op
 | `runtime` | Inspect pinned runtime identity and source leakage, optionally at a destination. | `"$HMB" runtime '{}'` |
 | `install` | Install or upgrade this distribution locally; no parameters. | `"$HMB" install '{}'` |
 | `paths` | Read installation locations locally; no parameters. | `"$HMB" paths '{}'` |
+| `autostart` | Inspect (`status`, default), enable or disable optional user-level login autostart for the default local installation (`macOS` `LaunchAgent`, Windows `HKCU\...\Run` with windowless `pythonw.exe`, Linux `systemd --user`). | `"$HMB" autostart '{"action":"status"}'` |
 | `storage-plan` | Plan local storage with `{}` and no remote RPC. `macroTaskId` measures that macro task's remote allocations on demand; optional `nodeId` narrows the selection, and `nodeId` alone is rejected. | `"$HMB" storage-plan '{"macroTaskId":"<macroTaskId>"}'` |
 | `storage-apply` | Apply a named plan with confirmation and its own replay identity, including eligible remote macro workspaces or this node's inbound leftovers and old repository caches. | `"$HMB" storage-apply '{"planId":"<planId>","commandId":"storage-1","confirm":true}'` |
 | `worker-sessions` | Read proven native session identities; no parameters. | `"$HMB" worker-sessions '{}'` |

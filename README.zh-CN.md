@@ -29,7 +29,7 @@ hey-my-buddy 让你正在用的编码 agent 把一部分工作交给本机或已
 - **你的 agent 始终做主。** 你平常用的编码 agent 就是 *Host buddy*：它拆分工作，把边界明确的部分交给别的 agent，由它决定验收什么。能运行 hey-my-buddy 命令的 agent 都可以当 Host。
 - **别的 agent 分头去做。** *Worker buddy* 是在 DeepSeek Harness、ZCode、Codex、Claude Code 或 Antigravity 的 CLI 里运行的编码 agent，用的是你启用的模型与推理强度；每一部分交给谁，由 hey-my-buddy 挑选，或者由 Host 指定。
 - **没有核对过的东西不会被验收。** 在 Git 仓库里，每个 Worker 在一份单独的检出里工作；Host 审查结果、跑过检查之后，才会有东西进到你的分支。Worker 也可以不要检出，在你指定的文件夹里工作，适合只要一个回答或一份文档的事；它在那里写下的改动不封存，由 Host 自己去文件夹里看。
-- **一起使用自己的设备。** 0.90.0 源码将每台设备的黑板和执行节点合在一个服务里。Mesh 通过多台独立桥接器和 10 分钟单次 `hmb-pair://` 组网链接连接受信任设备，支持服务端同步倒计时、主动撤回与单向／双向定向组网；每台设备保留自己的 harness 设置与目录，解绑设备会清理其活态目录、立即停止活跃入站任务并释放别名。
+- **一起使用自己的设备。** 0.90.1 源码将每台设备的黑板和执行节点合在一个服务里。Mesh 通过多台独立桥接器和 10 分钟单次 `hmb-pair://` 组网链接连接受信任设备，支持服务端同步倒计时、主动撤回与单向／双向定向组网；每台设备保留自己的 harness 设置与目录，可选的用户级登录自启可在登录后自动恢复在线，解绑设备会清理其活态目录、立即停止活跃入站任务并释放别名。
 - **远端工作归入本机项目。** 远端微任务归属于 Host 指定的本机项目。执行节点提供受管 Git worktree、临时 `scratch` 工作区，或同一宏任务在该节点共享的 `macro` 工作区；见[工作流程](docs/reference/workflow.md#workspace-and-artifact-rules)。
 - **工作比你的会话活得久。** 终端关掉、连接断开、服务重启都不会取消工作；凭它的标识接着处理。
 - **看得见谁在做什么。** 本机私有的控制台把每一项工作画成一条时间线，显示每个 buddy 的负载与你的设置。
@@ -67,11 +67,11 @@ uvx hey-my-buddy@0.79.2 install
 
 它把一个共享的 agent skill 装到 `~/.agents/skills/hey-my-buddy`，自带启动器；私有的服务装在 `~/.local/share/hey-my-buddy` 之下（Windows 上是 `%LOCALAPPDATA%\hey-my-buddy`）。装了 Claude Code 或 Antigravity 时，它还在它们找 skill 的地方放一个指向这个 skill 的链接：`~/.claude/skills/hey-my-buddy` 与 `~/.gemini/config/skills/hey-my-buddy`。安装不改你的 `PATH`、shell 与 agent 设置。
 
-上面的已发布包示例是 0.79.2。这个检出是 0.90.0；要试用源码，可构建 wheel 再安装：
+上面的已发布包示例是 0.79.2。这个检出是 0.90.1；要试用源码，可构建 wheel 再安装：
 
 ```sh
 uv build --wheel --out-dir dist
-uvx --from "$PWD/dist/hey_my_buddy-0.90.0-py3-none-any.whl" hey-my-buddy install
+uvx --from "$PWD/dist/hey_my_buddy-0.90.1-py3-none-any.whl" hey-my-buddy install
 ```
 
 <details>
@@ -112,7 +112,7 @@ uvx --from "$PWD/dist/hey_my_buddy-0.90.0-py3-none-any.whl" hey-my-buddy install
 - **0.x。** 版本号是 0.x 期间，契约可以在中间那位数字变动时改变；这样的升级会在一次明确的、先做备份的步骤里转换你的黑板。
 - **平台。** macOS、Linux 与 Windows 11（x64 与 ARM64）。
 - **Harness。** Worker 在 DeepSeek Harness、ZCode、Codex、Claude Code 或 Antigravity 的 CLI 里运行。各个 harness 支持什么、在各个平台上验证到哪一步，见[harness](docs/reference/harnesses.md)。
-- **执行节点。** 0.90.0 源码（契约 0.90.0，schema 53）将五家 harness 的路由选择统一迁至私有 `submit_decision` 工具（协议 21）并补齐 ZCode MCP 就绪等待（[ADR-044](docs/decisions/044-router-selection-submit-tool-and-zcode-mcp-readiness.md)），修复远端离线派发发前围栏与未派发取消本机释放，同步升级组网依赖至 `c-two 0.13.0rc9`／`c4 0.9.0-rc.9`，并延续 [ADR-043](docs/decisions/043-remote-managed-workspaces-and-project-attribution.md) 的本机唯一项目归属与跨机受管工作区（`worktree`、`scratch`、`macro`）。本检出已验证 macOS ARM64 全量 Python／控制台检查（`478 / 478` 份文件、`6,563` 项）与无头 Chromium Playwright 检查（`1,258 / 1,258`）、五家 CLI 受控快速路由 `submit_decision` 与 ZCode `0.18.0` MCP 启动探针（[ADR-044 验收记录](docs/acceptance/adr044/submit-decision-and-zcode-readiness.md)），以及 macOS ARM64、Windows 11 x64（`direct_ipv4` 直连）与公网 Linux x86_64 桥接器的 `0.90.0` + `c4 0.9.0-rc.9` 实装升级（[0.90.0 安装记录](docs/acceptance/installs/0.90.0.md)）。已知待跟进：已装 `0.90.0` 中空 `properties` 的 `submit_decision` Schema 曾在实机 ZCode 路由下导致部分模型工具解析器将 `evidence` 数组字符串化（已在源码改为非必填基础类型声明并在 ZCode CLI 0.18.0 原生探针复测通过，待下一小版本安装生效）；跨机 `scratch`／`macro`／`worktree` 实机模型回合与按宏任务远端清空、五家 CLI 审阅路由（`review`）实机 `submit_decision` 探针、原生 Windows 11 `work.removing` 占用拒绝与崩溃恢复（目前仅在 macOS 故障注入验证）、Linux VPS 完整 `c4-install`／`bridge`、WAN 漫游与四平台 CI 尚未验证；见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
+- **执行节点。** 0.90.1 源码（同契约 0.90.0，schema 53）新增可选的用户级登录自启（`hey-my-buddy autostart`、`install` 路径自动刷新与控制台设置页开关，[ADR-045](docs/decisions/045-login-autostart.md)）及 `submit_decision` 非必填基础类型提示（已在 ZCode CLI 0.18.0 复测通过，防止模型工具解析器将 `evidence` 数组字符串化），延续 0.90.0 的五家 harness `submit_decision` 路由选择（协议 21，[ADR-044](docs/decisions/044-router-selection-submit-tool-and-zcode-mcp-readiness.md)）、远端离线派发发前围栏、`c-two 0.13.0rc9`／`c4 0.9.0-rc.9` 与 [ADR-043](docs/decisions/043-remote-managed-workspaces-and-project-attribution.md) 跨机受管工作区。本检出已通过 macOS ARM64 全量 Python／控制台与无头 Chromium Playwright 检查，以及 0.90.0 双端（`direct_ipv4` 直连）与公网 Linux 桥接器实装验证（[0.90.0 安装记录](docs/acceptance/installs/0.90.0.md)）；0.90.1 在 macOS ARM64 与 Windows 11 x64 上的登录自启实机验收待装机后完成，Linux `systemd --user` 实机重启与 `linger`、跨机 `scratch`／`macro`／`worktree` 实机模型回合、五家 CLI 审阅路由（`review`）实机 `submit_decision` 探针、原生 Windows 11 `work.removing` 占用拒绝与崩溃恢复、Linux VPS 完整 `c4-install`／`bridge`、WAN 漫游与四平台 CI 尚未验证；见[执行节点操作](docs/reference/operations.md#execution-nodes-and-networking)。
 - **账户与条款。** hey-my-buddy 用的是你自己的 harness 账户与套餐。它怎样使用这些账户、任务的文字会发到哪里、哪些条款适用，见[账户与条款](docs/terms.zh-CN.md)。
 
 ## 文档
