@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import type { AutostartStatus } from "../src/types";
 
 /** The current service's view shapes, with synthetic paths and identities only. */
 export function storagePlan() {
@@ -15,18 +16,23 @@ export function storagePlan() {
   };
 }
 
-export async function settingsFixture(page: Page) {
+export async function settingsFixture(page: Page, initialAutostart?: AutostartStatus) {
   let access = { requireLogin: true, revision: 2, sessions: [
     { id: "a".repeat(24), current: true, lastSeen: 1_792_080_000 },
     { id: "b".repeat(24), current: false, lastSeen: 1_791_907_200 },
   ] };
   let reminders = { silenceSeconds: 900, revision: 1, updatedAt: "2026-10-16T00:00:00Z" };
+  let autostart: AutostartStatus = initialAutostart ?? {
+    supported: true, enabled: false, upToDate: false, mechanism: "launchd",
+    location: "~/Library/LaunchAgents/io.hey-my-buddy.service.plist", reason: null,
+  };
   const commands: { operation: string; params: Record<string, unknown> }[] = [];
   await page.route("**/api/console", async route => {
     const response = await route.fetch();
     const data = await response.json();
     await route.fulfill({ response, json: { ...data, consoleAccess: access, reminderSettings: reminders } });
   });
+  await page.route("**/api/autostart", route => route.fulfill({ json: autostart }));
   await page.route("**/api/command", async route => {
     const body = route.request().postDataJSON();
     commands.push(body);
@@ -38,6 +44,10 @@ export async function settingsFixture(page: Page) {
       case "console_session_revoke": access = { ...access, sessions: access.sessions.filter(session => session.id !== body.params.sessionId) }; result = access; break;
       case "console_logout": access = { ...access, sessions: access.sessions.filter(session => !session.current) }; result = access; break;
       case "reminder_settings_set": reminders = { silenceSeconds: body.params.silenceSeconds, revision: reminders.revision + 1, updatedAt: new Date().toISOString() }; result = reminders; break;
+      case "autostart_set":
+        autostart = { ...autostart, enabled: body.params.enabled, upToDate: body.params.enabled, reason: null };
+        result = autostart;
+        break;
       default: return route.fallback();
     }
     await route.fulfill({ json: { ok: true, result } });

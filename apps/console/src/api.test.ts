@@ -1,8 +1,34 @@
 import { nodeSnapshotFields } from "./node-fixtures";
 import i18n from "i18next";
+import { autostartOff } from "./autostart-fixtures";
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, createApi, errorText, parseRoutingHealth, readVerificationText, validRoutingConfiguration } from "./api";
+import { ApiError, createApi, errorText, parseAutostartStatus, parseRoutingHealth, readVerificationText, validRoutingConfiguration } from "./api";
 import { macroTaskTimelineFixture, OBSERVED_AT } from "./macro-task-fixtures";
+
+describe("login autostart requests", () => {
+  it("reads on demand, forwards cancellation and validates the result of a CSRF-protected write", async () => {
+    const enabled = { ...autostartOff, enabled: true, upToDate: true };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(autostartOff))
+      .mockResolvedValueOnce(Response.json({ ok: true, result: enabled }));
+    const api = createApi("/console/current/", fetcher);
+    const signal = new AbortController().signal;
+
+    await expect(api.autostart(signal)).resolves.toEqual(autostartOff);
+    expect(fetcher).toHaveBeenNthCalledWith(1, "/console/current/api/autostart", { cache: "no-store", credentials: "same-origin", signal });
+    expect(parseAutostartStatus(await api.command("autostart_set", { enabled: true }, "test-csrf"))).toEqual(enabled);
+    expect(fetcher).toHaveBeenNthCalledWith(2, "/console/current/api/command", expect.objectContaining({
+      method: "POST", headers: { "Content-Type": "application/json", "X-Hey-My-Buddy-CSRF": "test-csrf" },
+      body: JSON.stringify({ operation: "autostart_set", params: { enabled: true } }),
+    }));
+  });
+
+  it.each([[401, "CONSOLE_SESSION_EXPIRED"], [403, "FORBIDDEN"]] as const)("preserves HTTP %i refusals on reads and writes", async (status, code) => {
+    const api = createApi("", async () => Response.json({ ok: false, error: { code, message: "refused" } }, { status }));
+    await expect(api.autostart()).rejects.toMatchObject({ code });
+    await expect(api.command("autostart_set", { enabled: true }, "test-csrf")).rejects.toMatchObject({ code });
+  });
+});
 
 describe("L4 ordered Router list configuration", () => {
   const current = { explorationEvery: 5, routerBuddyIds: [], routerRetryIntervalSeconds: 600,

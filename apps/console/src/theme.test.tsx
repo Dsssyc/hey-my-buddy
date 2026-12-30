@@ -1,3 +1,4 @@
+import { autostartFromSource } from "./autostart-fixtures";
 import { nodeSnapshotFields } from "./node-fixtures";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -23,7 +24,7 @@ function api(): ConsoleApi {
   return {
     snapshot: vi.fn(async () => snapshot()),
     // This source fixture has no recorded runtime or installation version facts.
-    publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async (): Promise<RuntimeVersionInfo> => ({
+    autostart: vi.fn(async () => autostartFromSource), publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async (): Promise<RuntimeVersionInfo> => ({
       running: { mode: "source", softwareVersion: null, contractVersion: null,
         schemaVersion: null, sourceCommit: null, installedAt: null },
       installed: null,

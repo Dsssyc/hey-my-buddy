@@ -500,6 +500,17 @@ export type ConsoleAccess = z.infer<typeof consoleAccessSchema>;
 export const reminderSettingsSchema = z.looseObject({ silenceSeconds: z.int().min(1).max(86400), revision: z.int().min(1), updatedAt: dateString });
 export type ReminderSettings = z.infer<typeof reminderSettingsSchema>;
 
+export const autostartStatusSchema = z.strictObject({
+  supported: z.boolean(), enabled: z.boolean(), upToDate: z.boolean(),
+  mechanism: z.enum(["launchd", "windows-run", "systemd-user"]).nullable(),
+  location: z.string().nullable(),
+  reason: z.enum([
+    "source-mode", "non-default-state", "not-installed", "os-disabled", "os-state-unknown", "conflict",
+    "systemd-user-unavailable", "unsupported-platform",
+  ]).nullable(),
+});
+export type AutostartStatus = z.infer<typeof autostartStatusSchema>;
+
 // Only these snapshot fields were checked at the read boundary. The schema
 // validates; the API returns the original representation, including unknowns.
 export const buddyReadSchema = z.custom<Buddy>(value => buddyNodeSchema.safeParse(value).success);

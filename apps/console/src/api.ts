@@ -2,13 +2,13 @@ import i18n from "i18next";
 import { z } from "zod";
 import { locale } from "./i18n";
 import { nodesLiveSchema } from "./nodes/types";
-import type { PublishedVersionInfo, RuntimeVersionInfo, Configuration, ConsoleAccess, ConsoleSession, ReminderSettings, RoutingHealth, Snapshot, Preference } from "./types";
+import type { AutostartStatus, PublishedVersionInfo, RuntimeVersionInfo, Configuration, ConsoleAccess, ConsoleSession, ReminderSettings, RoutingHealth, Snapshot, Preference } from "./types";
 import type {
   MacroTaskFilter, MacroTaskPage, MacroTaskQuery, MacroTaskTimeline,
 } from "./macro-task-types";
 import { macroTaskPageSchema, macroTaskTimelineSchema, macroTaskGoalsSchema } from "./macro-task-types";
 import {
-  configurationSchema, consoleAccessSchema, consoleSessionSchema, harnessHealthSchema, permissionLevelsSchema,
+  autostartStatusSchema, configurationSchema, consoleAccessSchema, consoleSessionSchema, harnessHealthSchema, permissionLevelsSchema,
   preferencesSchema, providerCoolingSchema, reminderSettingsSchema, routingHealthSchema, publishedVersionSchema, runtimeVersionSchema, safeCount, dateString, snapshotReadSchema,
 } from "./types";
 
@@ -65,6 +65,11 @@ export function parseReminderSettings(value: unknown): ReminderSettings {
   return value as ReminderSettings;
 }
 
+export function parseAutostartStatus(value: unknown): AutostartStatus {
+  const parsed = autostartStatusSchema.safeParse(value);
+  if (!parsed.success) throw new ApiError("INVALID_RESPONSE", () => i18n.t("common:error.autostart"));
+  return parsed.data;
+}
 
 /** Current L4 list settings; retired single/dual Router slots are refused. */
 export function validRoutingConfiguration(value: unknown): value is Configuration {
@@ -500,6 +505,9 @@ export function createApi(prefix: string, fetcher: typeof fetch = fetch) {
       const parsed = nodesLiveSchema.safeParse(await request("/nodes/live", { signal }));
       if (!parsed.success) throw new ApiError("INVALID_RESPONSE", () => i18n.t("nodes:invalidRead"));
       return parsed.data;
+    },
+    async autostart(signal?: AbortSignal): Promise<AutostartStatus> {
+      return parseAutostartStatus(await request("/autostart", { signal }));
     },
     /** Version facts are read once by visible settings, independent of snapshots. */
     async runtimeVersion(signal?: AbortSignal): Promise<RuntimeVersionInfo> {

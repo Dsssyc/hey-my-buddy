@@ -2,11 +2,14 @@ import i18n from "i18next";
 import { parseActor } from "./actor";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { on } from "node:events";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { ApiError, createApi, snapshotHarnesses } from "./api";
+import { ApiError, createApi, parseAutostartStatus, snapshotHarnesses } from "./api";
+import { autostartOff } from "./autostart-fixtures";
 import { createTaskDetailClient } from "./task-detail/client";
 import { parseTask } from "./task-detail/parse";
 import { usageLabel } from "./task-detail/usage";
@@ -56,23 +59,26 @@ type Manifest = {
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(testDirectory, "..", "..", "..");
 const previewScript = join(repositoryRoot, "tests", "probes", "macro_task_console_preview.py");
+const previewCommand = process.env.HMB_PREVIEW_PYTHON ? [process.env.HMB_PREVIEW_PYTHON] : ["uv", "run", "--frozen", "python"];
+
+function previewEnvironment() {
+  const environment = { ...process.env };
+  for (const key of ["HMB_STATE_DIR", "HMB_RUNTIME_ROOT", "HMB_RUNTIME", "HMB_RUNTIME_IDENTITY",
+    "HMB_WORKER_STATE", "HMB_WORKER_ID", "HMB_AGENT_CREDENTIAL_FILE", "HMB_AGENT_CREDENTIAL_FD",
+    "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"]) delete environment[key];
+  return environment;
+}
 
 /** The preview script's emitted tree, generated once for this test file. */
 function resolveFixtures(): { directory: string; generated: boolean } {
   const configured = process.env.HMB_PREVIEW_FIXTURES;
   if (configured) return { directory: resolve(configured), generated: false };
-  const python = process.env.HMB_PREVIEW_PYTHON;
-  const command = python ? [python] : ["uv", "run", "--frozen", "python"];
   const directory = mkdtempSync(join(tmpdir(), "hey-my-buddy-preview-"));
-  const previewEnvironment = { ...process.env };
-  for (const key of ["HMB_STATE_DIR", "HMB_RUNTIME_ROOT", "HMB_RUNTIME", "HMB_RUNTIME_IDENTITY",
-    "HMB_WORKER_STATE", "HMB_WORKER_ID", "HMB_AGENT_CREDENTIAL_FILE", "HMB_AGENT_CREDENTIAL_FD",
-    "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"]) delete previewEnvironment[key];
-  const result = spawnSync(command[0], [...command.slice(1), previewScript, "--emit-fixtures", directory], {
-    cwd: repositoryRoot, encoding: "utf8", env: previewEnvironment,
+  const result = spawnSync(previewCommand[0], [...previewCommand.slice(1), previewScript, "--emit-fixtures", directory], {
+    cwd: repositoryRoot, encoding: "utf8", env: previewEnvironment(),
   });
   if (result.status !== 0) {
-    throw new Error(`could not emit the preview fixtures with ${command.join(" ")}: ${result.stdout ?? ""}${result.stderr ?? ""}`);
+    throw new Error(`could not emit the preview fixtures with ${previewCommand.join(" ")}: ${result.stdout ?? ""}${result.stderr ?? ""}`);
   }
   return { directory, generated: true };
 }
@@ -83,6 +89,36 @@ afterAll(() => { if (fixtures.generated) rmSync(fixtureDir, { recursive: true, f
 
 const reportPath = process.env.HMB_PREVIEW_REPORT ?? "";
 const manifest = JSON.parse(readFileSync(join(fixtureDir, "manifest.json"), "utf8")) as Manifest;
+
+it("reads and changes login autostart against the live synthetic preview", async () => {
+  const preview = spawn(previewCommand[0], [...previewCommand.slice(1), previewScript, "--assets", fixtureDir], {
+    cwd: repositoryRoot, env: previewEnvironment(), stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = new Promise<void>(resolve => preview.once("close", () => resolve()));
+  const lines = createInterface({ input: preview.stdout });
+  const signal = AbortSignal.timeout(10_000);
+  try {
+    let base: string | undefined;
+    for await (const [line] of on(lines, "line", { close: ["close"], signal })) {
+      base = /^base URL:\s+(http:\/\/127\.0\.0\.1:\d+\/)$/.exec(line)?.[1];
+      if (base) break;
+    }
+    if (!base) throw new Error("Synthetic preview exited before announcing its URL");
+    const api = createApi(base, (input, init) => fetch(input, { ...init, signal }));
+    const { csrfToken } = await api.snapshot();
+    await expect(api.autostart()).resolves.toEqual(autostartOff);
+    for (const enabled of [true, false]) {
+      const expected = { ...autostartOff, enabled, upToDate: enabled };
+      const result = await api.command("autostart_set", { enabled }, csrfToken);
+      expect(parseAutostartStatus(result)).toEqual(expected);
+      await expect(api.autostart()).resolves.toEqual(expected);
+    }
+  } finally {
+    lines.close();
+    preview.kill("SIGTERM");
+    await closed;
+  }
+}, 15_000);
 
 function bodyFor(entry: ManifestEntry): unknown {
   const value = JSON.parse(readFileSync(join(fixtureDir, entry.path), "utf8")) as unknown;

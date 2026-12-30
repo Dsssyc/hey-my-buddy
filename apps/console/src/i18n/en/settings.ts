@@ -25,6 +25,23 @@ export default {
     description: "An execution with no progress for this duration is marked as possibly stalled.", range: "Enter a whole number of minutes from 1 to 1440.", currentDuration: "The saved value is {{duration}}. Enter whole minutes to change it.",
     save: "Save", saving: "Saving", saved: "Reminder settings saved.", unavailable: "Reminder settings are unavailable. Refresh the console.", disconnected: "The connection is interrupted or this browser cannot make changes.", unchanged: "No changes to save.", busy: "Saving reminder settings.", unsaved: "Unsaved",
   },
+  autostart: {
+    title: "Autostart", startAtSignIn: "Start automatically at sign-in", sync: "Sync path",
+    description: "Quietly starts the local service at sign-in without affecting manual stops or live upgrades. After a reboot, it waits for sign-in.",
+    reasons: {
+      "source-mode": "Autostart is unavailable when running from source.",
+      "non-default-state": "Autostart requires the default local installation paths.",
+      "not-installed": "Install hey-my-buddy to enable autostart.",
+      "os-disabled": "Disabled in system settings or Task Manager. Turn on the switch to restore autostart.",
+      "os-state-unknown": "Could not confirm the autostart state in the operating system.",
+      conflict: "An existing registration at this location does not belong to this installation.",
+      "systemd-user-unavailable": "The systemd user manager is unavailable.",
+      "unsupported-platform": "Autostart is unavailable on this platform.",
+    },
+    unavailable: "Autostart status is unavailable.", disconnected: "The connection is interrupted or this browser cannot make changes.", busy: "Saving autostart settings.",
+    enabled: "Autostart enabled.", disabled: "Autostart disabled.", synced: "Autostart path synced.",
+    readFailed: "Could not read autostart status: {{error}}", writeFailed: "Could not save autostart settings: {{error}}",
+  },
   version: {
     available: "Version {{version}} is available on PyPI",
     title: "Version", software: "Software version", installedAt: "Installed", details: "Details", contract: "Contract version", schema: "Schema", sourceCommit: "Source commit", unrecorded: "Not recorded",

@@ -1,3 +1,4 @@
+import { autostartFromSource } from "./autostart-fixtures";
 import { nodeSnapshotFields } from "./node-fixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -79,7 +80,7 @@ function fixture(script: Script = {}, options: { discoveryNote?: string } = {}) 
     throw new Error(`Unexpected command: ${operation}`);
   });
   const api = {
-    publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: null, contractVersion: null, schemaVersion: null, sourceCommit: null, installedAt: null }, installed: null })),
+    autostart: vi.fn(async () => autostartFromSource), publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: null, contractVersion: null, schemaVersion: null, sourceCommit: null, installedAt: null }, installed: null })),
     snapshot: vi.fn(async () => structuredClone(state)),
     command,
     task: vi.fn(),

@@ -1,3 +1,4 @@
+import { autostartFromSource } from "./autostart-fixtures";
 import { fixtureBridge, localNode, remoteNode, nodeSnapshotFields } from "./node-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
@@ -57,7 +58,7 @@ describe("console interactions", () => {
     const state = initial();
     const api = {
       publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: null, contractVersion: null, schemaVersion: null, sourceCommit: null, installedAt: null }, installed: null })),
-      snapshot: vi.fn(async () => structuredClone(state)),
+      autostart: vi.fn(async () => autostartFromSource), snapshot: vi.fn(async () => structuredClone(state)),
       command: vi.fn(), task: vi.fn(), macroTasks: vi.fn(async () => emptyMacroTasks()),
     } as unknown as ConsoleApi;
     const user = userEvent.setup();
@@ -80,7 +81,7 @@ describe("console interactions", () => {
     const state = initial();
     const api = {
       publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: null, contractVersion: null, schemaVersion: null, sourceCommit: null, installedAt: null }, installed: null })),
-      snapshot: vi.fn(async () => structuredClone(state)),
+      autostart: vi.fn(async () => autostartFromSource), snapshot: vi.fn(async () => structuredClone(state)),
       command: vi.fn(),
       task: vi.fn(),
       macroTasks: vi.fn(async () => emptyMacroTasks()),
@@ -114,7 +115,7 @@ describe("console interactions", () => {
     state.executionNodes = [localNode];
     const nodesLive = vi.fn(async () => emptyLive);
     const api = {
-      snapshot: vi.fn(async () => state), nodesLive,
+      autostart: vi.fn(async () => autostartFromSource), snapshot: vi.fn(async () => state), nodesLive,
       command: vi.fn(), macroTasks: vi.fn(async () => emptyMacroTasks()),
     } as unknown as ConsoleApi;
     window.location.hash = "#mesh";
@@ -137,7 +138,7 @@ describe("console interactions", () => {
     state.executionNodes = [localNode, remoteNode];
     state.bridges = [fixtureBridge];
     const api = {
-      snapshot: vi.fn(async () => state), nodesLive: vi.fn(async () => liveMesh),
+      autostart: vi.fn(async () => autostartFromSource), snapshot: vi.fn(async () => state), nodesLive: vi.fn(async () => liveMesh),
       command: vi.fn(), macroTasks: vi.fn(async () => emptyMacroTasks()),
     } as unknown as ConsoleApi;
     window.location.hash = "#tasks";
@@ -162,7 +163,7 @@ describe("console interactions", () => {
     });
     const api = {
       publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: null, contractVersion: null, schemaVersion: null, sourceCommit: null, installedAt: null }, installed: null })),
-      snapshot: vi.fn(async () => structuredClone(state)),
+      autostart: vi.fn(async () => autostartFromSource), snapshot: vi.fn(async () => structuredClone(state)),
       command,
       task: vi.fn(),
       macroTasks: vi.fn(async () => emptyMacroTasks()),
@@ -189,6 +190,7 @@ describe("console interactions", () => {
   it.each([false, true])("finishes the hidden bootstrap through the existing App presentation (failure=%s)", async failure => {
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const api = {
+      autostart: vi.fn(async () => autostartFromSource),
       snapshot: failure ? vi.fn(async () => { throw new Error("fixture offline"); }) : vi.fn(async () => initial()),
       command: vi.fn(),
       macroTasks: vi.fn(async () => emptyMacroTasks()),

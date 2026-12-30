@@ -2,6 +2,7 @@ import type zh from "../zh/common";
 
 export default {
   error: {
+    autostart: "The autostart status is not recognised. Refresh and retry.",
     codes: {
       REVISION_CONFLICT: "The record was updated; refresh, check it and try again.", CONFLICT: "The records conflict; refresh, check them and try again.",
       FORBIDDEN: "Not permitted; reopen the console.", STALE_GENERATION: "The right to act is out of date; refresh and check who owns it.",

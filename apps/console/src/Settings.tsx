@@ -8,6 +8,7 @@ import { Segmented, SegmentedItem } from "./components/ui/segmented";
 import { Section } from "./settings/Section";
 import { MeshSection, type MeshSettingsState } from "./settings/MeshSection";
 import { AccessSection } from "./settings/AccessSection";
+import { AutostartSection } from "./settings/AutostartSection";
 import { ReminderSection } from "./settings/ReminderSection";
 import { VersionSection } from "./settings/VersionSection";
 import { StorageSection } from "./settings/StorageSection";
@@ -36,6 +37,7 @@ export function Settings({ api, csrfToken, connectionError = "", writesAvailable
       <MeshSection mesh={mesh} />
       <ReminderSection api={api} csrfToken={csrfToken} settings={reminders} refresh={refresh} unavailable={!!connectionError || !writesAvailable} />
       <AccessSection api={api} csrfToken={csrfToken} access={access} refresh={refresh} unavailable={!!connectionError || !writesAvailable} />
+      <AutostartSection api={api} csrfToken={csrfToken} active={active} unavailable={!!connectionError || !writesAvailable} />
       <VersionSection api={api} active={active} />
       <StorageSection api={api} csrfToken={csrfToken} connectionError={connectionError} />
     </div>

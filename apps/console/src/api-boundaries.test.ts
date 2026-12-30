@@ -1,8 +1,9 @@
 import { concurrencyGroup, coolingGroup, nodeSnapshotFields, standaloneCooling } from "./node-fixtures";
 import i18n from "i18next";
+import { autostartFromSource, autostartOff } from "./autostart-fixtures";
 import { describe, expect, it } from "vitest";
 import {
-  ApiError, createApi, parseConsoleAccess, parsePermissionLevels, parseReminderSettings,
+  ApiError, createApi, parseAutostartStatus, parseConsoleAccess, parsePermissionLevels, parseReminderSettings,
   parseRoutingHealth, parseRuntimeVersion, snapshotHarnesses, validPreferences, validRoutingConfiguration,
 } from "./api";
 import { macroTaskGroups, macroTaskSummary, macroTaskTimelineFixture } from "./macro-task-fixtures";
@@ -31,6 +32,26 @@ function invalid(parse: () => unknown, key: string) {
   expect(parse).toThrow(ApiError);
   expect(parse).toThrow(expect.objectContaining({ code: "INVALID_RESPONSE", message: i18n.t(`common:error.${key}`) }));
 }
+
+describe("login autostart response boundary", () => {
+  it("accepts the platform mechanisms and nullable fields", () => {
+    expect(parseAutostartStatus(autostartFromSource)).toEqual(autostartFromSource);
+    for (const mechanism of ["launchd", "windows-run", "systemd-user"]) {
+      const status = { ...autostartOff, mechanism };
+      expect(parseAutostartStatus(status)).toEqual(status);
+    }
+  });
+
+  it("refuses missing fields, coercions, extra fields and unknown values", async () => {
+    const invalidStatuses = [null, [], { ...autostartOff, extra: true },
+      ...Object.keys(autostartOff).map(key => without(autostartOff, key)),
+      ...["supported", "enabled", "upToDate"].flatMap(key => [0, "false", null].map(value => ({ ...autostartOff, [key]: value }))),
+      { ...autostartOff, mechanism: "systemd" }, { ...autostartOff, location: 1 }, { ...autostartOff, reason: "unknown" },
+    ];
+    for (const value of invalidStatuses) invalid(() => parseAutostartStatus(value), "autostart");
+    await expect(apiFor({ ...autostartOff, enabled: "false" }).autostart()).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
+});
 
 describe("authenticated snapshot read boundaries", () => {
   it("requires a nonblank runtime content ID", async () => {

@@ -23,6 +23,23 @@ export default {
     description: "执行持续无进展达到此时长，即标记为疑似停滞。", range: "请输入 1 至 1440 的整数分钟。", currentDuration: "当前保存值为 {{duration}}；请输入整数分钟才能修改。",
     save: "保存", saving: "保存中", saved: "提醒设置已保存。", unavailable: "提醒设置暂不可用，请刷新控制台。", disconnected: "连接中断或当前浏览器无权修改。", unchanged: "没有需要保存的改动。", busy: "正在保存提醒设置。", unsaved: "未保存",
   },
+  autostart: {
+    title: "登录自启", startAtSignIn: "登录时自动启动", sync: "同步路径",
+    description: "登录后静默启动本机服务，不影响手动停止或热升级。冷重启后会等到用户登录再启动。",
+    reasons: {
+      "source-mode": "源码模式下无法使用登录自启。",
+      "non-default-state": "登录自启要求使用默认的本机安装路径。",
+      "not-installed": "请先安装 hey-my-buddy，再启用登录自启。",
+      "os-disabled": "系统设置或任务管理器已停用登录自启。打开开关即可恢复。",
+      "os-state-unknown": "无法确认操作系统中的登录自启状态。",
+      conflict: "此位置已有注册项，其归属与当前安装冲突。",
+      "systemd-user-unavailable": "systemd 用户管理器不可用。",
+      "unsupported-platform": "当前平台不支持登录自启。",
+    },
+    unavailable: "登录自启状态暂不可用。", disconnected: "连接中断或当前浏览器无权修改。", busy: "正在保存登录自启设置。",
+    enabled: "已启用登录自启。", disabled: "已停用登录自启。", synced: "已同步登录自启路径。",
+    readFailed: "无法读取登录自启状态：{{error}}", writeFailed: "无法保存登录自启设置：{{error}}",
+  },
   version: {
     available: "PyPI 已发布版本 {{version}}",
     title: "版本", software: "软件版本", installedAt: "安装时间", details: "详细信息", contract: "契约版本", schema: "schema", sourceCommit: "来源提交", unrecorded: "未记录",

@@ -1,3 +1,4 @@
+import { autostartFromSource } from "./autostart-fixtures";
 import { nodeSnapshotFields } from "./node-fixtures";
 import { reasonText } from "./i18n/reason";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -156,7 +157,7 @@ function fixture(options: Options = {}) {
     macroTasks: vi.fn(async () => ({ groups: [], totals: { all: 0, active: 0, host: 0, review: 0 }, defaults: { firstLimit: 5, groupLimit: 20 }, cursor: 0, changed: false })),
     storagePlan: vi.fn(async (csrfToken: string) => command("storage_plan", {}, csrfToken)),
     storageApply: vi.fn(),
-    publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: "0.29.0", contractVersion: "fixture", schemaVersion: 15, sourceCommit: null, installedAt: null }, installed: null })),
+    autostart: vi.fn(async () => autostartFromSource), publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: "0.29.0", contractVersion: "fixture", schemaVersion: 15, sourceCommit: null, installedAt: null }, installed: null })),
   } as unknown as ConsoleApi;
   return { api, command, operations, published };
 }
@@ -374,7 +375,8 @@ describe("the settings page", () => {
     await user.click(await screen.findByRole("link", { name: "设置" }));
     const themes = screen.getByRole("radiogroup", { name: "主题" });
     const settings = screen.getByRole("heading", { name: "主题" }).closest("[data-slot=settings-page]")!;
-    expect(settings.querySelectorAll("[data-slot=settings-section]")).toHaveLength(7);
+    expect(within(settings as HTMLElement).getAllByRole("heading", { level: 2 }).map(heading => heading.textContent))
+      .toEqual(["主题", "语言", "Mesh", "提醒", "访问", "登录自启", "版本", "存储"]);
     expect(screen.getByRole("region", { name: "存储" }).getAttribute("data-slot")).toBe("settings-section");
     expect(within(themes).getAllByRole("radio").map(radio => radio.textContent))
       .toEqual(["跟随系统", "浅色", "深色"]);
@@ -383,7 +385,7 @@ describe("the settings page", () => {
     const overview = within(storage).getByRole("group", { name: "占用概览" });
     expect(overview.textContent).toContain("占用尚未检查");
     expect(overview.textContent).toContain("可回收尚未检查");
-    // The panel keeps its explicit check: mounting the page calls nothing.
+    // Storage still requires an explicit check before sending a command.
     expect(f.command).not.toHaveBeenCalled();
     await user.click(within(storage).getByRole("button", { name: "检查占用" }));
     await waitFor(() => expect(f.operations).toEqual(["storage_plan"]));

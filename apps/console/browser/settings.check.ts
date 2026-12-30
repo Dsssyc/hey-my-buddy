@@ -3,8 +3,8 @@ import { expectNoSidewaysScroll, expectTextUncut, expectWholeAndApart, open, set
 import { settingsFixture } from "./settings-fixtures";
 
 const words = {
-  "zh-CN": { sections: ["主题", "语言", "Mesh", "提醒", "访问", "版本", "存储"], theme: "主题", dark: "深色", language: "语言", english: "English", input: "静默提醒阈值（分钟）", description: "执行持续无进展达到此时长，即标记为疑似停滞。", check: "检查占用", reclaim: "回收…", details: "详细信息", current: "撤销当前浏览器", cancel: "取消" },
-  "en-US": { sections: ["Theme", "Language", "Mesh", "Reminders", "Access", "Version", "Storage"], theme: "Theme", dark: "Dark", language: "Language", english: "English", input: "Silence reminder threshold (minutes)", description: "An execution with no progress for this duration is marked as possibly stalled.", check: "Check usage", reclaim: "Reclaim…", details: "Details", current: "Revoke current browser", cancel: "Cancel" },
+  "zh-CN": { sections: ["主题", "语言", "Mesh", "提醒", "访问", "登录自启", "版本", "存储"], theme: "主题", dark: "深色", language: "语言", english: "English", input: "静默提醒阈值（分钟）", description: "执行持续无进展达到此时长，即标记为疑似停滞。", check: "检查占用", reclaim: "回收…", details: "详细信息", current: "撤销当前浏览器", cancel: "取消" },
+  "en-US": { sections: ["Theme", "Language", "Mesh", "Reminders", "Access", "Autostart", "Version", "Storage"], theme: "Theme", dark: "Dark", language: "Language", english: "English", input: "Silence reminder threshold (minutes)", description: "An execution with no progress for this duration is marked as possibly stalled.", check: "Check usage", reclaim: "Reclaim…", details: "Details", current: "Revoke current browser", cancel: "Cancel" },
 };
 for (const locale of ["zh-CN", "en-US"] as const) for (const width of [1280, 800, 390]) for (const theme of ["light", "dark"] as const) {
   test.describe(`settings ${locale} ${width}px ${theme}`, () => {
@@ -147,6 +147,44 @@ test.describe("settings browser authorization commands", () => {
     await expect(toggle).toHaveAttribute("aria-checked", "false");
     expect(commands).toContainEqual({ operation: "console_access_set", params: { requireLogin: false } });
     await expect(page.getByRole("list", { name: "已授权的浏览器" })).toHaveCount(0);
+  });
+});
+
+test.describe("settings autostart at 390px", () => {
+  test.use({ locale: "en-US", viewport: { width: 390, height: 800 }, colorScheme: "dark" });
+
+  test("turns login autostart on and off", async ({ page }) => {
+    const commands = await settingsFixture(page);
+    await open(page, "#settings");
+    const section = page.getByRole("region", { name: "Autostart", exact: true });
+    const toggle = section.getByRole("switch", { name: "Start automatically at sign-in" });
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await expect(section.getByRole("status")).toHaveText("Autostart enabled.");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await expect(section.getByRole("status")).toHaveText("Autostart disabled.");
+    expect(commands.filter(command => command.operation === "autostart_set").map(command => command.params)).toEqual([{ enabled: true }, { enabled: false }]);
+  });
+
+  test("shows the whole registration location and syncs a drifted path", async ({ page }) => {
+    const location = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\HeyMyBuddy";
+    const commands = await settingsFixture(page, { supported: true, enabled: true, upToDate: false, mechanism: "windows-run", location, reason: null });
+    await open(page, "#settings");
+    const section = page.getByRole("region", { name: "Autostart", exact: true });
+    const toggle = section.getByRole("switch", { name: "Start automatically at sign-in" });
+    const sync = section.getByRole("button", { name: "Sync path", exact: true });
+    await expect(section.getByText(location, { exact: true })).toBeVisible();
+    await expect(sync).toBeVisible();
+    await expectTextUncut(section.locator("h2, label, p, button"));
+    await expectWholeAndApart(section, section.locator("h2, label, p, button[data-slot=button]"));
+    await expectNoSidewaysScroll(page);
+    await sync.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await expect(sync).toHaveCount(0);
+    await expect(section.getByRole("status")).toHaveText("Autostart path synced.");
+    expect(commands).toContainEqual({ operation: "autostart_set", params: { enabled: true } });
   });
 });
 
