@@ -239,3 +239,28 @@ class DaemonAdmissionTests(BoardTestCase):
         daemon.store.initialize()
         with patch.object(daemon.store.db, 'write', side_effect=AssertionError('empty issue acquired the writer')):
             daemon.store.clear_service_issue('storage-reclamation')
+
+    def test_drain_waits_for_local_node_cleanup_and_ignores_foreign_inbound_wait(self):
+        daemon = Daemon(self.directory / 'drain-local-cleanup', start_node=start_node)
+        self.addCleanup(daemon.store.db.close)
+        daemon.store.initialize()
+        daemon.node = Mock(node_id='local-node', board_id='local-board')
+        daemon.scheduler = Mock()
+        cleaning = {'boardId': 'local-board', 'nodeId': 'local-node', 'taskId': 't1',
+                    'attemptId': 'a1', 'generation': 1, 'status': 'cleaning', 'stopped': True}
+        daemon.node.unresolved.side_effect = [[], [cleaning], []]
+        with patch.object(daemon.store, 'active_work', return_value={'attempts': [], 'queuedTasks': []}), \
+             patch.object(daemon.store, 'has_pending_cleanup', side_effect=[True, False, False]), \
+             patch('hey_my_buddy.blackboard.service.daemon.time.sleep') as sleep:
+            self.assertEqual(daemon.drain(5), [])
+        self.assertEqual(sleep.call_count, 2)
+
+        foreign = {'boardId': 'remote-board', 'nodeId': 'local-node', 'taskId': 't2',
+                   'attemptId': 'a2', 'generation': 1, 'status': 'running', 'stopped': False}
+        daemon.node.unresolved.side_effect = None
+        daemon.node.unresolved.return_value = [foreign]
+        with patch.object(daemon.store, 'active_work', return_value={'attempts': [], 'queuedTasks': []}), \
+             patch.object(daemon.store, 'has_pending_cleanup', return_value=False), \
+             patch('hey_my_buddy.blackboard.service.daemon.time.sleep') as sleep:
+            self.assertEqual(daemon.drain(5), [])
+        sleep.assert_not_called()

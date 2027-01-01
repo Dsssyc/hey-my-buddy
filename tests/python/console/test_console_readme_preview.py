@@ -32,7 +32,7 @@ class ReadmeSceneTests(unittest.TestCase):
                     result = subprocess.run([sys.executable, str(PROBES / "macro_task_console_preview.py"),
                                              "--scenario", "readme", "--language", language,
                                              "--assets", assets, "--smoke"],
-                                            capture_output=True, text=True, timeout=30)
+                                            capture_output=True, text=True, encoding="utf-8", timeout=30)
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                     self.assertIn("preview smoke: 0 failure(s) with scenario=readme", result.stdout)
 

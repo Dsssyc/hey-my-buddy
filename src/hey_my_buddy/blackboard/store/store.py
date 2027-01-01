@@ -3085,6 +3085,13 @@ class BoardStore:
             head = self._head_of(connection)
         self._notify(head)
 
+    def has_pending_cleanup(self, node_id: str) -> bool:
+        with self.db.read() as connection:
+            return connection.execute(
+                "SELECT 1 FROM attempts WHERE node_id=? AND cleanup_pending=1 LIMIT 1",
+                (node_id,),
+            ).fetchone() is not None
+
     def record_service_issue(self, stage: str, error) -> None:
         self._record_runtime_issue(stage, error)
 

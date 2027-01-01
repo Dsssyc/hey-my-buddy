@@ -5470,10 +5470,11 @@ def prepare_assets(value: str | None) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(line_buffering=True)  # the banner must reach a log immediately
-    except (AttributeError, ValueError):
-        pass
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", line_buffering=True)  # the banner must reach a log immediately
+        except (AttributeError, ValueError):
+            pass
     parser = argparse.ArgumentParser(
         description="Deterministic synthetic preview server for the work-macro-task timeline UI.",
         epilog="All data is synthetic; no board, daemon, Worker, model call or production connection is used.")

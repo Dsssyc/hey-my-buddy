@@ -470,14 +470,24 @@ class Daemon:
             self.store.clear_service_issue("cancel-active")
         return count
 
+    def _local_node_unresolved(self) -> list[dict]:
+        if self.node is None:
+            return []
+        return [attempt for attempt in self.node.unresolved()
+                if attempt["boardId"] == self.node.board_id]
+
     def drain(self, seconds: int) -> list[dict]:
         """Wait a bounded interval and report exactly what is still unresolved."""
         deadline = time.monotonic() + max(0, seconds)
         while time.monotonic() < deadline:
             work = self.store.active_work()
-            if not work["attempts"]:
+            local_cleaning = (
+                self.node is not None and self.scheduler is not None
+                and self.store.has_pending_cleanup(self.node.node_id)
+            )
+            if not work["attempts"] and not self._local_node_unresolved() and not local_cleaning:
                 return []
-            time.sleep(0.25)
+            time.sleep(0.1)
         return [
             {
                 "attemptId": attempt["attemptId"],

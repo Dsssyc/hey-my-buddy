@@ -3,11 +3,11 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
-import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from hey_my_buddy.private_dirs import remove_tree
 from hey_my_buddy.protocol.snapshot_query import SnapshotQuery
 from hey_my_buddy.protocol.tool_evidence import read_tool_calls, summarize_tool_calls, write_tool_calls
 
@@ -18,6 +18,11 @@ path = Path(__file__).resolve().parents[3] / 'probes' / 'router_readonly_tools.p
 spec = importlib.util.spec_from_file_location('readonly_tools_probe', path)
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
+
+
+def _remove_private_root(root):
+    remove_tree(root)
+    return []
 
 
 class ReadonlyToolsProbeTests(unittest.TestCase):
@@ -66,7 +71,7 @@ class ReadonlyToolsProbeTests(unittest.TestCase):
         handle.shutdown_confirmed.return_value = True
         handle.model_responded = True
         self.args.execute = True
-        with patch('hey_my_buddy.cli.checks.teardown_private_root', side_effect=shutil.rmtree), \
+        with patch('hey_my_buddy.cli.checks.teardown_private_root', side_effect=_remove_private_root), \
              patch.object(probe, 'adapter_for', return_value=native), \
              patch.object(probe, 'start_review', native.registered_start), \
              patch.object(probe.read_only, 'collect', side_effect=lambda _handle: self.outcome(
@@ -97,7 +102,7 @@ class ReadonlyToolsProbeTests(unittest.TestCase):
         handle.shutdown_confirmed.return_value = True
         handle.model_responded = False
         self.args.execute = True
-        with patch('hey_my_buddy.cli.checks.teardown_private_root', side_effect=shutil.rmtree), \
+        with patch('hey_my_buddy.cli.checks.teardown_private_root', side_effect=_remove_private_root), \
              patch.object(probe, 'adapter_for', return_value=native), \
              patch.object(probe, 'start_review', native.registered_start), \
              patch.object(probe, 'ModelResponseWait') as wait, \

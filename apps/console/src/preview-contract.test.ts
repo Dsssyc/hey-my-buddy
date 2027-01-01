@@ -66,6 +66,7 @@ function previewEnvironment() {
   for (const key of ["HMB_STATE_DIR", "HMB_RUNTIME_ROOT", "HMB_RUNTIME", "HMB_RUNTIME_IDENTITY",
     "HMB_WORKER_STATE", "HMB_WORKER_ID", "HMB_AGENT_CREDENTIAL_FILE", "HMB_AGENT_CREDENTIAL_FD",
     "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"]) delete environment[key];
+  environment.PYTHONUTF8 = "1";
   return environment;
 }
 
