@@ -1,8 +1,8 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Fold, Lines, Paths, Moment, MomentRange } from "./parts";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("model-authored Markdown", () => {
   it("renders headings, lists and inline code without cutting the source tree", () => {
@@ -52,13 +52,14 @@ describe("a recorded instant", () => {
 
 describe("a recorded interval", () => {
   it("writes the date once within a local day and at both ends across local days", () => {
+    vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 9, 1, 12, 0, 0).getTime());
     const first = new Date(2026, 8, 25, 23, 58, 4);
     const same = new Date(2026, 8, 25, 23, 59, 5);
     const next = new Date(2026, 8, 26, 0, 1, 6);
     const view = render(<><MomentRange start={first.getTime()} end={same.toISOString()}/><MomentRange start={first.getTime()} end={next.toISOString()}/></>);
     const [withinDay, acrossDays] = [...view.container.querySelectorAll("span.font-mono")];
-    expect(withinDay?.textContent).toMatch(/09-25 23:58:04 – 23:59:05/);
-    expect(acrossDays?.textContent).toMatch(/09-25 23:58:04 – 09-26 00:01:06/);
+    expect(withinDay?.textContent).toBe("09-25 23:58:04 – 23:59:05");
+    expect(acrossDays?.textContent).toBe("09-25 23:58:04 – 09-26 00:01:06");
     expect(withinDay?.querySelectorAll("time")).toHaveLength(2);
   });
 });

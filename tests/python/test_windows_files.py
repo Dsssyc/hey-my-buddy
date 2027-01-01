@@ -3,6 +3,7 @@ import ctypes
 import errno
 import os
 from pathlib import Path, PureWindowsPath
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -306,10 +307,11 @@ class StateRootACLTests(unittest.TestCase):
         self.api.win32file.WriteFile.side_effect = fake_write
 
         def fake_open_regular(path, flags, mode=0o600, *, delete=False, api=None):
-            return os.open(path, flags)
+            return os.open(path, flags | getattr(os, 'O_BINARY', 0))
 
         with mock.patch.object(files, 'open_regular_fd', side_effect=fake_open_regular), \
-                mock.patch.object(files, 'windows_path', side_effect=lambda value, extended=True: str(value)):
+                mock.patch.object(files, 'windows_path', side_effect=lambda value, extended=True: str(value)), \
+                mock.patch.object(private_dirs, 'remove_tree', side_effect=shutil.rmtree):
             self.assertTrue(files.ensure_token_user_only_tree(self.root))
         self.security.ConvertStringSecurityDescriptorToSecurityDescriptor.assert_called_once_with(
             f'O:{USER}D:P(A;;FA;;;{USER})', 1)

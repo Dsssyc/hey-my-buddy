@@ -130,13 +130,17 @@ def _report(registration=None, *, reason=None, enabled=False, current=False) -> 
             "location": str(registration.location) if registration else None, "reason": reason}
 
 
+def _resolved_root(path: Path) -> Path:
+    return resolved_path(Path(os.path.abspath(path)) if os.name == "nt" else path)
+
+
 def _scope(state: Path, backend):
     if os.environ.get("HMB_DEV_SOURCE") == "1":
         return None, "source-mode"
-    home = agent_skills_home()
-    if (resolved_path(state) != resolved_path(default_state_dir())
-            or resolved_path(runtime_root().absolute()) != resolved_path(default_runtime_root())
-            or resolved_path(home) != resolved_path(Path.home() / ".agents/skills")):
+    home = _resolved_root(agent_skills_home())
+    if (_resolved_root(state) != _resolved_root(default_state_dir())
+            or _resolved_root(runtime_root()) != _resolved_root(default_runtime_root())
+            or home != _resolved_root(Path.home() / ".agents/skills")):
         return None, "non-default-state"
     if backend is None:
         if any(key in os.environ for key in ("HMB_CHECKS_TMPDIR", "PYTEST_CURRENT_TEST")):
@@ -148,7 +152,8 @@ def _scope(state: Path, backend):
 
 
 def _available(state: Path, backend):
-    home = agent_skills_home()
+    state = _resolved_root(state)
+    home = _resolved_root(agent_skills_home())
     skill = home / SKILL
     launcher = skill / (_LAUNCHER if backend.platform == "win32" else Path("scripts") / SKILL)
     if not _marker(skill) or not native_path(launcher).is_file():
@@ -569,7 +574,7 @@ def _change(action: str, state_dir, backend, hold_install_lock: bool, blocking: 
     backend, reason = _scope(state, backend)
     if backend is None:
         _unavailable(reason)
-    home = agent_skills_home()
+    home = _resolved_root(agent_skills_home())
     if not native_path(home).is_dir():
         _unavailable("not-installed")
     try:

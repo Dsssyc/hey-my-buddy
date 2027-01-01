@@ -145,7 +145,8 @@ class AutostartTests(unittest.TestCase):
         self.assertTrue(autostart.status(backend=backend)["supported"])
         self.assertFalse((self.skills / ".hey-my-buddy-install.lock").exists())
         with mock.patch.dict(os.environ, {"HMB_STATE_DIR": str(self.state / ".." / "state"),
-                                          "HMB_RUNTIME_ROOT": str(self.runtimes / ".." / "runtime")}):
+                                          "HMB_RUNTIME_ROOT": str(self.runtimes / ".." / "runtime"),
+                                          "HMB_AGENT_SKILLS_DIR": str(self.skills / ".." / "skills")}):
             self.assertTrue(autostart.status(backend=backend)["supported"])
         for key, value, reason in (
             ("HMB_DEV_SOURCE", "1", "source-mode"),
