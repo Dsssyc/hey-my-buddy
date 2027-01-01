@@ -24,9 +24,9 @@ export function hasDecisionCapability(buddy: Buddy | undefined): boolean {
   );
 }
 
-/** Enabled, currently available and actually able to compute a selection. */
+/** Enabled, currently available, local and actually able to compute a selection. */
 export function isDecisionCandidate(buddy: Buddy | undefined): boolean {
-  return !!buddy && buddy.enabled && buddy.available && hasDecisionCapability(buddy);
+  return !!buddy && buddy.isLocal && buddy.enabled && buddy.available && hasDecisionCapability(buddy);
 }
 
 export function decisionCandidates(buddies: Buddy[]): Buddy[] {
@@ -37,7 +37,7 @@ export function decisionCandidates(buddies: Buddy[]): Buddy[] {
 }
 
 export function isFastRouterCandidate(buddy: Buddy | undefined): boolean {
-  return !!buddy && buddy.enabled && buddy.available && hasFastRoutingCapability(buddy);
+  return !!buddy && buddy.isLocal && buddy.enabled && buddy.available && hasFastRoutingCapability(buddy);
 }
 
 export function fastRouterCandidates(buddies: Buddy[]): Buddy[] {
@@ -77,6 +77,7 @@ export function executionCandidates(buddies: Buddy[]): Buddy[] {
  * user cannot fix here.
  */
 export function routerRefusal(buddy: Buddy, mode: "fast" | "review" = "review"): string | null {
+  if (!buddy.isLocal) return i18n.t("console:routerRequiresLocalBuddy");
   if (mode === "fast" && !hasFastRoutingCapability(buddy)) return i18n.t("console:thisHarnessDoesNotSupportRoutingWithout");
   if (mode === "review" && !hasDecisionCapability(buddy)) return i18n.t("console:thisHarnessDoesNotSupportLocalRead");
   if (!buddy.available) return i18n.t("console:thisReasoningEffortIsCurrentlyUnavailable");
@@ -181,8 +182,14 @@ export function blockingIssues(baseline: Draft, draft: Draft): PolicyIssue[] {
   }
   if (draft.configuration && routerFieldChanged(baseline, draft, "maintenanceBuddyId") && draft.configuration.maintenanceBuddyId) {
     const buddy = buddies.get(draft.configuration.maintenanceBuddyId);
-    if (!buddy || !buddy.enabled || !buddy.available) {
+    if (!buddy || !buddy.isLocal || !buddy.enabled || !buddy.available) {
       issues.push({ buddyId: draft.configuration.maintenanceBuddyId, label: i18n.t("buddies:maintenance.buddy"), message: i18n.t("buddies:maintenance.ineligible") });
+    }
+  }
+  if (draft.configuration && routerFieldChanged(baseline, draft, "profileBuddyId") && draft.configuration.profileBuddyId) {
+    const buddy = buddies.get(draft.configuration.profileBuddyId);
+    if (!buddy || !buddy.isLocal || !buddy.enabled || !buddy.available) {
+      issues.push({ buddyId: draft.configuration.profileBuddyId, label: i18n.t("buddies:routerProfiles.buddy"), message: i18n.t("buddies:profile.noCandidates") });
     }
   }
   if (draft.configuration && routerFieldChanged(baseline, draft, "routerBuddyIds")) {
@@ -191,6 +198,7 @@ export function blockingIssues(baseline: Draft, draft: Draft): PolicyIssue[] {
     for (const target of draft.configuration.routerBuddyIds) {
       const buddy = buddies.get(target);
       const refusal = !buddy ? i18n.t("console:noLongerInTheCurrentCatalog")
+        : !buddy.isLocal ? i18n.t("console:routerRequiresLocalBuddy")
         : [buddy.nodeAlias, buddy.harness, buddy.provider, buddy.model, buddy.effort].some(value => !value?.trim())
           ? i18n.t("console:incompleteBuddyIdentity") : null;
       if (refusal) issues.push({ buddyId: target, label: labelOf(buddy, target),

@@ -60,7 +60,7 @@ class FailoverTests(RouterDispatchTestCase):
     def answer(self, claim, *, buddy_id=B, tools=0, **receipt_options):
         doc = claim["decisionInput"]
         return {**claim_tool_receipt(claim, tools, state_dir=self.board_.directory, **receipt_options), "status": "ok", "operation": "select",
-                "usage": {"elapsedMs": 100, "toolCalls": tools},
+                "usage": {"elapsedMs": 100, "toolCalls": tools + int(receipt_options.get("decision_submission", True))},
                 "stopEvidence": {"shutdownConfirmed": True, "native": {"shutdownConfirmed": True}},
                 "inputVerification": {"unchanged": True, "snapshotSha256": "private-fixture-copy",
                                       "manifestSha256": (doc.get("executionWorkspace") or {}).get("manifestSha256")},
@@ -362,7 +362,7 @@ class FailoverTests(RouterDispatchTestCase):
         with self.board_.store.db.read() as db:
             receipt = json.loads(db.execute("SELECT result_json FROM attempts WHERE attempt_id=?",
                                             (first["attempt"]["attemptId"],)).fetchone()[0])
-        self.assertEqual(receipt["result"]["usage"], {"elapsedMs": 600000, "toolCalls": 65})
+        self.assertEqual(receipt["result"]["usage"], {"elapsedMs": 600000, "toolCalls": 66})
 
     def test_invalid_null_buddy_does_not_count_as_abstention(self):
         request, first = self.start()
@@ -630,9 +630,44 @@ class FailoverTests(RouterDispatchTestCase):
             collector.observe(normalize_tool_event("dsh", {"nativeIdentity": identity,
                 "callId": "private-read", "toolName": "read", "phase": phase}))
         output["toolEvidence"] = collector.finish([root], True)
+        output["usage"]["toolCalls"] = output["toolEvidence"]["toolCalls"]
         if kind == "unclosed":
             output["toolEvidence"]["streamComplete"] = False
         return output
+
+    def test_successful_publication_requires_a_verified_submission(self):
+        request, claim = self.start()
+        result = self.answer(claim, decision_submission=False)
+        result["decisionCallId"] = "missing-submit"
+        self.assert_switch(request, claim, result, code="router-tool-evidence-unverified")
+
+    def test_no_answer_cannot_hide_unpaired_submits(self):
+        request, claim = self.start()
+        evidence = claim_tool_receipt(claim, 1, state_dir=self.board_.directory,
+                                      decision_submission=False, tool_name="submit_decision")
+        result = {**self.failure(claim, "router-no-answer"), **evidence,
+                  "usage": {"elapsedMs": 100, "toolCalls": 1}}
+        self.assert_switch(request, claim, result, status="failed", code="router-tools-forbidden")
+
+    def test_valid_no_answer_keeps_its_reason(self):
+        request, claim = self.start()
+        result = {**self.answer(claim, decision_submission=False), "status": "error",
+                  "code": "router-no-answer", "decision": None}
+        self.assert_switch(request, claim, result, status="failed", code="router-no-answer")
+
+    def test_validation_rejection_keeps_the_signed_domain_bound(self):
+        request, claim = self.start()
+        result = {**self.answer(claim, decision_submission=False), "status": "error",
+                  "code": "router-out-of-bounds", "bound": "not-an-active-domain", "decision": None}
+        with self.board_.store.db.read() as db:
+            decisions = self.board_.store.decisions
+            row = decisions._row(db, request["decisionId"])
+            dispatch = router_sequence.dispatch(db, claim["task"]["taskId"])
+            checked = decisions._publish_select(db, row, dispatch=dispatch, output=result, now=T0)
+        self.assertEqual(checked["params"], {"bound": "not-an-active-domain"})
+        self.assertEqual(checked["output"]["bound"], "not-an-active-domain")
+        self.assert_switch(request, claim, result, status="failed", code="router-out-of-bounds")
+
 
     def test_review_legal_read_and_unknown_bytes_can_publish(self):
         request, first = self.start(review=True)
@@ -651,7 +686,7 @@ class FailoverTests(RouterDispatchTestCase):
     def test_release_cancelled_parent_never_advances_despite_never_spawned_proof(self):
         request, first = self.start(micro_task=True)
         with self.board_.store.db.write() as db:
-            db.execute("UPDATE workflow_runs SET state='cancelled'")
+            db.execute("UPDATE workflow_runs SET state='interrupted'")
         self.board_.store.release_execution(({'attemptId': first['attempt']['attemptId'], 'generation': first['attempt']['generation'], 'nonce': first['nonce'], 'reason': 'cancelled parent', 'evidence': {'spawnIntentWritten': False}})["attemptId"], reason="execution-process-not-created")
         self.assertEqual(self.decision_row(request["decisionId"])["status"], "cancelled")
         self.assertEqual(self.outcomes(), [])
@@ -773,10 +808,10 @@ def install_no_answer_case(name, mutate, code, *, review=False, outer="ok"):
 
 
 for name, code in (("timeout", "timeout"), ("provider", "provider-error"), ("native", "native-error"),
-                   ("empty", "answer-empty"), ("bad_json", "answer-invalid-json"), ("budget_runtime", "router-not-responding")):
+                   ("budget_runtime", "router-not-responding")):
     install_no_answer_case(name, lambda self, claim, output, code=code: self.failure(claim, code), code, outer="failed")
 install_no_answer_case("no_choice", lambda self, claim, o: {**o, "decision": None}, "router-no-answer")
-install_no_answer_case("json_string", lambda self, claim, o: {**o, "decision": "{bad"}, "answer-invalid-json")
+install_no_answer_case("json_string", lambda self, claim, o: {**o, "decision": "{bad"}, "answer-shape")
 install_no_answer_case("extra_shape", lambda self, claim, o: {**o, "decision": {**o["decision"], "extra": True}}, "answer-shape")
 install_no_answer_case("wrong_enum", lambda self, claim, o: {**o, "decision": {**o["decision"], "evidence": [{"kind": "unknown", "ref": "x"}]}}, "answer-shape")
 install_no_answer_case("outside_id", lambda self, claim, o: {**o, "decision": {**o["decision"], "buddyId": "outside"}}, "router-out-of-bounds")
@@ -791,7 +826,7 @@ install_no_answer_case("forbidden_before_shape", lambda self, claim, o: {
     **self.answer(claim, tools=1), "status": "error", "code": "answer-shape", "decision": None,
 }, "router-tools-forbidden", outer="failed")
 install_no_answer_case("unverified_before_shape", lambda self, claim, o: {
-    **self.answer(claim, stream_complete=False), "status": "error", "code": "answer-invalid-json", "decision": None,
+    **self.answer(claim, stream_complete=False), "status": "error", "code": "answer-shape", "decision": None,
 }, "router-tool-evidence-unverified", outer="failed")
 install_no_answer_case("wrong_operation", lambda self, claim, o: {**o, "operation": "maintain"}, "answer-shape")
 install_no_answer_case("outer_failed_native_stopped", lambda self, claim, o: o, "router-no-answer", outer="failed")
@@ -808,7 +843,7 @@ for stream in ("child", "late", "reversed", "unfinished", "unclosed"):
 install_no_answer_case("foreign_binding", lambda self, claim, o: {**o, "toolEvidence": {**o["toolEvidence"],
                       "binding": {**o["toolEvidence"]["binding"], "attemptId": "foreign-attempt"}}}, "router-tool-evidence-unverified")
 install_no_answer_case("root_mismatch", lambda self, claim, o: {**o, "nativeIdentity": {"sessionId": "foreign-root"}}, "router-tool-evidence-unverified")
-install_no_answer_case("counter_mismatch", lambda self, claim, o: {**o, "usage": {"elapsedMs": 100, "toolCalls": 1}}, "router-tool-evidence-unverified")
+install_no_answer_case("counter_mismatch", lambda self, claim, o: {**o, "usage": {"elapsedMs": 100, "toolCalls": 0}}, "router-tool-evidence-unverified")
 
 
 def install_change_case(name, mutate, *, review=False, micro_task=False, outcome="changed"):
@@ -849,7 +884,7 @@ install_unfenced_edit_case("identity", replace_model_identity)
 
 
 install_change_case("route", execute_change("UPDATE workflow_routes SET state='fenced'"), micro_task=True)
-install_change_case("parent_cancel", execute_change("UPDATE workflow_runs SET state='cancelled'"), micro_task=True, outcome="cancelled")
+install_change_case("parent_cancel", execute_change("UPDATE workflow_runs SET state='interrupted'"), micro_task=True, outcome="cancelled")
 install_change_case("task_cancel_race", execute_change("UPDATE tasks SET state='cancelling' WHERE adapter='decision'"), outcome="cancelled")
 install_change_case("attempt_cancel_race", execute_change("UPDATE attempts SET cancel_requested_at=?", (T0,)), outcome="cancelled")
 install_change_case("copy", lambda self, request, claim, output: output["inputVerification"].update(unchanged=False), review=True)

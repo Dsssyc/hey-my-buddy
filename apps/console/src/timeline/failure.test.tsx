@@ -12,21 +12,21 @@ import { createTimelineScale } from "./scale";
 afterEach(cleanup);
 
 it.each([
-  ["failed", "concluded", "concluded", true],
-  ["cancelled", "concluded", "concluded", false],
-  ["delivered", "concluded", "concluded", false],
+  ["failed", "cancelled", "cancelled", true],
+  ["interrupted", "cancelled", "cancelled", false],
+  ["delivered", "cancelled", "cancelled", false],
   [null, "failed", "failed", true],
   [null, "executing", "failed", true],
-  [null, "cancelled", "cancelled", false],
+  [null, "interrupted", "interrupted", false],
   [null, "accepted", "completed", false],
-] as const)("reads conclusion %s and states %s/%s as failure=%s", (conclusionStatus, state, status, failed) => {
+] as const)("reads cancellation %s and states %s/%s as failure=%s", (conclusionStatus, state, status, failed) => {
   expect(isFailedRow({ conclusionStatus, state, status })).toBe(failed);
 });
 
 // The Python check creates a private board, calls the real lifecycle writers,
 // and hands their unmodified timeline reply to this parser and both renderers.
 const writerFixture = process.env.HMB_TIMELINE_CONCLUSIONS;
-if (writerFixture) it("renders stored Host conclusions from the real writer reply", () => {
+if (writerFixture) it("renders stored cancellations from the real writer reply", () => {
   const timeline = macroTaskTimelineSchema.parse(JSON.parse(readFileSync(writerFixture, "utf8")));
   expect(new Set(timeline.rows.map(row => row.title))).toEqual(new Set(["failed", "cancelled", "delivered", "pending"]));
   const nowMs = Date.parse(timeline.observedAt);
@@ -38,7 +38,8 @@ if (writerFixture) it("renders stored Host conclusions from the real writer repl
     const colors = new Map(spans.filter(span => span.kind === "execution")
       .map(span => [buddyColorKey(span.buddy), "#6d7ec0"]));
     // Case names come from the Python writer inputs, independently of the parsed fact.
-    expect(row.conclusionStatus).toBe(row.title === "pending" ? null : row.title);
+    expect(row.conclusionStatus).toBe(row.title === "pending" ? null
+      : row.title === "cancelled" ? "interrupted" : row.title);
     const failed = row.title === "failed";
     render(<TooltipProvider>
       <RowName row={row} rows={timeline.rows} tabIndex={0} current={false} fresh={false}

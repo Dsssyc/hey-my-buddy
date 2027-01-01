@@ -16,4 +16,13 @@ describe("all console production sources", () => {
     const found = files.flatMap(path => code(sources[path]).split("\n").filter(line => chinese.test(line)).map(line => `${path}: ${line.trim()}`));
     expect(found).toEqual([]);
   });
+
+  it("gets accessible names for preference marks and inline group controls from translated copy or live data", () => {
+    const names = ["PreferenceIcon", "HarnessSlot", "InlineGroupFields", "LimitUsage", "LimitMemberCells"];
+    for (const name of names) {
+      const source = sources[`../buddies/${name}.tsx`];
+      expect(source, name).toBeDefined();
+      expect(code(source), name).not.toMatch(/\baria-(?:label|description)\s*=\s*["'][^"']+["']/);
+    }
+  });
 });

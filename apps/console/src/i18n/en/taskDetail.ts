@@ -20,7 +20,7 @@ export default {
     "workflow-routing-fenced": "Routing ownership expired",
     "workflow-ancestor": "An ancestor micro task has ended",
     "workflow-accepted": "The micro task was accepted; waiting for queue sync",
-    "workflow-concluded": "The micro task was concluded; waiting for queue sync",
+    "workflow-interrupted": "The micro task was interrupted; waiting for queue sync",
     "workflow-cancelled": "The micro task was cancelled; waiting for queue sync",
     "workflow-failed": "The micro task failed; waiting for queue sync",
     "capability-mismatch": "The selected buddy lacks a required capability",
@@ -40,7 +40,7 @@ export default {
   refresh: { label: "Read again" },
   header: { elapsed: "Elapsed" },
   issues: { name: "Execution issues", stages: { "shutdown": "Stop verification", "connection": "Connection", "recovery": "Recovery", "endpoint-cleanup": "Endpoint cleanup", "credential-cleanup": "Credential cleanup" } },
-  state: { confirmingStop: "Confirming stop", stopping: "Stopping", running: "Running", unknown: "Stop not confirmed", queued: "Queued", paused: "Paused", host: "Waiting for Host", lead: "Waiting for Lead", failedHost: "Failed, waiting for Host", cancelledHost: "Cancelled, waiting for Host", failedLead: "Failed, waiting for Lead", cancelledLead: "Cancelled, waiting for Lead", review: "Awaiting acceptance", accepted: "Accepted", done: "Done", ended: "Ended", failed: "Failed" },
+  state: { confirmingStop: "Confirming stop", stopping: "Stopping", running: "Running", unknown: "Stop not confirmed", queued: "Queued", paused: "Paused", host: "Waiting for Host", lead: "Waiting for Lead", failedHost: "Failed, waiting for Host", interruptedHost: "Interrupted, waiting for Host", failedLead: "Failed, waiting for Lead", interruptedLead: "Interrupted, waiting for Lead", cancelled: "Cancelled", review: "Awaiting acceptance", accepted: "Accepted", done: "Done", ended: "Ended", failed: "Failed" },
   wait: { since: "onward", queue: "Queued", host: "Waiting for Host", lead: "Waiting for Lead", acceptance: "Awaiting acceptance" },
   strip: { show: "Show timeline", hide: "Hide timeline", empty: "No time slices", label: "Micro task steps", position: "Step {{current}} / {{total}}", previous: "Previous step", next: "Next step", focusItem: "Select {{item}} in the step strip · {{time}}", truncated: "The read is incomplete and has no row for this micro task; only the delegation is listed." },
   step: {
@@ -49,7 +49,7 @@ export default {
   },
   fold: { more: "Show more", less: "Show less" },
   result: { name: "Result" },
-  turn: { requestNext: "A request was returned to the Host; see the next step.", expected: "Expected {{time}}", rejected: "Rejected before the model started", rerouted: "Rerouted" },
+  turn: { expected: "Expected {{time}}", rejected: "Rejected before the model started", rerouted: "Rerouted" },
   origin: { host: "Chosen by Host", single: "Only candidate", unrecorded: "Route not recorded" },
   usage: {
     name: "Usage",
@@ -106,7 +106,7 @@ export default {
   termination: {
     pause: "The user paused this work in the console; the turn was interrupted.",
     "wrap-up": "Host wrap-up finished", "grace-expired": "Stopped after the wrap-up grace period expired", "forced-stop": "Forced stop",
-    "service-stop": "Service stopped", "unknown-stop": "Stopped (initiator unknown)", deadline: "The Router's model did not start responding in time", "harness-error": "Harness error",
+    "service-stop": "Service stopped", "node-owner-stop": "Stopped by the remote node owner", "unknown-stop": "Stopped (initiator unknown)", deadline: "The Router's model did not start responding in time", "harness-error": "Harness error",
     "transport-error": "Transport failure", "workspace-error": "Workspace error", completed: "Completed normally", wrapUpLead: "Lead wrap-up finished",
   },
   inputFailure: {
@@ -126,6 +126,10 @@ export default {
     paths: "Changed paths",
   },
   delivery: {
+    historicalRemote: "Historical remote micro task",
+    scratchWorkspace: "Changes are in the remote scratch workspace. It is reclaimed after acceptance or cancellation.",
+    scratchSave: "The blackboard keeps no directory copy. Retrieve or save any files that exist only there before accepting or cancelling the micro task.",
+    macroWorkspace: "Changes are in the macro task’s shared workspace on this node. It stays with the macro task until cleared or until the macro task is deleted.",
     reviewNote: "Review note",
     sealedEvidence: "Sealed evidence", integrationSource: "Integration source", fixedResult: "Fixed result",
     workerCommits: "Worker commit range", fixedPatch: "Fixed patch", snapshotSha: "Snapshot digest", tree: "Tree",
@@ -168,7 +172,6 @@ export default {
     kind: {
       attention: "Decision needed", routing: "Routing bounds", workspace: "Workspace conflict",
     },
-    attempted: "Attempted", needed: "Needed", acceptance: "Acceptance criteria", expected: "Expected artifacts",
     more: "Other open requests: {{n}}",
     state: { resolved: "Resolution recorded", superseded: "Superseded", cancelled: "Cancelled" },
     resolution: {
@@ -178,15 +181,15 @@ export default {
       blocked: "The workspace conflict blocked continuation.",
     },
   },
-  event: { value: {"accepted": "Accepted", "rejected": "Rejected", "concluded": "Concluded", "completed": "Completed", "failed": "Failed", "cancelled": "Cancelled", "queued": "Queued", "running": "Running", "executing": "Executing", "delivered": "Awaiting acceptance", "awaiting-host": "Awaiting Host", "superseded": "Superseded", "merge": "Merge", "cherry-pick": "Cherry-pick", "patch": "Apply patch", "not-required": "Not required", "verified": "Verified"}, facts: "Record", from: "Earlier buddy", to: "New buddy", stoppedBy: "Stopped by", details: "Details" },
+  event: { value: {"accepted": "Accepted", "rejected": "Rejected", "interrupted": "Interrupted", "completed": "Completed", "failed": "Failed", "cancelled": "Cancelled", "queued": "Queued", "running": "Running", "executing": "Executing", "delivered": "Awaiting acceptance", "awaiting-host": "Awaiting Host", "superseded": "Superseded", "merge": "Merge", "cherry-pick": "Cherry-pick", "patch": "Apply patch", "not-required": "Not required", "verified": "Verified"}, facts: "Record", from: "Earlier buddy", to: "New buddy", interruptedBy: "Interrupt initiator", details: "Details" },
   acceptance: {
     recordedAt: "Recorded at",
     integration: "Integration", verified: "Verified", notRequired: "Not required",
     strategy: "Method", target: "Target", noIntegration: "Integration evidence not recorded",
     rejection: "Sent back", rejected: "Sent back", note: "Note",
-    conclusion: "Host's conclusion", outcome: "Micro task outcome", notCounted: "not counted as accepted", attempt: "Reviewed execution",
+    cancellation: "Cancellation", outcome: "Micro task outcome", notCounted: "not counted as accepted", attempt: "Reviewed execution",
     artifactRef: "Related artifact",
-    status: { failed: "Failed", cancelled: "Cancelled" },
+    status: { failed: "Failed", interrupted: "Interrupted", "awaiting-host": "Awaiting Host", delivered: "Awaiting acceptance" },
     exception: "Exceptions", unconfirmed: "Stop unconfirmed · executions to verify: {{n}}",
   },
   error: { incomplete: "The reply is incomplete ({{what}}); check the service version." },

@@ -604,7 +604,7 @@ class RealDaemonControlTests(BoardTestCase):
         environment = private_environment(self.directory, HMB_MAX_CONCURRENT="2")
         log_path = self.work / "daemon.log"
         log = open(log_path, "ab")
-        process = subprocess.Popen([sys.executable, "-m", "hey_my_buddy.blackboard.service.daemon"],
+        process = subprocess.Popen([sys.executable, "-m", "hey_my_buddy.cli.daemon"],
                                    env=environment, stdin=subprocess.DEVNULL, stdout=log,
                                    stderr=log, start_new_session=True)
         self.children.append(process)

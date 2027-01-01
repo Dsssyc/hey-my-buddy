@@ -101,9 +101,9 @@ from ..run_contract import (
     fold_unknown_events,
     unknown_event_name,
 )
-from ..session_receipts import ReceiptError
+from ..session_receipts import ReceiptError, SNAPSHOT_MCP_SERVER_NAME
 from ..session_record import SessionRecord
-from ..snapshot_mount import snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
+from ..snapshot_mount import selection_delivery, snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
 from ....harness_selection import environment_for
 from ....protocol.activity import MAX_SESSION_ID, ActivityPublisher
 from ..version import version_text
@@ -538,6 +538,8 @@ class _RunState:
     policy_requested: dict | None = None
     #: The session tools this run mounted, as the agent presents them.
     mounted_tools: tuple[str, ...] = ()
+    #: Exact (ServerName, ToolName) -> qualified tool name routes for mounted session tools.
+    mounted_mcp_routes: dict[tuple[str, str], str] = dataclasses.field(default_factory=dict)
     interrupt_requested: bool = False
     interrupt_basis: str | None = None
     deadline_hit: bool = False
@@ -663,7 +665,24 @@ def _snapshot_tools(request: RunRequest) -> tuple[str, ...]:
         if request.snapshot_query is not None else ()
 
 
+def _snapshot_mcp_routes(request: RunRequest) -> dict[tuple[str, str], str]:
+    """Exact (ServerName, ToolName) routes for the mounted snapshot service."""
+    if request.snapshot_query is None:
+        return {}
+    return {(SNAPSHOT_MCP_SERVER_NAME, bare): _qualified(SNAPSHOT_MCP_SERVER_NAME, bare)
+            for bare in request.snapshot_query.tool_names}
+
+
+def _service_mcp_routes(services: SessionServices | None) -> dict[tuple[str, str], str]:
+    """Exact (ServerName, ToolName) routes for the mounted micro task session service."""
+    if services is None:
+        return {}
+    mount = services.mount
+    return {(mount.server_name, bare): _qualified(mount.server_name, bare) for bare in mount.bare_tools}
+
+
 def _arm(policy: AntigravityPermissionPolicy, request: RunRequest, *, tools,
+         mcp_routes: Mapping[tuple[str, str], str] | None = None,
          mode_values: list[str] | None) -> None:
     """Name what this run's permission level admits, as far as it is known at this point.
 
@@ -672,6 +691,8 @@ def _arm(policy: AntigravityPermissionPolicy, request: RunRequest, *, tools,
     stricter of its two rules. ``full`` admits everything because the agent itself was
     started with permissions skipped.
     """
+    snapshot_routes = _snapshot_mcp_routes(request)
+    all_routes = {**(mcp_routes or {}), **snapshot_routes}
     mounted = {*tools, *_snapshot_tools(request)}
     if request.permission == "full":
         policy.allow_everything()
@@ -679,13 +700,16 @@ def _arm(policy: AntigravityPermissionPolicy, request: RunRequest, *, tools,
         if mode_values is not None and AUTO_MODE not in mode_values:
             # The host offers no OS sandbox and so no ``auto`` mode: allowances are
             # bounded to commands, workspace writes and the mounted tools.
-            policy.arm(tools=mounted, commands=True, writes=True, cwd=request.cwd)
+            policy.arm(tools=mounted, mcp_routes=all_routes, commands=True, writes=True, cwd=request.cwd)
         else:
-            policy.arm(tools=mounted)
+            policy.arm(tools=mounted, mcp_routes=all_routes)
     else:
         # ``none`` mounts the snapshot service alone; ``read`` also mounts the session
         # service. Both refuse every other request.
-        policy.arm(tools=mounted if request.permission == "read" else _snapshot_tools(request))
+        policy.arm(
+            tools=mounted if request.permission == "read" else _snapshot_tools(request),
+            mcp_routes=all_routes if request.permission == "read" else snapshot_routes,
+        )
 
 
 def _policy_fact(request: RunRequest, mode_values: list[str]) -> dict:
@@ -710,10 +734,10 @@ def _launch_flags(request: RunRequest) -> list[str]:
     return []
 
 
-def _command() -> tuple[list[str], dict]:
+def _command(incoming: dict | None = None) -> tuple[list[str], dict]:
     """The selected agy command and the launch environment its children inherit."""
     try:
-        return launch_for(HARNESS, dict(environment_for()))
+        return launch_for(HARNESS, dict(environment_for()) if incoming is None else incoming)
     except (BoardError, discovery.EntryUnavailable):
         raise NativeError("harness-unavailable", "the selected agy executable is unavailable") from None
 
@@ -725,9 +749,11 @@ def _launch_agent(*, argv: list[str], cwd: str, invocation_root: Path,
     HOME is inherited: ``agy`` reads only HOME, so the user's own login, settings,
     skills and MCP reach the native process unchanged.
     """
-    command, launch_environment = _command()
+    incoming = dict(environment_for())
+    command, launch_environment = _command(incoming)
     try:
         return AcpClient.start([*command, "acp", *argv], private_root=invocation_root,
+                               source_environment=incoming,
                                launch_environment=launch_environment, cwd=Path(cwd),
                                permission_policy=permission_policy)
     except LaunchOwnershipError as error:
@@ -1244,12 +1270,16 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
     native_root = ensure_private_dir(Path(request.private_state.native_root))
     state = _RunState()
     facts = _RunFacts(state.unknown_counts)
+    service_routes = _service_mcp_routes(services) if micro_task else {}
+    all_mcp_routes = {**service_routes, **_snapshot_mcp_routes(request)}
+    state.mounted_mcp_routes = service_routes
     tools = AntigravityToolFacts({"harness": HARNESS, "taskId": request.identity.task_id,
                                   "attemptId": request.identity.attempt_id,
                                   "generation": request.identity.generation},
                                  state_dir=Path(request.private_state.state_dir),
-                                 session_tools=_snapshot_tools(request))
-    activity = AntigravityActivity()
+                                 session_tools=_snapshot_tools(request),
+                                 mcp_routes=all_mcp_routes)
+    activity = AntigravityActivity(mcp_routes=all_mcp_routes)
     session_record = (SessionRecord(request.session_record_path, request.identity.attempt_id,
                                     redactor=request._redactor,
                                     failure=request.session_record_failure.to_payload()
@@ -1274,7 +1304,8 @@ def run(request: RunRequest, *, observer: Callable[[Mapping[str, Any]], RunFeedb
         level_policy = AntigravityPermissionPolicy()
         policy = level_policy
         if micro_task:
-            _arm(level_policy, request, tools=services.mount.qualified_tools, mode_values=None)
+            _arm(level_policy, request, tools=services.mount.qualified_tools,
+                 mcp_routes=service_routes, mode_values=None)
             # Refused native requests are attention, so the role's completion rule can
             # refuse a ``completed`` outcome while one is unresolved.
             policy = _AttentionPolicy(level_policy, AttentionRecorder(
@@ -1518,7 +1549,8 @@ def _prepare_turn(*, client: AcpClient, request: RunRequest, session_id: str, sn
     # modes read here come from the same declared list that admitted the model.
     state.checked = _configure(client, session_id, snapshot, request.buddy, state.native_facts, deadline, cancel)
     mode_values = _option_values(_session_options(snapshot), MODE_OPTION)
-    _arm(policy, request, tools=state.mounted_tools, mode_values=mode_values)
+    _arm(policy, request, tools=state.mounted_tools,
+         mcp_routes=state.mounted_mcp_routes, mode_values=mode_values)
     state.policy_requested = _policy_fact(request, mode_values)
     if request.permission != "full":
         _set_mode(client, session_id, state.policy_requested["mode"], state.native_facts, deadline, cancel)
@@ -1627,7 +1659,8 @@ def _micro_task_round(*, client: AcpClient, pump: _Pump, request: RunRequest,
         session_id, mount.finish_tool, mount.bridge,
         answer_name=mount.answer_tool,
         validate_outcome=services.validate_outcome, mounted_tools=mount.bare_tools,
-        on_finish_receipt=accept_finish_receipt)
+        on_finish_receipt=accept_finish_receipt,
+        mcp_routes=_service_mcp_routes(services))
     state.round_evidence = evidence
     if inquiry_bridge is not None:
         inquiry_bridge.activate(session_id)
@@ -1871,21 +1904,21 @@ def _build_result(request: RunRequest, *, state: _RunState, tools: AntigravityTo
     stream_complete = bool(drained is True and sessions and state.prompt_stop_reason)
     evidence = state.round_evidence
     exclude = evidence.verified_delivery() if evidence is not None else frozenset()
-    verified_session_calls: frozenset[tuple[str, str]] = frozenset()
-    snapshot_coverage: list[dict] = []
+    mounted = None
     if state.session_opened and request.snapshot_query is not None:
-        # The mounted snapshot calls are verified against the signed ledger in both
-        # directions only now, after the stream drained: a mismatch leaves every mounted
-        # call unverified for the publication judge instead of failing the driver.
-        verified_session_calls, snapshot_coverage = verify_mounted_calls(
+        mounted = verify_mounted_calls(
             request.snapshot_query, tools.snapshot_calls, tools.roots, separator=MCP_SEPARATOR)
-    tool_package = tools.finish(stream_complete and snapshot_coverage is not None, exclude_calls=exclude,
-                                verified_session_calls=verified_session_calls
+        stream_complete = stream_complete and mounted is not None
+    tool_package = tools.finish(stream_complete, exclude_calls=exclude,
+                                verified_session_calls=mounted.keys if mounted is not None else ()
                                 ) if state.session_opened else None
-    if evidence is not None:
+    if request.submits_decision:
+        value, completion = selection_delivery(
+            mounted, bool(tool_package and tool_package["streamComplete"] and state.status == "ok"))
+    elif evidence is not None:
         # The value is the signed receipt's outcome and nothing else.
         value, completion = (None, None) if evidence.receipt is None else (
-            RunValue(schema_status="valid", parsed=_json_package(evidence.receipt["outcome"]),
+            RunValue(schema_status="valid", parsed=evidence.receipt["outcome"],
                      correction_count=0), CompletionEvidence(stream_end=stream_complete))
     elif raw_answer is None:
         value, completion = None, None
@@ -1936,8 +1969,8 @@ def _build_result(request: RunRequest, *, state: _RunState, tools: AntigravityTo
         stop_evidence=StopEvidence(native=stop_native, interrupt=interrupt),
         evidence_refs=(*_evidence_refs(client, invocation_root, state, request=request,
                                        stderr_mirror=stderr_mirror),
-                       *snapshot_coverage_refs(invocation_root, snapshot_coverage
-                                               if tool_package and tool_package["streamComplete"] else None)))
+                       *snapshot_coverage_refs(invocation_root, mounted.coverage
+                                               if mounted is not None and tool_package["streamComplete"] else None)))
 
 
 def _evidence_refs(client: AcpClient | None, invocation_root: Path, state: _RunState, *,

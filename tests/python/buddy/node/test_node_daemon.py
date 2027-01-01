@@ -8,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
@@ -15,8 +16,7 @@ import uuid
 import c_two as cc
 from c_two import error as rpc_error
 
-from hey_my_buddy import workspace
-from hey_my_buddy.buddy.node.daemon import NodeDaemon
+from hey_my_buddy.buddy.node.daemon import NodeRuntime
 from hey_my_buddy.buddy.node.ledger import Attempt
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.json_codec import decode_strict_json
@@ -51,12 +51,14 @@ class LocalNodeTests(unittest.TestCase):
 
     def start_node(self, capacity=None, *, fixture=False, remote=False):
         if capacity is not None:
+            fixture_bridge = "30000000-0000-4000-8000-000000000001"
+            boards = {board: {"token": token, "peerNodeId": board, "peerNodeName": "fixture",
+                              "pairedAt": "now", "state": "active", "bridgeId": fixture_bridge}
+                      for board, token in TOKENS.items()}
             fsync_json(self.root / "node-config.json", {"nodeId": NODE_ID, "nodeName": "local test node",
-                       "capacity": capacity, "boards": TOKENS})
-        module = "buddy.node.fixture_daemon" if fixture else "hey_my_buddy.buddy.node.daemon"
-        args = [str(self.root)] if fixture else ["--state-dir", str(self.root)]
-        if not fixture and not remote:
-            args.extend(("--board-state", str(self.root)))
+                       "capacity": capacity, "boards": boards})
+        module = "buddy.node.fixture_daemon"
+        args = [str(self.root), "--remote" if remote else str(self.root)]
         with (self.root / "daemon.log").open("ab") as log:
             self.process = subprocess.Popen([sys.executable, "-m", module, *args],
                                             stdout=log, stderr=log, stdin=subprocess.DEVNULL,
@@ -98,25 +100,13 @@ class LocalNodeTests(unittest.TestCase):
             except psutil.NoSuchProcess:
                 real = None
         if self.process.poll() is None:
-            if os.name == "nt":
-                if not kill:
-                    client = NodeClient(BOARD_A, {NODE_ID: NodeTarget(
-                        TOKENS[BOARD_A], lambda: NodeEndpoint.read_local(self.root / "node.json"))}, timeout=3)
-                    try:
-                        client.call("node_stop", {"boardId": BOARD_A, "nodeId": NODE_ID, "requireIdle": False})
-                    except (BoardError, rpc_error.CCBaseError, FileNotFoundError, OSError):
-                        kill = True
-                    finally:
-                        client.close()
-                if kill:
-                    if real is not None:
-                        try:
-                            real.kill()
-                        except Exception:
-                            pass
+            if kill:
+                if real is not None and real.pid != self.process.pid:
+                    real.kill()
+                else:
                     self.process.kill()
             else:
-                self.process.kill() if kill else self.process.terminate()
+                (self.root / "close-fixture").touch()
         self.process.wait(timeout=15)
         if real is not None:
             try:
@@ -217,6 +207,7 @@ class LocalNodeTests(unittest.TestCase):
         self.assertTrue((native_path(self.directory(key).parent) / "execution.stdout.log").exists())
         self.assertFalse((self.directory(key).parent / "spawn.intent").exists())
         self.stop_node(kill=True)
+        (self.root / "block-admission").unlink()
         self.start_node()
         self.client = self.make_client()
         spawn = self.started(key)
@@ -356,12 +347,11 @@ class LocalNodeTests(unittest.TestCase):
         self.assertTrue(view["archiveSha256"])
         self.assertEqual(self.started(key), before)
 
-    def test_07b_authenticated_stop_detaches_the_running_child(self):
+    def test_07b_runtime_close_detaches_the_running_child(self):
         key = self.key()
         self.dispatch(key)
         before = self.started(key)
-        self.assertTrue(self.client.call("node_stop", {"boardId": BOARD_A, "nodeId": NODE_ID})["accepted"])
-        self.assertEqual(self.process.wait(timeout=10), 0)
+        self.stop_node()
         self.start_node()
         self.client = self.make_client()
         self.assertEqual(self.started(key), before)
@@ -419,6 +409,7 @@ class LocalNodeTests(unittest.TestCase):
         pending = self.await_state(key, "sealing", stopped=True)
         self.assertNotIn("archiveSha256", pending)
         self.stop_node(kill=True)
+        (self.root / "block-seal").unlink()
         self.start_node()
         self.client = self.make_client()
         state = self.await_state(key, "archived", stopped=True)
@@ -427,52 +418,45 @@ class LocalNodeTests(unittest.TestCase):
         self.assertEqual(state["stopReason"], pending["stopReason"])
         self.assertEqual(self.receipt(key, state)["report"]["status"], "failed")
 
-    def test_sealing_blocks_local_workspace_cleanup_and_idle_stop(self):
+    def test_sealing_blocks_only_the_bound_workspace(self):
+        from hey_my_buddy.buddy.node.ledger import Ledger
+        from hey_my_buddy.buddy.node.managed_workspaces import ManagedWorkspaces
+
         self.stop_node()
-        repo = self.root / "repo"
-        subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=10)
-        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Node Test",
-                        "-c", "user.email=node@example.invalid", "commit", "-qm", "base", "--allow-empty"],
-                       check=True, timeout=10)
-        manifest = workspace.prepare(self.root, "cleanup-during-seal", {
-            "kind": "worktree", "cwd": str(repo), "access": "write", "writeScope": ["."],
-            "base": {"kind": "working-tree"}, "integrator": {"role": "host"},
-        })
-        checkout = native_path(Path(manifest["checkoutRoot"]))
+        ledger = Ledger(self.root / "node.sqlite3", NODE_ID, 2, ledger_id=self.ledger_id)
+        managed = ManagedWorkspaces(self.root, ledger, dict)
+        state = self.root / "boards" / BOARD_B
+        allocation_id, unrelated = "ws-" + "1" * 32, "ws-" + "2" * 32
+        checkout = managed.allocation(state, BOARD_B, allocation_id, "scratch", "Process", "Sealing")
+        other = managed.allocation(state, BOARD_B, unrelated, "scratch", "Unrelated", "")
+        ledger.close()
         self.start_node(fixture=True)
-        self.client = self.make_client()
+        self.client = self.make_client(BOARD_B)
         (self.root / "block-seal").touch()
-        key = self.key()
-        self.dispatch(key, "crash")
+        key = self.key(BOARD_B)
+        self.dispatch(key, "crash", allocationId=allocation_id)
         self.until((self.root / "sealing").exists)
         self.await_state(key, "sealing", stopped=True)
 
-        board = {"boardId": BOARD_A, "nodeId": NODE_ID}
-        cleanup = board | {"workspaceId": manifest["workspaceId"]}
-        stop = board | {"requireIdle": True}
+        cleanup = {"boardId": BOARD_B, "nodeId": NODE_ID, "allocationId": allocation_id, "ledgerId": self.ledger_id}
         self.assertEqual(self.client.call("cleanup_workspace", cleanup), {"accepted": False, "cleaned": False})
+        self.assertEqual(self.client.call("cleanup_workspace", cleanup | {"allocationId": unrelated}),
+                         {"accepted": True, "cleaned": True})
+        self.assertFalse(other.exists())
         self.assertTrue(checkout.is_dir())
-        self.assertEqual(self.client.call("node_stop", stop),
-                         {"accepted": False, "stopped": False, "activeCount": 1})
-        other = self.make_client(BOARD_B)
-        self.assertEqual(other.call("node_stop", stop | {"boardId": BOARD_B}),
-                         {"accepted": False, "stopped": False, "activeCount": 0})
 
         (self.root / "release-seal").touch()
         self.await_state(key, "archived", stopped=True)
         self.assertEqual(self.client.call("cleanup_workspace", cleanup), {"accepted": True, "cleaned": True})
         self.assertFalse(checkout.exists())
-        self.assertTrue(self.client.call("node_stop", stop)["accepted"])
-        self.assertEqual(self.process.wait(timeout=10), 0)
+        self.stop_node()
         self.attempts.remove(key)
 
-    def test_require_idle_counts_all_boards_without_revealing_the_other_board(self):
+    def test_remote_control_has_no_whole_node_stop(self):
         key = self.key(BOARD_B)
         other = self.make_client(BOARD_B)
         self.dispatch(key, client=other)
-        local = {"boardId": BOARD_A, "nodeId": NODE_ID, "requireIdle": True}
-        self.assertEqual(self.client.call("node_stop", local),
-                         {"accepted": False, "stopped": False, "activeCount": 0})
+        self.assertFalse(hasattr(NodeControl, "node_stop"))
         self.assertFalse(other.query_attempt(key)["stopped"])
 
     def test_remote_mode_requires_structured_input_and_refuses_search_path(self):
@@ -484,11 +468,13 @@ class LocalNodeTests(unittest.TestCase):
             self.dispatch(key)
         self.assertEqual(self.client.query_attempt(key)["status"], "unknown")
         with self.assertRaises(BoardError) as refused:
-            self.client.discover_harnesses({"boardId": BOARD_A, "nodeId": NODE_ID, "searchPath": "custom"})
-        self.assertEqual(refused.exception.code, "NODE_DISCOVERY_STREAM")
-        self.assertTrue(self.client.call("node_stop", {"boardId": BOARD_A, "nodeId": NODE_ID,
-                                                       "requireIdle": True})["accepted"])
-        self.assertEqual(self.process.wait(timeout=10), 0)
+            self.client.refresh_harnesses({"boardId": BOARD_A, "nodeId": NODE_ID, "searchPath": "custom"})
+        self.assertEqual(refused.exception.code, "NODE_CATALOG_STREAM")
+        with self.assertRaises(ValueError):
+            self.client.call("get_catalog_snapshot", {"boardId": BOARD_A, "nodeId": NODE_ID})
+        snapshot = self.client.get_catalog_snapshot({"boardId": BOARD_A, "nodeId": NODE_ID})
+        self.assertIn("catalogDigest", snapshot)
+        self.stop_node()
         self.attempts.remove(key)
 
     def test_cancel_grace_expires_on_node_even_if_child_ignores_it(self):
@@ -546,7 +532,7 @@ class LocalNodeTests(unittest.TestCase):
                 client.pull_archive(wrong, self.root / "wrong.tar")
         self.assertFalse((self.root / "wrong.tar").exists())
         self.assertFalse(self.client.query_attempt(first)["cancelRequested"])
-        self.assertEqual(self.client.query_attempt(later)["status"], "running")
+        self.await_state(later, "running", stopped=False)
         info = other.call("node_info", {"boardId": BOARD_B, "nodeId": NODE_ID})
         self.assertEqual(info["activeCount"], 0)
 
@@ -623,7 +609,7 @@ class LedgerIdentityTests(unittest.TestCase):
             root = Path(temp)
             config = root / "node-config.json"
             fsync_json(config, {"nodeId": NODE_ID, "nodeName": "node", "capacity": 1, "boards": TOKENS})
-            node = NodeDaemon(root)
+            node = NodeRuntime(root)
             node._load()
             node.ledger.close()
             path = root / "node.sqlite3"
@@ -641,6 +627,115 @@ class LedgerIdentityTests(unittest.TestCase):
                 node._load()
             self.assertEqual(mismatch.exception.code, "NODE_LEDGER_MISMATCH")
             self.assertEqual(decode_strict_json(read_bytes(config)), original)
+
+
+class InboundOwnershipTests(unittest.TestCase):
+    def node(self, boards):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(
+            prefix="inbound-node-", dir=os.environ["HMB_CHECKS_TMPDIR"])))
+        fsync_json(root / "node-config.json", {"nodeId": NODE_ID, "nodeName": "node", "capacity": 2,
+                                               "boards": boards})
+        node = NodeRuntime(root)
+        node.local_board_id = BOARD_A
+        node._load()
+        self.addCleanup(node.ledger.close)
+        return node
+
+    def test_draining_revocation_blocks_new_dispatch_but_preserves_settlement(self):
+        node = self.node({BOARD_A: TOKENS[BOARD_A]})
+        peer_node_id = str(uuid.uuid4())
+        bridge_id = str(uuid.uuid4())
+        record = {"boardId": BOARD_B, "token": TOKENS[BOARD_B], "peerNodeId": peer_node_id,
+                  "peerNodeName": "borrowed source", "pairedAt": "2026-12-18T12:00:00Z", "state": "active",
+                  "bridgeId": bridge_id}
+        self.assertEqual(node.grant_inbound(record), record)
+        self.assertEqual(node.grant_inbound(record), record)
+        self.assertNotIn("boardInputs", node._configuration())
+        key = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+        node.ledger.dispatch(key, key.fact() | {"requestSha256": "a" * 64}, draining=node.draining)
+        listed, = node.list_inbound_attempts()
+        self.assertEqual((listed["boardId"], listed["sourceNodeName"], listed["ledgerId"]),
+                         (BOARD_B, record["peerNodeName"], node.ledger.ledger_id))
+        for binding, ledger_id, code in (
+            (key.fact() | {"nodeId": str(uuid.uuid4())}, node.ledger.ledger_id, "NODE_STOP_BINDING"),
+            (key.fact(), str(uuid.uuid4()), "NODE_STOP_BINDING"),
+            (key.fact() | {"generation": 2}, node.ledger.ledger_id, "NODE_ATTEMPT_MISSING"),
+        ):
+            with self.subTest(binding=binding, ledgerId=ledger_id), self.assertRaises(BoardError) as refused:
+                node.stop_inbound_attempt(binding, ledger_id=ledger_id)
+            self.assertEqual(refused.exception.code, code)
+        stopped = node.stop_inbound_attempt(key.fact(), ledger_id=node.ledger.ledger_id)
+        self.assertEqual((stopped["stopInitiator"], stopped["terminationReason"]),
+                         ("node-owner", "node-owner-stop"))
+        self.assertEqual(node.revoke_inbound(BOARD_B), {"boardId": BOARD_B,
+                          "state": "draining-revoked", "peerNodeId": peer_node_id})
+        metadata = {BOARD_ID_METADATA: BOARD_B, "token": TOKENS[BOARD_B]}
+        for target in ("dispatch_attempt", "refresh_harnesses", "set_local_buddy_enabled"):
+            denied = node._board_admission(SimpleNamespace(metadata=metadata, target=target, call_id=None), bridge_id=bridge_id)
+            self.assertFalse(denied._allowed)
+            self.assertIn("draining", denied._message)
+        for target in ("query_attempt", "cancel_attempt", "pull_archive", "cleanup_archive"):
+            allowed = node._board_admission(SimpleNamespace(metadata=metadata, target=target, call_id=None), bridge_id=bridge_id)
+            self.assertTrue(allowed._allowed)
+        unknown = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+        with self.assertRaises(BoardError) as denied:
+            node.control.cancel_attempt.operation(node.control, unknown.fact())
+        self.assertEqual(denied.exception.code, "NODE_INBOUND_REVOKED")
+        self.assertIsNone(node.ledger.get(unknown))
+        impersonation = node._board_admission(SimpleNamespace(
+            metadata={BOARD_ID_METADATA: BOARD_A, "token": TOKENS[BOARD_A]}, target="query_attempt", call_id=None), bridge_id=bridge_id)
+        self.assertFalse(impersonation._allowed)
+        self.assertTrue(node.ledger.inbound_pending(BOARD_B))
+        node.ledger.record_stop(key, "spawn-not-started", None)
+        self.assertTrue(node.ledger.inbound_pending(BOARD_B))
+        node._finish_inbound_revocation(BOARD_B)
+        self.assertIn(BOARD_B, decode_strict_json(read_bytes(node.root / "node-config.json"))["boards"])
+        node.ledger.acknowledge_tombstone(key)
+        self.assertFalse(node.ledger.inbound_pending(BOARD_B))
+        node._finish_inbound_revocation(BOARD_B)
+        final = decode_strict_json(read_bytes(node.root / "node-config.json"))
+        self.assertNotIn(BOARD_B, final["boards"])
+        self.assertNotIn("boardInputs", final)
+        # A call admitted before final revocation must not recreate a tombstone
+        # after the credential has been removed.
+        with self.assertRaises(BoardError) as revoked:
+            node.control.cancel_attempt.operation(node.control, unknown.fact())
+        self.assertEqual(revoked.exception.code, "NODE_INBOUND_REVOKED")
+        self.assertIsNone(node.ledger.get(unknown))
+
+    def test_legacy_string_grant_can_drain_across_restart(self):
+        node = self.node({BOARD_A: TOKENS[BOARD_A]})
+        config = node._configuration()
+        config['boards'][BOARD_B] = TOKENS[BOARD_B]
+        fsync_json(node.root / 'node-config.json', config)
+        key = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+        node.ledger.dispatch(key, key.fact() | {"requestSha256": "b" * 64}, draining=node.draining)
+        node.wake.clear()
+        self.assertEqual(node.revoke_inbound(BOARD_B), {"boardId": BOARD_B,
+                          "state": "draining-revoked", "peerNodeId": None})
+        row = node.ledger.get(key)
+        self.assertEqual((row["cancel_requested"], row["force"], row["stop_initiator"], row["stop_purpose"]),
+                         (1, 1, "node-owner", "end"))
+        self.assertTrue(node.wake.is_set())
+        node.ledger.close()
+        reopened = NodeRuntime(node.root)
+        reopened.local_board_id = BOARD_A
+        reopened._load()
+        self.addCleanup(reopened.ledger.close)
+        self.assertTrue(reopened.ledger.inbound_pending(BOARD_B))
+        self.assertEqual(reopened._configuration()["boards"][BOARD_B], TOKENS[BOARD_B])
+
+    def test_old_active_attempt_remains_visible_after_many_newer_results(self):
+        node = self.node(TOKENS)
+        older = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+        node.ledger.dispatch(older, older.fact() | {"requestSha256": "a" * 64}, draining=node.draining)
+        for _ in range(101):
+            newer = Attempt(BOARD_B, NODE_ID, str(uuid.uuid4()), str(uuid.uuid4()), 1)
+            node.ledger.cancel(newer, {"reason": "test"})
+        visible = node.list_inbound_attempts(limit=1)
+        self.assertEqual(len(visible), 2)
+        self.assertEqual(visible[0]["attemptId"], older.attempt_id)
+        self.assertFalse(visible[0]["stopped"])
 
 
 if __name__ == "__main__":

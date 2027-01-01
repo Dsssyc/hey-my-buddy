@@ -85,7 +85,7 @@ def main():
             receipt = {"thread": {"id": "thread-1", "cwd": params["cwd"], "environments": []},
                        "model": "other" if case == "wrong-model" else params["model"],
                        "modelProvider": native_config.get("model_provider") or "openai", "approvalPolicy": "never"}
-            if case in ("snapshot", "snapshot-exec", "snapshot-exec-rogue"):
+            if case in ("snapshot", "snapshot-exec", "snapshot-exec-rogue", "router-facts"):
                 receipt.update(cwd=params["cwd"], sandbox={"type": "readOnly", "networkAccess": True})
             if case == "missing-model":
                 del receipt["model"]
@@ -157,7 +157,16 @@ def main():
                     event("rawResponseItem/completed", turn_id, item={
                         "type": "custom_tool_call", "name": "exec", "call_id": f"exec-wrap-{turns}",
                         "input": f"await tools.{tool_name}({{}})"})
-                for call_id, args in queries:
+                calls = [(call_id, tool_name, args, call_id == "page") for call_id, args in queries]
+                if case == "snapshot":
+                    decision = {"buddyId": None, "domainNodeId": None, "taskType": "change",
+                                "note": "fixture decision",
+                                "evidence": [{"kind": "modelProfile", "ref": "fixture profile"}]}
+
+                    assert "outputSchema" not in params
+                    calls.extend([("rejected", "submit_decision", {}, False),
+                                  ("submitted", "submit_decision", decision, True)])
+                for call_id, tool_name, args, should_accept in calls:
                     item = {"type": "dynamicToolCall", "id": call_id}
                     # Code-mode exec emits the typed name without a raw function pair.
                     if code_mode:
@@ -170,13 +179,29 @@ def main():
                         "threadId": "thread-1", "turnId": turn_id, "callId": call_id,
                         "tool": tool_name, "arguments": args}})
                     reply = json.loads(sys.stdin.readline())["result"]
-                    assert reply["success"] is (call_id == "page")
+                    assert reply["success"] is should_accept
                     event("item/completed", turn_id, item={
                         **item, **reply,
                         "status": "completed" if reply["success"] else "failed"})
                     if not code_mode:
                         event("rawResponseItem/completed", turn_id, item={
                             "type": "function_call_output", "call_id": call_id})
+                if case == "router-facts":
+                    assert "outputSchema" not in params
+                    data = json.loads(reply["contentItems"][0]["text"])["response"]["data"]
+                    buddy = data["items"][0]["buddyId"]
+                    answer = {"domainNodeId": None, "taskType": "change", "buddyId": buddy,
+                              "note": "Offline fixture reads the frozen program facts",
+                              "evidence": [{"kind": "statistics", "ref": buddy}]}
+                    call_id = "submitted"
+                    item = {"type": "dynamicToolCall", "id": call_id, "tool": "submit_decision"}
+                    event("item/started", turn_id, item=item)
+                    send({"id": "tool-" + call_id, "method": "item/tool/call", "params": {
+                        "threadId": "thread-1", "turnId": turn_id, "callId": call_id,
+                        "tool": "submit_decision", "arguments": answer}})
+                    reply = json.loads(sys.stdin.readline())["result"]
+                    assert reply["success"]
+                    event("item/completed", turn_id, item={**item, **reply, "status": "completed"})
                 if case == "snapshot-exec-rogue":
                     event("item/started", turn_id, item={
                         "type": "commandExecution", "id": "rogue-cmd", "command": "pwd"})
@@ -184,6 +209,9 @@ def main():
                     event("rawResponseItem/completed", turn_id, item={
                         "type": "custom_tool_call_output", "call_id": f"exec-wrap-{turns}",
                         "output": "done"})
+            if case in ("snapshot", "router-facts"):
+                event("turn/completed", turn_id, turn={"id": turn_id, "status": "completed", "items": []})
+                continue
             if case.startswith("protocol-"):
                 for method, item in item_frames(case.removeprefix("protocol-")):
                     event(method, turn_id, item=item)
@@ -244,14 +272,20 @@ def main():
                     event("thread/tokenUsage/updated", turn_id, tokenUsage={
                         "last": usage, "total": {key: value * turns for key, value in usage.items()}})
             answer = "not-json" if case in ("format", "usage-format", "usage-then-missing", "snapshot") and turns == 1 else json.dumps({"buddyId": "foreign" if case == "outside" else "legal"})
-            if case == "router-facts":
-                assert "enum" not in params["outputSchema"]["properties"]["buddyId"]
-                delivery = json.loads(reply["contentItems"][0]["text"])["response"]["data"]
-                buddy = delivery["items"][0]["buddyId"]
-                answer = json.dumps({"domainNodeId": None, "taskType": "change", "buddyId": buddy, "note": "Offline fixture reads the frozen program facts",
-                                     "evidence": [{"kind": "statistics", "ref": buddy}]})
             if case == "gated":
-                answer = os.environ["HMB_CODEX_FIXTURE_ANSWER"]
+                assert "outputSchema" not in params
+                answer = json.loads(os.environ["HMB_CODEX_FIXTURE_ANSWER"])
+                call_id = "submitted"
+                item = {"type": "dynamicToolCall", "id": call_id, "tool": "submit_decision"}
+                event("item/started", turn_id, item=item)
+                send({"id": "tool-" + call_id, "method": "item/tool/call", "params": {
+                    "threadId": "thread-1", "turnId": turn_id, "callId": call_id,
+                    "tool": "submit_decision", "arguments": answer}})
+                reply = json.loads(sys.stdin.readline())["result"]
+                assert reply["success"]
+                event("item/completed", turn_id, item={**item, **reply, "status": "completed"})
+                event("turn/completed", turn_id, turn={"id": turn_id, "status": "completed", "items": []})
+                continue
             final = {"type": "agentMessage", "id": f"final-{turns}", "phase": "final_answer", "text": answer}
             event("item/completed", turn_id, item=final)
             items = [final]

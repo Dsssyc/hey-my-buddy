@@ -17,7 +17,7 @@ from buddy.harnesses.fixture_selection import select_fixture
 from hey_my_buddy.buddy.harnesses.codex.adapter import CodexAdapter
 from hey_my_buddy.buddy.harnesses.base import ExecutionContext, NoToolStructuredRequest
 from hey_my_buddy.buddy.roles.controller import FastPreparation, start_router_preparation
-from hey_my_buddy.buddy.roles.structured_call import collect, correction_code
+from hey_my_buddy.buddy.roles.structured_call import collect
 from hey_my_buddy.protocol.tool_evidence import read_tool_calls
 from hey_my_buddy.paths import native_path
 
@@ -191,7 +191,7 @@ class NoToolCodexTests(unittest.TestCase):
             "resetsAt": None, "rejectionPhase": "before-model",
             "message": "The provider rejected this request under its content policy."})
 
-    def test_projected_facts_survive_rejections_and_corrections_add_roots(self):
+    def test_projected_facts_survive_rejections(self):
         for case, category in (("typed", "execute"), ("collab", "other"),
                                ("raw", "execute"), ("late", "other")):
             with self.subTest(case=case):
@@ -201,12 +201,6 @@ class NoToolCodexTests(unittest.TestCase):
                 rows = list(read_tool_calls(evidence, state_dir=Path(self.root / "state")))
                 self.assertTrue(any(category in row["categories"] for row in rows), (case, rows))
                 self.assertEqual(evidence["binding"]["taskId"], "router-task")
-        outcome, _control, _directory = self.run_case("format")
-        self.assertEqual(outcome.status, 'ok', outcome.result)
-        evidence = outcome.result["toolEvidence"]
-        self.assertEqual([identity["turnId"] for identity in evidence["nativeIdentity"]], ["turn-1", "turn-2"])
-        self.assertEqual(list(read_tool_calls(evidence, state_dir=Path(self.root / "state"))), [])
-        self.assertTrue(evidence["streamComplete"])
 
     def test_unknown_event_keeps_a_valid_answer(self):
         outcome, _control, _directory = self.run_case("unknown")
@@ -230,17 +224,6 @@ class NoToolCodexTests(unittest.TestCase):
         self.assertIs(outcome.result["nativeInterruptRequested"], True)
         self.assertNotIn("nativeInterruptAcknowledged", outcome.result)
 
-    def test_one_format_correction_but_no_out_of_bounds_retry(self):
-        outcome, _control, directory = self.run_case("format")
-        self.assertEqual(outcome.status, 'ok', outcome.result)
-        self.assertEqual(outcome.result["correctionCount"], 1)
-        self.assertEqual(len(json.loads((directory / "trace.json").read_text(encoding="utf-8"))["turns"]), 2)
-        outcome, _control, directory = self.run_case("outside")
-        self.assertEqual(outcome.status, 'ok', outcome.result)
-        self.assertEqual(len(json.loads((directory / "trace.json").read_text(encoding="utf-8"))["turns"]), 1)
-        bounded = {"type": "object", "additionalProperties": False, "required": ["reason"],
-                   "properties": {"reason": {"type": "string", "maxLength": 2}}}
-        self.assertEqual(correction_code('{"reason":"too long"}', bounded), 'answer-shape')
 
     def test_policy_readback_differences(self):
         outcome, _control, directory = self.run_case("config-mismatch")

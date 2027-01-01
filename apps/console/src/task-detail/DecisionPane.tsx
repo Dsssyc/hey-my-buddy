@@ -1,10 +1,9 @@
-import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ReasonMessage } from "../i18n/ReasonMessage";
 import { actorText } from "../actor";
 import type { Actor } from "../types";
 import { BasisFold } from "./facts";
-import { Facts, Fold, Lines, Moment, Pane, PaneTitle } from "./parts";
+import { Facts, Fold, Moment, Pane, PaneTitle } from "./parts";
 import { Quote } from "./thread";
 import type { Step } from "./steps";
 import type { Context } from "./types";
@@ -48,13 +47,11 @@ export function DecisionPane({ step, ctx }: { step: Step; ctx: Context }) {
       {request && <Quote>
         <p data-slot="request-kind" className="mb-1 text-xs text-ink3">{t(request.routing ? "decision.kind.routing" : reason?.code === "workspace-scope-violation" ? "decision.kind.workspace" : "decision.kind.attention")}</p>
         {full ? <>
-          {inputFailure ? <InputFailureFacts failure={inputFailure} /> : <Fold text={reason ? "" : full.summary ?? t("unrecorded")}>{reason && <ReasonMessage reason={reason} />}</Fold>}
-          <div className="mt-2"><Facts items={[
-            ...(full.attempted ? [[t("decision.attempted"), <Fold key="attempted" text={full.attempted} />] as [string, ReactNode]] : []),
-            ...(full.neededWork.length ? [[t("decision.needed"), <Lines key="needed" items={full.neededWork} />] as [string, ReactNode]] : []),
-            ...(full.acceptance ? [[t("decision.acceptance"), <Fold key="acceptance" text={full.acceptance} />] as [string, ReactNode]] : []),
-            ...(full.expectedArtifacts.length ? [[t("decision.expected"), <Lines key="expected" items={full.expectedArtifacts} />] as [string, ReactNode]] : []),
-          ]} /></div>
+          {full.summary !== null ? <>
+            <Fold text={full.summary} />
+            {reason && <p className="mt-2"><ReasonMessage reason={reason} /></p>}
+            {inputFailure && <InputFailureFacts failure={inputFailure} />}
+          </> : inputFailure ? <InputFailureFacts failure={inputFailure} /> : <Fold text={reason ? "" : t("unrecorded")}>{reason && <ReasonMessage reason={reason} />}</Fold>}
           {more > 0 && <p className="mt-2 text-xs text-ink3">{t("decision.more", { n: more })}</p>}
           {full.preparationError && <p className="mt-2 text-fail"><code className="font-mono text-xs">{full.preparationError.code}</code> · {full.preparationError.message}</p>}
         </> : inputFailure ? <InputFailureFacts failure={inputFailure} /> : <p className="text-ink3">{reason ? <ReasonMessage reason={reason} /> : audit ? t("unrecorded") : t("loading")}</p>}

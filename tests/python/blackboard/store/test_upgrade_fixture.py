@@ -1,5 +1,6 @@
 """The installed schema-30 stock upgrades explicitly without changing its evidence."""
 from __future__ import annotations
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -9,36 +10,39 @@ import tempfile
 import unittest
 from unittest import mock
 
-from blackboard.store.upgrade_fixture import FIXTURE, load_fixture, load_issue_stock, load_delivered_stock, complete_fixture_cleanup, _git, _sha, _json
+from blackboard.store.upgrade_fixture import FIXTURE, add_schema45_node_stock, load_fixture, load_issue_stock, load_delivered_stock, complete_fixture_cleanup, _git, _sha, _json
 from blackboard.store.upgrade_fixture import (
     load_helper_offline_stock, load_helper_reject_case, load_helper_retirement_stock,
     upgrade_fixture_board_to_41,
 )
 from hey_my_buddy.private_dirs import session_record_path
 from hey_my_buddy.protocol.session_content import SessionFormat, SessionNotification
+from hey_my_buddy.protocol.turn_output import TURN_OUTPUT_VERSION, legacy_request_needed
 from hey_my_buddy.protocol.workspace_manifest import artifact_manifest, record_reference, turn_manifest
 from hey_my_buddy.blackboard.store.store import BoardStore
 from hey_my_buddy.blackboard.routing import router_sequence
 from hey_my_buddy.blackboard.store.db import Corruption, Database, SCHEMA_VERSION
 from hey_my_buddy.blackboard.store import upgrade as schema_upgrade
-from hey_my_buddy.blackboard.store.upgrade import UPGRADE_FLOOR_SCHEMA, upgrade_state
+from hey_my_buddy.blackboard.store.upgrade import STEPS, UPGRADE_FLOOR_SCHEMA, upgrade_state
 from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.tasks.workflow import WorkflowCoordinator
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.install import upgrade
 from hey_my_buddy.paths import native_path
 
+from support import write_runtime_entries
+
 FROZEN_GENERATOR_SHA256 = 'e6eec5e82d9b8f82aa7ff93c76940a43280973de1ed35e35d3aa23c639a99fd9'
 SCHEMA_39_GENERATOR_SHA256 = '51f1b6efb15c0008cacd2f4920b203f150515fe637f33f9825716c8cbefcd051'
+SCHEMA_41_GENERATOR_SHA256 = '6b24d8c167560b0c9d0424397ef3e7708f683729f0f7ddc93f41dff103be7e2d'
 
 
 class UpgradeFixtureTests(unittest.TestCase):
     def test_schema45_local_node_config_round_trips_when_installation_rolls_back(self):
         from hey_my_buddy.protocol.c4_relay import read_private_json, write_private_json
-        from hey_my_buddy.protocol.local_node import node_root
 
         state = self.root / 'local-config'
-        path = node_root(state) / 'node-config.json'
+        path = (state / "local-node") / 'node-config.json'
         original = {'nodeId': 'node', 'nodeAlias': 'Workshop', 'capacity': 4, 'boards': {'board': 'test-token'}}
         write_private_json(path, original)
         upgrade._rename_local_node_config_field(state, 'nodeAlias', 'nodeName')
@@ -95,9 +99,39 @@ class UpgradeFixtureTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT occurrence_seq FROM service_issues WHERE stage='upgrade-stock'").fetchone()[0],
                              openings['service.issue'])
 
+    def test_schema52_remote_none_stock_names_its_floor_derivation(self):
+        stock = Path(__file__).with_name("schema-52-remote-none-stock.sql").read_text(encoding="utf-8")
+        floor_digest = hashlib.sha256((FIXTURE / "board.sql").read_bytes()).hexdigest()
+        self.assertIn(f"schema-52 upgrade of floor board.sql ({floor_digest})", stock.splitlines()[0])
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix='uf-'))
 
+
+    def test_schema48_upgrade_matches_fresh_structure_and_purges_revoked_stock(self):
+        state = self.root / 'schema-49-parity'
+        load_fixture(state)
+        with closing(sqlite3.connect(state / 'board.sqlite3')) as connection:
+            connection.row_factory = sqlite3.Row
+            for version in range(30, 44):
+                STEPS[version](connection)
+            STEPS[44](connection)
+            _local, remote = add_schema45_node_stock(connection)
+            for version in (45, 46, 47):
+                STEPS[version](connection)
+            connection.commit()
+        self.assertEqual(upgrade_state(state), {'sourceSchema': 48, 'targetSchema': SCHEMA_VERSION})
+        with closing(sqlite3.connect(state / 'board.sqlite3')) as connection:
+            self.assertIsNone(connection.execute(
+                "SELECT 1 FROM execution_nodes WHERE node_id=?", (remote,)).fetchone())
+            self.assertEqual(connection.execute('PRAGMA foreign_key_check').fetchall(), [])
+        fresh = Database(self.root / 'schema-49-fresh')
+        self.addCleanup(fresh.close)
+        fresh.initialize()
+        with closing(sqlite3.connect(state / 'board.sqlite3')) as upgraded, fresh.read() as base:
+            query = 'SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name'
+            self.assertEqual([tuple(row) for row in upgraded.execute(query)],
+                             [tuple(row) for row in base.execute(query)])
 
     def restored(self, name='state', *, migrate=True):
         fixture = load_fixture(self.root / name)
@@ -220,14 +254,13 @@ class UpgradeFixtureTests(unittest.TestCase):
         session_id = (turn['input']['previousSessionId'] if turn['resumeMode'] == 'native-session'
                       else 'fixture-schema33-continued')
         record = {
-            'version': 2, 'taskId': run_id, 'attemptId': attempt['attemptId'],
+            'version': TURN_OUTPUT_VERSION, 'taskId': run_id, 'attemptId': attempt['attemptId'],
             'generation': attempt['generation'], 'turnId': turn['turnId'],
             'resumeMode': turn['resumeMode'],
             'previousSessionId': turn['input']['previousSessionId'],
             'sessionId': session_id, 'promptSha256': 'a' * 64,
             'inputSha256': turn['inputSha256'],
-            'outcome': {'disposition': 'completed', 'summary': 'Review completed',
-                        'remaining': [], 'decisions': [], 'artifacts': [], 'request': None},
+            'outcome': {'disposition': 'completed', 'summary': 'Review completed', 'needed': None},
             'provenance': {'harness': 'codex', 'turnEnd': 'completed',
                            'outputSchemaValidated': True, 'finalMessageCompleted': True,
                            'nativeTurnStarted': True, 'nativeTurnCompleted': True,
@@ -542,7 +575,8 @@ class UpgradeFixtureTests(unittest.TestCase):
                 self.assertTrue(original)
                 self.assertNotIn(name, after['tables'])
                 continue
-            actual = [tuple(row) for row in connection.execute(f'SELECT rowid,* FROM "{name}" ORDER BY rowid')]
+            table = 'workflow_cancellations' if name == 'workflow_host_conclusions' else name
+            actual = [tuple(row) for row in connection.execute(f'SELECT rowid,* FROM "{table}" ORDER BY rowid')]
             if name == 'meta':
                 self.assertEqual([(row[1], row[2]) for row in actual if row[1] != 'schema_version'],
                                  [(row[1], row[2]) for row in original if row[1] != 'schema_version'])
@@ -565,7 +599,23 @@ class UpgradeFixtureTests(unittest.TestCase):
                     for row in expected:
                         if row['run_id'] in reopened_runs and row['state'] == 'cancelled':
                             row['state'] = 'awaiting-host'
+                        else:
+                            row['state'] = {'concluded': 'cancelled', 'cancelled': 'interrupted'}.get(row['state'], row['state'])
+                if name == 'workflow_artifacts':
+                    for row in expected:
+                        if row.get('response_kind') == 'conclude':
+                            row['response_kind'] = 'cancel'
                 self.assertEqual([{column: row[actual_columns.index(column)] for column in keep} for row in actual], expected, name)
+            elif name == 'workflow_host_conclusions':
+                columns = ['rowid', *(row[1] for row in connection.execute('PRAGMA table_info(workflow_cancellations)'))]
+                expected = []
+                for row in original:
+                    values = dict(zip(old_columns[name], row))
+                    values['cancellation_id'] = values['conclusion_id']
+                    if values['execution_status'] == 'cancelled':
+                        values['execution_status'] = 'interrupted'
+                    expected.append(tuple(values[column] for column in columns))
+                self.assertEqual(actual, expected)
             elif name == 'macro_tasks':
                 actual_columns = ['rowid', *(row[1] for row in connection.execute('PRAGMA table_info(macro_tasks)'))]
                 keep = [column for column in macro_columns if column in actual_columns]
@@ -577,8 +627,23 @@ class UpgradeFixtureTests(unittest.TestCase):
                 keep = [i for i, column in enumerate(task_columns) if column not in removed]
                 actual_columns = ['rowid', *(row[1] for row in connection.execute('PRAGMA table_info(tasks)'))]
                 names = [task_columns[i] for i in keep]
+                current_runs = dict(connection.execute('SELECT run_id,state FROM workflow_runs'))
+                expected = []
+                for row in original:
+                    values = dict(zip(task_columns, row))
+                    if values['state'] == 'concluded':
+                        values['state'] = 'cancelled'
+                    elif values['state'] == 'cancelled' and current_runs.get(values['task_id']) in ('interrupted', 'awaiting-host'):
+                        values['state'] = 'interrupted'
+                    expected.append(tuple(values[column] for column in names))
                 self.assertEqual([tuple(row[actual_columns.index(column)] for column in names) for row in actual],
-                                 [tuple(row[i] for i in keep) for row in original])
+                                 expected)
+            elif name == 'attempt_reminders':
+                retained = ('rowid', 'reminder_id', 'attempt_id', 'silence_started_at',
+                            'last_native_event_at', 'tool_in_progress', 'created_at', 'delivery_id')
+                expected = [dict(zip(old_columns[name], row)) for row in original]
+                self.assertEqual(actual, [tuple(row[column] for column in retained)
+                                          for row in expected if row['kind'] == 'native-silence'])
             elif name == 'attempt_process_identities':
                 keep = [i for i, column in enumerate(identity_columns) if column != 'process_group_id']
                 self.assertEqual(actual, [tuple(row[i] for i in keep) for row in original])
@@ -661,6 +726,10 @@ class UpgradeFixtureTests(unittest.TestCase):
                     self.assertEqual((current['rowid'], current['run_id']), (request['rowid'], request['run_id']))
                     payload = json.loads(request['payload_json'])
                     payload.pop('suggestedBuddyId', None)
+                    if request['summary'] is not None:
+                        self.assertEqual(current['summary'], legacy_request_needed(request['summary'], payload))
+                        for field in ('summary', 'attempted', 'neededWork', 'expectedArtifacts', 'acceptance'):
+                            payload.pop(field, None)
                     self.assertEqual(json.loads(current['payload_json']), payload)
                     decision = json.loads(request['decision_json']) if request['decision_json'] else None
                     if decision and 'resolution' in decision:
@@ -914,6 +983,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         complete_fixture_cleanup(connection)
         before = upgrade.idle_snapshot(fixture['state'])
         target = self.root / 'runtimes' / ('b' * 32)
+        write_runtime_entries(target, legacy=True)
         health = {'runtimeContentId': target.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION}
         self.assertTrue(upgrade.verify_started(fixture['state'], target, health, before)['retainedDataFingerprints'])
         for table, column in (('workflow_runs', 'title'), ('workflow_requests', 'payload_json'),
@@ -1052,11 +1122,13 @@ class UpgradeFixtureTests(unittest.TestCase):
                           for model in ('fixture-alpha', 'fixture-beta', 'fixture-gamma')])
         self.assertEqual(connection.execute('SELECT COUNT(*) FROM macro_task_deletions').fetchone()[0], 1)
         for table in ('workflow_runs', 'agent_credentials', 'workflow_artifacts',
-                      'workflow_suggestions', 'workflow_host_conclusions', 'attempt_activity',
+                      'workflow_suggestions', 'workflow_cancellations', 'attempt_activity',
                       'attempt_reminders', 'workflow_routes', 'workflow_continuations', 'workspace_reservations',
                       'attempt_interruptions', 'attempt_shutdown_evidence', 'attempt_process_identities'):
             self.assertGreater(connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0], 0, table)
-        self.assertEqual({row[0] for row in connection.execute('SELECT kind FROM attempt_reminders')},
+        self.assertEqual([row[0] for row in connection.execute('SELECT reminder_id FROM attempt_reminders')], [2])
+        self.assertEqual({json.loads(row[0])['kind'] for row in connection.execute(
+            "SELECT payload_json FROM events WHERE kind='attempt.reminder'")},
                          {'expected-duration', 'native-silence'})
         self.assertEqual({row[0] is None for row in connection.execute('SELECT attempt_id FROM workflow_suggestions')},
                          {True, False})
@@ -1220,6 +1292,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         complete_fixture_cleanup(connection)
         before = upgrade.idle_snapshot(fixture['state'])
         target = self.root / 'runtimes' / ('b' * 32)
+        write_runtime_entries(target, legacy=True)
         health = {'runtimeContentId': target.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION}
         for kind in ('attempt.activity', 'router.claimed', 'workflow.scope_conflict'):
             with self.subTest(kind=kind):
@@ -1239,6 +1312,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         complete_fixture_cleanup(connection)
         before = upgrade.idle_snapshot(fixture['state'])
         target = self.root / 'runtimes' / ('b' * 32)
+        write_runtime_entries(target, legacy=True)
         health = {'runtimeContentId': target.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION}
         for table, column, predicate in (
                 ('messages', 'delivery_json', 'delivery_json IS NOT NULL'),
@@ -1260,6 +1334,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         complete_fixture_cleanup(connection)
         before = upgrade.idle_snapshot(fixture['state'])
         target = self.root / 'runtimes' / ('b' * 32)
+        write_runtime_entries(target, legacy=True)
         health = {'runtimeContentId': target.name, 'runtimeStable': True, 'schemaVersion': SCHEMA_VERSION}
         with mock.patch.object(upgrade, 'command', return_value={'leaks': []}):
             self.assertTrue(upgrade.verify_started(fixture['state'], target, health, before)['retainedDataFingerprints'])
@@ -1447,11 +1522,19 @@ class UpgradeFixtureTests(unittest.TestCase):
         for table, query in (
             ('workflow_turns', 'SELECT * FROM workflow_turns ORDER BY rowid'),
             ('workflow_artifacts', 'SELECT * FROM workflow_artifacts ORDER BY rowid'),
-            ('workflow_host_conclusions', 'SELECT * FROM workflow_host_conclusions ORDER BY rowid'),
+            ('workflow_host_conclusions', 'SELECT * FROM workflow_cancellations ORDER BY rowid'),
             ('attempts', 'SELECT attempt_id,result_json FROM attempts ORDER BY rowid'),
             ('events', 'SELECT * FROM events ORDER BY rowid'),
         ):
-            self.assertEqual([tuple(row) for row in db.execute(query)], evidence[table], table)
+            actual = []
+            for row in db.execute(query):
+                values = list(row)
+                if table == 'workflow_artifacts' and row['response_kind'] == 'cancel':
+                    values[list(row.keys()).index('response_kind')] = 'conclude'
+                if table == 'workflow_host_conclusions' and row['execution_status'] == 'interrupted':
+                    values[list(row.keys()).index('execution_status')] = 'cancelled'
+                actual.append(tuple(values))
+            self.assertEqual(actual, evidence[table], table)
         for path, content in files.items():
             self.assertEqual(native_path(fixture['state'] / path).read_bytes(), content, path)
         self.assertEqual({
@@ -1877,10 +1960,7 @@ class UpgradeFixtureTests(unittest.TestCase):
 
     def test_stock_provenance_pins_each_generated_supplement(self):
         metadata = json.loads((FIXTURE / 'metadata.json').read_text(encoding='utf-8'))
-        root = Path(__file__).resolve().parents[4]
-        current_generator = _sha((root / 'packaging/generate-upgrade-fixture.py').read_bytes())
-        # The floor and older supplements retain the source digest from their
-        # actual generation. The Schema 41 supplement uses the current source.
+        # Each earlier supplement retains the source digest from its actual generation.
         self.assertEqual(metadata['generatorSha256'], FROZEN_GENERATOR_SHA256)
         alias = metadata['aliasStock']
         self.assertEqual(alias['schemaVersion'], 39)
@@ -1904,7 +1984,7 @@ class UpgradeFixtureTests(unittest.TestCase):
         self.assertEqual(helper['schemaVersion'], 41)
         self.assertEqual(helper['writerCommit'], '64cf3f323918407a67746ea8ccda69c0fdd6a91c')
         self.assertEqual(helper['writerVersion'], '0.69.11')
-        self.assertEqual(helper['generatorSha256'], current_generator)
+        self.assertEqual(helper['generatorSha256'], SCHEMA_41_GENERATOR_SHA256)
         self.assertIn('--helper-retirement-stock-for tests/fixtures/upgrade-floor', helper['generationCommand'])
         for key, name in (
             ('baseSha256', 'board.sql'),

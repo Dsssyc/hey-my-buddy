@@ -839,15 +839,20 @@ def _snapshot(source, intent, workspace_id, *, state_dir, handoff=None, portable
     return {"baseCommit": base, "inputCommit": input_commit, "inputTree": input_tree, "snapshot": snapshot}
 
 
-def _worktree_record(root, target):
+def _worktree_records(root):
     for record in _git(root, "worktree", "list", "--porcelain", "-z").split(b"\0\0"):
         fields = {}
         for line in record.split(b"\0"):
             key, _, value = line.partition(b" ")
             fields[os.fsdecode(key)] = os.fsdecode(value)
-        if "worktree" in fields and Path(fields["worktree"]).resolve() == Path(target).resolve():
-            return fields
-    return None
+        if "worktree" in fields:
+            yield fields
+
+
+def _worktree_record(root, target):
+    canonical = Path(target).resolve()
+    return next((fields for fields in _worktree_records(root)
+                 if Path(fields["worktree"]).resolve() == canonical), None)
 
 
 def _require_checkout(root, observation, expected, *, state_dir, paths=None):
@@ -1632,7 +1637,7 @@ def host_seal(state_dir: Path, manifest: dict, task_id: str, attempt_id: str, *,
               allowed_excluded=(), admission_check=None) -> dict:
     """Seal the Host's own unsealed managed changes as an independent partial output.
 
-    A Host conclusion must never overwrite the Worker's earlier fixed partial
+    A Host cancellation must preserve the Worker's earlier fixed partial
     output of the same task/attempt, so this record, its Git ref and its patch
     live beside that output under ``<output id>-host`` and replay independently.
     ``allowed_paths`` names the exact paths an earlier Host decision (an adopted
@@ -1689,7 +1694,9 @@ def _seal_output(state_dir: Path, manifest: dict, task_id: str, attempt_id: str,
                     # which managed paths diverged and from which authorized state.
                     # It is evidence for a Host decision, never a new baseline.
                     if error.code == "WORKSPACE_SCOPE_VIOLATION" and isinstance(error.details.get("evidence"), dict):
-                        _record_scope_evidence(directory, error.details["evidence"], task_id, attempt_id)
+                        evidence_dir = workspace_dir / "outputs" / output_id
+                        _mkdir(evidence_dir)
+                        _record_scope_evidence(evidence_dir, error.details["evidence"], task_id, attempt_id)
                     raise
             tree = _tree(root, entries, state_dir=state_dir)
             changed = sorted(_tree_changes(root, manifest["inputTree"], tree))
@@ -3092,7 +3099,7 @@ def deletion_inspect(state_dir, manifest: dict, *, repository=None) -> dict:
 
 
 def deletion_remove_checkout(repository: Path, checkout_root: Path, *, workspace_id: str,
-                             project_id: str, input_commit: str) -> list[str]:
+                             project_id: str, input_commit: str, removal_sibling: Path | None = None) -> list[str]:
     """Remove a SQL-owned checkout using its live Git registration and lock.
 
     Macro deletion can resume after its manifest file has gone. The caller
@@ -3106,7 +3113,7 @@ def deletion_remove_checkout(repository: Path, checkout_root: Path, *, workspace
         # An interrupted Windows removal can have left this checkout under its
         # reserved removal name; the removal below addresses the canonical
         # path, and an occupied or doubled sibling is a returned blocker.
-        _recover_windows_removal_sibling(checkout_root)
+        recover_owned_removal(checkout_root, removal_sibling or _windows_removal_sibling(checkout_root))
         record, _git_dir = _cleanup_registration(repository, checkout_root, identity)
     except BoardError as error:
         if error.code == 'NOT_READY' and error.details.get('reasons') == ['checkout-in-use']:
@@ -3132,7 +3139,7 @@ def deletion_remove_checkout(repository: Path, checkout_root: Path, *, workspace
     _remove_worktree(repository, checkout_root, identity,
                      {'removed': True, 'path': str(checkout_root), 'repositoryPath': str(repository),
                       'workspaceId': workspace_id, 'manifestWorkspaceId': workspace_id,
-                      'projectId': project_id, 'alreadyRemoved': not _path_present(checkout_root)})
+                      'projectId': project_id, 'alreadyRemoved': not _path_present(checkout_root)}, sibling=removal_sibling)
     return []
 
 
@@ -3219,6 +3226,10 @@ def _windows_removal_sibling(checkout_root: Path) -> Path | None:
 
 
 def _recover_windows_removal_sibling(checkout_root: Path) -> bool:
+    return recover_owned_removal(checkout_root, _windows_removal_sibling(checkout_root))
+
+
+def recover_owned_removal(checkout_root: Path, sibling: Path | None) -> bool:
     """Return an interrupted Windows removal to the single canonical path.
 
     A crash between the reserved rename and the finished deletion leaves the
@@ -3227,10 +3238,9 @@ def _recover_windows_removal_sibling(checkout_root: Path) -> bool:
     path stands at a time; both names standing together, or a linked sibling,
     is an unsafe state nothing may resolve by deleting either side.
     """
-    sibling = _windows_removal_sibling(checkout_root)
     if sibling is None or not _path_present(sibling):
         return False
-    if private_dirs.linked(sibling) or _path_present(checkout_root):
+    if private_dirs.linked(sibling) or not native_path(sibling).is_dir() or _path_present(checkout_root):
         raise BoardError("WORKSPACE_UNSAFE", "The reserved checkout removal name is occupied",
                          reasons=["unsafe-path"], path=str(sibling))
     try:
@@ -3242,21 +3252,11 @@ def _recover_windows_removal_sibling(checkout_root: Path) -> bool:
     return True
 
 
-def _remove_worktree(repository, checkout_root, manifest, removal):
-    """Keep the original locked registration until physical deletion completes.
-
-    Git can remove its registration even when Windows refuses a checkout file.
-    The private-tree boundary leaves that registration intact on a partial
-    deletion, so the existing applying journal can prove and resume it. A
-    Windows removal converges on one path: an interrupted earlier attempt is
-    recovered to the canonical checkout before anything is deleted, and an
-    in-process deletion failure puts the tree back at that same path before
-    the error leaves this function.
-    """
-    _recover_windows_removal_sibling(checkout_root)
+def remove_owned_directory(checkout_root: Path, sibling: Path | None) -> bool:
+    """Remove a proven allocation, recovering its reserved Windows rename."""
+    recover_owned_removal(checkout_root, sibling)
     present = _path_present(checkout_root)
     target = checkout_root
-    sibling = _windows_removal_sibling(checkout_root)
     if sibling is not None:
         if present:
             try:
@@ -3288,7 +3288,22 @@ def _remove_worktree(repository, checkout_root, manifest, removal):
         raise
     if _path_present(checkout_root) or (sibling is not None and _path_present(sibling)):
         raise BoardError("WORKSPACE_IO_ERROR", "The managed checkout still exists after removal", path=str(checkout_root))
-    removal["alreadyRemoved"] = not present
+    return present
+
+
+def _remove_worktree(repository, checkout_root, manifest, removal, *, sibling=None):
+    """Keep the original locked registration until physical deletion completes.
+
+    Git can remove its registration even when Windows refuses a checkout file.
+    The private-tree boundary leaves that registration intact on a partial
+    deletion, so the existing applying journal can prove and resume it. A
+    Windows removal converges on one path: an interrupted earlier attempt is
+    recovered to the canonical checkout before anything is deleted, and an
+    in-process deletion failure puts the tree back at that same path before
+    the error leaves this function.
+    """
+    removal["alreadyRemoved"] = not remove_owned_directory(
+        checkout_root, sibling or _windows_removal_sibling(checkout_root))
     try:
         # The second force removes our already-proven locked registration;
         # there is no unlocked registration between the two deletion phases.

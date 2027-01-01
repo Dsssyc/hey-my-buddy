@@ -101,7 +101,7 @@ def verify_receipt(raw: object, configuration: dict,
     receipt is a success — but the bounded message distinguishes an unusable
     payload (no bounded JSON, wrong object shape) from a signature, attempt-
     identity or outcome failure, without ever quoting the raw content. The
-    six-field outcome rule itself belongs to the Worker role: the current
+    three-field outcome rule itself belongs to the Worker role: the current
     caller injects its narrow validator, so this verification checks the
     receipt with it instead of re-deciding what a legal outcome is, and a
     role-signed receipt still never skips the signature, binding or order
@@ -364,11 +364,11 @@ def snapshot_result_failed(raw: object) -> bool | None:
     """
     try:
         return _snapshot_transport(raw)[1]
-    except ValueError:
+    except (ValueError, KeyError, TypeError, IndexError):
         return None
 
 
-def verify_snapshot_reply(raw: object, configuration: dict, tool_name: str, *, ok: bool) -> dict:
+def verify_snapshot_reply(raw: object, configuration: dict, tool_name: str, *, ok: bool) -> tuple[dict, dict]:
     """Verify one reply. The ledger verifier separately consumes its sequence."""
     try:
         text, failed = _snapshot_transport(raw)
@@ -395,6 +395,6 @@ def verify_snapshot_reply(raw: object, configuration: dict, tool_name: str, *, o
         response = envelope["response"]
         if not isinstance(response, dict) or set(response) != ({"data"} if ok else {"error"}):
             raise ValueError
-        return receipt
+        return receipt, response
     except (ValueError, KeyError, TypeError, IndexError, RecursionError):
         raise ReceiptError(TOOL_EVIDENCE_UNVERIFIED, "Snapshot reply failed its signature, status or attempt binding") from None

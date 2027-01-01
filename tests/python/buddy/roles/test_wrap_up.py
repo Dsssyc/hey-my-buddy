@@ -42,8 +42,7 @@ def request_for(control):
 def result_for(request, *, status="cancelled", session="native-session", resumable=True,
                native_gone=True, usage=None):
     value = (rc.RunValue(schema_status="valid", parsed=rc.FrozenJson({"outcome": {
-        "disposition": "completed", "summary": "Stopped partial work summary",
-        "remaining": [], "decisions": [], "artifacts": [], "request": None}})) if status == "ok" else None)
+        "disposition": "completed", "summary": "Stopped partial work summary", "needed": None}})) if status == "ok" else None)
     return rc.RunResult(identity=request.identity, harness=request.harness,
         end=rc.RunEnd(status=status, reason_code="user-cancel" if status == "cancelled" else None),
         native_identity=rc.NativeIdentity(session_id=session),
@@ -381,6 +380,7 @@ class RoleStopTests(unittest.TestCase):
         self.assertEqual(second.identity.task_id, first.identity.task_id)
         self.assertEqual(second.identity.attempt_id, first.identity.attempt_id)
         self.assertEqual(second.identity.turn_id, first.identity.turn_id)
+        self.assertEqual(second.identity.input_sha256, first.identity.input_sha256)
         self.assertNotEqual(second.identity.invocation_id, first.identity.invocation_id)
         self.assertEqual(second.private_state.native_root, first.private_state.native_root)
         self.assertNotEqual(second.private_state.invocation_root, first.private_state.invocation_root)
@@ -582,8 +582,7 @@ class RoleStopTests(unittest.TestCase):
         evidence_path = self.invocation / "native-turn-facts.json"
         private_json(evidence_path, facts)
         raw = evidence_path.read_bytes()
-        outcome = {"disposition": "completed", "summary": "The first run finished",
-                   "remaining": [], "decisions": [], "artifacts": [], "request": None}
+        outcome = {"disposition": "completed", "summary": "The first run finished", "needed": None}
         result = rc.RunResult(identity=identity, harness="codex",
             end=rc.RunEnd(status="ok", native_exit_code=0),
             native_identity=rc.NativeIdentity(session_id="session-complete", turn_id="native-turn-complete"),

@@ -130,7 +130,8 @@ class ReclamationTests(LifecycleTestCase):
         from hey_my_buddy.errors import BoardError
         board = self.board()
         submitted, _, manifest, checkout, _, view, _ = self.run_worktree(board, disposition='attention')
-        board.call('workflow_cancel', {'runId': view['runId']})
+        self.continue_run(board, {'runId': view['runId'], 'input': 'Review the checkout before deletion'})
+        board.call('workflow_interrupt', {'runId': view['runId']})
         target = 'run:' + submitted['runId']
         params = {'macroTaskId': target, 'microTaskCount': 1, 'confirm': True}
         original = workspace._git
@@ -159,8 +160,8 @@ class ReclamationTests(LifecycleTestCase):
         self.assertEqual(git(checkout, "rev-parse", "HEAD^{tree}").strip(), seal["tree"])
         self.continue_run(board, {'runId': view["runId"], 'input': "Continue"})
         board.store.workflow.prepare_continuation_workspace({"runId": view["runId"]})
-        board.call("workflow_cancel", {"runId": view["runId"]})
-        concluded = board.call("workflow_conclude", {
+        board.call("workflow_interrupt", {"runId": view["runId"]})
+        concluded = board.call("workflow_cancel", {
             "runId": view["runId"], "note": "Finished before the next attempt",
         })
         self.assertTrue(concluded["reclaim"]["removed"], concluded)
@@ -196,7 +197,8 @@ class ReclamationTests(LifecycleTestCase):
 
     def maintain(self, board):
         from hey_my_buddy.blackboard.service.daemon import Daemon
-        daemon = Daemon(board.directory)
+        from hey_my_buddy.cli.daemon import start_node
+        daemon = Daemon(board.directory, start_node=start_node)
         daemon.store.db.close()
         daemon.store = board.store
         daemon._reclaim_storage()
@@ -823,7 +825,12 @@ class ReclamationTests(LifecycleTestCase):
                     board, request_id='macro-commit-' + str(proven), disposition='attention')
                 git(checkout, 'add', '.')
                 git(checkout, 'commit', '-qm', 'Worker committed task contents')
-                board.call('workflow_cancel', {'runId': submitted['runId']})
+                board.call('workflow_continue', {
+                    'runId': submitted['runId'], 'requestId': view['activeRequest']['requestId'],
+                    'input': 'Review the committed work',
+                })
+                interrupted = board.call('workflow_interrupt', {'runId': submitted['runId']})
+                self.assertEqual(interrupted['state'], 'interrupted')
                 if not proven:
                     git(checkout, 'worktree', 'unlock', str(checkout))
                     git(checkout, 'worktree', 'lock', '--reason', 'foreign-allocation', str(checkout))
@@ -961,7 +968,7 @@ class ReclamationTests(LifecycleTestCase):
         maintenance = reclamation.Reclamation(board.store)
         board.store.on_change = maintenance.changed
         maintenance.run()
-        board.call('workflow_cancel', {'runId': submitted['runId']})
+        board.call('workflow_interrupt', {'runId': submitted['runId']})
         directory = board.directory / 'workspaces' / manifest['workspaceId']
         original = (directory / 'request.json').read_bytes()
         (directory / 'request.json').write_bytes(workspace._json({'requestId': 'unknown-owner'}))
@@ -1015,7 +1022,7 @@ class ReclamationTests(LifecycleTestCase):
         run_id = submitted['runId']
         self.continue_run(board, {'runId': run_id, 'input': 'prepare'})
         board.store.workflow.prepare_continuation_workspace({'runId': run_id})
-        board.call('workflow_cancel', {'runId': run_id})
+        board.call('workflow_interrupt', {'runId': run_id})
         with board.store.db.read() as connection:
             run = board.store.workflow._run_row(connection, run_id)
             from hey_my_buddy.blackboard.tasks.workspace_bindings import effective_manifest

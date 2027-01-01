@@ -12,6 +12,7 @@ export default {
   "dsh-tool-inventory-unreadable": "无法读取 DSH CLI {{version}} 的工具行；只联网档位不可用，不用工具档位由黑板事后判定。",
   "dsh-tool-inventory-format-unrecognized": "无法识别 DSH CLI {{version}} 的工具行 YAML 格式；只联网档位不可用，不用工具档位由黑板事后判定。",
   "work-paused": "用户在控制台暂停了此工作。",
+  "workflow.interrupted-before-turn": "排队中的续接在回合开始前被打断。",
   "workflow.input-rejected": "{{harness}} 拒收输入。",
   "checkout.process-blockers": "正在使用此检出的进程：{{processes}}。首次执行后启动、工作目录无法读取的进程：{{unreadableProcesses}}。",
   "checkout.process-scan-failed": "未能完整检查进程的工作目录；观察恢复后可重试删除。",
@@ -95,6 +96,7 @@ export default {
   "journal-task-mismatch": "问询日志属于另一个微任务。",
   "micro-task.owned-concluded": "所属微任务 {{runId}} 已作结论，此微任务随之结束。",
   "lead.owned-concluded": "Lead 微任务 {{leadRunId}} 已作结论，名下微任务随之结束。",
+  "lead.owned-cancelled": "Lead 微任务 {{leadRunId}} 已取消，名下微任务随之结束。",
   "lead.result-refused": "Lead 的 {{disposition}} 结果与名下微任务状态不符（共 {{total}} 项）：{{unfinished}}。",
   "macro-task-deletion.attached-branch": "检出仍附着在分支上。",
   "macro-task-deletion.awaiting-host": "微任务仍在等待 Host 决定。",
@@ -174,6 +176,7 @@ export default {
   "workspace-cleanup-started": "工作区清理已开始。",
   "workspace-error": "工作区错误。",
   "workspace-ownership-lost": "工作区拥有权已失效。",
+  "workspace-retired": "远端执行节点已退役该工作区分配，本次执行未启动；重新提交将分配新工作区。",
   "workspace-scope-violation": "工作区有超出授权范围的改动；冲突：{{conflictIds}}。",
   "workspace.continuation-prepare-failed": "续接 {{continuationId}} 的工作区准备失败，需要 Host 处理。",
 };

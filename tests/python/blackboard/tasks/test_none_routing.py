@@ -35,7 +35,7 @@ class NoneRoutingTests(WorkflowTestCase):
             'result': {**claim_tool_receipt(owned, state_dir=board.directory),
                        'status': 'ok', 'operation': 'select',
                        'stopEvidence': {'shutdownConfirmed': True, 'native': {'shutdownConfirmed': True}},
-                       'usage': {'elapsedMs': 100, 'toolCalls': 0},
+                       'usage': {'elapsedMs': 100, 'toolCalls': 1},
                        'inputVerification': {'unchanged': True, 'snapshotSha256': 'fixture-digest',
                                              'manifestSha256': None},
                        'decision': self.valid_decision(decision_input, BUDDY_ID)},

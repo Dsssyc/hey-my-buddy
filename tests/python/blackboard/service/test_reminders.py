@@ -7,7 +7,6 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 
 from fake_executable import make_fake_executable
@@ -65,24 +64,12 @@ class ReminderBoardTests(BoardTestCase):
         self.assertIsNone(reminders.collect(self.board_instance.store))
         self.assertEqual(self.board_instance.store.head(), before)
 
-    def test_expected_multiples_are_durable_and_consumed_once(self):
+    def test_command_has_no_deadline_or_reminder_after_its_estimate(self):
         run_id, _attempt = self.claim_command(expected_seconds=2)
-        self.clock.advance(5)
-        reminders.collect(self.board_instance.store)
-        # A status read never consumes a reminder, and collecting the same instant
-        # again does not manufacture another copy of either elapsed multiple.
-        self.assertEqual(self.client.get(runId=run_id)["state"], "running")
-        reminders.collect(self.board_instance.store)
-        first = self.wait(run_id)["reminder"]
-        second = self.wait(run_id)["reminder"]
-        self.assertEqual([first["kind"], second["kind"]], ["expected-duration"] * 2)
-        self.assertEqual([first["expectedMultiple"], second["expectedMultiple"]], [1, 2])
-        self.assertEqual([first["elapsedSeconds"], second["elapsedSeconds"]], [5.0, 5.0])
-        self.assertNotEqual(first["reminderId"], second["reminderId"])
+        self.clock.advance(3600)
+        self.assertIsNone(reminders.collect(self.board_instance.store))
         self.assertNotIn("reminder", self.wait(run_id))
-        self.clock.advance(1)
-        reminders.collect(self.board_instance.store)
-        self.assertEqual(self.wait(run_id)["reminder"]["expectedMultiple"], 3)
+        self.assertEqual(self.client.get(runId=run_id)["state"], "running")
 
     def test_native_silence_records_tool_evidence_then_resets_after_native_event(self):
         run_id, attempt = self.claim_native()
@@ -130,10 +117,7 @@ class ReminderPrivateServiceTests(BoardTestCase):
         finally:
             store.db.close()
 
-    def test_command_worker_reminder_returns_from_cli_await_without_a_model(self):
-        # A command execution is a real process, and this daemon/CLI path has no
-        # native harness or model credentials. The release gate proves await
-        # wakes while the command is still running, even under heavy test load.
+    def test_command_await_times_out_without_a_reminder_while_execution_continues(self):
         self.private_silence_threshold(1)
         started = self.directory / "reminder-command.started"
         release = self.directory / "reminder-command.release"
@@ -151,28 +135,13 @@ class ReminderPrivateServiceTests(BoardTestCase):
             try:
                 self.assertTrue(wait_for(started.exists, timeout=60))
                 client = BoardClient(self.directory, autostart=False)
-                first = client.wait_task(30000, runId=run_id, consumeReminders=True,
-                                         reminderWaitId=uuid.uuid4().hex)
-                self.assertEqual(first["reminder"]["expectedMultiple"], 1)
-                self.assertEqual(first["state"], "running")
-                self.assertFalse(first["shutdownConfirmed"])
-                second = client.wait_task(30000, runId=run_id, consumeReminders=True,
-                                          reminderWaitId=uuid.uuid4().hex)
-                self.assertEqual(second["reminder"]["expectedMultiple"], 2)
-                self.assertNotEqual(first["reminder"]["reminderId"], second["reminder"]["reminderId"])
-                status = client.get(runId=run_id)
-                self.assertEqual(status["state"], "running")
-                attempt = status["selectedAttempt"]
-                self.assertFalse(attempt["reminders"]["possiblyStuck"])
-                store = BoardStore(self.directory)
-                try:
-                    with store.db.read() as connection:
-                        kinds = [row[0] for row in connection.execute(
-                            "SELECT kind FROM attempt_reminders WHERE attempt_id=?", (attempt["attemptId"],))]
-                finally:
-                    store.db.close()
-                self.assertGreaterEqual(len(kinds), 2)
-                self.assertEqual(set(kinds), {"expected-duration"})
+                waiting_since = time.monotonic()
+                observed = client.wait_task(2200, runId=run_id, consumeReminders=True,
+                                            reminderWaitId=uuid.uuid4().hex)
+                self.assertGreaterEqual(time.monotonic() - waiting_since, 2.2)
+                self.assertNotIn("reminder", observed)
+                self.assertEqual(observed["state"], "running")
+                self.assertFalse(observed["shutdownConfirmed"])
             finally:
                 release.touch()
 

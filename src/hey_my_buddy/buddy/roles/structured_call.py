@@ -10,7 +10,7 @@ from ..harnesses.controller import read_plain_evidence
 from ...errors import BoardError
 from ...private_dirs import ensure_private_dir
 from ...paths import native_path
-from ...protocol.structured_schema import schema_errors
+from ...protocol.structured_schema import schema_errors as schema_errors
 from .turn_io import private_json
 from ...json_codec import canonical_json
 from .prompts import PromptText
@@ -27,23 +27,12 @@ class _NoToolEvidence:
     evidence_root: Path
     request_json: str
 
-def correction_code(raw, schema: dict) -> str | None:
-    try:
-        value = json.loads(raw) if isinstance(raw, str) else raw
-    except (ValueError, RecursionError):
-        return "answer-invalid-json"
-    errors = schema_errors(value, schema)
-    # Enum violations include choices outside frozen candidate bounds. Never retry them.
-    if "enum" in errors:
-        return None
-    return "answer-shape" if errors else None
-
-
 def structured_prompt(prompt: str, schema: dict) -> PromptText:
     """Python supplies the answer schema for harnesses without a native JSON option."""
     assembled = prompt if isinstance(prompt, PromptText) else PromptText((("task", prompt),))
-    return assembled.appended("format", "\n\nReturn only one JSON value matching this schema: "
-                              + canonical_json(schema))
+    return assembled.appended(
+        "format", "\n\nReturn only one raw JSON value matching this schema, "
+        "with no Markdown code fences or surrounding text: " + canonical_json(schema))
 
 
 def _retain_no_tool_evidence(binding: _NoToolEvidence, payload: dict) -> None:

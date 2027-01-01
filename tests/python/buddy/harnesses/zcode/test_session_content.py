@@ -45,6 +45,18 @@ class ProjectorTests(unittest.TestCase):
         self.emit('model.streaming', assistantMessageId=message_id, kind=kind, delta=delta,
                   done=False, turn=turn, **fields)
 
+    def test_wrapped_mcp_error_projects_a_failed_tool_call(self):
+        name = "mcp__hey_my_buddy_snapshot__query_task"
+        for status, content in (("completed", '{"response":{"data":{}}}'),
+                                ("failed", 'MCP tool returned an error:\n{"response":{"error":"Invalid arguments"}}')):
+            with self.subTest(status=status):
+                self.emit("tool.updated", kind="scheduled", toolCallId=status, toolName=name)
+                self.emit("tool.updated", kind="result", toolCallId=status,
+                          result={"success": True, "content": content})
+                update = next(event for event in reversed(self.record.events) if "status" in event)
+                self.assertEqual(update["status"], status)
+                self.assertEqual(update["rawOutput"]["content"], content)
+
     def test_streamed_text_reasoning_tools_and_response_are_recorded(self):
         self.stream('reasoning_delta', '思考')
         self.stream('reasoning_delta', '更多')

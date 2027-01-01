@@ -473,7 +473,7 @@ test.describe("four harness preview records", () => {
     const answer = row(page, "answer");
     await expect(answer).toHaveCount(1);
     await expect(answer).toContainText("独立核对完成：路径示例与说明一致。");
-    await expect(answer.locator('[data-slot="session-answer-fields"] dt')).toHaveText(["disposition", "summary", "artifacts", "decisions", "remaining", "request"]);
+    await expect(answer.locator('[data-slot="session-answer-fields"] dt')).toHaveText(["disposition", "summary", "needed"]);
     await expect(answer).not.toContainText('"outcome"');
     await expect(tool(page, "claude-structured-output")).toHaveCount(0);
     await answer.scrollIntoViewIfNeeded();
@@ -517,7 +517,7 @@ test.describe("four harness preview records", () => {
     await expect(row(page, "tool")).toHaveCount(0);
   });
 
-  test("DSH Router shows the routing task, full prompt and ordered decision fields", async ({ page }) => {
+  test("DSH Router shows the accepted submission, rejected call and closing note", async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem("hey-my-buddy.console.theme", "dark"));
     await openSession(page, session("preview-run-a1", 2));
     const task = row(page, "task");
@@ -526,10 +526,17 @@ test.describe("four harness preview records", () => {
     await expect(task.locator('[data-slot="session-output"]')).toContainText("ROLE: Router buddy");
     await expect(task.locator('[data-slot="session-output"]')).toContainText("为合成任务选择执行 buddy。");
     const answer = row(page, "answer");
-    await expect(answer.locator('[data-slot="session-answer-fields"] dt')).toHaveText(["Domain node", "Task type", "Selected buddy", "Explanation", "Evidence"]);
+    await expect(answer).toHaveCount(1);
+    await expect(answer).toHaveAttribute("data-session-block", "tool:router-submit-accepted");
+    await expect(answer.locator('[data-slot="session-answer-fields"]').first().locator(":scope > div > dt")).toHaveText(["Domain node", "Task type", "Selected buddy", "Explanation", "Evidence"]);
     await expect(answer).toContainText("dsh:deepseek-official:deepseek-flash:max");
     await expect(answer).toContainText("合成任务由 DeepSeek Flash 执行。");
-    await expect(answer).toContainText("符合本次合成路由约束。");
+    await expect(answer.getByText("modelProfile", { exact: true })).toBeVisible();
+    await expect(notes(page).getByText("Done.", { exact: true })).toBeVisible();
+    const failed = tool(page, "router-submit-rejected");
+    await expect(failed.locator('[data-slot="session-call-status"]')).toHaveAttribute("data-status", "failed");
+    const rejection = await expandTool(page, "router-submit-rejected");
+    await expect(rejection.locator('[data-slot="session-result"]')).toContainText("router-out-of-bounds");
     await expect(answer).not.toContainText('"buddyId"');
     mkdirSync(screenshots, { recursive: true });
     await page.screenshot({ path: `${screenshots}/session-router-dark.png`, fullPage: true });
@@ -600,7 +607,7 @@ for (const language of ["en", "zh"] as const) test.describe(`structured answers 
     await page.addInitScript(() => localStorage.setItem("hey-my-buddy.console.theme", "light"));
     await openSession(page, session("preview-run-b10", 2, B));
     const claude = row(page, "answer");
-    await expect(claude.locator('[data-slot="session-answer-fields"] dt')).toHaveText(["disposition", "summary", "artifacts", "decisions", "remaining", "request"]);
+    await expect(claude.locator('[data-slot="session-answer-fields"] dt')).toHaveText(["disposition", "summary", "needed"]);
     await expectNoSidewaysScroll(page);
     await claude.scrollIntoViewIfNeeded();
     mkdirSync(screenshots, { recursive: true });
@@ -609,7 +616,7 @@ for (const language of ["en", "zh"] as const) test.describe(`structured answers 
     await page.evaluate(hash => { location.hash = hash; }, session("preview-run-a1", 2));
     await expect(panel(page)).toBeVisible();
     const router = row(page, "answer");
-    await expect(router.locator('[data-slot="session-answer-fields"] dt')).toHaveText(language === "zh" ? ["领域节点", "任务类型", "选中的 buddy", "说明", "依据"] : ["Domain node", "Task type", "Selected buddy", "Explanation", "Evidence"]);
+    await expect(router.locator('[data-slot="session-answer-fields"]').first().locator(":scope > div > dt")).toHaveText(language === "zh" ? ["领域节点", "任务类型", "选中的 buddy", "说明", "依据"] : ["Domain node", "Task type", "Selected buddy", "Explanation", "Evidence"]);
     await expectNoSidewaysScroll(page);
     await router.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${screenshots}/session-router-${language}-narrow-light.png`, fullPage: true });

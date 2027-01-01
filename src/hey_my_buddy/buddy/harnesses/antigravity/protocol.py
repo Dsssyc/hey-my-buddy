@@ -15,6 +15,7 @@ Whether an observed fact is allowed is judged by the blackboard, never here.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Mapping
 from pathlib import Path
 
 from ....json_codec import canonical_json
@@ -94,6 +95,26 @@ def _status_outcome(status: str) -> str:
     return "success" if status == "completed" else "failure"
 
 
+def resolve_mcp_tool(name: str | None, raw_input: object,
+                     mcp_routes: Mapping[tuple[str, str], str]) -> tuple[str | None, object]:
+    """Unwrap Antigravity CLI 1.6.2+ ``call_mcp_tool`` frames for mounted servers only.
+
+    Direct ``mcp_<server>_<tool>`` frames (Antigravity CLI 1.5.22) pass through unchanged.
+    A ``call_mcp_tool`` wrapper resolves to the mounted qualified tool name and its
+    ``Arguments`` payload only when ``(ServerName, ToolName)`` matches an exact mounted
+    server/tool pair; any other ``call_mcp_tool`` keeps its raw name so permission
+    policies and tool-evidence checks still refuse foreign MCP servers.
+    """
+    if name == "call_mcp_tool" and isinstance(raw_input, dict):
+        server = _bounded_text(raw_input.get("ServerName"))
+        tool = _bounded_text(raw_input.get("ToolName"))
+        if server and tool:
+            mapped = mcp_routes.get((server, tool))
+            if mapped is not None:
+                return mapped, raw_input.get("Arguments")
+    return name, raw_input
+
+
 class AntigravityToolFacts:
     """One run's tool-fact projection across its prompts on the same session.
 
@@ -107,7 +128,8 @@ class AntigravityToolFacts:
     through :meth:`add_root`, which the driver calls from its own session receipts.
     """
 
-    def __init__(self, binding: dict, *, state_dir: Path, session_tools=()):
+    def __init__(self, binding: dict, *, state_dir: Path, session_tools=(),
+                 mcp_routes: Mapping[tuple[str, str], str] = ()):
         self.evidence = ToolEventEvidence(binding, state_dir=state_dir,
                                           session_service_tools=session_tools)
         self.roots: list[dict] = []
@@ -115,6 +137,7 @@ class AntigravityToolFacts:
         #: The mounted snapshot service's qualified tool names, with the observed native
         #: calls the driver later verifies against the ledger.
         self.session_tools = frozenset(session_tools)
+        self._mcp_routes: dict[tuple[str, str], str] = dict(mcp_routes)
         self.snapshot_calls = ObservedSnapshotCalls(names=self.session_tools)
         self._session_starts: set[tuple[str, str]] = set()
         self._names: dict[tuple[str, str], str] = {}
@@ -152,32 +175,34 @@ class AntigravityToolFacts:
         call_id = _bounded_text(update.get("toolCallId"))
         name = _bounded_text(update.get("name"))
         if kind == "tool_call":
-            self._project(identity, call_id, name, "start", "unknown")
-            self._observe_snapshot_start(identity, call_id, name, update)
+            resolved_name, resolved_args = resolve_mcp_tool(name, update.get("rawInput"), self._mcp_routes)
+            self._project(identity, call_id, resolved_name, "start", "unknown")
+            self._observe_snapshot_start(identity, call_id, resolved_name, resolved_args)
             if isinstance(update.get("status"), str) and update["status"] in _TERMINAL_STATUS:
                 # A one-frame call: the opening frame already carries the terminal
                 # status, so the same named call gets its end fact from it.
-                self._project(identity, call_id, name, "end", _status_outcome(update["status"]))
-                self._observe_snapshot_end(identity, call_id, name, update)
+                self._project(identity, call_id, resolved_name, "end", _status_outcome(update["status"]))
+                self._observe_snapshot_end(identity, call_id, resolved_name, update)
             return
         if update.get("status") not in _TERMINAL_STATUS:
             return  # pending/in_progress: no settled fact exists yet
         # The call's name is the one its opening frame announced; an end frame that
         # arrives without one (a replayed history) names the call itself.
         remembered = self._names.get((session, call_id)) if session and call_id else None
-        remembered = remembered or name
+        if remembered is None:
+            remembered, _ = resolve_mcp_tool(name, update.get("rawInput"), self._mcp_routes)
         self._project(identity, call_id, remembered, "end", _status_outcome(update["status"]))
         self._observe_snapshot_end(identity, call_id, remembered, update)
 
     def _observe_snapshot_start(self, identity: dict, call_id: str | None,
-                                name: str | None, update: dict) -> None:
+                                name: str | None, arguments: object) -> None:
         if identity and call_id and name in self.session_tools:
             self._session_starts.add((identity["sessionId"], call_id))
             # A mounted snapshot call keeps its native input beside the shared
             # facts; the driver verifies it against the signed ledger once the
             # run's stream has ended.
             self.snapshot_calls.observe(identity, call_id, name,
-                                        arguments=update.get("rawInput"), started=True)
+                                        arguments=arguments, started=True)
 
     def _observe_snapshot_end(self, identity: dict, call_id: str | None,
                               name: str | None, update: dict) -> None:
@@ -249,8 +274,10 @@ class AntigravityActivity:
     publication and throttling. The session's bookkeeping kinds move no phase.
     """
 
-    def __init__(self, session_id: str | None = None):
+    def __init__(self, session_id: str | None = None,
+                 mcp_routes: Mapping[tuple[str, str], str] = ()):
         self.session_id = session_id if isinstance(session_id, str) else None
+        self._mcp_routes: dict[tuple[str, str], str] = dict(mcp_routes)
         self.phase = "starting"
         self.event_seq = 0
         self.observed_at = _now()
@@ -284,7 +311,8 @@ class AntigravityActivity:
                         self._seen_calls.add((session, call_id))
                         self.counts["toolCalls"] += 1
                     self.phase = "tool-running"
-                    name = _bounded_text(update.get("name"))
+                    name, _ = resolve_mcp_tool(_bounded_text(update.get("name")),
+                                               update.get("rawInput"), self._mcp_routes)
                     if name:
                         self.tool_name = native_tool_name(name)
                     self.last_tool_activity_at = _now()
@@ -328,11 +356,13 @@ class RootTurnEvidence:
     def __init__(self, session_id: str, tool_name: str, bridge: dict, *,
                  answer_name: str | None,
                  validate_outcome, mounted_tools: tuple[str, ...] | list[str],
-                 on_answer=None, on_finish_receipt=None):
+                 on_answer=None, on_finish_receipt=None,
+                 mcp_routes: Mapping[tuple[str, str], str] = ()):
         self.session_id, self.tool_name, self.bridge = session_id, tool_name, bridge
         self.answer_name = answer_name
         self.on_answer = on_answer
         self.validate_outcome = validate_outcome
+        self._mcp_routes: dict[tuple[str, str], str] = dict(mcp_routes)
         #: Called once, the moment a finish receipt verifies and becomes this turn's fixed
         #: answer. The driver publishes the acceptance the session-tools bridge reads, so a
         #: repeated finish call is answered with the truth instead of a second receipt.
@@ -373,7 +403,8 @@ class RootTurnEvidence:
         kind = update.get("sessionUpdate")
         call_id = _bounded_text(update.get("toolCallId"))
         # The canonical ``name`` is matched; the human ``title`` beside it never is.
-        name = _bounded_text(update.get("name"))
+        name, _ = resolve_mcp_tool(_bounded_text(update.get("name")),
+                                   update.get("rawInput"), self._mcp_routes)
         if kind == "tool_call":
             if name == self.tool_name:
                 self._schedule_finish(call_id, ordinal)
@@ -593,13 +624,16 @@ class AntigravityPermissionPolicy(PermissionPolicy):
         self.refusals = 0
         self._allow_all = False
         self._tools: frozenset[str] = frozenset()
+        self._mcp_routes: dict[tuple[str, str], str] = {}
         self._commands = False
         self._writes = False
         self._cwd: Path | None = None
 
-    def arm(self, *, tools=(), commands: bool = False, writes: bool = False, cwd: str | None = None) -> None:
+    def arm(self, *, tools=(), mcp_routes: Mapping[tuple[str, str], str] = (),
+            commands: bool = False, writes: bool = False, cwd: str | None = None) -> None:
         """Name what this run mounted and what its level lets the agent do."""
         self._tools = frozenset(tools)
+        self._mcp_routes = dict(mcp_routes)
         self._commands = commands
         self._writes = writes
         self._cwd = Path(cwd).resolve() if cwd is not None else None
@@ -623,7 +657,10 @@ class AntigravityPermissionPolicy(PermissionPolicy):
         if self._allow_all:
             return True
         tool = params.get("toolCall")
-        name = tool.get("name") if isinstance(tool, dict) else None
+        raw_name = tool.get("name") if isinstance(tool, dict) else None
+        raw_input = tool.get("rawInput") if isinstance(tool, dict) else None
+        name, _ = resolve_mcp_tool(raw_name if isinstance(raw_name, str) and raw_name else None,
+                                   raw_input, self._mcp_routes)
         if not isinstance(name, str) or not name:
             return False
         if name in self._tools:
@@ -668,6 +705,6 @@ class AntigravityPermissionPolicy(PermissionPolicy):
 __all__ = [
     "ALLOWED", "HARNESS", "MCP_SEPARATOR", "UPDATE_KINDS", "WRITE_TOOLS",
     "AntigravityActivity", "AntigravityPermissionPolicy", "AntigravityToolFacts", "NativeError",
-    "RootTurnEvidence", "model_responded", "text_blocks",
+    "RootTurnEvidence", "model_responded", "resolve_mcp_tool", "text_blocks",
     "verify_inquiry_receipt", "verify_receipt", "verify_tool_refusal",
 ]

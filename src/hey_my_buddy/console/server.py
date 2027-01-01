@@ -34,6 +34,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..errors import BoardError
+from ..install import autostart
 from .console_sessions import BrowserSession, ConsoleSessions, ENTRY_SECONDS, COOKIE_SECONDS
 from .read_cache import ReadCache, encoding_unacceptable, select_encoding
 from . import reads, session_content
@@ -43,6 +44,13 @@ MAX_BODY_BYTES = 1024 * 1024
 SESSION_COOKIE = "hey_my_buddy_console_session"
 CSRF_HEADER = "X-Hey-My-Buddy-CSRF"
 ACCESS_OPERATIONS = frozenset({"console_access_set", "console_logout", "console_session_revoke"})
+#: Commands whose service handler may perform remote node RPCs; the console
+#: lock is released after authentication and before the call.
+CONSOLE_NETWORK_OPERATIONS = frozenset({
+    "node_pair", "node_account_scope", "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair",
+    "user_policy_publish", "model_catalog_refresh", "capabilities", "storage_plan", "storage_apply",
+    "macro_task_delete", "node_workspace_root",
+})
 
 #: Conditional read responses are private to this browser and always revalidate:
 #: the browser may keep one cached copy and skip the transfer on 304, but it can
@@ -102,12 +110,14 @@ CONSOLE_OPERATIONS = (
     "cooling_group_update",
     "cooling_group_assign",
     "cooling_group_delete",
-    "node_network",
     "node_pair",
     "node_revoke",
-    "node_stop",
     "node_list",
     "node_rename",
+    "node_account_scope",
+    "node_workspace_root",
+    "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair",
+    "inbound_list", "inbound_stop", "inbound_revoke",
     "user_policy_publish",
     "reminder_settings_set",
     "maintenance_start",
@@ -138,6 +148,11 @@ CONSOLE_OPERATIONS = (
 BROWSER_REFUSED_FIELDS = frozenset({"consoleAuthority"})
 
 STATUS_BY_CODE = {
+    "AUTOSTART_UNAVAILABLE": 409,
+    "AUTOSTART_CONFLICT": 409,
+    "AUTOSTART_PATH_TOO_LONG": 400,
+    "AUTOSTART_FAILED": 500,
+    "UPGRADE_IN_PROGRESS": 503,
     "INVALID_ARGUMENT": 400,
     "INVALID_RESPONSE": 502,
     "STATE_INTEGRITY": 500,
@@ -159,6 +174,16 @@ STATUS_BY_CODE = {
     "MACRO_TASK_HARNESS_UNAVAILABLE": 409,
     "MACRO_TASK_BUSY": 409,
     "STORAGE_BUSY": 409,
+    "PLAN_EXPIRED": 409,
+    "STORAGE_CHANGED": 409,
+    "STORAGE_PROTECTED": 409,
+    "STORAGE_UNSAFE": 409,
+    "STORAGE_INCOMPLETE": 503,
+    "NODE_LEDGER_UNBOUND": 409,
+    "NODE_LEDGER_MISMATCH": 409,
+    "WORKSPACE_UNAVAILABLE": 409,
+    "WORKSPACE_UNSAFE": 409,
+    "C4_UNAVAILABLE": 503,
     "TASK_DELETING": 409,
     "MACRO_TASK_DELETING": 409,
     "STALE_GENERATION": 409,
@@ -169,6 +194,10 @@ STATUS_BY_CODE = {
     "TURN_INPUT_MISMATCH": 409,
     "WORKSPACE_INVALID": 409,
     "WORKSPACE_CONFLICT": 409,
+    "BRIDGE_ALREADY_EXISTS": 409,
+    "BRIDGE_IN_USE": 409,
+    "BRIDGE_TOKEN_MISMATCH": 409,
+    "PAIRING_CONFLICT": 409,
     "MESSAGE_TOO_LARGE": 413,
     "UNSUPPORTED": 501,
     "UNSUPPORTED_ADAPTER": 501,
@@ -434,7 +463,19 @@ class Console:
         # Serialize authentication and mutation with console close/revocation.
         with self._lock:
             self._authenticate(session)
-            return self._command(operation, params, session=session)
+            if operation not in CONSOLE_NETWORK_OPERATIONS and not operation.startswith("mesh_"):
+                return self._command(operation, params, session=session)
+        # Network calls must not hold the console lock. The service verifies the
+        # console authority again at the operation boundary.
+        return self._command(operation, params, session=session)
+
+    def set_autostart(self, params: object, *, session: BrowserSession) -> dict:
+        if not isinstance(params, dict) or set(params) != {"enabled"} or type(params["enabled"]) is not bool:
+            raise BoardError("INVALID_ARGUMENT", "autostart_set requires only a boolean enabled field")
+        with self._lock:
+            self._authenticate(session)
+        change = autostart.enable if params["enabled"] else autostart.disable
+        return change(state_dir=self.store.directory, blocking=False)
 
     def _command(self, operation: str, params: dict, *, session: BrowserSession) -> dict:
         if operation not in CONSOLE_OPERATIONS:
@@ -456,11 +497,6 @@ class Console:
             # The service's own private auth uses the wire field "token".
             params["nodeToken"] = params.pop("token")
         result = call_operation(self.service, operation, params)
-        if operation in ("node_network", "node_list"):
-            from .reads import node_network_view
-            if operation == "node_network":
-                return node_network_view(result)
-            result["network"] = node_network_view(result["network"])
         return result
 
     def _compose_snapshot(self, session: BrowserSession, projection: dict) -> dict:
@@ -777,8 +813,15 @@ class Console:
                     return self._page()
                 if relative == "/api/console":
                     return self._console_read()
+                if relative == "/api/nodes/live":
+                    return self._nodes_live()
                 if relative == "/api/runtime-version":
                     return self._runtime_version()
+                if relative == "/api/autostart":
+                    try:
+                        return self._json(200, autostart.status(state_dir=console.store.directory))
+                    except BoardError as error:
+                        return self._board_error(error)
                 if relative == "/api/published-version":
                     from .published_version import published_version
                     return self._json(200, published_version())
@@ -850,6 +893,14 @@ class Console:
                 except BoardError as error:
                     return self._board_error(error)
                 self._send_read(outcome, coding)
+
+            def _nodes_live(self) -> None:
+                """Live topology and inbound reads independent of the board cursor."""
+                try:
+                    view = reads.nodes_live(console.service)
+                except BoardError as error:
+                    return self._board_error(error)
+                self._json(200, view)
 
             def _runtime_version(self) -> None:
                 """Version facts are read only when settings explicitly asks for them."""
@@ -939,6 +990,8 @@ class Console:
                     if operation in ACCESS_OPERATIONS:
                         result, self.browser_session = console.access_command(operation, value.get("params", {}), self.browser_session)
                         self.clear_cookie = self.browser_session is None or not console.require_login
+                    elif operation == "autostart_set":
+                        result = console.set_autostart(value.get("params", {}), session=self.browser_session)
                     else:
                         result = console.command(operation, value.get("params", {}), session=self.browser_session)
                 except BoardError as error:

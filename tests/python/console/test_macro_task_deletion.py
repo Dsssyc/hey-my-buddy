@@ -7,9 +7,9 @@ from blackboard.tasks import test_workflow as workflow_fixtures, test_workspace 
 from console.test_console import ConsoleTestCase
 from hey_my_buddy import workspace
 from hey_my_buddy.blackboard.tasks import macro_task_deletion, workflow
+from hey_my_buddy.blackboard.tasks.workspace_bindings import effective_manifest
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.reasons import reason
-from hey_my_buddy.protocol.workspace_manifest import resolve_manifest
 
 
 PREVIEW = 'macro_task_deletion_preview'
@@ -21,10 +21,8 @@ class ConsoleMacroTaskDeletionTests(workflow_fixtures.WorkflowTestCase, ConsoleT
 
     def manifest(self, board, run_id):
         with board.store.db.read() as connection:
-            row = connection.execute(
-                'SELECT workspace_id, workspace_manifest_sha256 FROM workflow_runs WHERE run_id=?',
-                (run_id,)).fetchone()
-        return resolve_manifest(board.directory, {'workspaceId': row[0], 'manifestSha256': row[1]})
+            row = connection.execute('SELECT * FROM workflow_runs WHERE run_id=?', (run_id,)).fetchone()
+            return effective_manifest(board.directory, connection, row)
 
     def setUp(self):
         super().setUp()
@@ -35,8 +33,13 @@ class ConsoleMacroTaskDeletionTests(workflow_fixtures.WorkflowTestCase, ConsoleT
     def create(self, board, request_id='owned', *, settled=True, kind='worktree', **extra):
         run = self.submit(board, request_id=request_id, cwd=str(self.repo), kind=kind, **extra)
         if settled:
-            board.call('workflow_cancel', {'runId': run['runId']})
+            self.settle_for_deletion(board, run['runId'])
         return run
+
+    def settle_for_deletion(self, board, run_id):
+        board.call('workflow_interrupt', {'runId': run_id})
+        with patch.object(board.store.workflow, '_reclaim_checkout', return_value={'removed': False}):
+            board.call('workflow_cancel', {'runId': run_id, 'note': 'Close fixture before deletion'})
 
     def command(self, browser, operation, params, *, status=200, code=None):
         actual, _, raw = browser.command(operation, params, csrf=browser.bootstrap()['csrfToken'])
@@ -60,7 +63,7 @@ class ConsoleMacroTaskDeletionTests(workflow_fixtures.WorkflowTestCase, ConsoleT
         target = first['macroTaskId']
         preview = self.command(browser, PREVIEW, {'macroTaskId': target})
         self.assertEqual(preview, {
-            'macroTaskId': target, 'microTaskCount': 2, 'unconcludedFailureCount': 2,
+            'macroTaskId': target, 'microTaskCount': 2, 'unconcludedFailureCount': 0,
             'blockerTotal': 0, 'blockers': [], 'backupRetention': 'until-backup-rotation', 'deletionState': None,
             'scope': {'artifacts': {'count': 2, 'bytes': None}, 'sessions': {'count': 0, 'bytes': 0},
                       'checkouts': 2, 'gitRefs': 8},
@@ -107,7 +110,7 @@ class ConsoleMacroTaskDeletionTests(workflow_fixtures.WorkflowTestCase, ConsoleT
         manifest = self.manifest(board, run['runId'])
         alias = self.submit(board, request_id='borrowed-' + mode, kind='existing', cwd=manifest['checkoutRoot'],
                             macroTaskId=run['macroTaskId'])
-        board.call('workflow_cancel', {'runId': alias['runId']})
+        self.settle_for_deletion(board, alias['runId'])
         manifests = [self.manifest(board, run_id) for run_id in (run['runId'], alias['runId'])]
         prefix = 'refs/hey-my-buddy/workspaces/'
         refs = self.git('for-each-ref', '--format=%(refname)%00%(objectname)', prefix)
@@ -255,7 +258,7 @@ class ConsoleMacroTaskDeletionTests(workflow_fixtures.WorkflowTestCase, ConsoleT
         ended = self.command(browser, 'macro_task_end', {'macroTaskId': target, 'commandId': 'end-before-delete'})
         self.assertEqual(ended, {'macroTaskId': target, 'duplicate': False})
         for run in (first, second):
-            self.assertEqual(board.call('workflow_get', {'runId': run['runId']})['state'], 'concluded')
+            self.assertEqual(board.call('workflow_get', {'runId': run['runId']})['state'], 'cancelled')
         self.command(browser, 'macro_task_pause', {'macroTaskId': target, 'commandId': 'pause-before-delete'})
         preview = self.command(browser, PREVIEW, {'macroTaskId': target})
         self.assertEqual((preview['microTaskCount'], preview['unconcludedFailureCount'], preview['blockerTotal']), (2, 0, 0))

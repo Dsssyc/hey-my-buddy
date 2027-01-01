@@ -25,6 +25,7 @@ from ...protocol import router_selection, schemas
 from ...protocol.turn_input import turn_buddy
 from ...protocol.reasons import reason_from_json
 from ...protocol.remote_redaction import redact_remote_report
+from .workspace_bindings import historical_remote_cwd, project_historical_paths
 from ..store.db import local_node_id
 from ...errors import BoardError
 
@@ -111,8 +112,10 @@ HOST_MARKERS = {
     "workflow.review_rejected": "reject",
     "workflow.integration_recorded": "integrate",
     "workflow.acknowledged": "accept",
-    "workflow.host_concluded": "conclude",
-    "workflow.cancelled": "cancel",
+    "workflow.host_concluded": "cancel",
+    "workflow.host_cancelled": "cancel",
+    "workflow.cancelled": "interrupt",
+    "workflow.interrupted": "interrupt",
 }
 
 
@@ -240,7 +243,7 @@ def macro_task_goal_history(store, params: dict) -> dict:
 def _project_from_row(row) -> dict:
     path = row["project_path"] or None
     return {"id": row["project_id"], "kind": row["project_kind"], "path": path,
-            "label": project_records.label(path, row["project_repository_path"])}
+            "label": project_records.label(path, row["project_repository_path"], row["project_id"])}
 
 
 def project(connection, group_id: str) -> dict:
@@ -487,8 +490,8 @@ def _run_title(connection, run_id: str) -> tuple[str | None, str]:
     if row is None:
         return None, "none"
     if isinstance(row["title"], str) and row["title"].strip():
-        return row["title"].strip()[:TITLE_LIMIT], "title"
-    task = _first_line(row["task"])
+        return project_historical_paths(connection, run_id, row["title"]).strip()[:TITLE_LIMIT], "title"
+    task = _first_line(project_historical_paths(connection, run_id, row["task"]))
     if task:
         return task, "task"
     return None, "none"
@@ -503,7 +506,7 @@ def _state(row) -> str:
         "executing", "waiting-owned", "awaiting-host"
     ):
         return "active"
-    if run_state in micro_task.UNCONCLUDED_RESULT_STATES:
+    if run_state in micro_task.UNSETTLED_RESULT_STATES:
         return "host" if row["root_lead_run_id"] is None else "active"
     if row["review_ready"] == 1:
         return "review"
@@ -796,7 +799,7 @@ def _summary_inputs(connection, groups: list[str], clauses: list[str], values: l
 SELECT h.*, conclusion.execution_status AS conclusion_status,
        CASE WHEN {matching} THEN 1 ELSE 0 END AS summary_matching
   FROM history h
-  LEFT JOIN workflow_host_conclusions conclusion ON conclusion.run_id=h.micro_task_run_id
+  LEFT JOIN workflow_cancellations conclusion ON conclusion.run_id=h.micro_task_run_id
  ORDER BY h.summary_task_rowid
 """, [*parameters, *values]).fetchall()
     inputs = {group: {"members": [], "executions": [], "matching": 0, "failed": set()} for group in groups}
@@ -811,10 +814,10 @@ SELECT h.*, conclusion.execution_status AS conclusion_status,
     roots = ",".join("(?,?)" for _ in groups)
     for row in connection.execute(
         f"WITH wanted(group_id,root_id) AS (VALUES {roots}) "
-        "SELECT r.macro_task_id AS group_id,c.run_id FROM workflow_host_conclusions c"
+        "SELECT r.macro_task_id AS group_id,c.run_id FROM workflow_cancellations c"
         " JOIN workflow_runs r ON r.run_id=c.run_id"
         f" WHERE c.execution_status='failed' AND r.macro_task_id IN ({placeholders})"
-        " UNION SELECT wanted.group_id,c.run_id FROM workflow_host_conclusions c"
+        " UNION SELECT wanted.group_id,c.run_id FROM workflow_cancellations c"
         " JOIN wanted ON wanted.root_id=c.run_id WHERE c.execution_status='failed'",
         [*(value for group in groups for value in (group, group.removeprefix("run:"))), *groups],
     ):
@@ -827,7 +830,7 @@ def _summary(connection, group_id: str, inputs: dict) -> dict:
     counts = {"roots": len(members), "active": 0, "host": 0, "review": 0, "ended": 0, "accepted": 0,
               "failed": 0, "unfinished": 0, "delivered": 0}
     for row in members:
-        counts["unfinished"] += int(row["run_state"] not in ("accepted", "concluded", "delivered"))
+        counts["unfinished"] += int(row["run_state"] not in ("accepted", "cancelled", "delivered"))
         counts["delivered"] += int(row["run_state"] == "delivered")
         counts[_state(row)] += 1
         counts["accepted"] += int(row["run_state"] == "accepted")
@@ -883,9 +886,17 @@ def macro_task_timeline(store, params: dict) -> dict:
     with store.db.read() as connection:
         observed_at = store.now()
         head = _head(connection)
+        remote_workspaces = []
         if group_id.startswith("macro-"):
             if connection.execute("SELECT 1 FROM macro_tasks WHERE macro_task_id=?", (group_id,)).fetchone() is None:
                 raise BoardError("NOT_FOUND", "Unknown macroTaskId", macroTaskId=group_id)
+            remote_workspaces = [dict(row) for row in connection.execute(
+                "SELECT w.workspace_id AS workspaceId, w.node_id AS nodeId,"
+                " COALESCE(n.alias, n.node_name) AS nodeAlias, w.state, w.created_at AS createdAt"
+                " FROM remote_managed_workspaces w JOIN execution_nodes n USING (node_id)"
+                " WHERE w.macro_task_id=? AND w.state!='cleaned'"
+                " ORDER BY COALESCE(n.alias, n.node_name), w.workspace_id", (group_id,),
+            )]
         else:
             root = connection.execute(
                 "SELECT macro_task_id FROM workflow_runs WHERE run_id=?", (group_id[len("run:"):],)
@@ -924,6 +935,7 @@ def macro_task_timeline(store, params: dict) -> dict:
     filtered = bool(applied)
     return {
         "macroTask": summary,
+        "remoteWorkspaces": remote_workspaces,
         "observedAt": observed_at,
         "cursor": head,
         "rows": rows,
@@ -957,7 +969,7 @@ def _timeline_row(connection, row) -> dict:
     # Unknown stop is never counted as ended: every attempt must prove its stop, and a
     # task that claims to run without any attempt record is not proven stopped either.
     unproven = row["state"] in ("running", "cancelling", "reconciliation-needed") and attempts == 0
-    return {
+    view = {
         **fix_relation,
         "runId": row["task_id"],
         "rootRunId": row["root_run_id"],
@@ -982,6 +994,7 @@ def _timeline_row(connection, row) -> dict:
         "reviewRejectedAt": row["review_rejected_at"],
         "reviewRejectionNote": row["review_rejection_note"],
     }
+    return project_historical_paths(connection, row["task_id"], view)
 
 
 
@@ -1070,7 +1083,7 @@ def _run_spans(store, connection, row) -> list[dict]:
     for attempt in attempts:
         receipt = json.loads(attempt["result_json"]) if attempt["result_json"] else {}
         if attempt["node_id"] != local_node_id(connection):
-            receipt = redact_remote_report(receipt, preserve_cwd=store._remote_folder_cwd(connection, run_id))
+            receipt = redact_remote_report(receipt, checkout_root=historical_remote_cwd(connection, run_id))
         error = receipt.get("error")
         continuation = continuations.get(attempt["attempt_id"])
         queue_start = continuation["created_at"] if continuation is not None else queued_from
@@ -1138,7 +1151,7 @@ def _run_spans(store, connection, row) -> list[dict]:
             request_id=request["request_id"], decisionId=request["decision_id"],
             reason=request_reason(connection, request),
         ))
-    return spans
+    return project_historical_paths(connection, run_id, spans)
 
 
 def _routing_spans(connection, decision_task_id: str, owner_run_id: str) -> list[dict]:
@@ -1222,7 +1235,7 @@ def _markers(connection, run_ids: list[str]) -> list[dict]:
     ).fetchall()
     markers = []
     for row in rows:
-        payload = json.loads(row["payload_json"])
+        payload = project_historical_paths(connection, row["task_id"], json.loads(row["payload_json"]))
         kind = HOST_MARKERS[row["kind"]]
         if kind == "accept" and payload.get("verdict") == "rejected":
             kind = "reject"

@@ -78,7 +78,7 @@ from ..native_support import (
     NATIVE_ERROR_DETAIL_BYTES,
     NATIVE_SUMMARY_BYTES,
 )
-from ..snapshot_mount import SnapshotService, mounted_snapshot, snapshot_coverage_refs, verify_mounted_calls
+from ..snapshot_mount import SnapshotService, mounted_snapshot, selection_delivery, snapshot_coverage_refs, verify_mounted_calls
 from ..run_contract import (
     ActivityPackage,
     CheckedBuddy,
@@ -1250,8 +1250,9 @@ def _admit_turn(connection: Connection, request: RunRequest, thread_id: str,
     """The one turn admission site: send this round's input and schema."""
     params: dict = {"threadId": thread_id, "cwd": request.cwd, "model": request.buddy.model,
                     "effort": request.buddy.effort, "approvalPolicy": "never",
-                    "input": [{"type": "text", "text": input_text}],
-                    "outputSchema": request.output_schema.value}
+                    "input": [{"type": "text", "text": input_text}]}
+    if request.output_schema is not None:
+        params["outputSchema"] = request.output_schema.value
     if mode in ("worker", "review"):
         _sandbox, params["sandboxPolicy"] = _permission_sandbox(request)
     if mode == "worker":
@@ -1694,7 +1695,14 @@ def _structured_rounds(connection: Connection, chain: _EventChain, request: RunR
             else:
                 while evidence.completed is None:
                     connection.pump()
-            raw = _fast_final_checks(fast_state) if mode == "fast" else _review_final_checks(evidence)
+            if request.submits_decision:
+                started, completed = ((fast_state["started"], fast_state["completed"]) if mode == "fast"
+                                      else (evidence.started, evidence.completed))
+                if not started or (completed or {}).get("status") != "completed":
+                    raise CodexProtocolError("native-turn-failed", "Codex turn did not complete successfully")
+                raw = None
+            else:
+                raw = _fast_final_checks(fast_state) if mode == "fast" else _review_final_checks(evidence)
         finally:
             state.snapshot_turn_active = False
             state.event_count += evidence.event_seq
@@ -2102,6 +2110,7 @@ def _build_result(request: RunRequest, prep: _Preparation | None, state: _RunSta
         native_identity = identity_or_none(fields)
     tool_package = None
     snapshot_coverage = []
+    mounted = None
     if projector is not None and (state.thread_opened or mode == "review"):
         # Stream facts record the observed ends — the completed root turns
         # (worker: the micro task turn's own native receipt; review: every
@@ -2119,19 +2128,23 @@ def _build_result(request: RunRequest, prep: _Preparation | None, state: _RunSta
             checkpoint = state.checkpoint or {}
             stream_complete = (checkpoint.get("nativeTurnStarted") is True
                                and checkpoint.get("nativeTurnStatus") == "completed")
-        verified = ()
         if state.snapshot_service is not None:
-            verified, snapshot_coverage = verify_mounted_calls(
-                request.snapshot_query, projector.snapshot_calls, projector.roots)
-        tool_package = projector.finish(stream_complete and snapshot_coverage is not None,
-                                        verified_session_calls=verified)
-    value = None
-    if bounded_utf8(state.raw_answer, MAX_VALUE_BYTES) is not None:
-        value = RunValue(schema_status="unknown",
-                         raw=state.raw_answer, correction_count=state.correction_count)
-    completion = None
-    if state.turn_id is not None:
-        completion = CompletionEvidence(stream_end=state.drained if mode == "fast" else None)
+            mounted = verify_mounted_calls(request.snapshot_query, projector.snapshot_calls, projector.roots)
+            stream_complete = stream_complete and mounted is not None
+            if mounted is not None:
+                snapshot_coverage = mounted.coverage
+        tool_package = projector.finish(stream_complete,
+                                        verified_session_calls=mounted.keys if mounted is not None else ())
+    value = completion = None
+    if request.submits_decision:
+        value, completion = selection_delivery(
+            mounted, bool(tool_package and tool_package["streamComplete"] and state.status == "ok"))
+    else:
+        if bounded_utf8(state.raw_answer, MAX_VALUE_BYTES) is not None:
+            value = RunValue(schema_status="unknown",
+                             raw=state.raw_answer, correction_count=state.correction_count)
+        if state.turn_id is not None:
+            completion = CompletionEvidence(stream_end=state.drained if mode == "fast" else None)
     unconfirmed = [name for key, name in (("configReadback", "settings-readback"),
                                           ("threadReceipt", "thread-receipt"))
                    if state.policy_checks.get(key, {}).get("status") == "unknown"]

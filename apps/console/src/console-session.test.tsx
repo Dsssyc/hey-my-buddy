@@ -1,3 +1,4 @@
+import { autostartFromSource } from "./autostart-fixtures";
 import { nodeSnapshotFields } from "./node-fixtures";
 import { LOCAL_TARGET } from "./task-detail/task-detail.fixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -53,9 +54,9 @@ type Workflow = Record<string, unknown>;
 function workflow(task: Task, overrides: Workflow = {}): Workflow {
   return { executionTarget: LOCAL_TARGET, checkout: "worktree", project: { kind: "git" }, runId: task.runId, revision: 1, state: "awaiting-host", buddy: null, delegationAuthority: false,
     routing: null, turns: [], currentTurn: null, requests: [], counts: { turns: 0, openRequests: 1 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [],
-    finalArtifactId: null, hostConclusion: null, shutdown: null, workspace: { path: task.cwd },
+    finalArtifactId: null, cancellation: null, interruption: null, shutdown: null, workspace: { path: task.cwd },
     activeRequest: { requestId: `request-${task.runId}`, state: "open", createdAt: "2026-09-25T10:00:00Z", decidedAt: null, routing: false,
-      summary: `协助 ${task.runId}`, attempted: "已有检查", neededWork: ["补充测试"], expectedArtifacts: [], acceptance: "检查通过" },
+      summary: `补充测试 ${task.runId}` },
     task: { runId: task.runId, revision: task.revision, state: task.state, lineage: task.lineage },
     ...overrides };
 }
@@ -107,7 +108,7 @@ function fixture(options: {
       const value = workflows.get(String(params.runId));
       if (!value) throw new Error(`Unknown run: ${String(params.runId)}`);
       return params.includeAudit
-        ? { ...structuredClone(value), audit: { turns: [], continuations: [], requests: [], hostConclusions: [] }, routingHistory: { entries: [], nextCursor: null, total: 0 } }
+        ? { ...structuredClone(value), audit: { turns: [], continuations: [], requests: [], cancellations: [], cancellationsTruncated: false }, routingHistory: { entries: [], nextCursor: null, total: 0 } }
         : structuredClone(value);
     }
     if (operation === "message_list") return { messages: [], cursor: 0 };
@@ -132,7 +133,7 @@ function fixture(options: {
     }
     return structuredClone(state);
   });
-  const api = { publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: null, contractVersion: null, schemaVersion: null, sourceCommit: null, installedAt: null }, installed: null })),
+  const api = { autostart: vi.fn(async () => autostartFromSource), publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: null, contractVersion: null, schemaVersion: null, sourceCommit: null, installedAt: null }, installed: null })),
     snapshot, command, task: vi.fn(async (runId: string) => records.find(t => t.runId === runId)),
     macroTasks: vi.fn(async () => ({ groups: macroTaskGroups(roots.map(row => macroTaskSummary({ macroTaskId: `run:${row.runId}`, kind: "standalone", title: row.task, titleSource: "task", project: row.lineage?.project ?? null }))),
       totals: { all: roots.length, active: roots.length, host: 0, review: 0 }, defaults: { firstLimit: 5, groupLimit: 20 }, cursor: 0, changed: false })),
@@ -467,7 +468,7 @@ describe("invalid login session (0.16 multi-window: no handoff UX)", () => {
       render(<App suppliedApi={f.api} />);
       const detail = await screen.findByRole("region", { name: "微任务详情" });
       await screen.findByRole("group", { name: "微任务步骤" });
-      expect(await within(detail).findByText("协助 browse-task")).toBeTruthy();
+      expect(await within(detail).findByText("补充测试 browse-task")).toBeTruthy();
       expect(within(detail).queryByRole("group", { name: "用户决定" })).toBeNull();
       expect(within(detail).queryByRole("group", { name: "手工接续" })).toBeNull();
       expect(detail.querySelectorAll("input, textarea, select, form, fieldset.workflow-controls")).toHaveLength(0);

@@ -20,7 +20,7 @@ export function DetailBack({ onBack }: { onBack: () => void }) {
   return <Button variant="ghost" size="icon-sm" data-slot="detail-back" aria-label={t("back")} onClick={onBack}><ArrowLeft aria-hidden="true"/></Button>;
 }
 
-export type StateWord = { key: "confirmingStop" | "running" | "stopping" | "unknown" | "queued" | "paused" | "host" | "lead" | "failedHost" | "cancelledHost" | "failedLead" | "cancelledLead" | "review" | "accepted" | "done" | "ended" | "failed"; mark: "live" | "paused" | "hand" | "review" | "done" | "fail" | "idle" };
+export type StateWord = { key: "confirmingStop" | "running" | "stopping" | "unknown" | "queued" | "paused" | "host" | "lead" | "failedHost" | "interruptedHost" | "failedLead" | "interruptedLead" | "cancelled" | "review" | "accepted" | "done" | "ended" | "failed"; mark: "live" | "paused" | "hand" | "review" | "done" | "fail" | "idle" };
 
 const queueReasons = [
   "awaiting-execution", "capacity", "model-capacity", "cwd-overlap", "capability-mismatch",
@@ -28,7 +28,7 @@ const queueReasons = [
   "awaiting-workspace-preparation", "awaiting-host", "awaiting-owned",
   "awaiting-acknowledgement", "attempt-uncertain-after-restart",
   "harness-probe-unknown", "workflow-routing-fenced", "workflow-accepted",
-  "workflow-concluded", "workflow-cancelled", "workflow-failed", "router-retry-in-progress",
+  "workflow-interrupted", "workflow-cancelled", "workflow-failed", "router-retry-in-progress",
   "router-dispatch-unfinished", "decision-dispatch-superseded", "decision-dispatch-advanced",
 ] as const;
 type QueueReasonKey = (typeof queueReasons)[number] | "workflow-ancestor" | "unknown";
@@ -39,10 +39,10 @@ function queueReasonKey(reason: string | null | undefined): QueueReasonKey {
 }
 
 /** The one word a micro task's state has, and the mark that goes with it. */
-export function stateWord(task: Task, lead: boolean, workflowState: string | null = task.workflow?.state ?? null, conclusionStatus: string | null = null): StateWord {
+export function stateWord(task: Task, lead: boolean, workflowState: string | null = task.workflow?.state ?? null, cancellationStatus: string | null = null): StateWord {
   if (taskStatus(task) === "cancelling") return { key: "stopping", mark: "live" };
   if (task.state === "queued") return task.queueReason === "paused" ? { key: "paused", mark: "paused" } : { key: "queued", mark: "idle" };
-  if (workflowState === "failed" || workflowState === "cancelled") {
+  if (workflowState === "failed" || workflowState === "interrupted" || workflowState === "cancelled") {
     if (task.state === "running") return { key: "running", mark: "live" };
     if (task.state === "reconciliation-needed") return { key: "unknown", mark: "live" };
   }
@@ -51,8 +51,8 @@ export function stateWord(task: Task, lead: boolean, workflowState: string | nul
     case "delivered": return { key: "review", mark: "review" };
     case "accepted": return { key: "accepted", mark: "done" };
     case "failed": return { key: lead ? "failedLead" : "failedHost", mark: "hand" };
-    case "cancelled": return { key: lead ? "cancelledLead" : "cancelledHost", mark: "hand" };
-    case "concluded": return conclusionStatus === "failed" ? { key: "failed", mark: "fail" } : { key: "ended", mark: "idle" };
+    case "interrupted": return { key: lead ? "interruptedLead" : "interruptedHost", mark: "hand" };
+    case "cancelled": return cancellationStatus === "failed" ? { key: "failed", mark: "fail" } : { key: "cancelled", mark: "idle" };
     case "executing": case "waiting-owned": return { key: "running", mark: "live" };
     default: break;
   }
@@ -86,13 +86,12 @@ export function Header({ view, workflow, endMs, error, busy, onRefresh, onBack, 
   const title = taskTitle(view.task);
   const text = title.source === "none" ? t("untitled") : title.fullText;
   const word: StateWord = confirmingStop(view.attempt) ? { key: "confirmingStop", mark: "live" }
-    : stateWord(view.task, view.lead, workflow?.state, workflow?.hostConclusion?.executionStatus ?? null);
+    : stateWord(view.task, view.lead, workflow?.state, workflow?.cancellation?.executionStatus ?? null);
   const queueReason = word.key === "queued" ? queueReasonKey(view.task.queueReason) : null;
   const blocker = workflow?.blockingTask ?? view.task.blockingTask ?? view.task.workflow?.blockingTask;
   const leadOwner = view.task.lineage?.leadOwnership?.leadRunId ?? view.task.lineage?.rootLeadRunId;
   const modelService = view.task.lineage?.buddy ?? workflow?.buddy;
   const executionTarget = workflow?.executionTarget ?? view.task.lineage?.executionTarget;
-  const reminders = view.attempt ?? { overdue: false, possiblyStuck: false };
   const start = Date.parse(view.task.createdAt);
   // The bar shares the left column header's ground, height and bottom line. One
   // line whenever the facts fit beside a readable title; facts that do not fit
@@ -124,8 +123,7 @@ export function Header({ view, workflow, endMs, error, busy, onRefresh, onBack, 
           </button> : <span data-slot="detail-blocking-task" className="max-w-full truncate align-bottom text-ink">
             {blocker.title || (blocker.runId.length > 20 ? `${blocker.runId.slice(0, 16)}…` : blocker.runId)}
           </span>}</>}</span>}
-          {reminders.overdue && <span className="text-xs whitespace-nowrap text-hand">{shell("reminders.overdue")}</span>}
-          {reminders.possiblyStuck && <span className="text-xs whitespace-nowrap text-hand">{shell("reminders.possiblyStuck")}</span>}
+          {view.attempt?.possiblyStuck && <span className="text-xs whitespace-nowrap text-hand">{shell("reminders.possiblyStuck")}</span>}
           <Button variant="ghost" size="icon-sm" aria-label={t("refresh.label")} data-slot="detail-refresh" aria-busy={busy} disabled={refreshing} onClick={refresh}>
             <RefreshCw data-slot="detail-refresh-icon" aria-hidden="true"
               className={cn(turning && "detail-refresh-turn", busy && "motion-reduce:opacity-50")}

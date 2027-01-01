@@ -93,7 +93,7 @@ class PreparationTests(WorkflowTestCase):
         return resolve_manifest(self.directory, {"workspaceId": row["workspace_id"],
                                                  "manifestSha256": row["workspace_manifest_sha256"]})
 
-    def failed_worktree(self, *, unvalidated_seal=False, outside=False):
+    def failed_worktree(self, *, unvalidated_seal=False, outside=False, interrupt=False):
         (self.repo / ".gitignore").write_text("tests/.env\ntests/cache/\n", encoding="utf-8", newline="\n")
         self.git(self.repo, "add", ".gitignore")
         self.git(self.repo, "commit", "-qm", "exclude private runtime files")
@@ -111,7 +111,9 @@ class PreparationTests(WorkflowTestCase):
         (checkout / "tests" / "cache" / "state.json").write_text("{}\n", encoding="utf-8", newline="\n")
         if outside:
             (checkout / "outside.txt").write_text("outside the authorized write scope\n", encoding="utf-8", newline="\n")
-        self.finish_turn(board, failed, runner_status="failed", exit_code=1, seal=False,
+        if interrupt:
+            board.call("workflow_interrupt", {"runId": run_id})
+        self.finish_turn(board, failed, runner_status="cancelled" if interrupt else "failed", exit_code=1, seal=False,
                          result_mutator=(lambda report: report.update(workspaceSeal={"claim": "unvalidated"})) if unvalidated_seal else None)
         return board, run_id, failed, checkout
 
@@ -186,6 +188,23 @@ class PreparationTests(WorkflowTestCase):
         self.assertIn("user:token@example.invalid", recorded["details"]["stderr"])
         self.assertIn("read-tree", recorded["details"]["argv"])
 
+    def test_failed_preparation_can_be_cancelled_without_interrupting(self):
+        board, run_id, _first, continuation_id = self.pending()
+        with patch.object(workspace, "prepare", side_effect=BoardError("WORKSPACE_GIT_ERROR", "Fixture prepare failed")):
+            self.assertIsNone(self.claim(board, run_id=run_id)["claim"])
+        with board.store.db.read() as db:
+            self.assertEqual(db.execute("SELECT state FROM workflow_continuations WHERE continuation_id=?",
+                                        (continuation_id,)).fetchone()[0], "invalidated")
+        before = board.call("workflow_get", {"runId": run_id})
+        self.assertEqual(before["state"], "awaiting-host")
+        self.assertNotIn("interrupt", before["actions"])
+        self.assertIn("cancel", before["actions"])
+        reply = board.call("workflow_cancel", {"runId": run_id, "note": "Close after preparation failure"})
+        self.assertEqual(reply["state"], "cancelled")
+        after = board.call("workflow_get", {"runId": run_id})
+        self.assertEqual(after["cancellation"]["executionStatus"], "awaiting-host")
+        self.assertIsNone(after["activeRequest"])
+
     def test_preparation_reason_line_is_bounded_and_redacted(self):
         limit = workflow_module.PREPARATION_REASON_LIMIT
         overlong = workflow_module._preparation_reason({"operation": "fetch", "reason": "x" * 4000})
@@ -218,8 +237,7 @@ class PreparationTests(WorkflowTestCase):
                                                 (failed["claim"]["attempt"]["attemptId"],)).fetchone()[0], 0)
 
     def test_manual_continue_reclaims_released_worktree_and_captures_partial_output(self):
-        board, run_id, failed, checkout = self.failed_worktree()
-        board.call("workflow_cancel", {"runId": run_id})
+        board, run_id, failed, checkout = self.failed_worktree(interrupt=True)
         with board.store.db.read() as connection:
             original = dict(connection.execute("SELECT * FROM workflow_runs WHERE run_id=?", (run_id,)).fetchone())
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM workspace_reservations WHERE holder_task_id=? AND state='held'", (run_id,)).fetchone()[0], 0)
@@ -242,14 +260,13 @@ class PreparationTests(WorkflowTestCase):
         for key in ("creation_key", "execution_workspace_json"):
             self.assertEqual(after[0][key], original[key])
         with board.store.db.read() as connection:
-            self.assertEqual(connection.execute("SELECT state FROM workflow_turns WHERE attempt_id=?", (failed["claim"]["attempt"]["attemptId"],)).fetchone()[0], "failed")
+            self.assertEqual(connection.execute("SELECT state FROM workflow_turns WHERE attempt_id=?", (failed["claim"]["attempt"]["attemptId"],)).fetchone()[0], "interrupted")
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM workflow_artifacts WHERE attempt_id=? AND kind='output'", (failed["claim"]["attempt"]["attemptId"],)).fetchone()[0], 0)
         self.assertEqual({"head": self.git(checkout, "rev-parse", "HEAD"), "index": self.git(checkout, "ls-files", "--stage"),
                           "status": self.git(checkout, "status", "--porcelain=v1", "--untracked-files=all")}, before)
 
     def test_recovery_scope_violation_opens_the_failed_turn_for_restore(self):
-        board, run_id, failed, checkout = self.failed_worktree(outside=True)
-        board.call("workflow_cancel", {"runId": run_id})
+        board, run_id, failed, checkout = self.failed_worktree(outside=True, interrupt=True)
         view = board.call("workflow_get", {"runId": run_id})
         queued = self.continue_run(board, view)
         blocked = self.claim(board, run_id=run_id, claim_request_id="blocked-recovery")
@@ -290,9 +307,8 @@ class PreparationTests(WorkflowTestCase):
         self.assertEqual(board.call("workflow_get", {"runId": run_id})["state"], "delivered")
 
     def test_abandoned_recovery_continues_from_the_site_when_the_turn_was_answered(self):
-        board, run_id, failed, checkout = self.failed_worktree(outside=True)
+        board, run_id, failed, checkout = self.failed_worktree(outside=True, interrupt=True)
         turn_id = failed["claim"]["turn"]["input"]["turnId"]
-        board.call("workflow_cancel", {"runId": run_id})
         self.continue_run(board, {"runId": run_id}, turnId=turn_id, input="First try")
         blocked = self.claim(board, run_id=run_id, claim_request_id="blocked-recovery")
         self.assertIsNone(blocked["claim"], blocked)
@@ -348,8 +364,7 @@ class PreparationTests(WorkflowTestCase):
         self.reclaim_conflict("read")
 
     def reclaim_conflict(self, access):
-        board, run_id, failed, checkout = self.failed_worktree()
-        board.call("workflow_cancel", {"runId": run_id})
+        board, run_id, failed, checkout = self.failed_worktree(interrupt=True)
         competing = self.submit(board, request_id="competing-owner", cwd=str(checkout),
                                 workspace={"kind": "existing", "access": access})
         view = board.call("workflow_get", {"runId": run_id})
@@ -360,7 +375,7 @@ class PreparationTests(WorkflowTestCase):
         self.assertEqual(raised.exception.details["holderTaskId"], competing["runId"])
         prepare.assert_not_called()
         with board.store.db.read() as connection:
-            self.assertEqual(connection.execute("SELECT state FROM workflow_runs WHERE run_id=?", (run_id,)).fetchone()[0], "cancelled")
+            self.assertEqual(connection.execute("SELECT state FROM workflow_runs WHERE run_id=?", (run_id,)).fetchone()[0], "interrupted")
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM workflow_continuations WHERE run_id=?", (run_id,)).fetchone()[0], 0)
             checkout_root = turn_manifest(self.directory, failed["claim"]["turn"]["input"])["checkoutRoot"]
             holders = connection.execute("SELECT holder_task_id FROM workspace_reservations WHERE checkout_root=? AND state='held'", (checkout_root,)).fetchall()
@@ -597,7 +612,7 @@ class PreparationTests(WorkflowTestCase):
             prepared.append(manifest)
             view = board.call("workflow_get", {"runId": run_id})
             if operation == "cancel":
-                board.call("workflow_cancel", {"runId": run_id})
+                board.call("workflow_interrupt", {"runId": run_id})
             else:
                 # A coordinator allocation replacement, including its reservation.
                 # Deliberately retain revision to require actual manifest comparison.

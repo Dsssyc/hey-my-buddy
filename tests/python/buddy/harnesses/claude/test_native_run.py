@@ -1531,7 +1531,7 @@ class StructuredDeliveryTests(NativeRunCase):
         except ImportError:
             self.skipTest("the shared ReviewObserver is not in this baseline; its "
                           "authoritative run is the 3-C validation copy")
-        return ReviewObserver(READ_SCHEMA, "review the frozen packet", can_correct=False)
+        return ReviewObserver()
 
     def test_the_shared_review_observer_keeps_an_unqualified_delivery_as_tool_evidence(self):
         self.use_fixture(STREAM_FIXTURE)

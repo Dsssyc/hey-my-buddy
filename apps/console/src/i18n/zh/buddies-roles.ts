@@ -36,6 +36,7 @@ export default {
   },
   /** Why a buddy cannot be the Router in the default mode. */
   refusal: {
+    remote: "Router 仅限本机 buddy",
     fast: "所属 harness 尚不支持无工具路由调用",
     review: "所属 harness 尚不具备本地只读路由资格",
     unavailable: "该推理强度当前不可用",

@@ -58,11 +58,11 @@ parameters, its HTTP status and the parser outcome (``accepted``, or
 deliberately wrong shapes a strict parser must refuse; each documents its
 ``mutation``. The mode needs no ``--assets`` and writes nothing else.
 
-The fixture keeps ADR-018 recorded conclusions, partial outputs and token usage.
+The fixture keeps recorded cancellations, partial outputs and token usage.
 Current ADR-032 projections add empty macro tasks, folder project kinds, fixed
 results for checkout ``none``, Git integration sources and version 2 three-way
-verification. Micro task ``workflow_get`` views carry ``hostConclusion``;
-artifacts add ``partial``/``verified``/``final`` flags, ``kind`` may be
+verification. Micro task ``workflow_get`` views carry ``cancellation`` and
+``interruption``; artifacts add ``partial``/``verified``/``final`` flags, ``kind`` may be
 ``partial-output`` and an artifact may carry ``cumulativePatch``; integration
 verification adds ``hostPaths``; task views, attempts and turns carry a
 per-attempt ``tokenUsage`` (``null`` when unknown, never a zero); and the
@@ -100,6 +100,7 @@ import socket
 import sqlite3
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -153,6 +154,8 @@ MACRO_PALETTE = "macro-44444444-4444-4444-8444-444444444444"
 MACRO_EMPTY = "macro-66666666-6666-4666-8666-666666666666"
 MACRO_FOLDER = "macro-77777777-7777-4777-8777-777777777777"
 MACRO_DELIVERY = "macro-88888888-8888-4888-8888-888888888888"
+MACRO_REMOTE = "macro-99999999-9999-4999-8999-999999999999"
+REMOTE_RUNS = ("preview-run-macro", "preview-run-scratch", "preview-run-retired-remote")
 STANDALONE = "preview-run-c1"
 STANDALONE_GROUP = f"run:{STANDALONE}"
 # Ordinary regression scenarios also exercise list pagination; authored scenes
@@ -166,6 +169,8 @@ PROJECTS = {
              "label": "dsh-harness"},
     "folder": {"id": "synthetic-preview-folder", "kind": "folder", "path": "/synthetic-preview/field-notes",
                "label": "field-notes"},
+    "retired": {"id": "synthetic-preview-retired", "kind": "folder", "path": None,
+                "label": "历史远端任务 · 54ab"},
 }
 CFG_FLASH = {"harness": "dsh", "provider": "deepseek-official", "model": "deepseek-flash", "effort": "max"}
 CFG_CODEX = {"harness": "codex", "provider": "openai", "model": "gpt-5-codex", "effort": "high"}
@@ -211,10 +216,10 @@ PENDING_MODEL = ("zcode", "zai", "glm-5")
 ERROR_SCENARIO_MESSAGE = "synthetic preview: simulated read failure (--scenario error)"
 #: The synthetic harness quota failure the schema-15 fixtures model.
 QUOTA_ERROR = "synthetic preview: harness quota exhausted before completion"
-#: The ADR-018 Host conclusion: the Host's own recorded target outcome of a
-#: failed or cancelled micro task, never a worker success claim.
-HOST_CONCLUSION_KEYS = {"conclusionId", "attemptId", "executionStatus", "note", "reason",
-                        "artifactId", "actor", "createdAt"}
+#: A terminal Host or Lead cancellation of a stopped micro task, never a worker success claim.
+CANCELLATION_KEYS = {"cancellationId", "attemptId", "executionStatus", "note", "reason",
+                     "artifactId", "actor", "createdAt"}
+INTERRUPTION_KEYS = {"eventId", "actor", "note"}
 TOKEN_USAGE_KEYS = {"inputTokens", "cachedInputTokens", "outputTokens", "source", "scope"}
 
 #: ``--emit-fixtures`` manifest: the scenario order and exact fixture files
@@ -224,9 +229,10 @@ EMIT_SCENARIOS = ("normal", "truncated", "error")
 EMIT_LAYOUT = {
     "normal": ("console.json", "macro-tasks.json", "messages-preview-run-a1.json", "messages-preview-run-a3.json",
                "messages-preview-run-b8.json", "messages-preview-run-b9.json",
-               "runtime-version.json", "tasks.json",
+               "nodes-live-mesh.json", "nodes-live.json", "runtime-version.json", "tasks.json",
                "timeline-macro-a.json", "timeline-macro-b.json", "timeline-macro-c.json", "timeline-macro-delivery.json",
-               "timeline-macro-empty.json", "timeline-macro-folder.json", "timeline-macro-input.json", "timeline-standalone.json",
+               "timeline-macro-empty.json", "timeline-macro-folder.json", "timeline-macro-input.json",
+               "timeline-macro-remote.json", "timeline-standalone.json",
                "workflow-audit-preview-run-a1.json", "workflow-audit-preview-run-a2.json",
                "workflow-preview-run-a1.json", "workflow-preview-run-a2.json", "workflow-preview-run-a4.json",
                "workflow-preview-run-b1-h1.json", "workflow-preview-run-b1.json", "workflow-preview-run-b10.json",
@@ -236,9 +242,11 @@ EMIT_LAYOUT = {
                "workflow-preview-run-b9.json", "workflow-preview-run-d1.json", "workflow-preview-run-d2.json",
                "workflow-preview-run-d3.json", "workflow-preview-run-d4.json",
                "workflow-preview-run-d5-h1.json", "workflow-preview-run-d5-h2.json", "workflow-preview-run-d5.json",
+               "workflow-preview-run-d6.json",
                "workflow-preview-run-git-commits.json", "workflow-preview-run-git-patch.json",
                "workflow-preview-run-input-native.json", "workflow-preview-run-input-preflight.json",
-               "workflow-preview-run-none-read.json", "workflow-preview-run-none-write.json"),
+               "workflow-preview-run-macro.json", "workflow-preview-run-none-read.json", "workflow-preview-run-none-write.json",
+               "workflow-preview-run-retired-remote.json", "workflow-preview-run-scratch.json"),
     "truncated": ("console.json", "macro-tasks.json", "timeline-macro-a.json", "workflow-preview-run-a1.json"),
     "error": ("console.json", "macro-tasks.json", "timeline-macro-a.json", "workflow-preview-run-a1.json"),
     "incompatible": ("snapshot-legacy-single-router.json", "snapshot-missing-session.json",
@@ -248,8 +256,8 @@ EMIT_LAYOUT = {
 MARKER_EVENTS = {"dispatch": "task.submitted", "decide": "workflow.workspace_resolved",
                  "continue": "workflow.continued", "integrate": "workflow.integration_recorded",
                  "accept": "workflow.acknowledged", "reject": "workflow.acknowledged",
-                 "conclude": "workflow.host_concluded",
-                 "cancel": "workflow.cancelled", "takeover": "workflow.takeover"}
+                 "cancel": "workflow.host_cancelled", "interrupt": "workflow.interrupted",
+                 "takeover": "workflow.takeover"}
 #: The preview's browser command allowlist: five reads, profile availability,
 #: settings operations, synthetic work controls and the two deletion operations.
 ALLOWED_OPERATIONS = (
@@ -259,36 +267,50 @@ ALLOWED_OPERATIONS = (
     "macro_task_deletion_preview", "macro_task_delete", "cooling_clear", "profile_start",
     "concurrency_group_create", "concurrency_group_update", "concurrency_group_assign", "concurrency_group_delete",
     "cooling_group_create", "cooling_group_update", "cooling_group_assign", "cooling_group_delete",
-    "node_network", "node_list", "node_rename", "node_pair", "node_stop", "node_revoke", "harness_set",
+    "node_list", "node_rename", "node_pair", "node_revoke", "node_account_scope", "node_workspace_root", "harness_set",
+    "storage_plan", "storage_apply",
+    "mesh_configure", "mesh_invite", "mesh_invite_revoke", "mesh_pair", "inbound_list", "inbound_stop", "inbound_revoke",
 )
 #: Operations the 0.15.1 read-only repair removed from the browser surface.
 REMOVED_OPERATIONS = (
     "task_cancel", "task_retry", "task_acknowledge", "workflow_submit",
     "workflow_decide", "workflow_continue", "workflow_takeover", "workflow_cancel",
+    "workflow_interrupt", "workflow_conclude",
     "workflow_acknowledge", "workflow_scope_amend", "workflow_workspace_resolve",
     "workflow_integration_record", "workspace_cleanup_plan", "workspace_cleanup_apply", "workflow_suggest",
 )
 #: Reads served by the synthetic preview.
 PREVIEW_READ_OPERATIONS = ("workflow_get", "message_list", "selection_get", "selection_list", "buddy_list")
 
-STATUS_BY_CODE = {"INVALID_ARGUMENT": 400, "METHOD_NOT_FOUND": 404, "NOT_FOUND": 404, "FORBIDDEN": 403,
+STATUS_BY_CODE = {"INVALID_ARGUMENT": 400, "PAIRING_NOT_FOUND": 404, "C4_UNAVAILABLE": 503, "METHOD_NOT_FOUND": 404, "NOT_FOUND": 404, "FORBIDDEN": 403,
                   "UNSUPPORTED": 501, "SERVICE_UNAVAILABLE": 503,
                   "INTERNAL_ERROR": 500, "MESSAGE_TOO_LARGE": 413,
-                  "REVISION_CONFLICT": 409, "CONFLICT": 409, "ALIAS_CONFLICT": 409, "MACRO_TASK_NOT_SETTLED": 409,
+                  "REVISION_CONFLICT": 409, "CONFLICT": 409, "ALIAS_CONFLICT": 409, "PAIRING_CONFLICT": 409,
+                  "BRIDGE_TOKEN_MISMATCH": 409, "BRIDGE_IN_USE": 409, "MACRO_TASK_NOT_SETTLED": 409,
                   "SESSION_NOT_INTEGRATED": 501, "SESSION_NOT_RECORDED": 404,
-                  "SESSION_DELETED": 410, "SESSION_INVALID_RECORD": 422, "SESSION_UNREADABLE": 500}
+                  "SESSION_DELETED": 410, "SESSION_INVALID_RECORD": 422, "SESSION_UNREADABLE": 500,
+                  "PLAN_EXPIRED": 409, "STORAGE_INCOMPLETE": 503, "WORKSPACE_UNSAFE": 409, "WORKSPACE_UNAVAILABLE": 409}
 
 SESSION_LONG = ("preview-run-a1", "att-a1-2")
 SESSION_VERY_LONG = ("preview-run-a1-h1", "att-h1-2")
 SESSION_RUNNING = ("preview-run-a3", "att-a3-1")
 SESSION_ROUTER = ("preview-run-a1-router", "att-router-a1")
+SESSION_ROUTER_DECISION = {
+    "callId": "router-submit-accepted",
+    "decision": {
+        "domainNodeId": "preview-domain-ui", "taskType": "change",
+        "buddyId": "dsh:deepseek-official:deepseek-flash:max", "note": "合成任务由 DeepSeek Flash 执行。",
+        "evidence": [{"kind": "modelProfile", "ref": "deepseek-flash"}],
+    },
+}
 SESSION_ROUTER_REVIEW = ("preview-run-a2-router-abstention", "att-router-a2-abstention")
 SESSION_CLAUDE = ("preview-run-b10", "att-b10-1")
 SESSION_ZCODE = ("preview-run-b1", "att-b1-2")
 SESSION_ZCODE_OLD = ("preview-run-b1", "att-b1-1")
 SESSION_DSH = ("preview-run-b9", "att-b9-2")
+SESSION_MACRO_REMOTE = ("preview-run-macro", "att-preview-run-macro")
 SESSION_PAIRS = (SESSION_LONG, SESSION_VERY_LONG, SESSION_RUNNING, SESSION_ROUTER, SESSION_ROUTER_REVIEW,
-                 SESSION_CLAUDE, SESSION_ZCODE, SESSION_ZCODE_OLD, SESSION_DSH)
+                 SESSION_CLAUDE, SESSION_ZCODE, SESSION_ZCODE_OLD, SESSION_DSH, SESSION_MACRO_REMOTE)
 SESSION_ERRORS = {
     ("preview-run-a2", "att-a2-1"): (501, "SESSION_NOT_INTEGRATED", "session.not-integrated",
                                        "Session projection is not integrated for this harness"),
@@ -347,13 +369,64 @@ EXECUTION_NODE_ID = "00000000-0000-4000-8000-000000000045"
 REMOTE_NODE_ID = "00000000-0000-4000-8000-000000000046"
 REVOKED_NODE_ID = "00000000-0000-4000-8000-000000000047"
 PREVIEW_BOARD_ID = "00000000-0000-4000-8000-000000000048"
-LOCAL_NODE = {"nodeId": EXECUTION_NODE_ID, "nodeName": "local", "userAlias": None, "alias": "local", "isLocal": True,
+REMOTE_BOARD_ID = "00000000-0000-4000-8000-000000000049"
+PREVIEW_BRIDGE_ID = "00000000-0000-4000-8000-000000000061"
+LOCAL_NODE = {"nodeId": EXECUTION_NODE_ID, "nodeName": f"node-{EXECUTION_NODE_ID[:4]}", "userAlias": "local",
+              "alias": "local", "isLocal": True, "accountScope": "shared", "peerBoardId": None, "bridgeId": None,
               "platform": "synthetic", "arch": "synthetic", "trustState": "active", "relayRoute": None,
               "createdAt": instant(0, 0), "updatedAt": instant(0, 0)}
-REMOTE_NODE = {**LOCAL_NODE, "nodeId": REMOTE_NODE_ID, "nodeName": "Windows lab", "alias": "Windows lab", "isLocal": False,
+REMOTE_NODE = {**LOCAL_NODE, "nodeId": REMOTE_NODE_ID, "nodeName": "Windows lab", "userAlias": None,
+               "alias": "Windows lab", "isLocal": False, "accountScope": "separate", "peerBoardId": REMOTE_BOARD_ID,
+               "bridgeId": PREVIEW_BRIDGE_ID,
                "platform": "Windows", "arch": "AMD64", "relayRoute": f"hmb-node-{REMOTE_NODE_ID}"}
 REVOKED_NODE = {**REMOTE_NODE, "nodeId": REVOKED_NODE_ID, "nodeName": "Retired runner", "alias": "Retired runner", "trustState": "revoked",
-                "relayRoute": f"hmb-node-{REVOKED_NODE_ID}"}
+                "relayRoute": f"hmb-node-{REVOKED_NODE_ID}", "accountScope": "shared", "peerBoardId": None, "bridgeId": None}
+
+BRIDGE_NODE_ID = "00000000-0000-4000-8000-000000000051"
+OFFLINE_NODE_ID = "00000000-0000-4000-8000-000000000052"
+TICKET_NODE_ID = "00000000-0000-4000-8000-000000000053"
+PREVIEW_BRIDGE = "https://bridge.synthetic.invalid"
+SECOND_BRIDGE_ID = "00000000-0000-4000-8000-000000000062"
+SECOND_BRIDGE = "https://bridge-two.synthetic.invalid"
+PREVIEW_SEED = "iroh://" + "5" * 64
+
+
+def extra_mesh_node(node_id: str, name: str, bridge_id: str) -> dict:
+    return {**REMOTE_NODE, "nodeId": node_id, "nodeName": name, "alias": name, "platform": "Linux", "arch": "x86_64",
+            "accountScope": "shared", "peerBoardId": None, "relayRoute": f"hmb-node-{node_id}", "bridgeId": bridge_id}
+
+
+MESH_NODES = (extra_mesh_node(BRIDGE_NODE_ID, "Singapore GPU", SECOND_BRIDGE_ID),
+              extra_mesh_node(OFFLINE_NODE_ID, "Lab ARM box", PREVIEW_BRIDGE_ID))
+REMOTE_WORKSPACES = tuple(
+    {"workspaceId": f"ws-{index:032x}", "nodeId": node["nodeId"], "nodeAlias": node["alias"],
+     "state": "active", "createdAt": instant(0, index)}
+    for index, node in enumerate((MESH_NODES[0], REMOTE_NODE), 1)
+)
+TICKET_PEER = {"nodeId": TICKET_NODE_ID, "nodeName": "Dev VM", "platform": "linux", "arch": "x86_64",
+               "boardId": "00000000-0000-4000-8000-000000000057", "contractVersion": "0.86.0",
+               "relayRoute": f"hmb-node-{TICKET_NODE_ID}"}
+INBOUND_PEER = {"boardId": REMOTE_BOARD_ID, "peerNodeId": REMOTE_NODE_ID, "peerNodeName": REMOTE_NODE["nodeName"],
+                "pairedAt": instant(8, 12), "state": "active", "activeCount": 1, "bridgeId": PREVIEW_BRIDGE_ID}
+INBOUND_EXECUTION = {
+    "boardId": REMOTE_BOARD_ID, "nodeId": EXECUTION_NODE_ID, "generation": 1,
+    "taskId": "00000000-0000-4000-8000-000000000058", "attemptId": "00000000-0000-4000-8000-000000000059",
+    "ledgerId": "00000000-0000-4000-8000-000000000060", "sourceNodeName": REMOTE_NODE["nodeName"],
+    "status": "running", "stopped": False, "cancelRequested": False, "stopInitiator": None, "terminationReason": None,
+    "acceptedAt": instant(9, 12), "startedAt": instant(9, 12, 5), "finishedAt": None,
+    "displayHarness": "codex", "displayModel": "gpt-5-codex",
+}
+
+
+def preview_nodes(multinode: bool, mesh: bool) -> tuple[dict, ...]:
+    if mesh:
+        return ({**LOCAL_NODE, "platform": "macOS", "arch": "ARM64"},
+                {**REMOTE_NODE, "accountScope": "shared"}, *MESH_NODES)
+    if multinode:
+        return (LOCAL_NODE, REMOTE_NODE, MESH_NODES[0], REVOKED_NODE)
+    return (LOCAL_NODE,)
+
+
 SERVICE_FIELDS = ("nodeId", "harness", "provider", "model")
 
 
@@ -363,22 +436,84 @@ def execution_target(state: PreviewState | None = None, run_id: str | None = Non
 
 
 def execution_node(state: PreviewState | None = None, run_id: str | None = None) -> dict:
+    if run_id in REMOTE_RUNS:
+        return REMOTE_NODE
     node_id = REMOTE_NODE_ID if state is not None and state.multinode and run_id == "preview-run-a1" else EXECUTION_NODE_ID
     return next(node for node in execution_nodes(state) if node["nodeId"] == node_id)
 
 
 def execution_nodes(state: PreviewState | None = None) -> list[dict]:
     if state is None or state.policy_db is None:
-        return [LOCAL_NODE.copy()] if state is None or not state.multinode else [node.copy() for node in (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE)]
+        return [LOCAL_NODE.copy()] if state is None else [node.copy() for node in preview_nodes(state.multinode, state.mesh_topology)]
     from hey_my_buddy.blackboard.store.db import execution_node_view, ordered_execution_nodes
     return [execution_node_view(row) for row in ordered_execution_nodes(state.policy_db)]
 
 
-def node_network(state: PreviewState | None = None) -> dict:
-    configured = state is not None and state.multinode
-    return {"configured": configured, "state": "online" if configured else "offline", "boardId": PREVIEW_BOARD_ID,
-            "relayId": f"hmb-board-{PREVIEW_BOARD_ID}" if configured else None,
-            "bridgeUrl": "https://bridge.synthetic.invalid" if configured else None}
+def _bridge_peers(state: PreviewState) -> dict[str, list[dict]]:
+    peers: dict[str, list[dict]] = {item["bridgeId"]: [] for item in state.mesh_bridges}
+
+    def peer(node_id, kind, rtt=None):
+        return {"nodeId": node_id, "relayId": f"hmb-node-{node_id}", "status": "Alive" if kind else "Dead",
+                "routeCount": 3 if kind else 0, "selectedPath": {
+                    "kind": kind, "rttMs": rtt, "sentBytes": 18_400_000, "receivedBytes": 7_100_000,
+                } if kind else None}
+
+    home, lab = PREVIEW_BRIDGE_ID, SECOND_BRIDGE_ID
+    if state.multinode:
+        peers.setdefault(home, []).append(peer(REMOTE_NODE_ID, "direct_ipv4", 1.4))
+        peers.setdefault(lab, []).append(peer(BRIDGE_NODE_ID, "bridge", 38.2))
+    if state.mesh_topology:
+        peers.setdefault(home, []).append(peer(OFFLINE_NODE_ID, None))
+    if state.discovery_paired:
+        peers.setdefault(home, []).append(peer(TICKET_NODE_ID, "direct_ipv6", 2.8))
+    return peers
+
+
+def bridge_views(state: PreviewState | None = None) -> list[dict]:
+    if state is None:
+        return []
+    def origin(item):
+        if not item.get('bridge'):
+            return None
+        url = urllib.parse.urlsplit(item['bridge'])
+        return f"{url.scheme}://{url.netloc.rsplit('@', 1)[-1]}"
+
+    peers = _bridge_peers(state)
+    return [{'bridgeId': item['bridgeId'], 'label': item.get('label'), 'configured': True, 'state': 'online',
+             'relayId': f'hmb-node-{EXECUTION_NODE_ID}', 'bridgeUrl': origin(item),
+             'seedUrl': PREVIEW_SEED, 'peers': peers.get(item['bridgeId'], []), 'lastError': None}
+            for item in state.mesh_bridges]
+
+
+def workspace_root_view(path: str | None) -> dict:
+    default_root = "/synthetic-preview/state/workspaces"
+    base = path.rstrip("/") + "/hmb" if path else default_root
+    units = len((base + "/w-aaaaaaaaaaaaaa-000001/work.removing").encode("utf-16-le")) // 2
+    warnings = []
+    if units > 120:
+        warnings.append("The managed removal path exceeds the recommended 120 Windows UTF-16 units.")
+    if path and (not path.isascii() or any(char.isspace() for char in path)):
+        warnings.append("Spaces or non-ASCII characters in the workspace root may affect scientific computing tools.")
+    return {"workspaceRoot": path, "defaultRoot": default_root, "defaultCacheRoot": "/synthetic-preview/state/r",
+            "windowsUtf16Units": units, "windowsRemainingUnits": 259 - units, "warnings": warnings}
+
+
+def nodes_live(state: PreviewState | None = None) -> dict:
+    bridges = bridge_views(state)
+    result = {"boardId": PREVIEW_BOARD_ID, 'bridges': bridges,
+              'c4': {'available': True, 'version': '0.9.0-rc.9', 'pinnedVersion': '0.9.0-rc.9',
+                     'minimumVersion': '0.9.0-rc.9', 'source': 'private'}, "inboundPeers": [],
+              "inboundExecutions": [], "activeExecutionsByNode": {}, "activeInvites": [], "authRevokedNodeIds": [],
+              "workspaceRoot": workspace_root_view(state.workspace_root if state is not None else None)}
+    if state is None or not bridges:
+        return result
+    state.active_invites = {key: invite for key, invite in state.active_invites.items()
+                            if invite['expiresAt'] > time.time()}
+    result['activeInvites'] = sorted(state.active_invites.values(), key=lambda invite: invite['expiresAt'])
+    if state.mesh_topology:
+        result["activeExecutionsByNode"] = {EXECUTION_NODE_ID: 1, REMOTE_NODE_ID: 1}
+    result.update(inboundPeers=list(state.inbound_peers.values()), inboundExecutions=list(state.inbound_executions.values()))
+    return result
 
 
 def buddy_view(identity: dict | None, state: PreviewState | None = None, run_id: str | None = None) -> dict | None:
@@ -471,12 +606,18 @@ def patch_for(run_id: str, paths: list[str]) -> dict:
             "changedPaths": list(paths)}
 
 
-def host_conclusion(conclusion_id: str, *, attempt_id: str | None, execution_status: str, note: str,
-                    artifact_id: str | None,
-                    actor: dict[str, str], created_at: str) -> dict:
-    """An ADR-018 Host conclusion: the recorded target outcome of a failed micro task."""
-    return {"conclusionId": conclusion_id, "attemptId": attempt_id, "executionStatus": execution_status,
-            "note": note, "reason": None, "artifactId": artifact_id, "actor": actor, "createdAt": created_at}
+def cancellation_record(cancellation_id: str, *, attempt_id: str | None, execution_status: str, note: str,
+                        artifact_id: str | None, actor: dict[str, str], created_at: str,
+                        reason: dict | None = None) -> dict:
+    """One terminal cancellation of a stopped micro task (`workflow_cancellations`)."""
+    return {"cancellationId": cancellation_id, "attemptId": attempt_id, "executionStatus": execution_status,
+            "note": note, "reason": reason, "artifactId": artifact_id, "actor": actor,
+            "createdAt": created_at}
+
+
+def interruption_record(*, actor: dict[str, str] | None, note: str | None) -> dict:
+    """One recorded interrupt request (`workflow.interrupted` and its helpers)."""
+    return {"eventId": 0, "actor": actor, "note": note}
 
 
 def span(span_id: str, kind: str, start: str, end: str | None, state: str, *, attempt_id: str | None = None,
@@ -518,17 +659,13 @@ ACTIVE_REQUEST = {
     "requestId": "req-a2-2", "decisionId": None, "routing": False, "state": "open",
     "createdAt": instant(9, 20), "decidedAt": None,
     "summary": "需要 Host 决定是否允许在合成预览中访问外部样例仓库（等待中）",
-    "attempted": "合成预览请求已执行到需要 Host 决定的位置",
-    "neededWork": ["由 Host 确认合成预览范围"], "expectedArtifacts": [],
-    "acceptance": "合成预览：仅检查渲染分支，不产生真实验收", "reason": None,
+    "reason": None,
 }
 LEAD_REQUEST = {
     "requestId": "req-b4-1", "decisionId": None, "routing": False, "state": "open",
     "createdAt": instant(7, 25), "decidedAt": None,
-    "summary": "需要 Lead 决定路径样例的核对范围",
-    "attempted": "已核对合成路径样例，等待 Lead 处理差异",
-    "neededWork": ["由 Lead 确定后续核对范围"], "expectedArtifacts": [],
-    "acceptance": "合成预览：只展示等待 Lead 的请求", "reason": None,
+    "summary": "请由 Lead 确定后续核对范围",
+    "reason": None,
 }
 def routing(decision_id: str, task_id: str, status: str, selected: dict | None, note: str,
             constraints: dict, *,
@@ -625,9 +762,10 @@ def run(run_id: str, *, project: str | None, title: str | None, title_source: st
         continuation_count: int = 0, expected_seconds: int = 1800,
         model_response_wait_seconds: int | None = None, revision: int = 3,
         delegation_authority: bool = False,
-        conclusion: dict | None = None, messages: list[dict] | None = None,
+        messages: list[dict] | None = None,
         continuations: list[dict] | None = None, activity: dict | None = None,
-        cancellation: dict | None = None, checkout: str = "worktree", access: str = "write") -> dict:
+        cancellation: dict | None = None, interruption: dict | None = None,
+        checkout: str = "worktree", access: str = "write") -> dict:
     return {
         "runId": run_id, "parentRunId": parent, "group": group, "project": project, "title": title,
         "titleSource": title_source, "task": task_text, "createdAt": created, "updatedAt": updated,
@@ -643,9 +781,10 @@ def run(run_id: str, *, project: str | None, title: str | None, title_source: st
            else {"expectedSeconds": expected_seconds}),
         "revision": revision,
         "delegationAuthority": delegation_authority,
-        "hostConclusion": conclusion, "messages": messages or [], "continuations": continuations or [],
+        "messages": messages or [], "continuations": continuations or [],
         "activity": activity,
         "cancellation": cancellation,
+        "interruption": interruption,
         "checkout": checkout, "access": access,
         "kind": ("decision" if adapter == "decision" else "execution") if not micro_task else "micro-task",
     }
@@ -819,7 +958,6 @@ def input_rejection_runs() -> list[dict]:
             state="awaiting-host", status="failed", category="host", buddy=buddy, result=True,
             active_request={"requestId": request_id, "decisionId": None, "routing": False, "state": "open",
                             "summary": "Synthetic input rejection", "reason": explanation, "inputFailure": failure,
-                            "attempted": None, "neededWork": [], "expectedArtifacts": [], "acceptance": None,
                             "createdAt": instant(1, 42), "decidedAt": None},
             attempts=[attempt(attempt_id, 1, "finished", True, instant(1, 41), instant(1, 42), buddy,
                               error="Synthetic input rejection", disposition="attention", result_status="failed",
@@ -1019,7 +1157,6 @@ def build_runs() -> dict[str, dict]:
             category="host", buddy=None, routing=ROUTING_A4,
             active_request={"requestId": "req-a4-cooling", "decisionId": ROUTING_A4["decisionId"], "routing": True,
                             "state": "open", "summary": None, "reason": ROUTING_A4["reason"],
-                            "attempted": None, "neededWork": [], "expectedArtifacts": [], "acceptance": None,
                             "createdAt": instant(9, 44), "decidedAt": None},
             spans=[span("host:req-a4-cooling", "host", instant(9, 44), None, "open",
                         request_id="req-a4-cooling")],
@@ -1065,7 +1202,7 @@ def build_runs() -> dict[str, dict]:
         run("preview-run-b1-h1", project="beta", group=MACRO_B, lead_owner=("preview-run-b1", "turn-att-b1-1"),
             title="整理 macOS 与 Windows 沙箱规则差异清单", title_source="title",
             task_text="整理两个平台的沙箱规则差异清单。",
-            created=instant(3, 10), updated=instant(3, 25), state="concluded", status="concluded",
+            created=instant(3, 10), updated=instant(3, 25), state="cancelled", status="cancelled",
             category="ended", buddy=CFG_GLM, result=True,
 
             spans=[
@@ -1082,25 +1219,25 @@ def build_runs() -> dict[str, dict]:
                               usage=usage("zcode-native", 2500, 1500, 300),
                               stop_initiator="lead", cancel_requested_at=instant(3, 24, 30),
                               grace_deadline=instant(3, 25, 15), result_status="cancelled", termination_reason="wrap-up")],
-            cancellation={"actor": {"role": "lead", "id": "preview-run-b1"}, "note": "Lead 接手剩余工作"},
+            interruption=interruption_record(actor={"role": "lead", "id": "preview-run-b1"}, note="Lead 接手剩余工作"),
             artifacts=[artifact("art-b1h-partial", "att-b1h-1", "/synthetic-preview/diffs/b1h.partial.diff",
                                 ["harnesses/dsh/plugins/sandbox-rules.md"],
                                 kind="partial-output", partial=True, verified=False, final=False,
                                 cumulative_patch=patch_for("preview-run-b1-h1",
                                                            ["harnesses/dsh/plugins/sandbox-rules.md"]))],
-            conclusion=host_conclusion("preview-conclusion-b1-h1", attempt_id="att-b1h-1",
-                                       execution_status="cancelled",
+            cancellation=cancellation_record("preview-conclusion-b1-h1", attempt_id="att-b1h-1",
+                                       execution_status="interrupted",
                                        note="synthetic preview cancellation: Lead cancelled the micro task",
                                        artifact_id="art-b1h-partial",
                                        actor={"role": "lead", "id": "preview-run-b1"}, created_at=instant(3, 25)),
             markers=[marker(instant(3, 10), "dispatch", actor={"role": "lead", "id": "preview-run-b1"}),
-                     marker(instant(3, 24, 30), "cancel", actor={"role": "lead", "id": "preview-run-b1"}, stopInitiator="lead", note="Lead 接手剩余工作"),
-                     marker(instant(3, 26), "conclude", actor={"role": "lead", "id": "preview-run-b1"}, state="cancelled")]),
+                     marker(instant(3, 24, 30), "interrupt", actor={"role": "lead", "id": "preview-run-b1"}, stopInitiator="lead", note="Lead 接手剩余工作"),
+                     marker(instant(3, 26), "cancel", actor={"role": "lead", "id": "preview-run-b1"}, state="interrupted")]),
         run("preview-run-b2", project="beta", group=MACRO_B,
             lead_owner=("preview-run-b1", "turn-att-b1-2"),
             title="封存配额耗尽时的部分输出", title_source="title",
             task_text="排查执行器在配额耗尽后仍未封存部分输出的路径，并补齐封存记录。",
-            created=instant(6, 5), updated=instant(6, 26), state="concluded", status="concluded",
+            created=instant(6, 5), updated=instant(6, 26), state="cancelled", status="cancelled",
             category="ended", buddy=CFG_GLM, result=True,
 
             spans=[
@@ -1115,12 +1252,12 @@ def build_runs() -> dict[str, dict]:
                                                         "providerRejection": {"code": "quota-exceeded", "rejectionPhase": "during-model"}},
                               usage=usage("zcode-native", None, None, 4200))],
             markers=[marker(instant(6, 5), "dispatch", actor={"role": "lead", "id": "preview-run-b1"}),
-                     marker(instant(6, 26), "conclude", actor={"role": "lead", "id": "preview-run-b1"}, state="failed")],
+                     marker(instant(6, 26), "cancel", actor={"role": "lead", "id": "preview-run-b1"}, state="failed")],
             artifacts=[artifact("art-b2-partial", "att-b2-1", "/synthetic-preview/diffs/b2.partial.diff",
                                 ["harnesses/dsh/plugins/quota.js"],
                                 kind="partial-output", partial=True, verified=False, final=False,
                                 cumulative_patch=patch_for("preview-run-b2", ["harnesses/dsh/plugins/quota.js"]))],
-            conclusion=host_conclusion("preview-conclusion-b2", attempt_id="att-b2-1",
+            cancellation=cancellation_record("preview-conclusion-b2", attempt_id="att-b2-1",
                                        execution_status="failed", note=QUOTA_ERROR,
                                        artifact_id="art-b2-partial",
                                        actor={"role": "lead", "id": "preview-run-b1"},
@@ -1182,10 +1319,10 @@ def build_runs() -> dict[str, dict]:
         run("preview-run-b6", project="beta", group=MACRO_B,
             lead_owner=("preview-run-b3", "turn-att-b3-1"), title="停止重复的路径核对", title_source="title",
             task_text="核对重复的路径样例，Lead 确认范围重复后停止。",
-            created=instant(7, 13), updated=instant(7, 19), state="cancelled", status="cancelled",
+            created=instant(7, 13), updated=instant(7, 19), state="interrupted", status="interrupted",
             category="ended", buddy=CFG_GLM, result=True,
 
-            cancellation={"actor": {"role": "lead", "id": "preview-run-b3"}, "note": "路径样例与已有核对重复"},
+            interruption=interruption_record(actor={"role": "lead", "id": "preview-run-b3"}, note="路径样例与已有核对重复"),
             spans=[span("execution:att-b6-1", "execution", instant(7, 14), instant(7, 19), "finished",
                         attempt_id="att-b6-1", buddy=CFG_GLM, confirmed=True, generation=1,
                         turn_index=1, result_status="cancelled")],
@@ -1194,7 +1331,7 @@ def build_runs() -> dict[str, dict]:
                               usage=usage("zcode-native", 1800, 500, 200),
                               stop_initiator="lead", cancel_requested_at=instant(7, 18, 30), grace_deadline=instant(7, 19, 15))],
             markers=[marker(instant(7, 13), "dispatch", actor={"role": "lead", "id": "preview-run-b3"}),
-                     marker(instant(7, 18, 30), "cancel", actor={"role": "lead", "id": "preview-run-b3"},
+                     marker(instant(7, 18, 30), "interrupt", actor={"role": "lead", "id": "preview-run-b3"},
                             stopInitiator="lead", note="路径样例与已有核对重复")]),
         run("preview-run-b9", project="beta", group=MACRO_B,
             lead_owner=("preview-run-b3", "turn-att-b3-1"), title="核对路径样例编码", title_source="title",
@@ -1238,9 +1375,9 @@ def build_runs() -> dict[str, dict]:
         # process is confirmed gone while the owned execution is still wrapping up.
         run("preview-run-b7", project="beta", group=MACRO_B,
             title="Lead 停止平台核对", title_source="title", task_text="协调另一批平台核对并停止名下的微任务。",
-            created=instant(9, 44), updated=instant(9, 59, 50), state="cancelled", status="cancelled",
+            created=instant(9, 44), updated=instant(9, 59, 50), state="interrupted", status="interrupted",
             category="ended", buddy=CFG_CODEX, delegation_authority=True, result=True,
-            cancellation={"actor": host_actor(), "note": "停止本批平台核对"},
+            interruption=interruption_record(actor=host_actor(), note="停止本批平台核对"),
             spans=[span("execution:att-b7-1", "execution", instant(9, 45), instant(9, 59, 50), "finished",
                         attempt_id="att-b7-1", buddy=CFG_CODEX, confirmed=True, generation=1,
                         turn_index=1, result_status="cancelled")],
@@ -1250,14 +1387,14 @@ def build_runs() -> dict[str, dict]:
                               termination_reason="wrap-up", stop_initiator="host",
                               cancel_requested_at=instant(9, 59, 40), grace_deadline=instant(10, 0, 25))],
             markers=[marker(instant(9, 44), "dispatch", actor=host_actor()),
-                     marker(instant(9, 59, 40), "cancel", actor=host_actor(),
+                     marker(instant(9, 59, 40), "interrupt", actor=host_actor(),
                             stopInitiator="host", note="停止本批平台核对")]),
         run("preview-run-b8", project="beta", group=MACRO_B,
             lead_owner=("preview-run-b7", "turn-att-b7-1"), title="等待平台核对停止", title_source="title",
             task_text="核对平台样例，停止后须交回真实的进程退出证据。",
-            created=instant(9, 46), updated=instant(9, 59, 40), state="cancelled", status="cancelling",
+            created=instant(9, 46), updated=instant(9, 59, 40), state="interrupted", status="cancelling",
             category="active", buddy=CFG_GLM, shutdown_confirmed=False,
-            cancellation={"actor": {"role": "lead", "id": "preview-run-b7"}, "note": "Lead 停止这条平台核对"},
+            interruption=interruption_record(actor={"role": "lead", "id": "preview-run-b7"}, note="Lead 停止这条平台核对"),
             spans=[span("execution:att-b8-1", "execution", instant(9, 47), None, "executing",
                         attempt_id="att-b8-1", buddy=CFG_GLM, confirmed=False, generation=1, turn_index=1)],
             attempts=[attempt("att-b8-1", 1, "executing", False, instant(9, 47), None, CFG_GLM,
@@ -1266,7 +1403,7 @@ def build_runs() -> dict[str, dict]:
                               grace_deadline=instant(10, 0, 15))],
             messages=[message("inq-b8-checkpoint", "att-b8-1", "请在下次检查点报告当前平台核对进度。", created=instant(9, 50), state="queued", delivery_mode="cooperative-checkpoint")],
             markers=[marker(instant(9, 46), "dispatch", actor={"role": "lead", "id": "preview-run-b7"}),
-                     marker(instant(9, 59, 30), "cancel", actor={"role": "lead", "id": "preview-run-b7"},
+                     marker(instant(9, 59, 30), "interrupt", actor={"role": "lead", "id": "preview-run-b7"},
                             stopInitiator="lead", note="Lead 停止这条平台核对")]),
         run(STANDALONE, project="beta", delegation_authority=True,
             title="修复标题回退在 CRLF 输入下的显示", title_source="task",
@@ -1307,8 +1444,8 @@ def build_runs() -> dict[str, dict]:
             markers=[marker(instant(5, 6), "dispatch", actor=host_actor()),
                      marker(instant(5, 25), "reject", actor=host_actor(), artifact_id="art-c1h", verdict="rejected")],
             artifacts=[artifact("art-c1h", "att-c1h-1", "/synthetic-preview/diffs/c1h.diff", ["apps/console/src/task-title.ts"])]),
-        # A synthetic deletion target with open failures/cancellations and a
-        # concluded failure for comparing their state counts and detail heads.
+        # A synthetic deletion target with open failures/interrupts and a
+        # cancelled failure for comparing their state counts and detail heads.
         run("preview-run-d1", project="alpha", group=MACRO_C, title="合成删除核对已完成", title_source="title",
             task_text="只核对虚构的删除范围，不接触任何真实文件或会话。",
             created=instant(1, 0), updated=instant(1, 20), state="accepted", status="completed",
@@ -1330,7 +1467,7 @@ def build_runs() -> dict[str, dict]:
             markers=[marker(instant(1, 15), "dispatch", actor=host_actor())]),
         run("preview-run-d3", project="alpha", group=MACRO_C, title="取消后等待 Host 处理", title_source="title",
             task_text="核对尚未由 Host 结束的取消。",
-            created=instant(1, 17), updated=instant(1, 22), state="cancelled", status="cancelled",
+            created=instant(1, 17), updated=instant(1, 22), state="interrupted", status="interrupted",
             category="host", buddy=CFG_CODEX, result=True,
             spans=[span("execution:att-d3-1", "execution", instant(1, 18), instant(1, 22), "finished",
                         attempt_id="att-d3-1", buddy=CFG_CODEX, confirmed=True, generation=1,
@@ -1339,23 +1476,23 @@ def build_runs() -> dict[str, dict]:
                               result="合成预览：已停止，等待 Host 处理。", result_status="cancelled",
                               termination_reason="wrap-up", stop_initiator="host",
                               cancel_requested_at=instant(1, 21), grace_deadline=instant(1, 23))],
-            cancellation={"actor": host_actor(), "note": "停止这次核对"},
+            interruption=interruption_record(actor=host_actor(), note="停止这次核对"),
             markers=[marker(instant(1, 17), "dispatch", actor=host_actor()),
-                     marker(instant(1, 21), "cancel", actor=host_actor(), stopInitiator="host")]),
+                     marker(instant(1, 21), "interrupt", actor=host_actor(), stopInitiator="host")]),
         run("preview-run-d4", project="alpha", group=MACRO_C, title="Host 已结束的失败", title_source="title",
             task_text="核对已由 Host 结束的失败。",
-            created=instant(1, 18), updated=instant(1, 24), state="concluded", status="concluded",
+            created=instant(1, 18), updated=instant(1, 24), state="cancelled", status="cancelled",
             category="ended", buddy=CFG_GLM, result=True,
             spans=[span("execution:att-d4-1", "execution", instant(1, 19), instant(1, 23), "finished",
                         attempt_id="att-d4-1", buddy=CFG_GLM, confirmed=True, generation=1,
                         turn_index=1, result_status="failed", error="Synthetic execution failure")],
             attempts=[attempt("att-d4-1", 1, "finished", True, instant(1, 19), instant(1, 23), CFG_GLM,
                               result="合成预览：执行失败。", error="Synthetic execution failure", result_status="failed")],
-            conclusion=host_conclusion("preview-conclusion-d4", attempt_id="att-d4-1", execution_status="failed",
+            cancellation=cancellation_record("preview-conclusion-d4", attempt_id="att-d4-1", execution_status="failed",
                                        note="Host 已结束这次失败。", artifact_id=None,
                                        actor=host_actor(), created_at=instant(1, 24)),
             markers=[marker(instant(1, 18), "dispatch", actor=host_actor()),
-                     marker(instant(1, 24), "conclude", actor=host_actor(), state="failed")]),
+                     marker(instant(1, 24), "cancel", actor=host_actor(), state="failed")]),
     ]
     runs.extend(input_rejection_runs())
     # Concluded micro tasks retain their execution outcomes.
@@ -1373,8 +1510,8 @@ def build_runs() -> dict[str, dict]:
                      marker(instant(1, 36), "accept", actor=host_actor(), verdict="accepted")]),
         run("preview-run-d5-h1", project="alpha", group=MACRO_C,
             title="已作结论的失败微任务", title_source="title", task_text="保留失败结果与 Host 结论。",
-            created=instant(1, 26), updated=instant(1, 30), state="concluded", status="concluded",
-            conclusion=host_conclusion("conclusion-d5-1", attempt_id="att-d5h1-1", execution_status="failed",
+            created=instant(1, 26), updated=instant(1, 30), state="cancelled", status="cancelled",
+            cancellation=cancellation_record("conclusion-d5-1", attempt_id="att-d5h1-1", execution_status="failed",
                                        note="合成预览结论", artifact_id=None, actor=host_actor(), created_at=instant(1, 30)),
             category="ended", buddy=CFG_GLM, result=True,
             spans=[span("execution:att-d5h1-1", "execution", instant(1, 27), instant(1, 30), "finished",
@@ -1383,11 +1520,12 @@ def build_runs() -> dict[str, dict]:
             attempts=[attempt("att-d5h1-1", 1, "finished", True, instant(1, 27), instant(1, 30), CFG_GLM,
                               result="合成预览：执行失败。", error="Synthetic execution failure",
                               result_status="failed", turn_state="failed")],
-            markers=[marker(instant(1, 26), "dispatch", actor=host_actor())]),
+            markers=[marker(instant(1, 26), "dispatch", actor=host_actor()),
+                     marker(instant(1, 30), "cancel", actor=host_actor(), state="failed")]),
         run("preview-run-d5-h2", project="alpha", group=MACRO_C,
             title="已作结论的取消微任务", title_source="title", task_text="保留取消结果与 Host 结论。",
-            created=instant(1, 26, 30), updated=instant(1, 31), state="concluded", status="concluded",
-            conclusion=host_conclusion("conclusion-d5-2", attempt_id="att-d5h2-1", execution_status="cancelled",
+            created=instant(1, 26, 30), updated=instant(1, 31), state="cancelled", status="cancelled",
+            cancellation=cancellation_record("conclusion-d5-2", attempt_id="att-d5h2-1", execution_status="interrupted",
                                        note="合成预览结论", artifact_id=None, actor=host_actor(), created_at=instant(1, 31)),
             category="ended", buddy=CFG_GLM, result=True,
             spans=[span("execution:att-d5h2-1", "execution", instant(1, 28), instant(1, 31), "finished",
@@ -1396,7 +1534,21 @@ def build_runs() -> dict[str, dict]:
             attempts=[attempt("att-d5h2-1", 1, "finished", True, instant(1, 28), instant(1, 31), CFG_GLM,
                               result="合成预览：执行已取消。", result_status="cancelled",
                               termination_reason="wrap-up", turn_state="failed")],
-            markers=[marker(instant(1, 26, 30), "dispatch", actor=host_actor())]),
+            markers=[marker(instant(1, 26, 30), "dispatch", actor=host_actor()),
+                     marker(instant(1, 31), "cancel", actor=host_actor(), state="interrupted")]),
+        run("preview-run-d6", project="alpha", group=MACRO_C,
+            title="已交付后取消的核对", title_source="title", task_text="保留已交付结果与 Host 取消决定。",
+            created=instant(1, 32), updated=instant(1, 36), state="cancelled", status="cancelled",
+            cancellation=cancellation_record("conclusion-d6", attempt_id="att-d6-1", execution_status="delivered",
+                                       note="合成预览结论", artifact_id="art-d6", actor=host_actor(), created_at=instant(1, 36)),
+            category="ended", buddy=CFG_GLM, result=True,
+            spans=[span("execution:att-d6-1", "execution", instant(1, 32), instant(1, 35), "finished",
+                        attempt_id="att-d6-1", buddy=CFG_GLM, confirmed=True, generation=1, turn_index=1)],
+            attempts=[attempt("att-d6-1", 1, "finished", True, instant(1, 32), instant(1, 35), CFG_GLM,
+                              result="合成预览：已交付结果。")],
+            artifacts=[artifact("art-d6", "att-d6-1", "/synthetic-preview/diffs/d6.diff", ["synthetic/delivered-result.txt"])],
+            markers=[marker(instant(1, 32), "dispatch", actor=host_actor()),
+                     marker(instant(1, 36), "cancel", actor=host_actor(), state="delivered")]),
     ])
     # Internal routing rows: real task history, never macro task rows.
     for owner, record in (("preview-run-a1", ROUTING_A1), ("preview-run-a2", ROUTING_A2),
@@ -1452,6 +1604,23 @@ def build_runs() -> dict[str, dict]:
                                     generation=1, disposition="completed", turn_index=1)],
                         artifacts=[result_artifact(artifact_id, run_id, attempt_id, access=access)],
                         markers=[marker(start, "dispatch", actor=host_actor())]))
+    for checkout, run_id, title, project in zip(
+        ("macro", "scratch", "none"), REMOTE_RUNS,
+        ("远端宏任务计算", "远端临时计算", "已归档的远端微任务"), ("folder", "folder", "retired"),
+    ):
+        start, end = instant(-21, 0), instant(-21, 2)
+        attempt_id, artifact_id = f"att-{run_id}", f"result-{run_id}"
+        runs.append(run(run_id, project=project, group=MACRO_REMOTE if checkout == "macro" else None,
+                        title=title, title_source="title", task_text=title, created=start, updated=end,
+                        state="accepted", status="completed", category="ended", accepted=end,
+                        buddy=CFG_CODEX, result=True, checkout=checkout,
+                        attempts=[attempt(attempt_id, 1, "finished", True, start, end, CFG_CODEX, result="合成固定结果。")],
+                        spans=[span(f"execution:{attempt_id}", "execution", start, end, "finished",
+                                    attempt_id=attempt_id, buddy=CFG_CODEX, confirmed=True,
+                                    generation=1, disposition="completed", turn_index=1)],
+                        artifacts=[result_artifact(artifact_id, run_id, attempt_id, access="write")],
+                        markers=[marker(start, "dispatch", actor=host_actor()),
+                                 marker(end, "accept", actor=host_actor(), artifact_id=artifact_id, verdict="accepted")]))
     for source, minute in (("commits", 34), ("patch", 42)):
         run_id = f"preview-run-git-{source}"
         attempt_id = f"att-git-{source}-1"
@@ -1515,10 +1684,11 @@ def index_runs(runs: list[dict]) -> dict:
                 entry["category"] = "active" if by_id[root]["leadOwner"] else "host"
             elif entry["status"] in ("queued", "running", "cancelling", "reconciliation-needed"):
                 entry["category"] = "active"
-            elif entry["state"] in ("failed", "cancelled"):
+            elif entry["state"] in ("failed", "interrupted"):
                 entry["category"] = "active" if by_id[root]["leadOwner"] else "host"
         entry["requestId"] = entry.get("requestId") or f"request-{entry['runId']}"
-        entry["cwd"] = (PROJECTS[entry["project"]]["path"] if entry["checkout"] == "none"
+        entry["cwd"] = ("." if entry["runId"] in REMOTE_RUNS else
+                        PROJECTS[entry["project"]]["path"] if entry["checkout"] == "none"
                         else f"/synthetic-preview/checkouts/{entry['runId']}")
         project = PROJECTS[entry["project"]] if entry["project"] else None
         routing_owner = by_id[entry["parentRunId"]] if entry["adapter"] == "decision" else None
@@ -1558,6 +1728,11 @@ def index_runs(runs: list[dict]) -> dict:
     for number, (run_id, item) in enumerate(sequence, start=1):
         item["seq"] = number
         item["runId"] = run_id
+    for entry in runs:
+        interruption = entry.get("interruption")
+        if interruption is not None and not interruption.get("eventId"):
+            marker = next((item for item in entry["markers"] if item["kind"] == "interrupt"), None)
+            interruption["eventId"] = marker["seq"] if marker is not None else 0
     activity = {entry["runId"]: (0, entry["createdAt"]) for entry in runs}
     for run_id, item in sequence:
         activity[run_id] = (item["seq"], item["at"])
@@ -1597,6 +1772,9 @@ MACRO_TASKS = {
     MACRO_DELIVERY: {"title": "校验导入", "goal": {"body": "核对 Worker 提交和固定补丁的交付来源。",
                                                   "revision": 1, "createdAt": instant(9, 0)},
                      "project": "alpha", "createdAt": instant(9, 0)},
+    MACRO_REMOTE: {"title": "远端工作区核对", "goal": {"body": "验证远端计算的固定结果。",
+                                                  "revision": 1, "createdAt": instant(-21, 0)},
+                   "project": "folder", "createdAt": instant(-21, 0)},
 }
 
 
@@ -1612,13 +1790,29 @@ FIXTURES = build_runs()
 class PreviewState:
     """One synthetic case's volatile control state, never a connection to a board."""
 
-    def __init__(self, *, multinode=False):
+    def __init__(self, *, multinode=False, mesh_topology=False):
         self.multinode = multinode
+        self.mesh_topology = mesh_topology
+        self.autostart_enabled = False
+        self.mesh_bridges = ([
+            {'bridgeId': PREVIEW_BRIDGE_ID, 'label': 'Home Bridge', 'bridge': PREVIEW_BRIDGE,
+             'bridgeToken': 'synthetic-preview-token', 'clusterSecret': 'f' * 64, 'seeds': [PREVIEW_SEED]},
+            {'bridgeId': SECOND_BRIDGE_ID, 'label': 'Lab Bridge', 'bridge': SECOND_BRIDGE,
+             'bridgeToken': 'synthetic-preview-token-2', 'clusterSecret': 'a' * 64, 'seeds': [PREVIEW_SEED]},
+        ] if multinode else [])
+        self.discovery_paired = False
+        self.active_invites = {}
+        self.inbound_peers = {REMOTE_BOARD_ID: INBOUND_PEER.copy()} if mesh_topology else {}
+        self.inbound_executions = {INBOUND_EXECUTION["attemptId"]: INBOUND_EXECUTION.copy()} if mesh_topology else {}
         self.deleted: dict[str, dict] = {}
         self.removed_runs: set[str] = set()
         self.quota_receipts: dict[tuple[str, str], tuple[dict, dict]] = {}
         self.node_changes = 0
         self.harness_paths: dict[tuple[str, str], str | None] = {}
+        self.workspace_root: str | None = None
+        self.storage_plans: dict[str, dict] = {}
+        self.storage_receipts: dict[str, dict] = {}
+        self.cleared_storage: set[str] = set()
         self.work_control_receipts: dict[str, tuple[str, dict, dict]] = {}
         self.policy_receipts: dict[str, tuple[bytes, dict]] = {}
         self.policy_db: sqlite3.Connection | None = None
@@ -1642,13 +1836,14 @@ def projected_run(entry: dict, state: PreviewState | None) -> dict:
         return {**entry, "state": "delivered", "status": "completed", "category": "review"}
     if entry["runId"] not in state.ended_runs:
         return entry
-    conclusion = host_conclusion(f"console-end-{entry['runId']}",
-                                 attempt_id=entry["attempts"][-1]["attemptId"] if entry["attempts"] else None,
-                                 execution_status="failed" if entry["state"] == "failed" else "cancelled", note="", artifact_id=None,
-                                 actor={"role": "console", "id": SYNTHETIC_SESSION_ID}, created_at=OBSERVED_AT)
-    conclusion["reason"] = {"code": "macro-task-ended", "params": {}}
-    return {**entry, "state": "concluded", "status": "cancelled" if entry["status"] in ("queued", "running", "cancelling", "reconciliation-needed") else entry["status"], "category": "ended",
-            "hostConclusion": conclusion}
+    underlying = entry["state"] if entry["state"] in ("failed", "interrupted", "awaiting-host", "delivered") else "interrupted"
+    cancellation = cancellation_record(f"console-end-{entry['runId']}",
+                                       attempt_id=entry["attempts"][-1]["attemptId"] if entry["attempts"] else None,
+                                       execution_status=underlying, note="", artifact_id=None,
+                                       reason={"code": "macro-task-ended", "params": {}},
+                                       actor={"role": "console", "id": SYNTHETIC_SESSION_ID}, created_at=OBSERVED_AT)
+    return {**entry, "state": "cancelled", "status": "cancelled", "category": "ended",
+            "cancellation": cancellation}
 
 
 def fixture_run(run_id: str, state: PreviewState | None = None) -> dict:
@@ -1838,9 +2033,7 @@ def session_events(pair: tuple[str, str]) -> list[dict]:
                               title="StructuredOutput", kind="other", status="in_progress",
                               rawInput={"outcome": {"disposition": "completed",
                                                     "summary": "独立核对完成：路径示例与说明一致。",
-                                                    "artifacts": ["docs/reference/path-guide.md"],
-                                                    "decisions": ["保留相对路径示例。"],
-                                                    "remaining": [], "request": None}}),
+                                                    "needed": None}}),
                 session_event(attempt_id, "tool_call_update", toolCallId="claude-structured-output",
                               status="in_progress"),
                 session_event(attempt_id, "tool_call_update", toolCallId="claude-structured-output",
@@ -1881,14 +2074,22 @@ def session_events(pair: tuple[str, str]) -> list[dict]:
                               content=session_text("合成平台路径的编码是否一致？")),
                 session_event(attempt_id, "agent_message_chunk",
                               content=session_text("一致。合成样例里的路径可以正常读取。"))]
+    if pair == SESSION_MACRO_REMOTE:
+        return [session_event(attempt_id, "agent_message_chunk", content=session_text("远端计算完成，固定结果已交付。"))]
     if pair == SESSION_ROUTER:
+        title = "mcp__hey_my_buddy_snapshot__submit_decision"
+        accepted_id = SESSION_ROUTER_DECISION["callId"]
         return [session_event(attempt_id, "user_message_chunk",
                               content=session_text("ROLE: Router buddy\n为合成任务选择执行 buddy。")),
-                session_event(attempt_id, "agent_message_chunk",
-                              content=session_text(json.dumps({"domainNodeId": "preview-domain-ui", "taskType": "change", "buddyId": "dsh:deepseek-official:deepseek-flash:max",
-                                                               "note": "合成任务由 DeepSeek Flash 执行。",
-                                                               "evidence": ["符合本次合成路由约束。"]},
-                                                              ensure_ascii=False)))]
+                session_event(attempt_id, "tool_call", toolCallId="router-submit-rejected", title=title,
+                              kind="other", status="in_progress", rawInput={"buddyId": "outside-candidates"}),
+                session_event(attempt_id, "tool_call_update", toolCallId="router-submit-rejected", status="failed",
+                              rawOutput={"response": {"error": {"code": "router-out-of-bounds", "remainingRetries": 3}}}),
+                session_event(attempt_id, "tool_call", toolCallId=accepted_id, title=title,
+                              kind="other", status="in_progress", rawInput=SESSION_ROUTER_DECISION["decision"]),
+                session_event(attempt_id, "tool_call_update", toolCallId=accepted_id, status="completed",
+                              rawOutput={"response": {"data": {"accepted": True}}}),
+                session_event(attempt_id, "agent_message_chunk", content=session_text("Done."))]
     if pair == SESSION_ROUTER_REVIEW:
         return [session_event(attempt_id, "user_message_chunk",
                               content=session_text("ROLE: Router buddy\nReview the synthetic Claude-only routing request.")),
@@ -1937,6 +2138,10 @@ def session_coverage(pair: tuple[str, str]) -> dict:
 
 def session_page(pair: tuple[str, str], params: dict[str, int], state: PreviewState) -> dict:
     """Page by JSONL byte boundaries, with bounded future appends for the running fixture."""
+    metadata = {"state": "running" if pair == SESSION_RUNNING else "ended",
+                "coverage": session_coverage(pair), "stopped": None}
+    if pair == SESSION_ROUTER:
+        metadata["acceptedDecision"] = SESSION_ROUTER_DECISION
     events = session_events(pair) + (state.session_appends if pair == SESSION_RUNNING else [])
     start = len(session_line(SESSION_HEADER))
     boundaries = [start]
@@ -1945,8 +2150,7 @@ def session_page(pair: tuple[str, str], params: dict[str, int], state: PreviewSt
     cursor = params.get("before", params.get("after"))
     if cursor == 0:
         if "before" in params:
-            return {"state": "running" if pair == SESSION_RUNNING else "ended", "coverage": session_coverage(pair),
-                    "events": [], "before": 0, "after": 0, "hasEarlier": False, "stopped": None}
+            return {**metadata, "events": [], "before": 0, "after": 0, "hasEarlier": False}
         cursor = start
     if cursor is not None and cursor not in boundaries:
         raise PreviewError("INVALID_ARGUMENT", "Session offset is outside the event area or not a line boundary")
@@ -1967,9 +2171,8 @@ def session_page(pair: tuple[str, str], params: dict[str, int], state: PreviewSt
     else:
         last = boundaries.index(cursor) if cursor is not None else len(events)
         first = max(0, last - limit)
-    return {"state": "running" if pair == SESSION_RUNNING else "ended", "coverage": session_coverage(pair),
-            "events": events[first:last], "before": boundaries[first], "after": boundaries[last],
-            "hasEarlier": first > 0, "stopped": None}
+    return {**metadata, "events": events[first:last], "before": boundaries[first], "after": boundaries[last],
+            "hasEarlier": first > 0}
 
 
 def session_read(task_id: str, attempt_id: str, params: dict[str, int], state: PreviewState) -> dict:
@@ -1995,12 +2198,10 @@ def deletion_scope(group: str) -> dict:
     return {
         "artifacts": {"count": len({item["artifactId"] for entry in entries for item in artifact_views(entry)}),
                       "bytes": 16384 if group == MACRO_C else 0 if group == MACRO_EMPTY else None},
-        "sessions": {"count": {MACRO_A: 7, MACRO_B: 9, MACRO_C: 1, MACRO_INPUT: 0, STANDALONE_GROUP: 2,
-                               MACRO_PALETTE: 0, MACRO_EMPTY: 0, MACRO_FOLDER: 0, MACRO_DELIVERY: 0}[group],
+        "sessions": {"count": {MACRO_A: 7, MACRO_B: 9, MACRO_C: 1, STANDALONE_GROUP: 2, MACRO_REMOTE: 1}.get(group, 0),
                      "bytes": 0 if group == MACRO_EMPTY else None},
-        "checkouts": sum(entry["checkout"] != "none" for entry in entries),
-        "gitRefs": {MACRO_A: 15, MACRO_B: 27, MACRO_C: 0, MACRO_INPUT: 0, STANDALONE_GROUP: 6,
-                    MACRO_PALETTE: 0, MACRO_EMPTY: 0, MACRO_FOLDER: 0, MACRO_DELIVERY: 2}[group],
+        "checkouts": sum(entry["checkout"] in ("existing", "worktree") for entry in entries),
+        "gitRefs": {MACRO_A: 15, MACRO_B: 27, STANDALONE_GROUP: 6, MACRO_DELIVERY: 2}.get(group, 0),
     }
 
 
@@ -2030,7 +2231,7 @@ def deletion_preview(group: str, state: PreviewState | None = None) -> dict:
             block(entry, "stop-unconfirmed", unconfirmed)
         if entry["status"] in ("queued", "running", "cancelling", "reconciliation-needed"):
             block(entry, "queued" if entry["status"] == "queued" else "running")
-        if entry["runId"] in members and entry["state"] not in ("accepted", "concluded", "cancelled", "failed"):
+        if entry["runId"] in members and entry["state"] not in ("accepted", "cancelled", "interrupted", "failed"):
             block(entry, {"delivered": "review", "awaiting-host": "awaiting-host"}.get(entry["state"], "running"))
         if entry["activeRequest"] is not None and entry["activeRequest"]["state"] == "open":
             block(entry, "awaiting-host")
@@ -2038,8 +2239,8 @@ def deletion_preview(group: str, state: PreviewState | None = None) -> dict:
             block(entry, "queued")
     ordered = sorted(blockers.values(), key=lambda item: (item["taskId"], item["reason"]["code"]))
     return {"macroTaskId": group, "microTaskCount": len(members),
-            "unconcludedFailureCount": sum(entry["runId"] in members and entry["state"] in ("failed", "cancelled")
-                                           and entry["acceptedAt"] is None and entry["hostConclusion"] is None
+            "unconcludedFailureCount": sum(entry["runId"] in members and entry["state"] in ("failed", "interrupted")
+                                           and entry["acceptedAt"] is None
                                            for entry in entries),
             "blockerTotal": len(ordered), "blockers": ordered[:50],
             "backupRetention": "until-backup-rotation", "deletionState": None, "scope": deletion_scope(group)}
@@ -2104,9 +2305,9 @@ def attempt_view(entry: dict, item: dict) -> dict:
         **({"providerRejection": item["result"]["result"]["providerRejection"]}
            if item["result"] is not None and "providerRejection" in item["result"]["result"] else {}),
         "releaseReason": item["releaseReason"],
-        "reminders": ({"overdue": True, "possiblyStuck": True, "lastNativeEventAt": instant(9, 40), "toolInProgress": False}
+        "reminders": ({"possiblyStuck": True, "lastNativeEventAt": instant(9, 40), "toolInProgress": False}
                       if entry["runId"] == "preview-run-a3"
-                      else {"overdue": False, "possiblyStuck": False, "lastNativeEventAt": None, "toolInProgress": False}),
+                      else {"possiblyStuck": False, "lastNativeEventAt": None, "toolInProgress": False}),
         **({"result": item["result"]} if item["result"] is not None else {}),
     }
 
@@ -2175,13 +2376,34 @@ def task_view(entry: dict, state: PreviewState | None = None) -> dict:
     return view
 
 
+def workflow_actions(entry: dict) -> list[str]:
+    """Host verbs allowed on the synthetic micro task in its current state."""
+    state, status = entry["state"], entry["status"]
+    if state in ("accepted", "cancelled"):
+        return ["get"]
+    if status in ("queued", "running", "cancelling", "reconciliation-needed") or state in ("executing", "waiting-owned"):
+        actions = ["await", "inquire"]
+        if entry["interruption"] is None:
+            actions.append("interrupt")
+        return actions + ["get"]
+    if state == "delivered":
+        return ["accept", "continue", "cancel", "get"]
+    if state == "awaiting-host":
+        return ["continue", "cancel", "get"]
+    if state in ("interrupted", "failed"):
+        return (["continue"] if entry["attempts"] else []) + ["cancel", "get"]
+    return ["get"]
+
+
 def workflow_extension(entry: dict) -> dict:
     extension = {"state": entry["state"], "awaitingHost": entry["state"] == "awaiting-host",
                  "checkout": entry["checkout"], "projectKind": PROJECTS[entry["project"]]["kind"] if entry["project"] else None,
                  "continuationCount": entry["continuationCount"],
                  "activeRequestId": (entry["activeRequest"]["requestId"] if entry["activeRequest"] else None),
                  "title": entry["title"],
-                 "macroTaskId": entry["group"]}
+                 "macroTaskId": entry["group"],
+                 "actions": workflow_actions(entry),
+                 "cancellation": entry["cancellation"], "interruption": entry["interruption"]}
     if entry["activeRequest"]:
         extension["requestSummary"] = entry["activeRequest"]["summary"]
         extension["requestReason"] = entry["activeRequest"]["reason"]
@@ -2200,7 +2422,7 @@ def turn_view(entry: dict, item: dict, state: PreviewState | None = None) -> dic
         "sessionId": None, "state": item["turnState"] or ("returned" if item["state"] == "finished" else "open"),
         "disposition": item["disposition"], "createdAt": item["startedAt"],
         "updatedAt": item["finishedAt"] or item["startedAt"],
-        "buddy": buddy_view(item["buddy"], state),
+        "buddy": buddy_view(item["buddy"], state, entry["runId"]),
         "routing": ({"decisionId": entry["routing"]["decisionId"], "buddyRevision": 2}
                     if entry["routing"] and entry["routing"]["decisionId"]
                     and item["turnIndex"] == len(entry["attempts"])
@@ -2232,10 +2454,7 @@ def request_records(entry: dict) -> list[dict]:
         records.append(active or {
             "requestId": span_item["requestId"], "decisionId": None, "routing": False,
             "state": span_item["state"], "summary": span_item.get("summary") or "",
-            "attempted": entry.get("requestAttempted", "合成预览：已尝试的步骤"),
             "reason": span_item.get("reason"),
-            "neededWork": entry.get("requestNeededWork", ["合成预览：需要完成的事"]), "expectedArtifacts": [],
-            "acceptance": entry.get("requestAcceptance", "合成预览：验收条件"),
             "createdAt": span_item["startAt"], "decidedAt": span_item["endAt"],
         })
     return records
@@ -2271,14 +2490,15 @@ def workflow_view(entry: dict, state: PreviewState | None = None) -> dict:
         "executionWorkspace": {"kind": entry["checkout"], "access": entry["access"],
                                "cwd": entry["cwd"], "projectId": PROJECTS[entry["project"]]["id"] if entry["project"] else None,
                                "integrator": False},
-        **({"unsealedChanges": True} if entry["checkout"] == "none" and entry["access"] == "write" else {}),
+        **({"unsealedChanges": True} if entry["checkout"] in ("none", "scratch", "macro") and entry["access"] != "read" else {}),
         "state": entry["state"], "status": entry["status"],
         "queueReason": "awaiting-owned" if entry["state"] == "waiting-owned" else None,
         "awaitingHost": entry["state"] == "awaiting-host",
         "continuationCount": entry["continuationCount"],
-        # ADR-018: whether the Host may still re-choose the buddy, and
-        # the Host's own recorded conclusion for a failed or cancelled micro task.
-        "hostConclusion": entry["hostConclusion"],
+        # ADR-012: whether the Host may still re-choose the buddy, and the
+        # recorded interruption and terminal cancellation of a stopped micro task.
+        "cancellation": entry["cancellation"],
+        "interruption": entry["interruption"],
         "microTask": {"task": entry["task"],
                  "harness": entry["adapter"] or (entry["buddy"] or {}).get("harness", "dsh"),
                  "cwd": entry["cwd"], "fingerprint": digest(f"{entry['runId']}-micro-task")},
@@ -2291,7 +2511,7 @@ def workflow_view(entry: dict, state: PreviewState | None = None) -> dict:
         "buddyRevision": 2 if entry["buddy"] else None,
         "routing": routing_view(routing, state), "turns": turns,
         "currentTurn": ({**turns[0], "summary": turn_summary(entry["attempts"][-1]),
-                         "remaining": []} if turns else None),
+                         "needed": entry["activeRequest"]["summary"] if entry["activeRequest"] and entry["attempts"][-1].get("disposition") == "attention" else None} if turns else None),
         "activeRequest": entry["activeRequest"],
         "requests": [{key: record[key] for key in ("requestId", "state", "createdAt", "decidedAt",
                                                        "decisionId", "routing", "reason") if key in record}
@@ -2311,7 +2531,7 @@ def workflow_view(entry: dict, state: PreviewState | None = None) -> dict:
                        "projectId": PROJECTS[entry["project"]]["id"], "projectKind": PROJECTS[entry["project"]]["kind"],
                        "access": entry["access"], "integrator": False,
                        **({"unsealedChanges": True} if entry["access"] == "write" else {})}
-                      if entry["checkout"] == "none" else
+                      if entry["checkout"] == "none" else None if entry["checkout"] in ("scratch", "macro") else
                       {"workspaceId": f"ws-{entry['runId']}", "path": entry["cwd"], "kind": "worktree",
                        "access": "write", "inputCommit": digest(f"{entry['runId']}-input")[:40],
                        "manifestSha256": digest(f"{entry['runId']}-workspace")}),
@@ -2321,7 +2541,8 @@ def workflow_view(entry: dict, state: PreviewState | None = None) -> dict:
                                  if item.get("final", True)), None),
         "finalAttemptId": (entry["attempts"][-1]["attemptId"]
                            if entry["resultAvailable"] and entry["attempts"]
-                           and entry["state"] != "cancelled"
+                           and entry["state"] in ("delivered", "awaiting-host", "accepted")
+                           and shutdown_view(entry)["descendantsConfirmed"]
                            and entry["attempts"][-1]["disposition"] == "completed" else None),
         "task": task_view(entry, state),
     }
@@ -2350,7 +2571,7 @@ def timeline_row(entry: dict, state: PreviewState | None = None) -> dict:
         "title": entry["title"], "titleSource": entry["titleSource"],
         "taskSummary": task_first_line(entry["task"]),
         "createdAt": entry["createdAt"], "state": entry["state"], "status": entry["status"],
-        "conclusionStatus": entry["hostConclusion"]["executionStatus"] if entry["hostConclusion"] else None,
+        "conclusionStatus": entry["cancellation"]["executionStatus"] if entry["cancellation"] else None,
         "category": entry["category"], "shutdownConfirmed": len(attempts) == confirmed,
         "kind": entry["kind"],
         "buddy": buddy_view(entry["buddy"], state, entry["runId"]),
@@ -2376,13 +2597,13 @@ def macro_task_summary(group: str, matching: set[str], state: PreviewState | Non
     for entry in entries:
         counts[entry["category"]] += 1
         counts["roots"] += 1
-        if entry["state"] not in ("accepted", "concluded", "delivered"):
+        if entry["state"] not in ("accepted", "cancelled", "delivered"):
             counts["unfinished"] += 1
         if entry["state"] == "delivered":
             counts["delivered"] += 1
         if entry["acceptedAt"] is not None:
             counts["accepted"] += 1
-        if (entry["hostConclusion"] or {}).get("executionStatus") == "failed":
+        if (entry["cancellation"] or {}).get("executionStatus") == "failed":
             counts["failed"] += 1
     category_state = next((name for name in ("host", "active", "review") if counts[name]), "ended")
     if group.startswith("macro-"):
@@ -2486,7 +2707,7 @@ def matches(entry: dict, applied: dict) -> bool:
     """The fixture member predicate: project/host/query and the shared filters."""
     if applied.get("query"):
         buddy = entry["buddy"] or {}
-        project_path = PROJECTS[entry["project"]]["path"] if entry["project"] else ""
+        project_path = (PROJECTS[entry["project"]]["path"] or PROJECTS[entry["project"]]["label"]) if entry["project"] else ""
         haystack = " ".join((entry["runId"], entry["title"] or "", project_path,
                              buddy.get("harness", ""), buddy.get("model", ""))).casefold()
         if applied["query"].casefold() not in haystack:
@@ -2498,8 +2719,7 @@ def matches(entry: dict, applied: dict) -> bool:
         return entry["category"] == "host"
     if name == "active":
         return entry["status"] in ("queued", "running", "cancelling", "reconciliation-needed") or \
-            entry["state"] in ("executing", "awaiting-host", "waiting-owned") or \
-            entry["state"] in ("failed", "cancelled")
+            entry["state"] in ("executing", "awaiting-host", "waiting-owned", "failed", "interrupted")
     return entry["category"] == "review"
 
 
@@ -2534,7 +2754,7 @@ def preview_list_rows(applied: dict, state: PreviewState | None) -> list[dict]:
                "rootRunIds": [], "counts": {**template["counts"], "roots": 1,
                                             "accepted": 1, "failed": 0, "active": 0, "host": 0,
                                             "review": 0, "ended": 1, "unfinished": 0, "delivered": 0}}
-        if applied.get("query") and applied["query"].casefold() not in (row["title"] + " " + row["project"]["path"]).casefold():
+        if applied.get("query") and applied["query"].casefold() not in (row["title"] + " " + row["project"]["label"]).casefold():
             continue
         if applied.get("filter") in ("active", "host", "review"):
             continue
@@ -2605,7 +2825,7 @@ def macro_task_timeline(params: dict, scenario: str, state: PreviewState | None 
     matching = group_matching(group, applied, state)
     selected = sorted((entry for entry in entries if entry["runId"] in matching),
                       key=lambda entry: (entry["createdAt"], entry["runId"]))
-    row_cap, span_cap, event_cap = CAPS[scenario]
+    row_cap, span_cap, event_cap = CAPS.get(scenario, CAPS["normal"])
     shown = selected[:min(limit, row_cap)]
     spans = sorted((item for entry in shown for item in span_views(entry, state)),
                    key=lambda item: (item["startAt"] or "", item["runId"], item["spanId"]))
@@ -2617,6 +2837,7 @@ def macro_task_timeline(params: dict, scenario: str, state: PreviewState | None 
     return {
         "macroTask": {**macro_task_summary(group, matching, state),
                       "goal": MACRO_TASKS[group]["goal"] if group.startswith("macro-") else None},
+        "remoteWorkspaces": available_remote_workspaces(state) if group == MACRO_REMOTE else [],
         "observedAt": OBSERVED_AT,
         "cursor": state.cursor if state is not None else FIXTURES["head"], "rows": [timeline_row(entry, state) for entry in shown],
         "spans": spans, "events": markers,
@@ -2626,6 +2847,84 @@ def macro_task_timeline(params: dict, scenario: str, state: PreviewState | None 
         "scopeComplete": not applied and not any(truncated.values()),
     }
 
+
+def available_remote_workspaces(state: PreviewState | None) -> list[dict]:
+    cleared = state.cleared_storage if state is not None else ()
+    return [workspace.copy() for workspace in REMOTE_WORKSPACES if workspace["workspaceId"] not in cleared]
+
+
+def preview_storage_plan(params: dict, state: PreviewState) -> dict:
+    macro_id = params.get("macroTaskId")
+    if macro_id is not None:
+        if macro_id not in MACRO_TASKS or macro_id in state.deleted:
+            raise PreviewError("NOT_FOUND", "Unknown macro task")
+        rows = available_remote_workspaces(state) if macro_id == MACRO_REMOTE else []
+    else:
+        rows = available_remote_workspaces(state) if MACRO_REMOTE not in state.deleted else []
+    now = datetime.now(timezone.utc)
+    candidates = []
+    for workspace in rows:
+        if params.get("nodeId", workspace["nodeId"]) != workspace["nodeId"]:
+            continue
+        missing = macro_id is not None and workspace["nodeId"] == BRIDGE_NODE_ID
+        measured = macro_id is not None
+        candidates.append({
+            **workspace, "id": workspace["workspaceId"], "category": "remote-workspaces",
+            "macroTaskId": MACRO_REMOTE, "macroTitle": MACRO_TASKS[MACRO_REMOTE]["title"],
+            "nodeLedgerId": str(uuid.UUID(int=1)), "bytes": (0 if missing else 2_097_152) if measured else None,
+            "fingerprint": digest(workspace["workspaceId"]) if measured and not missing else None,
+            "measuredAt": now.isoformat() if measured else None, "remoteState": ("missing" if missing else "present") if measured else "unknown",
+            "missingAtPath": missing, "neverDispatched": False, "eligible": measured,
+            "reasons": [] if measured else ["retained-macro-workspace"],
+            "warning": "Files you place in the managed directory will also be removed when it is cleared.",
+        })
+    categories = ["remote-workspaces"]
+    if macro_id is None:
+        for index, category in enumerate(("inbound-workspaces", "repository-caches", "backup"), 1):
+            categories.append(category)
+            if category not in state.cleared_storage:
+                candidates.append({"id": category, "category": category, "path": f"/synthetic-preview/storage/{category}",
+                                   "eligible": category != "backup", "bytes": index * 1024,
+                                   "reasons": ["durable-record"] if category == "backup" else []})
+    summaries = []
+    for category in categories:
+        items = [item for item in candidates if item["category"] == category]
+        eligible = [item for item in items if item["eligible"]]
+        summaries.append({"id": category, "bytes": sum(item["bytes"] or 0 for item in items), "count": len(items),
+                          "reclaimableBytes": sum(item["bytes"] or 0 for item in eligible), "eligibleCount": len(eligible),
+                          "reasons": sorted({reason for item in items for reason in item["reasons"]})})
+    plan = {"planId": f"stg-{uuid.uuid4().hex}", "createdAt": now.isoformat(), "expiresAt": (now + timedelta(minutes=15)).isoformat(),
+            "categories": summaries, "candidates": candidates, "orphanProcesses": []}
+    state.storage_plans[plan["planId"]] = plan
+    return plan
+
+
+def preview_storage_apply(params: dict, state: PreviewState) -> dict:
+    plan_id, command_id = params["planId"], params["commandId"]
+    receipt = state.storage_receipts.get(command_id)
+    if receipt is not None:
+        if receipt["planId"] != plan_id:
+            raise PreviewError("CONFLICT", "This command belongs to another storage plan")
+        return receipt
+    plan = state.storage_plans.get(plan_id)
+    if plan is None:
+        raise PreviewError("NOT_FOUND", "Unknown storage plan")
+    if datetime.fromisoformat(plan["expiresAt"]) <= datetime.now(timezone.utc):
+        raise PreviewError("PLAN_EXPIRED", "Storage plan expired")
+    removed, skipped = [], []
+    for row in plan["candidates"]:
+        if not row["eligible"]:
+            continue
+        identity = {name: row[name] for name in ("id", "path", "workspaceId", "nodeId", "macroTaskId", "missingAtPath") if name in row}
+        if row["id"] in state.cleared_storage or row.get("macroTaskId") in state.deleted:
+            skipped.append(identity | {"reasons": ["workspace-changed-replan"]})
+        else:
+            removed.append(identity | {"bytes": row["bytes"]})
+            state.cleared_storage.add(row["id"])
+    receipt = {"planId": plan_id, "removedBytes": sum(row["bytes"] for row in removed), "removed": removed,
+               "skipped": skipped, "complete": True}
+    state.storage_receipts[command_id] = receipt
+    return receipt
 
 
 def buddy_views(state: PreviewState | None = None) -> list[dict]:
@@ -2934,7 +3233,7 @@ def router_records(buddies: list[dict], ordered: list[str]) -> list[dict]:
     return rows
 
 
-def fixture_evaluation_db(domains: list[dict], *, multinode=False) -> sqlite3.Connection:
+def fixture_evaluation_db(domains: list[dict], *, multinode=False, mesh_topology=False) -> sqlite3.Connection:
     """Load invented catalogue, policy and evaluation facts into a private in-memory database."""
     from hey_my_buddy.blackboard.store.db import SCHEMA
     from hey_my_buddy.blackboard.routing.statistics import _add_sample
@@ -2946,10 +3245,12 @@ def fixture_evaluation_db(domains: list[dict], *, multinode=False) -> sqlite3.Co
         connection.execute("PRAGMA foreign_keys=ON")
         connection.executescript(SCHEMA)
         node_id = EXECUTION_NODE_ID
-        nodes = (LOCAL_NODE, REMOTE_NODE, REVOKED_NODE) if multinode else (LOCAL_NODE,)
+        nodes = preview_nodes(multinode, mesh_topology)
         connection.executemany(
-            "INSERT INTO execution_nodes(node_id,node_name,alias,is_local,platform,arch,trust_state,relay_route,created_at,updated_at)"
-            " VALUES(:nodeId,:nodeName,:userAlias,:isLocal,:platform,:arch,:trustState,:relayRoute,:createdAt,:updatedAt)", nodes)
+            "INSERT INTO execution_nodes(node_id,node_name,alias,is_local,platform,arch,trust_state,relay_route,"
+            " created_at,updated_at,account_scope,peer_board_id,bridge_id)"
+            " VALUES(:nodeId,:nodeName,:userAlias,:isLocal,:platform,:arch,:trustState,:relayRoute,"
+            " :createdAt,:updatedAt,:accountScope,:peerBoardId,:bridgeId)", nodes)
         facts = model_views()
         connection.executemany("INSERT INTO models(model_id,display_name) VALUES(?,?)",
                                [(row["modelId"], row["displayName"]) for row in facts["models"]])
@@ -3163,7 +3464,7 @@ def console_snapshot(scenario: str, assets_ready: bool, state: PreviewState | No
     current_router = next((row["buddyId"] for row in routers if row["eligible"] and not row["inSkipWindow"]), None)
     return {
         "executionNodes": nodes,
-        "nodeNetwork": node_network(state),
+        "bridges": bridge_views(state),
         "harnessesByNode": {node["nodeId"]: harnesses if node["isLocal"] else harness_rows(state, node["nodeId"])
                             for node in nodes if node["trustState"] == "active"},
         "csrfToken": SYNTHETIC_CSRF,
@@ -3266,11 +3567,12 @@ def selection_get(params: dict, state: PreviewState | None = None) -> dict:
 def audit_view(entry: dict, state: PreviewState | None = None) -> dict:
     """What only the audit read carries: each turn's full result, the Host's continuation inputs, every request."""
     return {
-        "hostConclusions": [entry["hostConclusion"]] if entry["hostConclusion"] else [],
-        "hostConclusionsTruncated": False,
-        "turns": [{**turn_view(entry, item, state), "summary": turn_summary(item), "remaining": []}
+        "cancellations": [entry["cancellation"]] if entry["cancellation"] else [],
+        "cancellationsTruncated": False,
+        "turns": [{**turn_view(entry, item, state), "summary": turn_summary(item),
+                   "needed": (entry["activeRequest"]["summary"] if entry["activeRequest"] and item.get("disposition") == "attention" else None)}
                   for item in entry["attempts"]],
-        "requests": [{**record, "attempted": record.get("attempted"), "turnId": None, "attemptId": None,
+        "requests": [{**record, "turnId": None, "attemptId": None,
                       "resolution": PREVIEW_RESOLUTIONS.get(record["requestId"]), "payload": {}}
                      for record in request_records(entry)],
         "continuations": entry["continuations"],
@@ -3367,7 +3669,7 @@ def work_control_reply(operation: str, params: dict, state: PreviewState | None)
         state.paused_groups.discard(group)
         for run_id in FIXTURES["groups"][group]:
             entry = FIXTURES["runs"][run_id]
-            if entry["state"] in ("accepted", "concluded", "delivered"):
+            if entry["state"] in ("accepted", "cancelled", "delivered"):
                 continue
             # Synthetic unknown stop and Host race remain visible in the rows.
             if group == MACRO_B and run_id == "preview-run-b6":
@@ -3385,7 +3687,7 @@ def work_control_reply(operation: str, params: dict, state: PreviewState | None)
 
 def preview_policy_db(state):
     if state.policy_db is None:
-        state.policy_db = fixture_evaluation_db(preview_domains(), multinode=state.multinode)
+        state.policy_db = fixture_evaluation_db(preview_domains(), multinode=state.multinode, mesh_topology=state.mesh_topology)
     return state.policy_db
 
 
@@ -3421,43 +3723,235 @@ def preview_node_command(operation, params, state):
     if operation == "node_pair" and "token" in params:
         params = {key: value for key, value in params.items() if key != "token"} | {"nodeToken": params["token"]}
     params = dump_request(parse_request(operation, params, audience="service"))
-    if operation == "node_network":
-        if params.get("action", "status") != "status":
-            raise BoardError("FORBIDDEN", "Changing Board networking requires local service authority")
-        return node_network(state)
     if operation == "node_list":
-        return {"nodes": execution_nodes(state), "network": node_network(state)}
+        return {"nodes": execution_nodes(state), "boardId": PREVIEW_BOARD_ID, "bridges": bridge_views(state)}
     node_id = params["nodeId"]
     connection = preview_policy_db(state)
     previous = next((node for node in execution_nodes(state) if node["nodeId"] == node_id), None)
     if operation != "node_pair" and previous is None:
         raise BoardError("NOT_FOUND", "Unknown execution node")
-    if operation != "node_rename" and node_id == EXECUTION_NODE_ID:
+    if operation != "node_rename" and operation != "node_account_scope" and node_id == EXECUTION_NODE_ID:
         raise BoardError("FORBIDDEN", "This action is for remote execution nodes")
-    if operation == "node_stop":
-        if previous["trustState"] != "active":
-            raise BoardError("NODE_REVOKED", "Execution node is not trusted")
-        active = int(node_id == REMOTE_NODE_ID)
-        return {"nodeId": node_id, "accepted": not (params.get("requireIdle") and active),
-                "stopped": False, "activeCount": active}
     now = instant(0, state.node_changes % 60)
+    if operation == "node_account_scope":
+        from hey_my_buddy.blackboard.catalog import catalog_store
+        if node_id == EXECUTION_NODE_ID and params["accountScope"] == "separate":
+            raise BoardError("INVALID_ARGUMENT", "The local execution node must keep a shared account scope",
+                             nodeId=node_id)
+        affected = catalog_store.account_scope_affected_members(connection, node_id)
+        if params.get("preview", False):
+            return {"nodeId": node_id, "accountScope": params["accountScope"],
+                    "currentAccountScope": previous["accountScope"], "preview": True,
+                    "splitExisting": bool(params.get("splitExisting", False)),
+                    "affectedMembers": affected}
+        with connection:
+            connection.execute("UPDATE execution_nodes SET account_scope=?,updated_at=? WHERE node_id=?",
+                               (params["accountScope"], now, node_id))
+            split = []
+            if params["accountScope"] == "separate" and params.get("splitExisting", False):
+                for member in affected:
+                    group_id = catalog_store.default_concurrency_group(
+                        connection, node_id, member["harness"], member["provider"], member["model"], now)
+                    if member["currentLimit"] is not None:
+                        connection.execute(
+                            "UPDATE concurrency_groups SET concurrency_limit=?,updated_at=? WHERE group_id=?",
+                            (member["currentLimit"], now, group_id))
+                    connection.execute(
+                        "UPDATE model_services SET concurrency_group_id=? WHERE node_id=? AND harness=?"
+                        " AND provider=? AND model=?",
+                        (group_id, node_id, member["harness"], member["provider"], member["model"]))
+                    split.append({key: member[key] for key in ("harness", "provider", "model")}
+                                 | {"groupId": group_id})
+        state.node_changes += 1
+        return {"nodeId": node_id, "accountScope": params["accountScope"],
+                "currentAccountScope": previous["accountScope"], "preview": False,
+                "splitExisting": bool(params.get("splitExisting", False)),
+                "affectedMembers": affected, "splitMembers": split}
     with connection:
         if operation == "node_pair":
-            if not state.multinode:
+            if not state.mesh_bridges:
                 raise BoardError("C4_UNAVAILABLE", "Board networking is unconfigured")
+            bridge_id = params.get('bridgeId')
+            if bridge_id is None:
+                if len(state.mesh_bridges) != 1:
+                    raise BoardError('INVALID_ARGUMENT', 'bridgeId is required')
+                bridge_id = state.mesh_bridges[0]['bridgeId']
             name = schemas.normalize_node_alias(params["nodeName"], is_local=False)
+            account_scope = params.get("accountScope", previous["accountScope"] if previous is not None else "shared")
+            peer_board_id = params.get("peerBoardId", previous["peerBoardId"] if previous is not None else None)
             connection.execute(
-                "INSERT INTO execution_nodes(node_id,node_name,platform,arch,relay_route,created_at,updated_at)"
-                " VALUES(?,?,'Windows','AMD64',?,?,?) ON CONFLICT(node_id) DO UPDATE"
+                "INSERT INTO execution_nodes(node_id,node_name,platform,arch,relay_route,created_at,updated_at,"
+                " account_scope,peer_board_id,bridge_id)"
+                " VALUES(?,?,'Windows','AMD64',?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE"
                 " SET node_name=excluded.node_name,trust_state='active',relay_route=excluded.relay_route,"
-                " updated_at=excluded.updated_at",
-                (node_id, name, params["relayRoute"], now, now))
+                " updated_at=excluded.updated_at,account_scope=excluded.account_scope,peer_board_id=excluded.peer_board_id,bridge_id=excluded.bridge_id",
+                (node_id, name, params["relayRoute"], now, now, account_scope, peer_board_id, bridge_id))
         if operation in ("node_pair", "node_rename") and "nodeAlias" in params:
             _rename_nodes(connection, [{"nodeId": node_id, "alias": params["nodeAlias"]}], now)
         elif operation == "node_revoke":
-            connection.execute("UPDATE execution_nodes SET trust_state='revoked',updated_at=? WHERE node_id=?", (now, node_id))
+            from hey_my_buddy.blackboard.store.store import _purge_revoked_node_state
+            _purge_revoked_node_state(connection, node_id, now)
+            for board_id, peer in list(state.inbound_peers.items()):
+                if peer.get("peerNodeId") == node_id or (previous.get("peerBoardId") and board_id == previous["peerBoardId"]):
+                    active = [attempt for attempt in state.inbound_executions.values()
+                              if attempt["boardId"] == board_id and (not attempt["stopped"] or attempt["status"] == "sealing")]
+                    for attempt in active:
+                        attempt.update(cancelRequested=True, stopInitiator="node-owner", terminationReason="node-owner-stop")
+                    if active:
+                        peer["state"] = "draining-revoked"
+                    else:
+                        state.inbound_peers.pop(board_id, None)
+            state.node_changes += 1
+            return {**previous, "trustState": "revoked", "userAlias": None, "alias": previous["nodeName"],
+                    "relayRoute": None, "peerBoardId": None, "bridgeId": None, "updatedAt": now}
     state.node_changes += 1
     return next(node for node in execution_nodes(state) if node["nodeId"] == node_id)
+
+
+def preview_mesh_command(operation: str, params: dict, state: PreviewState) -> dict:
+    from hey_my_buddy.protocol.mesh_link import decode_link, encode_link
+    from hey_my_buddy.protocol.requests import dump_request, parse_request
+
+    fields = dump_request(parse_request(operation, params, audience="service"))
+
+    def status(bridge_id=None):
+        return {"boardId": PREVIEW_BOARD_ID, "bridges": bridge_views(state),
+                **({"bridgeId": bridge_id} if bridge_id else {})}
+
+    def select(bridge_id=None):
+        if bridge_id is None:
+            if not state.mesh_bridges:
+                raise BoardError("C4_UNAVAILABLE", "No bridge is configured")
+            if len(state.mesh_bridges) != 1:
+                raise BoardError("INVALID_ARGUMENT", "bridgeId is required")
+            return state.mesh_bridges[0]
+        for item in state.mesh_bridges:
+            if item["bridgeId"] == bridge_id:
+                return item
+        raise BoardError("NOT_FOUND", "Unknown bridge")
+
+    def paired(peer: dict, bridge_id: str) -> None:
+        connection = preview_policy_db(state)
+        with connection:
+            connection.execute(
+                "INSERT INTO execution_nodes(node_id,node_name,platform,arch,relay_route,created_at,updated_at,peer_board_id,bridge_id)"
+                " VALUES(:nodeId,:nodeName,:platform,:arch,:relayRoute,:now,:now,:boardId,:bridgeId)"
+                " ON CONFLICT(node_id) DO UPDATE SET trust_state='active',updated_at=excluded.updated_at,bridge_id=excluded.bridge_id",
+                {**peer, "now": instant(9, 13), "bridgeId": bridge_id})
+        state.discovery_paired |= peer["nodeId"] == TICKET_NODE_ID
+        state.node_changes += 1
+
+    if operation == "mesh_configure":
+        action = fields.get("action", "status")
+        if action in ("add", "update"):
+            if "bridgeLink" in fields:
+                try:
+                    network = {k: v for k, v in decode_link(fields["bridgeLink"], "hmb-bridge").items() if k != "v"}
+                except ValueError as error:
+                    raise BoardError("INVALID_ARGUMENT", "Invalid bridge link") from error
+            else:
+                network = dict(fields["network"])
+            if action == "add":
+                item = {'bridgeId': str(uuid.uuid4()), 'clusterSecret': 'f' * 64, 'seeds': [PREVIEW_SEED], **network}
+                state.mesh_bridges.append(item)
+            else:
+                item = select(fields['bridgeId'])
+                if any(name in network and network[name] != item.get(name) for name in ('bridge', 'clusterSecret')):
+                    raise BoardError('INVALID_ARGUMENT', 'Bridge identity cannot change')
+                item.update(network)
+            state.node_changes += 1
+            return status(item['bridgeId'])
+        if action == 'rename':
+            item = select(fields['bridgeId'])
+            if fields.get('label') is None:
+                item.pop('label', None)
+            else:
+                item['label'] = fields['label']
+            state.node_changes += 1
+            return status(item['bridgeId'])
+        if action == 'remove':
+            item = select(fields['bridgeId'])
+            if any(node.get('bridgeId') == item['bridgeId'] and node['trustState'] == 'active'
+                   for node in execution_nodes(state)):
+                raise BoardError('BRIDGE_IN_USE', 'Bridge has active nodes')
+            state.mesh_bridges.remove(item)
+            state.node_changes += 1
+        elif action == 'force-leave':
+            select(fields.get('bridgeId'))
+        return status(fields.get('bridgeId'))
+    if operation == "mesh_invite":
+        item = select(fields.get('bridgeId'))
+        invite_id = str(uuid.uuid4())
+        direction = fields.get('direction', 'one-way')
+        fact = {"v": 1, "nodeId": EXECUTION_NODE_ID, "boardId": PREVIEW_BOARD_ID, "nodeName": LOCAL_NODE["nodeName"],
+                "pairRoute": f"hmb-pair-{EXECUTION_NODE_ID}", "seedUrl": PREVIEW_SEED,
+                "inviteId": invite_id, "inviteSecret": "e" * 64, "direction": direction}
+        if item.get('bridge') and item.get('bridgeToken') and item.get('clusterSecret'):
+            fact['mesh'] = {"v": 1, "bridge": item['bridge'], "bridgeToken": item['bridgeToken'],
+                            "clusterSecret": item['clusterSecret'], "seeds": [PREVIEW_SEED]}
+        state.active_invites = {key: invite for key, invite in state.active_invites.items()
+                                if invite['bridgeId'] != item['bridgeId'] and invite['expiresAt'] > time.time()}
+        invite = {"inviteId": invite_id, "bridgeId": item['bridgeId'], "direction": direction,
+                  "expiresAt": int(time.time()) + 600}
+        state.active_invites[invite_id] = invite
+        return {"link": encode_link("hmb-pair", fact), **invite}
+    if operation == "mesh_invite_revoke":
+        invite = state.active_invites.pop(fields['inviteId'], None)
+        return {"revoked": invite is not None and invite['expiresAt'] > time.time(), "inviteId": fields['inviteId']}
+    if operation == "mesh_pair":
+        try:
+            ticket = decode_link(fields['target'], 'hmb-pair')
+        except ValueError as error:
+            raise BoardError('INVALID_ARGUMENT', 'Invalid invitation') from error
+        if ticket['nodeId'] != TICKET_NODE_ID or ticket['boardId'] != TICKET_PEER['boardId']:
+            raise BoardError('PAIRING_NOT_FOUND', 'Unknown synthetic peer')
+        mesh = ticket.get('mesh')
+        if mesh is None:
+            match = next((item for item in state.mesh_bridges if not item.get('bridge')
+                          and ticket['seedUrl'] in item.get('seeds', [])), None)
+        else:
+            match = next((item for item in state.mesh_bridges if item.get('bridge') == mesh['bridge']
+                          and item.get('clusterSecret') == mesh['clusterSecret']), None)
+        existing = next((node for node in execution_nodes(state) if node['nodeId'] == ticket['nodeId']
+                         and node['trustState'] == 'active'), None)
+        if existing is not None and (match is None or existing['bridgeId'] != match['bridgeId']):
+            raise BoardError('PAIRING_CONFLICT', 'Peer belongs to another bridge')
+        if mesh is not None and match is not None and match.get('bridgeToken') != mesh['bridgeToken']:
+            raise BoardError('BRIDGE_TOKEN_MISMATCH', 'Bridge token differs')
+        if match is None:
+            match = ({'bridgeId': str(uuid.uuid4()), 'seeds': [ticket['seedUrl']]} if mesh is None else
+                     {'bridgeId': str(uuid.uuid4()), **{k: v for k, v in mesh.items() if k != 'v'}})
+            state.mesh_bridges.append(match)
+        if ticket['direction'] == 'bidirectional':
+            paired(TICKET_PEER, match['bridgeId'])
+        state.inbound_peers[ticket['boardId']] = {"boardId": ticket['boardId'], "peerNodeId": ticket['nodeId'],
+            "peerNodeName": ticket['nodeName'], "pairedAt": instant(9, 13), "state": "active", "activeCount": 0,
+            "bridgeId": match['bridgeId']}
+        return {"requestId": str(uuid.uuid4()), "status": "complete", "peer": TICKET_PEER}
+    if operation == "inbound_list":
+        return {"attempts": list(state.inbound_executions.values())}
+    if operation == "inbound_stop":
+        attempt = state.inbound_executions.get(fields["attemptId"])
+        if attempt is None or any(attempt[key] != value for key, value in fields.items()):
+            raise BoardError("NOT_FOUND", "Unknown synthetic inbound execution")
+        attempt.update(cancelRequested=True, stopInitiator="node-owner", terminationReason="node-owner-stop")
+        return {"accepted": True, "status": attempt["status"], "stopped": False}
+    if operation == "inbound_revoke":
+        peer = state.inbound_peers.get(fields["boardId"])
+        if peer is None:
+            raise BoardError("NOT_FOUND", "Unknown synthetic inbound peer")
+        active = [attempt for attempt in state.inbound_executions.values()
+                  if attempt["boardId"] == fields["boardId"] and (not attempt["stopped"] or attempt["status"] == "sealing")]
+        for attempt in active:
+            attempt.update(cancelRequested=True, stopInitiator="node-owner", terminationReason="node-owner-stop")
+        if active:
+            peer["state"] = "draining-revoked"
+            state_label = "draining-revoked"
+        else:
+            state.inbound_peers.pop(fields["boardId"], None)
+            state_label = "revoked"
+        return {"boardId": peer["boardId"], "peerNodeId": peer["peerNodeId"], "state": state_label}
+    raise AssertionError(operation)
 
 
 def publish_preview_policy(params: dict, state: PreviewState) -> dict:
@@ -3473,7 +3967,7 @@ def publish_preview_policy(params: dict, state: PreviewState) -> dict:
             raise BoardError("CONFLICT", "commandId already belongs to a different publication")
         return {**result, "duplicate": True}
 
-    connection = state.policy_db or fixture_evaluation_db(preview_domains(), multinode=state.multinode)
+    connection = state.policy_db or fixture_evaluation_db(preview_domains(), multinode=state.multinode, mesh_topology=state.mesh_topology)
     now = (datetime.fromisoformat(OBSERVED_AT) + timedelta(seconds=len(state.policy_receipts) + 1))
     try:
         with connection:
@@ -3498,6 +3992,27 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
     if operation not in ALLOWED_OPERATIONS:
         raise PreviewError("METHOD_NOT_FOUND",
                            f"Operation {operation!r} is not available through the console")
+    if operation in ("storage_plan", "storage_apply", "node_workspace_root"):
+        assert state is not None, "storage commands require an instance's PreviewState"
+        if scenario == "error":
+            raise PreviewError("SERVICE_UNAVAILABLE", ERROR_SCENARIO_MESSAGE)
+        from hey_my_buddy.protocol.requests import dump_request, parse_request
+        try:
+            fields = dump_request(parse_request(operation, params, audience="service"))
+        except BoardError as error:
+            raise PreviewError(error.code, error.message, **error.details) from error
+        if operation == "storage_plan":
+            return preview_storage_plan(fields, state)
+        if operation == "storage_apply":
+            return preview_storage_apply(fields, state)
+        if "path" in fields:
+            root = fields["path"]
+            if root and "unsafe" in Path(root).parts:
+                raise PreviewError("WORKSPACE_UNSAFE", "Synthetic ownership refusal")
+            if root and "unavailable" in Path(root).parts:
+                raise PreviewError("WORKSPACE_UNAVAILABLE", "Synthetic external directory is unavailable")
+            state.workspace_root = root
+        return workspace_root_view(state.workspace_root)
     if operation == "user_policy_publish":
         if state is None:
             raise PreviewError("INVALID_ARGUMENT", "a server instance is required")
@@ -3513,7 +4028,7 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
         if params["modelId"] not in MODEL_IDS.values():
             raise PreviewError("NOT_FOUND", "Unknown modelId")
         return {"status": "unavailable", "reason": PROFILE_UNAVAILABLE_REASON}
-    if operation.startswith(("concurrency_group_", "cooling_", "node_")) or operation == "harness_set":
+    if operation.startswith(("concurrency_group_", "cooling_", "node_", "mesh_", "inbound_")) or operation == "harness_set":
         if state is None:
             raise PreviewError("INVALID_ARGUMENT", "a server instance is required")
         if scenario == "error":
@@ -3523,6 +4038,8 @@ def command_result(scenario: str, operation: str, params: Any, state: PreviewSta
                 return preview_group_command(operation, params, state)
             if operation.startswith("node_"):
                 return preview_node_command(operation, params, state)
+            if operation.startswith(("mesh_", "inbound_")):
+                return preview_mesh_command(operation, params, state)
             from hey_my_buddy.protocol.requests import dump_request, parse_request
             fields = dump_request(parse_request(operation, params, audience="service"))
             node_id = fields.get("nodeId", EXECUTION_NODE_ID)
@@ -3605,6 +4122,7 @@ def endpoint_lines(port: int) -> tuple[str, ...]:
     base = f"http://127.0.0.1:{port}"
     return (
         f"GET  {base}/api/console",
+        f"GET  {base}/api/nodes/live",
         f"GET  {base}/api/macro-tasks",
         f"GET  {base}/api/macro-tasks/{MACRO_A}/timeline",
         f"GET  {base}/api/macro-tasks/{urllib.parse.quote(STANDALONE_GROUP, safe='')}/timeline",
@@ -3618,6 +4136,7 @@ def endpoint_lines(port: int) -> tuple[str, ...]:
         f"GET  {base}/api/tasks/{SESSION_ZCODE_OLD[0]}/attempts/{SESSION_ZCODE_OLD[1]}/session",
         f"GET  {base}/api/tasks/{SESSION_DSH[0]}/attempts/{SESSION_DSH[1]}/session",
         f"GET  {base}/api/runtime-version",
+        f"GET  {base}/api/autostart",
         f"POST {base}/api/command  workflow_get · message_list · selection_get · selection_list · "
         f"buddy_list · user_policy_publish · profile_start · macro_task_deletion_preview · macro_task_delete "
         f"(policy and deletion use synthetic state; profile unavailable)",
@@ -3647,7 +4166,9 @@ class PreviewHTTPServer(ThreadingHTTPServer):
             return self.state
         with self.case_states_lock:
             if case not in self.case_states:
-                self.case_states[case] = PreviewState(multinode=self.scenario == "nodes" or case.startswith("nodes-"))
+                rich_mesh = case.startswith("mesh-")
+                self.case_states[case] = PreviewState(multinode=rich_mesh or self.scenario == "nodes" or case.startswith("nodes-"),
+                                                      mesh_topology=rich_mesh)
             return self.case_states[case]
 
     def server_bind(self):
@@ -3762,6 +4283,11 @@ class PreviewHandler(BaseHTTPRequestHandler):
         with self.state.lock:
             self._read()
 
+    def _autostart(self) -> dict:
+        enabled = self.state.autostart_enabled
+        return {"supported": True, "enabled": enabled, "upToDate": enabled, "mechanism": "launchd",
+                "location": "~/Library/LaunchAgents/io.hey-my-buddy.service.plist", "reason": None}
+
     def _read(self) -> None:
         if not self._trusted_host():
             return
@@ -3772,11 +4298,17 @@ class PreviewHandler(BaseHTTPRequestHandler):
                 return self._page()
             if path == "/api/console":
                 return self._json(200, console_snapshot(self.server.scenario, self._assets_ready(), self.state))
+            if path == "/api/nodes/live":
+                return self._json(200, nodes_live(self.state))
             if path == "/api/macro-tasks":
                 params = parse_query(query, frozenset({"limit", "query", "filter", "sort", "group", "before"}))
                 return self._json(200, macro_task_page(params, self.state))
             if path == "/api/runtime-version":
                 return self._json(200, runtime_version_report())
+            if path == "/api/autostart":
+                with self.state.lock:
+                    result = self._autostart()
+                return self._json(200, result)
             session_match = re.fullmatch(r"/api/tasks/([A-Za-z0-9._:-]{1,128})/attempts/"
                                          r"([A-Za-z0-9._:-]{1,128})/session", path)
             if session_match:
@@ -3843,7 +4375,14 @@ class PreviewHandler(BaseHTTPRequestHandler):
             return self._error(400, "INVALID_ARGUMENT", "operation is required")
         try:
             with self.state.lock:
-                result = command_result(self.server.scenario, operation, value.get("params", {}), self.state)
+                params = value.get("params", {})
+                if operation == "autostart_set":
+                    if not isinstance(params, dict) or set(params) != {"enabled"} or type(params["enabled"]) is not bool:
+                        raise PreviewError("INVALID_ARGUMENT", "autostart_set requires only a boolean enabled field")
+                    self.state.autostart_enabled = params["enabled"]
+                    result = self._autostart()
+                else:
+                    result = command_result(self.server.scenario, operation, params, self.state)
         except PreviewError as error:
             return self._preview_error(error)
         except Exception:  # noqa: BLE001 - no traceback crosses the boundary
@@ -3948,7 +4487,7 @@ REQUIRED_KEYS = {
                     "buddy", "acceptedAt", "reviewRejectedAt", "reviewRejectionNote"},
     "TimelineEvent": {"seq", "runId", "kind", "at", "verdict", "state", "strategy", "note", "actor", "attemptId",
                       "requestId", "artifactId"},
-    "MacroTaskTimeline": {"macroTask", "observedAt", "cursor", "rows", "spans", "events", "totals",
+    "MacroTaskTimeline": {"macroTask", "remoteWorkspaces", "observedAt", "cursor", "rows", "spans", "events", "totals",
                           "truncated", "filtered", "scopeComplete"},
     "Message": {"messageId", "taskId", "attemptId", "inquiryId", "direction", "author", "question",
                 "questionBytes", "questionSha256", "state", "reason", "delivery", "answer",
@@ -4041,6 +4580,7 @@ def reason_problems(value: Any, registry: dict, path: str = "reply") -> list[str
 def validate_fixtures() -> list[str]:
     """Shape drift, determinism and the idle-gap invariants of the fixtures."""
     problems: list[str] = []
+    observed_statuses, observed_row_states = set(), set()
     page = macro_task_page({})
     listed = [item for group in page["groups"] for item in group["macroTasks"]]
     timeline = macro_task_timeline({"macroTaskId": MACRO_A}, "normal")
@@ -4076,6 +4616,10 @@ def validate_fixtures() -> list[str]:
     for group in FIXTURES["groups"]:
         group_timeline = macro_task_timeline({"macroTaskId": group}, "normal")
         for row in group_timeline["rows"]:
+            observed_row_states.add(row["state"])
+            observed_statuses.add(row["conclusionStatus"])
+            if row["state"] == "concluded" or row["conclusionStatus"] not in (None, "failed", "interrupted", "delivered"):
+                problems.append(f"{row['runId']}: retired or unknown timeline state")
             lineage = FIXTURES["runs"][row["runId"]]["lineage"]
             missing = REQUIRED_KEYS["TimelineRow"] - set(row)
             if missing:
@@ -4099,9 +4643,9 @@ def validate_fixtures() -> list[str]:
                 problems.append(f"{span['spanId']}: execution buddy must not invent an unrecorded effort")
     live = next(span for span in timeline["spans"] if span["spanId"] == "execution:att-a3-1")
     if (live["expectedSeconds"] != 600 or live["reminders"] is None
-            or not live["reminders"]["overdue"] or not live["reminders"]["possiblyStuck"]
+            or not live["reminders"]["possiblyStuck"]
             or [item["inquiryId"] for item in live["inquiries"]] != ["inq-a3-1"]):
-        problems.append("preview-run-a3 must show a live overrun, silence reminder and Host inquiry")
+        problems.append("preview-run-a3 must show the expected duration, silence reminder and Host inquiry")
     if "测试跑了很久还没有结束" in json.dumps(live, ensure_ascii=False):
         problems.append("timeline inquiry must omit question body")
     historic = next(span for span in timeline["spans"] if span["spanId"] == "execution:att-a1-2")
@@ -4203,12 +4747,12 @@ def validate_fixtures() -> list[str]:
             problems.append(f"{item['macroTaskId']}: accepted exceeds roots")
         if item["macroTaskId"] not in FIXTURES["groups"]:
             continue
-        expected_unfinished = sum(FIXTURES["runs"][run_id]["state"] not in ("accepted", "concluded", "delivered")
+        expected_unfinished = sum(FIXTURES["runs"][run_id]["state"] not in ("accepted", "cancelled", "delivered")
                                   for run_id in FIXTURES["groups"][item["macroTaskId"]])
         if item["counts"]["unfinished"] != expected_unfinished:
             problems.append(f"{item['macroTaskId']}: unfinished does not match end scope")
         expected_failed = sum(1 for run_id in FIXTURES["groups"][item["macroTaskId"]]
-                              if (FIXTURES["runs"][run_id]["hostConclusion"] or {}).get("executionStatus") == "failed")
+                              if (FIXTURES["runs"][run_id]["cancellation"] or {}).get("executionStatus") == "failed")
         if item["counts"]["failed"] != expected_failed:
             problems.append(f"{item['macroTaskId']}: failed does not match failed root turns")
     if summary_a["counts"]["accepted"] != accepted_a:
@@ -4352,6 +4896,10 @@ def validate_fixtures() -> list[str]:
         for blocker in preview["blockers"]:
             if blocker["titleSource"] == "none" and blocker["title"] is not None:
                 problems.append(f"{group}: an untitled blocker must carry null")
+    if not {"cancelled", "interrupted"} <= observed_row_states:
+        problems.append("timelines must use cancelled and interrupted row states")
+    if observed_statuses != {None, "failed", "interrupted", "delivered"}:
+        problems.append(f"timeline conclusionStatus values drifted: {sorted(observed_statuses, key=str)}")
     health = snapshot["routingHealth"]
     for status, field in (("failed", "failureCount"), ("cancelled", "cancelledCount"), ("needs-host", "abstentionCount")):
         if health[field] != sum(selection_get({"decisionId": item["decisionId"]})["decision"]["status"] == status
@@ -4369,15 +4917,24 @@ def validate_fixtures() -> list[str]:
         if entry["kind"] == "decision":
             continue
         view = workflow_get({"runId": entry["runId"]})
-        if "hostConclusion" not in view:
-            problems.append(f"{entry['runId']}: micro task view must carry hostConclusion")
-        conclusion = view.get("hostConclusion")
-        if conclusion is not None:
+        if "cancellation" not in view or "interruption" not in view:
+            problems.append(f"{entry['runId']}: micro task view must carry cancellation and interruption")
+        cancellation = view.get("cancellation")
+        if cancellation is not None:
             conclusions += 1
-            if not isinstance(conclusion, dict) or set(conclusion) != HOST_CONCLUSION_KEYS:
-                problems.append(f"{entry['runId']}: hostConclusion keys drifted")
-            elif conclusion["executionStatus"] not in ("failed", "cancelled"):
-                problems.append(f"{entry['runId']}: hostConclusion must record a failed/cancelled outcome")
+            if not isinstance(cancellation, dict) or set(cancellation) != CANCELLATION_KEYS:
+                problems.append(f"{entry['runId']}: cancellation keys drifted")
+            elif cancellation["executionStatus"] not in ("failed", "interrupted", "awaiting-host", "delivered"):
+                problems.append(f"{entry['runId']}: cancellation must record a stopped execution outcome")
+        interruption = view.get("interruption")
+        if interruption is not None and (not isinstance(interruption, dict) or set(interruption) != INTERRUPTION_KEYS
+                                         or not isinstance(interruption.get("eventId"), int)):
+            problems.append(f"{entry['runId']}: interruption keys drifted")
+        if entry["interruption"] is not None:
+            timeline = macro_task_timeline({"macroTaskId": entry["group"]}, "normal") if entry["group"] in FIXTURES["groups"] else None
+            if timeline is not None and not any(event["seq"] == entry["interruption"]["eventId"] and event["kind"] == "interrupt"
+                                                for event in timeline["events"]):
+                problems.append(f"{entry['runId']}: interruption eventId must name its interrupt event")
         turns = view["turns"]
         if len(turns) != len(entry["attempts"]):
             problems.append(f"{entry['runId']}: every attempt must keep its own turn entry")
@@ -4431,7 +4988,7 @@ def validate_fixtures() -> list[str]:
                 problems.append(f"{entry['runId']}: integration verification.hostPaths must be a string list")
             elif paths:
                 host_paths_seen = True
-    for label, covered in (("a Host conclusion", conclusions),
+    for label, covered in (("a terminal cancellation", conclusions),
                            ("a sealed partial output", partials), ("a patched final artifact", patched),
                            ("a non-empty verification.hostPaths", host_paths_seen),
                            ("a finished attempt with unknown usage", unknown_usage)):
@@ -4439,14 +4996,14 @@ def validate_fixtures() -> list[str]:
             problems.append(f"the fixtures must cover {label}")
     if not {"dsh-native", "codex-native", "zcode-native"} <= usage_sources:
         problems.append(f"token usage sources are {sorted(usage_sources)}")
-    for run_id, expected in (("preview-run-b1-h1", "cancelled"), ("preview-run-b2", "failed")):
-        conclusion = workflow_get({"runId": run_id})["hostConclusion"]
-        if not conclusion or conclusion["executionStatus"] != expected:
-            problems.append(f"{run_id}: missing the {expected} Host conclusion")
+    for run_id, expected in (("preview-run-b1-h1", "interrupted"), ("preview-run-b2", "failed")):
+        cancellation = workflow_get({"runId": run_id})["cancellation"]
+        if not cancellation or cancellation["executionStatus"] != expected:
+            problems.append(f"{run_id}: missing the {expected} terminal cancellation")
     quota_failed = workflow_get({"runId": "preview-run-b2"})
     attempt_record = quota_failed["task"].get("selectedAttempt") or {}
-    if quota_failed["status"] != "concluded" or QUOTA_ERROR not in (attempt_record.get("error") or ""):
-        problems.append("preview-run-b2 must be concluded and record the synthetic quota exhaustion")
+    if quota_failed["status"] != "cancelled" or QUOTA_ERROR not in (attempt_record.get("error") or ""):
+        problems.append("preview-run-b2 must be terminally cancelled and record the synthetic quota exhaustion")
     if not any(item["kind"] == "partial-output" for item in quota_failed["artifacts"]):
         problems.append("preview-run-b2 must carry its sealed partial output")
     if quota_failed["task"].get("providerRejection", {}).get("rejectionPhase") != "during-model":
@@ -4534,7 +5091,7 @@ def validate_fixtures() -> list[str]:
                     {"macroTaskId": {"timeline-macro-b.json": MACRO_B, "timeline-macro-c.json": MACRO_C,
                                     "timeline-macro-delivery.json": MACRO_DELIVERY,
                                     "timeline-macro-empty.json": MACRO_EMPTY,
-                                    "timeline-macro-folder.json": MACRO_FOLDER,
+                                    "timeline-macro-folder.json": MACRO_FOLDER, "timeline-macro-remote.json": MACRO_REMOTE,
                                     "timeline-macro-input.json": MACRO_INPUT}.get(
                         entry["path"].split("/", 1)[1], MACRO_A)})
             if request != want:
@@ -4600,16 +5157,19 @@ def emit_fixture_files() -> list[dict]:
                             "preview-run-b2", "preview-run-b3", "preview-run-b4", "preview-run-b5",
                             "preview-run-b6", "preview-run-b7", "preview-run-b8", "preview-run-b9", "preview-run-b10",
                             "preview-run-d1", "preview-run-d2", "preview-run-d3", "preview-run-d4",
-                            "preview-run-d5", "preview-run-d5-h1", "preview-run-d5-h2",
+                            "preview-run-d5", "preview-run-d5-h1", "preview-run-d5-h2", "preview-run-d6",
                             "preview-run-input-native", "preview-run-input-preflight",
                             "preview-run-none-read", "preview-run-none-write",
-                            "preview-run-git-commits", "preview-run-git-patch"),
+                            "preview-run-git-commits", "preview-run-git-patch", *REMOTE_RUNS),
                  "truncated": ("preview-run-a1",),
                  "error": ("preview-run-a1",)}
     for scenario in EMIT_SCENARIOS:
         add(scenario, "console.json", "console-snapshot", "GET /api/console", 200, "accepted",
             console_snapshot(scenario, assets_ready=False), request={})
         if scenario == "normal":
+            add(scenario, "nodes-live.json", "nodes-live", "GET /api/nodes/live", 200, "accepted", nodes_live(), request={})
+            add(scenario, "nodes-live-mesh.json", "nodes-live", "GET /api/nodes/live", 200, "accepted",
+                nodes_live(PreviewState(multinode=True, mesh_topology=True)), request={})
             # Settings reads version facts separately from the slim snapshot.
             add(scenario, "runtime-version.json", "runtime-version", "GET /api/runtime-version",
                 200, "accepted", runtime_version_report(), request={})
@@ -4639,7 +5199,7 @@ def emit_fixture_files() -> list[dict]:
                 "accepted", macro_task_timeline({"macroTaskId": MACRO_INPUT}, scenario),
                 request={"macroTaskId": MACRO_INPUT})
             for name, macro_id in (("empty", MACRO_EMPTY), ("folder", MACRO_FOLDER),
-                                   ("delivery", MACRO_DELIVERY)):
+                                   ("delivery", MACRO_DELIVERY), ("remote", MACRO_REMOTE)):
                 add(scenario, f"timeline-macro-{name}.json", "macro-task-timeline", timeline_endpoint, 200,
                     "accepted", macro_task_timeline({"macroTaskId": macro_id}, scenario),
                     request={"macroTaskId": macro_id})
@@ -4910,10 +5470,11 @@ def prepare_assets(value: str | None) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(line_buffering=True)  # the banner must reach a log immediately
-    except (AttributeError, ValueError):
-        pass
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", line_buffering=True)  # the banner must reach a log immediately
+        except (AttributeError, ValueError):
+            pass
     parser = argparse.ArgumentParser(
         description="Deterministic synthetic preview server for the work-macro-task timeline UI.",
         epilog="All data is synthetic; no board, daemon, Worker, model call or production connection is used.")

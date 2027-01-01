@@ -27,7 +27,8 @@ class NoToolShapeTests(unittest.TestCase):
 
     def start(self):
         facts = native_run._RunFacts()
-        protocol = native_run.NoToolProtocol("root", "input", on_unknown=facts.note_unknown)
+        protocol = native_run.NoToolProtocol("root", on_unknown=facts.note_unknown)
+        protocol.start_prompt("input")
         protocol.observe(self.event("turn.started", {"inputId": "input"}), 1)
         return protocol, facts
 

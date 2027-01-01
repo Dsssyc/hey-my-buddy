@@ -46,7 +46,8 @@ class RouterContractTests(unittest.TestCase):
                                         "evidence": [{"kind": "file", "ref": ref}]}, ["legal"])
 
     def test_abstention_and_malformed_results(self):
-        self.assertIsNone(validate('{"buddyId":null,"note":"Insufficient evidence","evidence":[],"domainNodeId":null,"taskType":"change"}', [])['buddyId'])
+        self.assertIsNone(validate({"buddyId": None, "note": "Insufficient evidence", "evidence": [],
+                                    "domainNodeId": None, "taskType": "change"}, [])['buddyId'])
         for value in ("invalid", {}, {"domainNodeId": None, "taskType": "change", "buddyId": None, "note": "", "evidence": []},
                       {"domainNodeId": None, "taskType": "change", "buddyId": None, "note": "x", "evidence": [], "request": {}}):
             with self.subTest(value=value), self.assertRaises(BoardError):
@@ -69,7 +70,7 @@ class RouterContractTests(unittest.TestCase):
                 'stateDir': str(root),
                 'sessionRecordPath': None,
                 'executionLiveFile': str(root / 'execution-live.json'),
-                'cwd': str(root), 'timeoutSeconds': 10, 'canCorrect': False,
+                'cwd': str(root), 'timeoutSeconds': 10,
                 'spec': {'provider': 'fixture', 'model': 'fixture', 'effort': 'off'},
                 'readOnlyRequest': {
                     'prompt': 'fixture',
@@ -136,7 +137,7 @@ class RouterPublicationTests(WorkflowTestCase):
         result = {**claim_tool_receipt(claim, state_dir=board.directory), 'status': 'error' if code else 'ok', 'operation': 'select',
 
                   'stopEvidence': {'shutdownConfirmed': True, 'native': {'shutdownConfirmed': True}},
-                  'usage': {'elapsedMs': 100, 'toolCalls': 0},
+                  'usage': {'elapsedMs': 100, 'toolCalls': 1},
                   'inputVerification': {'unchanged': True, 'manifestSha256': None, 'snapshotSha256': 'fixture-digest'},
                   'decision': {"domainNodeId": None, "taskType": "change", 'buddyId': buddy, 'note': 'Read the frozen input',
                                'evidence': evidence if evidence is not None else [{'kind': 'preference', 'ref': 'not-supplied'}]}}
@@ -433,7 +434,7 @@ class RouterSchemaAgreementTests(unittest.TestCase):
         schema = router_selection.answer_schema("review")
         self.assertNotIn("enum", schema["properties"]["domainNodeId"])
         self.assertEqual(schema_errors(answer, schema), [])
-        self.assertEqual(validate(json.dumps(answer), []), answer)
+        self.assertEqual(validate(answer, []), answer)
 
 
 if __name__ == '__main__':

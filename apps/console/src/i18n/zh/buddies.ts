@@ -131,7 +131,7 @@ export default {
     unavailable: "不可用",
     pending: "待确认",
     note: "理由",
-    locked: {
+    locked: { remoteOffline: "此节点离线。Buddy 的启用状态保存在远端节点上。",
       session: "浏览器授权已失效，重新授权后可以修改",
       saving: "正在保存或等待核对，暂时不能修改",
       retired: "已不可用，不能启用",

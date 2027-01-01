@@ -25,7 +25,6 @@ from hey_my_buddy.paths import native_path
 from hey_my_buddy.install import launcher, runtime, upgrade
 from hey_my_buddy.protocol.client import BoardClient
 from hey_my_buddy.protocol.contracts import CONTRACT_VERSION
-from hey_my_buddy.protocol.local_node import attach_local_node
 from hey_my_buddy.protocol.process_identity import inspect_process_identity, kill_verified_process_session
 from hey_my_buddy.protocol.transport import _call_service
 from hey_my_buddy.protocol.transport import ServiceError
@@ -135,11 +134,7 @@ class InstallWithoutUpgradeTests(BoardTestCase):
             return connection.execute("SELECT COALESCE(MAX(seq),0) FROM events").fetchone()[0]
 
     def node_info(self):
-        node = attach_local_node(self.directory)
-        try:
-            return node.call("node_info")
-        finally:
-            node.client.close()
+        return self.client().health()["localNode"]
 
     def test_two_patch_installs_preserve_execution_receipt_await_and_runtime(self):
         first = self.private_runtime("patch-one", 1)

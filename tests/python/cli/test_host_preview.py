@@ -62,7 +62,7 @@ def emit_fixtures(directory: Path) -> dict:
     """Run the preview script's emit mode and return its manifest."""
     result = subprocess.run(
         [sys.executable, str(PREVIEW), "--emit-fixtures", str(directory)],
-        cwd=str(ROOT), env=child_environment(), capture_output=True, text=True, timeout=180,
+        cwd=str(ROOT), env=child_environment(), capture_output=True, text=True, encoding="utf-8", timeout=180,
     )
     if result.returncode != 0:
         raise AssertionError(f"--emit-fixtures failed ({result.returncode}): {result.stdout}{result.stderr}")
@@ -85,7 +85,7 @@ class PreviewFixtureTest(unittest.TestCase):
     def test_preview_self_check_passes(self) -> None:
         result = subprocess.run(
             [sys.executable, str(PREVIEW), "--check"],
-            cwd=str(ROOT), env=child_environment(), capture_output=True, text=True, timeout=180,
+            cwd=str(ROOT), env=child_environment(), capture_output=True, text=True, encoding="utf-8", timeout=180,
         )
         self.assertEqual(0, result.returncode, f"preview --check failed:\n{result.stdout}\n{result.stderr}")
         self.assertIn("CHECK OK", result.stdout)
@@ -115,6 +115,7 @@ class PreviewFixtureTest(unittest.TestCase):
                 cwd=str(CONSOLE),
                 env=child_environment({
                     "HMB_PREVIEW_FIXTURES": str(emitted),
+                    "HMB_PREVIEW_PYTHON": sys.executable,
                     "HMB_PREVIEW_REPORT": str(report_path),
                     "CI": "1",
                     "NO_COLOR": "1",
@@ -208,25 +209,25 @@ class PreviewFixtureTest(unittest.TestCase):
                      if outcome["kind"] == "workflow-get" and outcome["accepted"]}
         self.assertTrue(workflows)
         for facts in workflows.values():
-            self.assertIn("hostConclusion", facts)
+            self.assertIn("cancellation", facts)
 
-        conclusions = [(path, facts["hostConclusion"]) for path, facts in workflows.items()
-                       if facts["hostConclusion"]]
-        self.assertTrue(conclusions, "the preview must record a failed or cancelled Host conclusion")
-        for _path, conclusion in conclusions:
-            self.assertIn(conclusion["statusLabel"], {"失败", "已取消"})
-            self.assertNotIn("evidence", conclusion)
-            self.assertNotIn("integrationId", conclusion)
+        cancellations = [(path, facts["cancellation"]) for path, facts in workflows.items()
+                         if facts["cancellation"]]
+        self.assertTrue(cancellations, "the preview must record a terminal Host cancellation")
+        for _path, cancellation in cancellations:
+            self.assertIn(cancellation["statusLabel"], {"失败", "已打断", "待验收"})
+            self.assertNotIn("evidence", cancellation)
+            self.assertNotIn("integrationId", cancellation)
         # A quota failure keeps its real failure label and its partial output: the
-        # conclusion records the outcome and never turns the micro task into a success.
-        failed_path, failed_conclusion = next(
-            (path, conclusion) for path, conclusion in conclusions if conclusion["statusLabel"] == "失败")
-        self.assertTrue(failed_conclusion["failed"])
-        self.assertFalse(failed_conclusion["cancelled"])
+        # cancellation records the outcome and never turns the micro task into a success.
+        failed_path, failed_cancellation = next(
+            (path, cancellation) for path, cancellation in cancellations if cancellation["statusLabel"] == "失败")
+        self.assertTrue(failed_cancellation["failed"])
+        self.assertFalse(failed_cancellation["interrupted"])
         fixture = json.loads((fixtures / failed_path).read_text(encoding="utf-8"))
-        self.assertEqual("concluded", fixture["task"]["state"])
-        self.assertEqual("concluded", fixture["state"])
-        self.assertEqual("failed", fixture["hostConclusion"]["executionStatus"])
+        self.assertEqual("cancelled", fixture["task"]["state"])
+        self.assertEqual("cancelled", fixture["state"])
+        self.assertEqual("failed", fixture["cancellation"]["executionStatus"])
         self.assertIsNone(fixture["task"]["acceptedAt"])
         self.assertTrue(any(item["kind"] == "partial-output" and item.get("partial") is True
                             and item.get("verified") is False and item.get("final") is False
@@ -262,7 +263,7 @@ class PreviewFixtureTest(unittest.TestCase):
             for event in recorded["events"]:
                 self.assertFalse({"label", "summary"} & event.keys())
                 self.assertTrue({"verdict", "state", "strategy", "note"} <= event.keys())
-        self.assertEqual("concluded", rows["preview-run-b2"]["state"])
+        self.assertEqual("cancelled", rows["preview-run-b2"]["state"])
         self.assertEqual("failed", rows["preview-run-b2"]["conclusionStatus"])
         self.assertEqual("preview-run-b1", rows["preview-run-b2"]["rootLeadRunId"])
         rejected = next(span for span in timeline["spans"] if span["spanId"] == "execution:att-b9-1")
@@ -361,7 +362,7 @@ class PreviewFixtureTest(unittest.TestCase):
         self.assertTrue(any(patch["complete"] for patch in patches))
         for path in workflows:
             fixture = json.loads((fixtures / path).read_text(encoding="utf-8"))
-            base = fixture["workspace"].get("inputCommit")
+            base = (fixture["workspace"] or {}).get("inputCommit")
             for item in fixture["artifacts"]:
                 patch = item.get("cumulativePatch")
                 if patch:
@@ -469,8 +470,7 @@ class SessionFixtureTest(unittest.TestCase):
         self.assertEqual(("tool_call", "StructuredOutput", "other"),
                          (delivery["sessionUpdate"], delivery["title"], delivery["kind"]))
         self.assertEqual({"disposition": "completed", "summary": "独立核对完成：路径示例与说明一致。",
-                          "artifacts": ["docs/reference/path-guide.md"], "decisions": ["保留相对路径示例。"],
-                          "remaining": [], "request": None}, delivery["rawInput"]["outcome"])
+                          "needed": None}, delivery["rawInput"]["outcome"])
         self.assertEqual(["tool_call_update", "tool_call_update"],
                          [first_update["sessionUpdate"], last_update["sessionUpdate"]])
         self.assertEqual(["in_progress", "completed"], [first_update["status"], last_update["status"]])
@@ -488,7 +488,19 @@ class SessionFixtureTest(unittest.TestCase):
                 self.assertEqual(run["attempts"][0]["buddy"], recorded["routing"]["routerBuddy"])
                 updates = [event["update"] for event in preview.session_events(pair)]
                 self.assertTrue(updates[0]["content"]["text"].startswith("ROLE: Router buddy"))
-                answer = json.loads(updates[-1]["content"]["text"])
+                if pair == preview.SESSION_ROUTER:
+                    page = preview.session_page(pair, {}, preview.PreviewState())
+                    accepted = page["acceptedDecision"]
+                    self.assertEqual(preview.SESSION_ROUTER_DECISION, accepted)
+                    answer = accepted["decision"]
+                    self.assertEqual("Done.", updates[-1]["content"]["text"])
+                    submit_calls = [update for update in updates if update["sessionUpdate"] == "tool_call"
+                                    and update["title"].endswith("__submit_decision")]
+                    self.assertEqual(["router-submit-rejected", accepted["callId"]],
+                                     [call["toolCallId"] for call in submit_calls])
+                    self.assertEqual(answer, submit_calls[-1]["rawInput"])
+                else:
+                    answer = json.loads(updates[-1]["content"]["text"])
                 self.assertEqual(buddy_id, answer["buddyId"])
                 self.assertTrue(answer["note"])
                 self.assertTrue(answer["evidence"])
@@ -642,6 +654,15 @@ class PreviewDeletionTest(unittest.TestCase):
                     raw.sendall(b"x" * preview.MAX_BODY_BYTES)
                     self.assertEqual(raw.recv(1), b"")
 
+    def test_active_preview_turn_keeps_expected_duration_and_silence_facts(self) -> None:
+        with self.server() as server:
+            status, timeline = self.call(server, "/api/macro-tasks/" + self.preview.MACRO_A + "/timeline")
+            self.assertEqual(status, 200)
+            execution = next(span for span in timeline["spans"] if span["spanId"] == "execution:att-a3-1")
+            self.assertEqual(execution["expectedSeconds"], 600)
+            self.assertEqual(set(execution["reminders"]), {"possiblyStuck", "lastNativeEventAt", "toolInProgress"})
+            self.assertTrue(execution["reminders"]["possiblyStuck"])
+
     def test_case_header_isolates_controls_and_default_state(self) -> None:
         preview = self.preview
         group = preview.MACRO_B
@@ -703,12 +724,12 @@ class PreviewDeletionTest(unittest.TestCase):
             self.assertEqual(settled["macroTask"]["counts"]["unfinished"], 0)
             for row in settled["rows"]:
                 if row["runId"] in {"preview-run-d2", "preview-run-d3"}:
-                    self.assertEqual(row["state"], "concluded")
+                    self.assertEqual(row["state"], "cancelled")
                     task = self.call(server, "/api/tasks/" + row["runId"])[1]
-                    self.assertEqual(task["workflow"]["state"], "concluded")
+                    self.assertEqual(task["workflow"]["state"], "cancelled")
                     self.assertIn(task["state"], ("completed", "cancelled", "failed"))
                     work = self.call(server, "/api/command", "workflow_get", {"runId": row["runId"]})[1]["result"]
-                    self.assertEqual(work["hostConclusion"]["reason"], {"code": "macro-task-ended", "params": {}})
+                    self.assertEqual(work["cancellation"]["reason"], {"code": "macro-task-ended", "params": {}})
             replay = self.call(server, "/api/command", "macro_task_end",
                                {"macroTaskId": preview.MACRO_C, "commandId": "end-settled"})
             self.assertEqual(replay, (200, {"ok": True, "result": {**reply, "duplicate": True}}))
@@ -718,7 +739,7 @@ class PreviewDeletionTest(unittest.TestCase):
             self.assertEqual(envelope["result"], {"macroTaskId": preview.MACRO_A, "duplicate": False})
             unconfirmed = self.call(server, "/api/macro-tasks/" + preview.MACRO_A + "/timeline")[1]
             self.assertGreater(unconfirmed["macroTask"]["counts"]["unfinished"], 0)
-            self.assertTrue(any(row["state"] not in ("accepted", "concluded", "delivered")
+            self.assertTrue(any(row["state"] not in ("accepted", "cancelled", "delivered")
                                 and not row["shutdownConfirmed"] for row in unconfirmed["rows"]))
             status, envelope = self.call(server, "/api/command", "macro_task_end",
                                         {"macroTaskId": preview.MACRO_B, "commandId": "end-mixed"})
@@ -727,14 +748,15 @@ class PreviewDeletionTest(unittest.TestCase):
             mixed = {row["runId"]: row for row in
                      self.call(server, "/api/macro-tasks/" + preview.MACRO_B + "/timeline")[1]["rows"]}
             for run_id in ("preview-run-b3", "preview-run-b4", "preview-run-b5"):
-                self.assertEqual(mixed[run_id]["state"], "concluded")
+                self.assertEqual(mixed[run_id]["state"], "cancelled")
                 view = self.call(server, "/api/command", "workflow_get", {"runId": run_id})[1]["result"]
-                self.assertEqual(view["hostConclusion"]["reason"]["code"], "macro-task-ended")
-                self.assertEqual(view["hostConclusion"]["executionStatus"],
-                                 "failed" if preview.FIXTURES["runs"][run_id]["state"] == "failed" else "cancelled")
+                self.assertEqual(view["cancellation"]["reason"]["code"], "macro-task-ended")
+                original_state = preview.FIXTURES["runs"][run_id]["state"]
+                self.assertEqual(view["cancellation"]["executionStatus"],
+                                 original_state if original_state in ("failed", "awaiting-host") else "interrupted")
             self.assertEqual(mixed["preview-run-b6"]["state"], "delivered")
-            self.assertNotEqual(mixed["preview-run-b7"]["state"], "concluded")
-            self.assertNotEqual(mixed["preview-run-b8"]["state"], "concluded")
+            self.assertNotEqual(mixed["preview-run-b7"]["state"], "cancelled")
+            self.assertNotEqual(mixed["preview-run-b8"]["state"], "cancelled")
             replay = self.call(server, "/api/command", "macro_task_end",
                                {"macroTaskId": preview.MACRO_B, "commandId": "end-mixed"})
             self.assertEqual(replay, (200, {"ok": True, "result": {**envelope["result"], "duplicate": True}}))
@@ -748,7 +770,7 @@ class PreviewDeletionTest(unittest.TestCase):
                     self.assertIn("paused", item)
                     self.assertIsNone(item["paused"])
                     self.assertEqual(item["counts"]["unfinished"],
-                                     sum(row["state"] not in ("accepted", "concluded", "delivered")
+                                     sum(row["state"] not in ("accepted", "cancelled", "delivered")
                                          for row in self.call(server, "/api/macro-tasks/" + item["macroTaskId"] + "/timeline")[1]["rows"])
                                      if item["macroTaskId"] in preview.FIXTURES["groups"] else 0)
                     self.assertTrue({"stoppableRoots", "stoppableHelpers", "awaitingHost"}.isdisjoint(item["counts"]))
@@ -777,7 +799,7 @@ class PreviewDeletionTest(unittest.TestCase):
                                {"macroTaskId": preview.MACRO_C, "commandId": "macro_task_pause", "note": "字" * 3333})
             self.assertEqual((reused[0], reused[1]["error"]["code"]), (409, "CONFLICT"))
             status, envelope = self.call(server, "/api/command", "macro_task_delete",
-                                        {"macroTaskId": preview.MACRO_C, "microTaskCount": 7, "confirm": True})
+                                        {"macroTaskId": preview.MACRO_C, "microTaskCount": 8, "confirm": True})
             self.assertEqual(status, 200, envelope)
             deleted = self.call(server, "/api/command", "macro_task_pause",
                                 {"macroTaskId": preview.MACRO_C, "commandId": "macro_task_pause", "note": "字" * 3333})
@@ -880,7 +902,7 @@ class PreviewDeletionTest(unittest.TestCase):
     def test_deletion_confirmation_and_existing_safety_boundary(self) -> None:
         with self.server() as server:
             target = self.preview.MACRO_C
-            confirmed = {"macroTaskId": target, "microTaskCount": 7, "confirm": True}
+            confirmed = {"macroTaskId": target, "microTaskCount": 8, "confirm": True}
             before = self.call(server, "/api/macro-tasks")
             for patch in ({"confirm": False}, {"confirm": 1}, {"confirm": "true"},
                           {"microTaskCount": True}, {"microTaskCount": -1}, {"microTaskCount": 1.5},
@@ -910,7 +932,7 @@ class PreviewDeletionTest(unittest.TestCase):
             target = self.preview.MACRO_C
             _, before = self.call(server, "/api/macro-tasks")
             _, snapshot_before = self.call(server, "/api/console")
-            confirmed = {"macroTaskId": target, "microTaskCount": 7, "confirm": True}
+            confirmed = {"macroTaskId": target, "microTaskCount": 8, "confirm": True}
             status, response = self.call(server, "/api/command", "macro_task_delete", confirmed)
             self.assertEqual(200, status, response)
             receipt = response["result"]
@@ -943,7 +965,7 @@ class PreviewDeletionTest(unittest.TestCase):
             for operation in ("macro_task_deletion_preview", "macro_task_delete"):
                 params = {"macroTaskId": self.preview.MACRO_C}
                 if operation == "macro_task_delete":
-                    params.update(microTaskCount=7, confirm=True)
+                    params.update(microTaskCount=8, confirm=True)
                 status, response = self.call(server, "/api/command", operation, params)
                 self.assertEqual((503, "SERVICE_UNAVAILABLE"), (status, response["error"]["code"]))
             self.assertEqual(before, self.call(server, "/api/macro-tasks"))

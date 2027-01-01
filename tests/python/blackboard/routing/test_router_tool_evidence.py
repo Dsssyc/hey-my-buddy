@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from blackboard.routing.test_decision import DecisionTestCase, BUDDY_ID
 
+from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.protocol import tool_evidence
 from blackboard.routing.fixtures.selection import assert_frozen_dispatch
 from support import InProcessBoard
@@ -46,9 +47,9 @@ class RouterToolEvidenceTests(DecisionTestCase):
                 self.configure(board, defaultRoutingMode=mode)
                 requested, claim = self.request_route(board, f'matrix-{number}')
                 events = settled(category, 'call-1') if category else []
-                package = self.package_for(board, claim, requested, events, stream_complete=complete)
+                package = self.package_for(board, claim, requested, events, stream_complete=complete, submit=True)
                 output = {**stopped_answer(claim, state_dir=board.directory), 'nativeIdentity': ROOT, 'toolEvidence': package,
-                          'usage': {'elapsedMs': 100, 'toolCalls': 1 if category else 0}}
+                          'usage': {'elapsedMs': 100, 'toolCalls': package['toolCalls']}}
                 board.call('execution_result', {'attemptId': claim['attempt']['attemptId'], 'generation': claim['attempt']['generation'], 'nonce': NONCE, 'status': 'ok', 'shutdownConfirmed': True, 'result': output})
                 view = self.decision(board, requested['decisionId'])
                 self.assertEqual(view['status'], 'needs-host' if expected else 'completed')
@@ -59,12 +60,38 @@ class RouterToolEvidenceTests(DecisionTestCase):
                 board.close()
                 self._stack.remove(board)
 
+    def test_submission_identifier_must_name_the_only_verified_success(self):
+        board = self.board()
+        for harness, names, expected in (
+                ("dsh", ["lookalikesubmit_decision"], tool_evidence.TOOL_EVIDENCE_UNVERIFIED),
+                ("dsh", ["mcp__hey_my_buddy_snapshot__submit_decision"], None),
+                ("antigravity", ["mcp_hey_my_buddy_snapshot_submit_decision"], None),
+                ("codex", ["submit_decision"], None),
+                ("dsh", ["mcp_hey_my_buddy_snapshot_submit_decision"], tool_evidence.TOOL_EVIDENCE_UNVERIFIED),
+                ("dsh", ["mcp__hey_my_buddy_snapshot__submit_decision", "mcp__hey_my_buddy_snapshot__submit_decision"],
+                 tool_evidence.TOOL_EVIDENCE_UNVERIFIED)):
+            binding = {"harness": harness, "taskId": "submission-task", "attemptId": "submission-attempt",
+                       "generation": 1}
+            with self.subTest(harness=harness, names=names):
+                collector = tool_evidence.ToolEventEvidence(
+                    binding, state_dir=board.directory, session_service_tools=list(dict.fromkeys(names)))
+                keys = []
+                for index, name in enumerate(names):
+                    call_id = str(index)
+                    start, end = settled("other", call_id, tool=name)
+                    collector.observe(start)
+                    collector.observe({**end, "outcome": "success"})
+                    keys.append((canonical_json(ROOT), call_id))
+                package = collector.finish([ROOT], True, verified_session_calls=keys)
+                self.assertEqual(tool_evidence.judge_tool_evidence(
+                    package, "none", state_dir=board.directory, decision_call_id="0"), expected)
+
     def test_publication_rejects_usage_mismatch(self):
         board = self.board()
         self.seed(board)
         requested, claim = self.request_route(board, 'usage-mismatch')
         output = stopped_answer(claim, state_dir=board.directory)
-        output['usage']['toolCalls'] = 1
+        output['usage']['toolCalls'] = 0
         board.call('execution_result', {'attemptId': claim['attempt']['attemptId'], 'generation': claim['attempt']['generation'], 'nonce': NONCE, 'status': 'ok', 'shutdownConfirmed': True, 'result': output})
         self.assertEqual(self.decision(board, requested['decisionId'])['reason']['code'], 'router-tool-evidence-unverified')
 
@@ -109,14 +136,23 @@ class RouterToolEvidenceTests(DecisionTestCase):
         row, document = self.frozen(board, decision_id)
         return board.store.decisions._tool_evidence_problem(row, document, output)
 
-    def package_for(self, board, claim, result, events, roots=None, stream_complete=True):
+    def package_for(self, board, claim, result, events, roots=None, stream_complete=True, submit=False):
+        name = "mcp__hey_my_buddy_snapshot__submit_decision"
         evidence = tool_evidence.ToolEventEvidence({
             "harness": "dsh", "taskId": result["runId"],
             "attemptId": claim["attempt"]["attemptId"], "generation": claim["attempt"]["generation"],
-        }, state_dir=board.directory)
+        }, state_dir=board.directory, session_service_tools=(name,) if submit else ())
         for event in events:
             evidence.observe(event)
-        return evidence.finish(list(roots if roots is not None else [ROOT]), stream_complete)
+        verified = ()
+        if submit:
+            call_id = "fixture-submission"
+            start, end = settled("other", call_id, tool=name)
+            evidence.observe(start)
+            evidence.observe({**end, "outcome": "success"})
+            verified = ((canonical_json(ROOT), call_id),)
+        return evidence.finish(list(roots if roots is not None else [ROOT]), stream_complete,
+                               verified_session_calls=verified)
 
     # -- claim-side freezing -------------------------------------------------
     def test_a_pre_claim_document_cannot_bind_evidence(self):

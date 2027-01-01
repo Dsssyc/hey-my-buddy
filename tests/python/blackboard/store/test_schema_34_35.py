@@ -198,8 +198,9 @@ class Schema34To35Tests(unittest.TestCase):
                                'attempt_received_receipts': ('attempt_id', 'sha256')}[table]
                 self.assertEqual(list(connection.execute(f'SELECT {key},{column} FROM {table} ORDER BY rowid')), rows)
             for table, rows in historical_actors.items():
+                current_table = 'workflow_cancellations' if table == 'workflow_host_conclusions' else table
                 retained = {row[0]: tuple(row[1:]) for row in connection.execute(
-                    f'SELECT rowid,actor_role,actor_id FROM {table} ORDER BY rowid')
+                    f'SELECT rowid,actor_role,actor_id FROM {current_table} ORDER BY rowid')
                     if row[0] in rows}
                 self.assertTrue(retained, table)
                 self.assertEqual(retained, {key: rows[key] for key in retained})

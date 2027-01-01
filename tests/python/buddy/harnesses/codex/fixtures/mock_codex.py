@@ -80,22 +80,19 @@ def send_usage(case: str, thread_id: str, turn_id: str, turn_index: int) -> None
 
 
 def outcome(case):
-    request = None
+    needed = None
     disposition = "completed"
     if case == "attention":
         disposition = "attention"
-        request = {"summary": "Need help", "attempted": "Inspected source", "neededWork": "Check dependency",
-                   "expectedArtifacts": [], "acceptance": "Dependency verified"}
+        needed = "Host must check the dependency"
     if case == "completed-request":
-        request = {"summary": "Contradictory request", "attempted": "Finished", "neededWork": "None",
-                   "expectedArtifacts": [], "acceptance": "Already complete"}
+        needed = "Contradictory request"
     summary = "fixture work completed"
     if case == "wrap-up":
         summary = "Stopped partial work summary"
     if case == "long-summary-citation":
         summary = "调研结论。" * 600 + "\n<oai-mem-citation>reference</oai-mem-citation>"
-    return {"disposition": disposition, "summary": summary, "remaining": [],
-            "decisions": [], "artifacts": [], "request": request}
+    return {"disposition": disposition, "summary": summary, "needed": needed}
 
 
 def main():

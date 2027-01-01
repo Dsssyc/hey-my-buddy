@@ -18,6 +18,7 @@ from ....protocol.session_content import (
     MessageChunk, NativeMeta, TextContent, ToolCall, ToolCallUpdate, ToolContent,
 )
 from ....protocol.tool_evidence import classify_tool_name
+from ..session_receipts import snapshot_result_failed
 from ..session_record import SessionRecord
 
 _CHILD_FIELDS = ("source", "parentToolCallId", "childSessionId", "childToolCallId", "agentId", "background")
@@ -140,11 +141,18 @@ class ZcodeSessionProjector:
             self._marker(root, "unknown-tool-phase", call_id)
             return
         payload["status"] = statuses[phase]
-        if phase in ("tool_call", "scheduled") and "input" in data and "raw_input" not in before:
-            payload["raw_input"] = data["input"]
+        if phase in ("tool_call", "scheduled") and "raw_input" not in before:
+            if "input" in data and data["input"] is not None:
+                payload["raw_input"] = data["input"]
+            elif "arguments" in data and data["arguments"] is not None:
+                payload["raw_input"] = data["arguments"]
+            elif "input" in data:
+                payload["raw_input"] = data["input"]
         if phase == "result":
-            payload["raw_output"] = data.get("result")
-            if isinstance(data.get("result"), dict) and data["result"].get("success") is False:
+            result = data.get("result")
+            payload["raw_output"] = result
+            if (isinstance(result, dict) and result.get("success") is False
+                    or snapshot_result_failed(result) is True):
                 payload["status"] = "failed"
         elif phase == "error":
             payload["raw_output"] = data.get("error")

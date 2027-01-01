@@ -41,7 +41,7 @@ class InstalledZcodeTests(ZcodeFixtureCase):
         self.requests = []
         captured = self.requests
         scenario = self
-        self.omit_first_request = False
+        self.omit_first_needed = False
         self.correct_failed_finish = False
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args):
@@ -53,11 +53,10 @@ class InstalledZcodeTests(ZcodeFixtureCase):
                 last_user = max((i for i, m in enumerate(data["messages"]) if m["role"] == "user"), default=-1)
                 tool_results = [m for m in data["messages"][last_user + 1:] if m["role"] == "tool"]
                 called = bool(tool_results)
-                rejected = called and 'The required parameter `request` is missing' in json.dumps(tool_results[-1])
-                captured.append({"model": data["model"], "tools": tools, "missingRequestRejected": rejected})
+                rejected = called and 'The required parameter `needed` is missing' in json.dumps(tool_results[-1])
+                captured.append({"model": data["model"], "tools": tools, "missingNeededRejected": rejected})
                 finish = next((name for name in tools if name.endswith("__hey_my_buddy_finish_turn")), None)
-                outcome = {"disposition": "completed", "summary": "localhost native fixture completed",
-                           "remaining": [], "decisions": [], "artifacts": [], "request": None}
+                outcome = {"disposition": "completed", "summary": "localhost native fixture completed", "needed": None}
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -67,8 +66,8 @@ class InstalledZcodeTests(ZcodeFixtureCase):
                     self.wfile.write(("data: " + json.dumps(body) + "\n\n").encode())
                     self.wfile.flush()
                 if finish and (not called or scenario.correct_failed_finish and rejected):
-                    if scenario.omit_first_request and not called:
-                        outcome.pop("request")
+                    if scenario.omit_first_needed and not called:
+                        outcome.pop("needed")
                     # Body and reasoning stream before the finish tool call, so
                     # the probe can hold the session record against what the
                     # app itself stores for the same turn.
@@ -167,19 +166,19 @@ class InstalledZcodeTests(ZcodeFixtureCase):
         finish_names = {name for request in self.requests for name in request["tools"] if name.endswith("__hey_my_buddy_finish_turn")}
         self.assertEqual(len(finish_names), 2, "continuation did not receive its own private finish bridge")
 
-    def test_native_missing_request_can_be_corrected_in_the_same_root_turn(self):
-        self.omit_first_request = self.correct_failed_finish = True
+    def test_native_missing_needed_can_be_corrected_in_the_same_root_turn(self):
+        self.omit_first_needed = self.correct_failed_finish = True
         context = self.context(timeout=30)
         context.spec["model"] = "GLM-5.3-Flash"
         _, result = self.execute(context)
         self.assertEqual(result.status, "ok", result.to_report())
         self.assertTrue(result.shutdown_confirmed)
-        self.assertTrue(any(request["missingRequestRejected"] for request in self.requests))
+        self.assertTrue(any(request["missingNeededRejected"] for request in self.requests))
         self.assertEqual(result.result["turn"]["provenance"]["toolCallId"], "call_native_finish_2")
-        self.assertEqual(result.result["turn"]["outcome"]["request"], None)
+        self.assertIsNone(result.result["turn"]["outcome"]["needed"])
 
     def test_native_failed_turn_can_reconstruct_with_no_verified_previous_session(self):
-        self.omit_first_request = True
+        self.omit_first_needed = True
         failed = self.context(timeout=30)
         failed.spec["model"] = "GLM-5.3-Flash"
         failed_handle, first = self.execute(failed)
@@ -188,9 +187,9 @@ class InstalledZcodeTests(ZcodeFixtureCase):
         self.assertTrue(first.shutdown_confirmed)
         self.assertNotIn("turn", first.result)
         self.assertFalse(failed.turn_output_file().exists())
-        self.assertTrue(any(request["missingRequestRejected"] for request in self.requests))
+        self.assertTrue(any(request["missingNeededRejected"] for request in self.requests))
         previous = failed_handle.result.native_identity.session_id
-        self.omit_first_request = False
+        self.omit_first_needed = False
         recovered = self.context(index=2, mode="reconstructed-new-session", effort="high", timeout=30)
         recovered.spec["model"] = "GLM-5.3-Flash"
         second_handle, second = self.execute(recovered)

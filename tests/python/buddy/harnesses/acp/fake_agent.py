@@ -129,6 +129,7 @@ class FakeAgent:
         # -- the native-run driver modes (additive; the legacy path above is unchanged)
         self.prompt_mode = args.prompt_mode
         self.final_answers = list(args.final_answer or [])
+        self.submitted_decision = args.submit_decision
         self.emit_unknown_update = args.emit_unknown_update
         self.bridge_config = args.bridge_config
         self.finish_tool = args.finish_tool
@@ -149,6 +150,9 @@ class FakeAgent:
         self.bare_final = args.bare_final
         self.no_answer_chunk = args.no_answer_chunk
         self.session_record = args.session_record
+        self.prompt_failure_round = args.prompt_failure_round
+        self.echo_prompt = args.echo_prompt
+        self.rollout_events = {}
         self.config_options_fixture = args.config_options_fixture
         self.stderr_note = args.stderr_note
         self.emit_foreign_chunk = args.emit_foreign_chunk
@@ -197,8 +201,6 @@ class FakeAgent:
             arguments = entry["args"]
             self.bridge_config = arguments[arguments.index("--config") + 1]
         name = entry.get("name")
-        if name == "hey_my_buddy_snapshot":
-            self.snapshot_config = Path(entry["args"][-1])
         env = entry.get("env")
         if env is not None and not isinstance(env, list):
             # The installed agent accepts a mapping env and silently fails to
@@ -256,6 +258,8 @@ class FakeAgent:
             names = [tool.get("name") for tool in tools.get("result", {}).get("tools", [])]
         except (OSError, ValueError) as error:
             return {"name": name, "mounted": False, "error": str(error)}
+        if name == "hey_my_buddy_snapshot":
+            self.snapshot_request = stub_round
         log(self.log_path, {"event": "stub-mounted", "name": name, "tools": names,
                             "pid": process.pid})
         return {"name": name, "mounted": True, "tools": names}
@@ -533,6 +537,8 @@ class FakeAgent:
             answer["result"]["mountedMcp"] = mounted
             return answer
         if method == "session/close":
+            if method in self.error_data_on:
+                return {"error": {"code": -32000, "message": "fixture close refusal"}}
             # The in-memory session ends; the persisted marker and rollout stay
             # in the pinned root, exactly what a later native resume needs.
             self.sessions.pop(params.get("sessionId"), None)
@@ -618,19 +624,39 @@ class FakeAgent:
         params = message.get("params") or {}
         session_id = params.get("sessionId")
         self.last_session_id = session_id
-        self.write_session_record(session_id, self.prompt_text(params))
+        round_index = self.prompt_count
+        self.prompt_count += 1
+        if self.prompt_count == self.prompt_failure_round:
+            self.send({"jsonrpc": "2.0", "id": request_id,
+                       "error": {"code": -32000, "message": "fixture prompt refusal"}})
+            return
+        prompt_text = self.prompt_text(params)
+        self.write_session_record(session_id, prompt_text, round_index=round_index)
+        if self.echo_prompt:
+            self.notify_client("session/update", {"sessionId": session_id,
+                "update": {"sessionUpdate": "user_message_chunk",
+                           "content": {"type": "text", "text": prompt_text}}})
         self.emit_session_fixture(session_id)
-        if hasattr(self, "snapshot_config"):
-            from hey_my_buddy.buddy.roles.snapshot_mcp import SnapshotService
+        if hasattr(self, "snapshot_request"):
+            decision = {"buddyId": None, "domainNodeId": None, "taskType": "change",
+                        "note": "fixture decision",
+                        "evidence": [{"kind": "modelProfile", "ref": "fixture profile"}]}
 
-            service = SnapshotService.from_file(self.snapshot_config)
-            for call_id, args in (("page", {"limit": 5}), ("error", {"offset": 999})):
-                reply = service.mcp_call("query_task", args)
+            if self.submitted_decision is not None:
+                decision = self.submitted_decision
+            calls = (("page", "query_task", {"limit": 5}), ("error", "query_task", {"offset": 999}),
+                     ("rejected", "submit_decision", {}), ("submitted", "submit_decision", decision))
+            for request_id_offset, (key, name, args) in enumerate(calls, start=3):
+                call_id = f"{key}-{round_index}"
+                reply = self.snapshot_request({
+                    "jsonrpc": "2.0", "id": request_id_offset, "method": "tools/call",
+                    "params": {"name": name, "arguments": args},
+                })["result"]
                 updates = [
                     {"sessionUpdate": "agent_message_chunk",
                      "content": {"type": "text", "text": "Querying the frozen data."}},
                     {"sessionUpdate": "tool_call", "toolCallId": call_id,
-                     "title": "mcp__hey_my_buddy_snapshot__query_task", "rawInput": args},
+                     "title": f"mcp__hey_my_buddy_snapshot__{name}", "rawInput": args},
                     {"sessionUpdate": "tool_call_update", "toolCallId": call_id,
                      "status": "failed" if reply["isError"] else "completed",
                      "rawOutput": ("Error: " if reply["isError"] else "") + reply["content"][0]["text"]},
@@ -662,8 +688,7 @@ class FakeAgent:
             self.notify_client("session/update", {"sessionId": session_id,
                                                   "update": {"sessionUpdate": "usage_update",
                                                              "used": 100, "size": 1000000}})
-        index = min(self.prompt_count, len(self.final_answers) - 1) if self.final_answers else 0
-        self.prompt_count += 1
+        index = min(round_index, len(self.final_answers) - 1) if self.final_answers else 0
         answer = self.final_answers[index] if self.final_answers else '{"choice":"a"}'
         if self.session_record != "quota-before" and not self.no_answer_chunk:
             self.notify_client("session/update", {"sessionId": session_id,
@@ -798,8 +823,7 @@ class FakeAgent:
         if self.no_finish:
             self.send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "end_turn"}})
             return
-        completed_outcome = {"disposition": "completed", "summary": "the fixture turn is done",
-                             "remaining": [], "decisions": [], "artifacts": [], "request": None}
+        completed_outcome = {"disposition": "completed", "summary": "the fixture turn is done", "needed": None}
         text = finish(completed_outcome, "call_finish_1", fail_first=self.finish_fail_then_retry)
         if self.finish_fail_then_retry:
             text = finish(completed_outcome, "call_finish_2")
@@ -815,13 +839,8 @@ class FakeAgent:
                 text = finish(completed_outcome, "call_finish_2")
             if "tool-refusal" in text:
                 attention_outcome = {"disposition": "attention",
-                                     "summary": "the fixture turn needs a Host decision",
-                                     "remaining": [], "decisions": [], "artifacts": [],
-                                     "request": {"summary": "the refused native upgrade request",
-                                                 "attempted": "the bounded fixture work",
-                                                 "neededWork": "a Host decision on the refused request",
-                                                 "expectedArtifacts": [],
-                                                 "acceptance": "the Host accepts the attention receipt"}}
+                                     "summary": "The bounded fixture work triggered a refused native upgrade request.",
+                                     "needed": "A Host decision on the refused request."}
                 finish(attention_outcome, "call_finish_3")
         if self.finish_again and "tool-refusal" not in text:
             # The root calls the finish tool again after its accepted receipt.
@@ -846,7 +865,7 @@ class FakeAgent:
 
     # -- the synthetic private session record ---------------------------------
 
-    def write_session_record(self, session_id: str, prompt_text: str) -> None:
+    def write_session_record(self, session_id: str, prompt_text: str, *, round_index: int = 0) -> None:
         """Write one synthetic ``session.v4`` rollout under the pinned sessions root.
 
         The file lands in the session's two-level directory, like the installed
@@ -918,6 +937,16 @@ class FakeAgent:
         if mode == "flood":
             events.insert(len(events) - 1, {"type": "fixture/oversized",
                                             "seq": 11.5, "data": {"blob": "x" * (4 * 1024 * 1024)}})
+        if round_index:
+            for event in events[1:]:
+                event["seq"] += 16 * round_index
+                if "turn" in event["data"]:
+                    event["data"]["turn"] += round_index
+                message = event["data"].get("message", event["data"])
+                if "id" in message:
+                    message["id"] += f"-{round_index}"
+            events = self.rollout_events[session_id] + events[1:]
+        self.rollout_events[session_id] = events
         lines = "".join(json.dumps(event) + "\n" for event in events)
         if mode == "quota-truncated":
             lines += "malformed record frame\n"
@@ -1239,8 +1268,12 @@ def build_parser(*, log_required: bool = True) -> argparse.ArgumentParser:
     parser.add_argument("--session-updates-fixture", help="synthetic ACP display notification fixture")
     parser.add_argument("--emit-tool-update", action="store_true",
                         help="emit one completed tool_call/update pair before the answer")
+    parser.add_argument("--prompt-failure-round", type=int)
+    parser.add_argument("--echo-prompt", action="store_true")
     parser.add_argument("--bare-final", action="store_true",
                         help="emit no usage snapshot: only the message chunk and the stop")
+    parser.add_argument("--submit-decision", type=json.loads,
+                        help="arguments for the accepted submission in a mounted routing turn")
     parser.add_argument("--no-answer-chunk", action="store_true",
                         help="finish the prompt without an agent message chunk")
     parser.add_argument("--finish-fail-then-retry", action="store_true",

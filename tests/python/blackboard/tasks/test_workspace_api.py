@@ -26,9 +26,9 @@ from hey_my_buddy.paths import native_path
 
 HOST_WORKSPACE_OPERATIONS = {
     "continue": "workflow_continue",
-    "cancel": "workflow_cancel",
+    "interrupt": "workflow_interrupt",
     "accept": "workflow_accept",
-    "conclude": "workflow_conclude",
+    "cancel": "workflow_cancel",
 }
 RETIRED_METHODS = ("scope-amend", "workspace-resolve", "reclaim")
 
@@ -84,10 +84,10 @@ class WorkspaceApiTests(RealWorkspaceTestCase):
         packets = {
             "workflow_continue": {"runId": submitted["runId"], "turnId": claimed["turn"]["turnId"],
                                   "input": "forged worker continuation"},
-            "workflow_cancel": {"runId": submitted["runId"]},
+            "workflow_interrupt": {"runId": submitted["runId"]},
             "workflow_accept": {"runId": submitted["runId"], "artifactId": "forged-artifact",
                                 "note": "forged acceptance", "notRequired": "fixture"},
-            "workflow_conclude": {"runId": submitted["runId"], "note": "forged conclusion"},
+            "workflow_cancel": {"runId": submitted["runId"], "note": "forged conclusion"},
         }
         for operation, packet in packets.items():
             with self.subTest(worker_operation=operation), self.assertRaises(BoardError) as caught:

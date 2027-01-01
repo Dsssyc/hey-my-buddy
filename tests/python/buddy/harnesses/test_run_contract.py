@@ -366,6 +366,25 @@ class CodecRoundtripTests(unittest.TestCase):
         with self.assertRaises(BoardError):
             rc.RunResult.from_payload(wrong_version)
 
+    def test_submit_decision_and_output_schema_are_mutually_exclusive(self):
+        original = full_request(Path(tempfile.gettempdir()).resolve()).to_payload()
+        original.update(permission="read", sessionServices=[], continuation=None)
+        original["identity"]["turnId"] = None
+        for mounted in (False, True):
+            for schema in (False, True):
+                with self.subTest(mounted=mounted, schema=schema):
+                    payload = dict(original)
+                    if not schema:
+                        payload.pop("outputSchema")
+                    if mounted:
+                        payload["snapshotQuery"] = {"configPath": original["cwd"],
+                                                    "toolNames": ["submit_decision"]}
+                    if mounted == schema:
+                        with self.assertRaises(BoardError):
+                            rc.RunRequest.from_payload(payload)
+                    else:
+                        self.assertEqual(rc.RunRequest.from_payload(payload).submits_decision, mounted)
+
     def test_every_nesting_level_keeps_the_closed_key_set(self):
         # Ordinary pydantic semantics since the step 2-B simplification: an
         # unknown member is refused at every nesting level and a required field

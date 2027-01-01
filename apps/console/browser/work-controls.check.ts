@@ -197,10 +197,10 @@ for (const locale of ["zh-CN", "en-US"] as const) {
       const afterResponse = await page.request.get(`/api/macro-tasks/${B}/timeline`, { headers: caseHeaders(page) });
       const after = await afterResponse.json();
       expect(after.macroTask.counts.unfinished).toBeLessThan(before.macroTask.counts.unfinished);
-      const concluded = after.rows.filter((row: { state: string }) => row.state === "concluded");
-      expect(concluded.length).toBeGreaterThan(before.rows.filter((row: { state: string }) => row.state === "concluded").length);
-      const ended = concluded.find((row: { runId: string }) => !before.rows.some((old: { runId: string; state: string }) => old.runId === row.runId && old.state === "concluded"));
-      await expect(page.locator(`[data-slot=timeline-row-name][data-run-id="${ended.runId}"]`)).toHaveAccessibleName(new RegExp(zh ? "已结束" : "Ended"));
+      const cancelled = after.rows.filter((row: { state: string }) => row.state === "cancelled");
+      expect(cancelled.length).toBeGreaterThan(before.rows.filter((row: { state: string }) => row.state === "cancelled").length);
+      const ended = cancelled.find((row: { runId: string }) => !before.rows.some((old: { runId: string; state: string }) => old.runId === row.runId && old.state === "cancelled"));
+      await expect(page.locator(`[data-slot=timeline-row-name][data-run-id="${ended.runId}"]`)).toHaveAccessibleName(new RegExp(zh ? "已取消" : "Cancelled"));
       await page.screenshot({ path: join(shots, `round4-end-view-${locale}.png`) });
       await openMenu(page, B);
       await page.getByRole("menuitem", { name: zh ? "结束" : "End", exact: true }).click();
@@ -385,7 +385,7 @@ for (const { locale, theme, confirmed } of [
       await expect(count.locator('[data-slot=state-mark]')).toHaveAttribute("data-kind", "paused");
       await expect(page.locator("[data-slot=macro-pause-state]")).toHaveCount(0);
       await expect(entry(page)).toBeVisible();
-      await expect(page.locator("[data-slot=macro-list-total]")).toHaveText("14");
+      await expect(page.locator("[data-slot=macro-list-total]")).toHaveText("17");
       await expectNoSidewaysScroll(page);
       await page.screenshot({ path: join(shots, `round4-pause-wide-${locale}-${theme}.png`) });
     });
@@ -395,7 +395,7 @@ for (const { locale, theme, confirmed } of [
       await pausedViews(page, { [A]: true }, { [A]: 0 });
       await open(page, `#tasks/${A}`);
       await expect(entry(page)).toBeVisible();
-      await expect(page.locator("[data-slot=macro-list-total]")).toHaveText("14");
+      await expect(page.locator("[data-slot=macro-list-total]")).toHaveText("17");
       const status = page.locator("[data-slot=macro-overview-count-paused]");
       await expect(status).toContainText(locale === "zh-CN" ? "已暂停" : "Paused");
       await expect(status.locator("dd")).toHaveCount(0);

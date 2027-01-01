@@ -49,7 +49,7 @@ export type TimelineBuddy = {
   harness: string | null; provider: string | null; model: string | null; effort: string | null; alias?: string | null;
 };
 const timelineRemindersSchema = z.looseObject({
-  overdue: z.boolean(), possiblyStuck: z.boolean(), lastNativeEventAt: dateString.nullable(), toolInProgress: z.boolean(),
+  possiblyStuck: z.boolean(), lastNativeEventAt: dateString.nullable(), toolInProgress: z.boolean(),
 });
 const timelineInquirySchema = z.looseObject({ inquiryId: z.string().min(1), createdAt: dateString, state: z.string().min(1) });
 const timelineRowSchema = z.looseObject({
@@ -69,8 +69,8 @@ export type TimelineRow = z.infer<typeof timelineRowSchema> & {
   /** Execution task status (queued, running, completed, failed, cancelled, ...). */
   status: string;
   queueReason?: string | null;
-  /** Recorded Host conclusion; null until the Host closes the micro task. */
-  conclusionStatus: "failed" | "cancelled" | "delivered" | null;
+  /** Execution outcome recorded by a terminal cancellation (`workflow_cancellations.execution_status`). */
+  conclusionStatus: "failed" | "interrupted" | "delivered" | "awaiting-host" | null;
   category: MacroTaskCategory;
   /** Every recorded attempt proved its stop; unknown is never reported as stopped. */
   shutdownConfirmed: boolean;
@@ -139,10 +139,14 @@ export type TimelineEvent = {
   actor: Actor | null;
   attemptId: string | null; requestId: string | null; artifactId: string | null;
   integrationId?: string | null; continuationId?: string | null; eventKind?: string;
-  stopInitiator?: "host" | "lead" | "console" | "service" | "unknown" | null;
+  stopInitiator?: "host" | "lead" | "console" | "service" | "node-owner" | "unknown" | null;
 };
 export const macroTaskTimelineSchema = z.object({
   macroTask: macroTaskDetailSchema, observedAt: z.string(), cursor: integer,
+  remoteWorkspaces: z.array(z.strictObject({
+    workspaceId: z.string().min(1), nodeId: z.string().min(1), nodeAlias: z.string(),
+    state: z.enum(["active", "clearing"]), createdAt: z.string(),
+  })),
   rows: z.array(timelineRowSchema.transform(row => row as TimelineRow)),
   spans: z.array(timelineSpanSchema.transform(span => span as TimelineSpan)), events: z.array(z.custom<TimelineEvent>()),
   totals: z.looseObject({ rows: integer, spans: integer, events: integer, allRows: integer }),
@@ -151,6 +155,7 @@ export const macroTaskTimelineSchema = z.object({
 // Only a subset of each row/span was checked by the boundary. Their remaining
 // projection fields retain their types without imposing new acceptance rules.
 export type MacroTaskTimeline = z.infer<typeof macroTaskTimelineSchema>;
+export type RemoteWorkspace = MacroTaskTimeline["remoteWorkspaces"][number];
 /** A control reply acknowledges one command; all work facts remain in views. */
 export const workActionReplySchema = z.strictObject({ macroTaskId: z.string().min(1), duplicate: z.boolean() });
 export type WorkAction = "pause" | "resume" | "end";

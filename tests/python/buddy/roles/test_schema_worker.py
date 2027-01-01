@@ -28,8 +28,7 @@ from buddy.roles.test_role_prompts import real_turn_input, freeze_turn_input
 
 class CodexSchemaTests(unittest.TestCase):
     def test_delivered_unanswered_inquiry_requires_host_attention(self):
-        outcome = {"disposition": "completed", "summary": "Done", "remaining": [],
-                   "decisions": [], "artifacts": [], "request": None}
+        outcome = {"disposition": "completed", "summary": "Done", "needed": None}
         result = SimpleNamespace(value=SimpleNamespace(
             parsed=SimpleNamespace(value={"outcome": outcome})))
         for harness in ("codex", "claude"):
@@ -42,13 +41,13 @@ class CodexSchemaTests(unittest.TestCase):
             answered, _provenance = policy.delivery(
                 result, {"unansweredDeliveredInquiries": 0})
             self.assertEqual(answered["disposition"], "completed", harness)
-            attention = {**delivered, "request": {**delivered["request"], "summary": "My own request"}}
+            attention = {**delivered, "needed": "My own request"}
             attention_result = SimpleNamespace(value=SimpleNamespace(
                 parsed=SimpleNamespace(value={"outcome": attention})))
             pending, _provenance = policy.delivery(
                 attention_result, {"unansweredDeliveredInquiries": 1})
             self.assertEqual(pending["disposition"], "attention", harness)
-            self.assertEqual(pending["request"], attention["request"])
+            self.assertEqual(pending["needed"], attention["needed"])
 
     def test_schema_worker_gets_an_attempt_private_inquiry_service(self):
         from hey_my_buddy.buddy.harnesses.registry import run_seam
@@ -174,16 +173,15 @@ class CodexSchemaTests(unittest.TestCase):
 
         check(worker_format("codex").schema)
 
-    def test_native_schemas_expose_attention_with_a_closed_request(self):
+    def test_native_schemas_constrain_attention_needed_at_sampling(self):
         for harness in ("codex", "claude"):
             with self.subTest(harness=harness):
                 completed, attention = worker_format(harness).schema["properties"]["outcome"]["anyOf"]
                 self.assertEqual(completed["properties"]["disposition"]["enum"], ["completed"])
                 self.assertEqual(attention["properties"]["disposition"]["enum"], ["attention"])
-                request = attention["properties"]["request"]
-                self.assertFalse(request["additionalProperties"])
-                self.assertNotIn("suggestedBuddyId", request["properties"])
-                self.assertEqual(set(request["required"]), set(request["properties"]))
+                self.assertEqual(completed["properties"]["needed"], {"type": "null"})
+                self.assertEqual(attention["properties"]["needed"], {"type": "string", "minLength": 1})
+                self.assertEqual(set(attention["required"]), {"disposition", "summary", "needed"})
 
 
 class SchemaWorkerTests(NativeRunCase):
@@ -286,17 +284,22 @@ class SchemaWorkerTests(NativeRunCase):
                 self.assertIs(payload["modelResponded"], False)
                 self.assertIs(payload["processState"]["shutdownConfirmed"], stopped is True)
 
-    def test_native_schemas_stay_fixed_and_full_prompt_hashes_include_the_worker_role(self):
-        # Pin the v2 native schemas and the assembled prompt with its Worker role text.
+    def test_native_schemas_stay_fixed_and_codex_guidance_follows_projected_evidence(self):
         hashes = {
-            "codex": ("2d03b0c1f028543fa3f8b0f1084d092646b634c873bd26b80bbc505d50134825",
-                      "1b765d421c879b2ec65e7f824ef008de4ba16c59da56ca84bb3a0e6564d9cc13"),
-            "claude": ("5ff083b80258fe5201563d95540837dddc1c7c1013085423c24606b866656ed3",
-                       "8872fafb9ea696a21a6d166299ebbc06e3029d7733e316bc6e38e8f7b4927271"),
+            "codex": "f03529e7446c249734150d0e91375ad437bad2dcb3176631bb4de98a99efe8a5",
+            "claude": "8b03af69f8c1854758d988fb3ae41ae349977d6edb34273fbc690661c2e61723",
         }
-        for name, (schema_hash, prompt_hash) in hashes.items():
+        for name, schema_hash in hashes.items():
             with self.subTest(harness=name):
                 format = worker_format(name)
                 self.assertEqual(hashlib.sha256(canonical_json(format.schema).encode()).hexdigest(), schema_hash)
-                self.assertEqual(hashlib.sha256(format.prompt("task", real_turn_input()).encode()).hexdigest(), prompt_hash)
+                turn = real_turn_input()
+                self.assertNotIn("lastAssistantMessage", format.prompt("task", turn))
+                turn["context"]["lastAssistantMessage"] = {"text": "earlier native evidence"}
+                turn["resumeMode"] = "reconstructed-new-session"
+                reconstructed = format.prompt("task", turn)
+                self.assertIn("earlier native evidence", reconstructed.parts.context)
+                self.assertEqual("lastAssistantMessage" in reconstructed.parts.delivery, name == "codex")
+                turn["resumeMode"] = "native-session"
+                self.assertNotIn("lastAssistantMessage", format.prompt("task", turn))
         self.assertEqual(PERMISSION_LEVELS["codex"]["read"], "enforced")

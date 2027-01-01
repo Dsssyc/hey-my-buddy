@@ -14,7 +14,7 @@ from install import test_install_without_upgrade as install_fixture
 from hey_my_buddy.install import runtime, upgrade
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.protocol.process_identity import inspect_process_identity
-from hey_my_buddy.protocol.local_node import attach_local_node
+from support import NodeEvidence
 from hey_my_buddy.protocol.node_client import attempt_directory
 from hey_my_buddy.private_dirs import attempt_root
 
@@ -61,8 +61,7 @@ class ExecutionInstallFenceTests(BoardTestCase):
             self.start(baseline)
             run_id, release, attempt = self.command("fenced-delivery")
             directory = attempt_root(self.directory, "command", run_id, attempt["attemptId"])
-            node = attach_local_node(self.directory)
-            self.addCleanup(node.client.close)
+            node = NodeEvidence(self.directory)
             binding = node.binding | {"taskId": run_id, "attemptId": attempt["attemptId"],
                                       "generation": attempt["generation"]}
             node_files = attempt_directory(node.root, binding) / "files"
@@ -75,7 +74,7 @@ class ExecutionInstallFenceTests(BoardTestCase):
                     held.append(value["phase"])
                     release.touch()
                     def archived():
-                        current = node.client.query_attempt(binding)
+                        current = node.query_attempt(binding)
                         return current['status'] == 'archived' and current['stopped']
                     self.assertTrue(wait_for(archived, timeout=20))
                     self.assertTrue((node_files / 'result-receipt.json').is_file())

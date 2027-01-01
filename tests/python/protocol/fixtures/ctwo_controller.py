@@ -278,14 +278,14 @@ def namespace_lock(root):
 
 def service(root):
     from hey_my_buddy.blackboard.service.daemon import Daemon
+    from hey_my_buddy.cli.daemon import start_node
     from hey_my_buddy.blackboard.tasks.workflow import WorkflowCoordinator
     from hey_my_buddy.buddy.harnesses.dsh.adapter import DshAdapter
-    from hey_my_buddy.install.entrypoints import ENTRY_MODULES
     from hey_my_buddy.buddy.node.ledger import Attempt
-    from hey_my_buddy.buddy.node.supervisor import read_marker
+    from hey_my_buddy.buddy.node import supervisor
     from hey_my_buddy.protocol.process_identity import inspect_process_identity, process_start
 
-    daemon = Daemon(root / "state")
+    daemon = Daemon(root / "state", start_node=start_node)
     original = daemon.service
 
     def latest_attempt():
@@ -296,7 +296,7 @@ def service(root):
         binding = daemon.node.binding | {"taskId": row['task_id'], "attemptId": row['attempt_id'],
                                          "generation": row['generation']}
         key = Attempt.from_fact(binding)
-        return row, read_marker(key.directory(daemon.node.root), key)
+        return row, supervisor.read_marker(key.directory(daemon.node.runtime.root), key)
 
     def control():
         for line in sys.stdin:
@@ -356,18 +356,6 @@ def service(root):
 
     description = DshAdapter()
     description.available = lambda: (True, None)
-    thread = threading.Thread(target=control, daemon=True)
-    with patch.object(daemon, "service", private_service), \
-         patch.dict(ENTRY_MODULES['hey_my_buddy'], {'node': 'protocol.fixtures.ctwo_controller'}), \
-         patch.object(WorkflowCoordinator, "_execution_adapter", staticmethod(lambda name: description)):
-        thread.start()
-        daemon.run()
-
-
-def node_fixture():
-    """Inject the native stand-in into the real Node's spawned execution."""
-    from hey_my_buddy.buddy.node import daemon, supervisor
-
     publish = supervisor.fsync_json
 
     def launch(path, value, **kwargs):
@@ -377,13 +365,15 @@ def node_fixture():
             value = value | {'command': [sys.executable, str(SELF), 'execution', '--startup', startup]}
         return publish(path, value, **kwargs)
 
-    with patch.object(supervisor, 'fsync_json', side_effect=launch):
-        daemon.main()
+    thread = threading.Thread(target=control, daemon=True)
+    with patch.object(daemon, "service", private_service), \
+         patch.object(supervisor, 'fsync_json', side_effect=launch), \
+         patch.object(WorkflowCoordinator, "_execution_adapter", staticmethod(lambda name: description)):
+        thread.start()
+        daemon.run()
 
 
 def main():
-    if sys.argv[1:2] == ["--state-dir"]:
-        return node_fixture()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("service", "execution", "native", "namespace-lock"))
     parser.add_argument("--root", type=Path)

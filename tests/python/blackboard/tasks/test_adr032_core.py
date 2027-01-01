@@ -128,7 +128,7 @@ class CoreContractTests(WorkflowTestCase):
         packet = {"runId":view["runId"],"artifactId":artifact_id,"input":"Continue after the recorded review"}
         first = board.call("workflow_continue",packet)
         self.assertEqual(first["state"],"executing")
-        self.assertEqual(first["actions"],["await","inquire","cancel","conclude","get"])
+        self.assertEqual(first["actions"],["await","inquire","interrupt","get"])
         self.assertNotIn("requestId",first)
         with board.store.db.read() as connection:
             request = connection.execute("SELECT * FROM workflow_requests WHERE request_id=?",(request_id,)).fetchone()
@@ -149,10 +149,9 @@ class CoreContractTests(WorkflowTestCase):
         lead,claim = LeadOwnedTests.lead(self,board)
         child = LeadOwnedTests.owned(self,board,claim)
         before = board.store.head()
-        with mock.patch.object(board.store.workflow,"_stop_for_conclusion",side_effect=AssertionError("validation must precede stop")):
-            with self.assertRaises(BoardError) as refused:
-                board.call("workflow_conclude",{"runId":lead["runId"],"artifactId":"missing","note":"Invalid result identity"})
-        self.assertEqual(refused.exception.code,"NOT_FOUND")
+        with self.assertRaises(BoardError) as refused:
+            board.call("workflow_cancel",{"runId":lead["runId"],"artifactId":"missing","note":"Invalid result identity"})
+        self.assertEqual(refused.exception.code,"SHUTDOWN_UNCONFIRMED")
         self.assertEqual(board.store.head(),before)
         self.assertEqual(board.call("workflow_get",{"runId":lead["runId"]})["state"],"executing")
         self.assertEqual(board.call("workflow_get",{"runId":child["runId"]})["state"],"executing")
@@ -173,7 +172,7 @@ class CoreContractTests(WorkflowTestCase):
         packet = {"runId":submitted["runId"],"turnId":view["currentTurn"]["turnId"],"input":"Use this smaller input"}
         first = board.call("workflow_continue",packet)
         self.assertEqual(first["state"],"executing")
-        self.assertEqual(first["actions"],["await","inquire","cancel","conclude","get"])
+        self.assertEqual(first["actions"],["await","inquire","interrupt","get"])
         with self.assertRaises(BoardError) as refused:
             board.call("workflow_continue",{"runId":submitted["runId"],"requestId":request_id,"input":"Second answer"})
         self.assertEqual(refused.exception.code,"CONFLICT")
@@ -183,18 +182,17 @@ class CoreContractTests(WorkflowTestCase):
         board = self.board()
         submitted = self.submit(board)
         self.finish_turn(board,self.claim(board))
-        stopped = board.call("workflow_cancel",{"runId":submitted["runId"]})
-        self.assertEqual(stopped["state"],"cancelled")
-        self.assertIn("conclude",stopped["actions"])
-        packet = {"runId":submitted["runId"],"artifactId":stopped["artifactId"],"note":"Close the returned result"}
-        concluded = board.call("workflow_conclude",packet)
-        self.assertEqual(concluded["state"],"concluded")
-        replay = board.call("workflow_conclude",packet)
-        self.assertEqual(replay["conclusionId"],concluded["conclusionId"])
+        stopped = board.call("workflow_get", {"runId": submitted["runId"]})
+        self.assertIn("cancel", stopped["actions"])
+        packet = {"runId":submitted["runId"],"artifactId":stopped["finalArtifactId"],"note":"Close the returned result"}
+        concluded = board.call("workflow_cancel",packet)
+        self.assertEqual(concluded["state"],"cancelled")
+        replay = board.call("workflow_cancel",packet)
+        self.assertEqual(replay["cancellationId"],concluded["cancellationId"])
         with board.store.db.read() as connection:
             artifact = connection.execute("SELECT * FROM workflow_artifacts WHERE artifact_id=?",(packet["artifactId"],)).fetchone()
-            self.assertEqual(artifact["response_kind"],"conclude")
-            self.assertEqual(artifact["response_id"],concluded["conclusionId"])
+            self.assertEqual(artifact["response_kind"],"cancel")
+            self.assertEqual(artifact["response_id"],concluded["cancellationId"])
 
     def test_failed_current_result_can_be_concluded(self):
         board = self.board()
@@ -206,10 +204,10 @@ class CoreContractTests(WorkflowTestCase):
         self.assertEqual(view["state"],"failed")
         artifact = next(item["artifactId"] for item in view["artifacts"] if item["kind"] in ("output","partial-output"))
         packet = {"runId":submitted["runId"],"artifactId":artifact,"note":"Close the failed turn's fixed result"}
-        first = board.call("workflow_conclude",packet)
-        replay = board.call("workflow_conclude",packet)
-        self.assertEqual(first["state"],"concluded")
-        self.assertEqual(replay["conclusionId"],first["conclusionId"])
+        first = board.call("workflow_cancel",packet)
+        replay = board.call("workflow_cancel",packet)
+        self.assertEqual(first["state"],"cancelled")
+        self.assertEqual(replay["cancellationId"],first["cancellationId"])
 
     def test_request_input_replay_returns_the_same_continuation(self):
         board = self.board()
@@ -226,16 +224,16 @@ class CoreContractTests(WorkflowTestCase):
         board = self.board()
         submitted = self.submit(board)
         claim = self.claim(board)
-        first = board.call("workflow_cancel",{"runId":submitted["runId"]})
+        first = board.call("workflow_interrupt",{"runId":submitted["runId"]})
         before = board.call("task_get",{"runId":submitted["runId"]})["task"]["selectedAttempt"]
-        escalated = board.console_call("workflow_cancel",{"runId":submitted["runId"]})
+        escalated = board.console_call("workflow_interrupt",{"runId":submitted["runId"]})
         after = board.call("task_get",{"runId":submitted["runId"]})["task"]["selectedAttempt"]
         self.assertEqual(first["stopEventId"],escalated["stopEventId"])
         self.assertEqual(after["stopInitiator"],"console")
         self.assertEqual(after["graceDeadline"],before["graceDeadline"])
         self.assertFalse(after["shutdownConfirmed"])
         head = board.store.head()
-        replay = board.console_call("workflow_cancel",{"runId":submitted["runId"]})
+        replay = board.console_call("workflow_interrupt",{"runId":submitted["runId"]})
         self.assertEqual(replay["stopEventId"],first["stopEventId"])
         self.assertEqual(board.store.head(),head)
 
@@ -245,7 +243,7 @@ class CoreContractTests(WorkflowTestCase):
         prepared = len(self.workspace.prepare_calls)
         replay = board.call("workflow_submit", {
             "cwd": first["microTask"]["cwd"], "title": "replay", "task": "do the thing",
-            "macroTaskId": "standalone", "buddy": "nonexistent / provider / model / effort", "checkout": "worktree",
+            "macroTaskId": "standalone", "buddy": "nonexistent / provider / model / effort", "checkout": "existing",
             "access": "full", "accessNote": "A different selection must not change the first admission",
             "writeScope": ["."], "inputs": [], "expectedSeconds": 60,
         })
@@ -319,10 +317,11 @@ class CoreContractTests(WorkflowTestCase):
     def test_cancel_and_conclude_replay_their_domain_records(self):
         board = self.board()
         submitted = self.submit(board)
-        first = board.call("workflow_cancel", {"runId": submitted["runId"], "note": "Stop this queued work"})
-        second = board.call("workflow_cancel", {"runId": submitted["runId"], "note": "A retry cannot replace the original request"})
-        self.assertEqual(first["stopEventId"], second["stopEventId"])
-        concluded = board.call("workflow_conclude", {"runId": submitted["runId"], "note": "Closed after confirmed stop"})
-        replay = board.call("workflow_conclude", {"runId": submitted["runId"], "note": "Closed after confirmed stop"})
-        self.assertEqual(concluded["conclusionId"], replay["conclusionId"])
-        self.assertEqual(replay["state"], "concluded")
+        first = board.call("workflow_interrupt", {"runId": submitted["runId"], "note": "Stop this queued work"})
+        self.assertEqual(first["state"], "interrupted")
+        with self.assertRaises(BoardError):
+            board.call("workflow_interrupt", {"runId": submitted["runId"]})
+        concluded = board.call("workflow_cancel", {"runId": submitted["runId"], "note": "Closed after confirmed stop"})
+        replay = board.call("workflow_cancel", {"runId": submitted["runId"], "note": "Closed after confirmed stop"})
+        self.assertEqual(concluded["cancellationId"], replay["cancellationId"])
+        self.assertEqual(replay["state"], "cancelled")

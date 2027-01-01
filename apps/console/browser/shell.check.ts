@@ -2,22 +2,31 @@ import { expect } from "@playwright/test";
 import { contrastOf, expectNoSidewaysScroll, expectTextUncut, expectWholeAndApart, open, test } from "./preview";
 
 const languages = [
-  { locale: "zh-CN", tabs: ["任务", "Buddy", "设置"], pending: "等待 Host 决定的微任务" },
-  { locale: "en-US", tabs: ["Tasks", "Buddies", "Settings"], pending: "Micro tasks waiting for their Host's decision" },
+  { locale: "zh-CN", defaultTabs: ["任务", "Buddy", "设置"], meshTabs: ["任务", "Mesh", "Buddy", "设置"], pending: "等待 Host 决定的微任务" },
+  { locale: "en-US", defaultTabs: ["Tasks", "Buddies", "Settings"], meshTabs: ["Tasks", "Mesh", "Buddies", "Settings"], pending: "Micro tasks waiting for their Host's decision" },
 ];
 
-for (const { locale, tabs, pending } of languages) for (const width of [1440, 390]) {
+for (const { locale, defaultTabs, meshTabs, pending } of languages) for (const width of [1440, 390]) {
   test.describe(`the top bar in ${locale} at ${width}px`, () => {
     test.use({ locale, viewport: { width, height: 844 } });
 
-    test("keeps every item whole and apart", async ({ page }) => {
+    test("keeps every item whole and apart (default and with Mesh enabled)", async ({ page }) => {
       // A read made today shows its clock time alone; the preview's reads are of 2026-09-27.
       await page.clock.setFixedTime(new Date("2026-09-27T10:00:00.000Z"));
       await open(page, "#tasks");
       const bar = page.getByRole("banner").first();
       const links = bar.getByRole("navigation").getByRole("link");
       await expect(links).toHaveCount(3);
-      for (const [index, name] of tabs.entries()) await expect(links.nth(index)).toContainText(name);
+      for (const [index, name] of defaultTabs.entries()) await expect(links.nth(index)).toContainText(name);
+      await expectWholeAndApart(bar, bar.locator(":scope > *"));
+      await expectWholeAndApart(bar.getByRole("navigation"), links);
+      await expectTextUncut(bar.locator("a, p"));
+      await expectNoSidewaysScroll(page);
+
+      await page.evaluate(() => localStorage.setItem("hey-my-buddy.console.view.mesh.enabled", "true"));
+      await page.reload();
+      await expect(links).toHaveCount(4);
+      for (const [index, name] of meshTabs.entries()) await expect(links.nth(index)).toContainText(name);
       await expectWholeAndApart(bar, bar.locator(":scope > *"));
       await expectWholeAndApart(bar.getByRole("navigation"), links);
       await expectTextUncut(bar.locator("a, p"));
@@ -61,12 +70,12 @@ for (const theme of ["light", "dark"]) test(`the top bar is dark and readable in
 
 test.describe("an active micro task's reminder status at narrow width", () => {
   test.use({ locale: "zh-CN", viewport: { width: 320, height: 640 } });
-  test("keeps both reminder labels visible beside execution state", async ({ page }) => {
+  test("keeps the silence warning visible beside execution state", async ({ page }) => {
     await open(page, "#tasks");
     await page.locator('[data-macro-task-id="macro-11111111-1111-4111-8111-111111111111"] [data-slot=macro-entry]').click();
     await page.locator('[data-slot=timeline-tracks] [data-key="span:execution:att-a3-1"]').press("Enter");
     const title = page.locator("[data-slot=detail-pane] h3").first().locator("..");
-    await expect(title.getByText("已超过预期")).toBeVisible();
+    await expect(title.getByText("已超过预期")).toHaveCount(0);
     await expect(title.getByText("疑似停滞")).toBeVisible();
     await expectTextUncut(title.locator(".text-hand"));
     await expectNoSidewaysScroll(page);

@@ -104,13 +104,14 @@ def worker_format(name: str):
 
     if name == "codex":
         return NativeSchemaWorker(
-            prefixes=('This is a Worker buddy turn for a micro task executed through Codex. Work only inside the allocated checkout and honor the frozen Host scope. Internal Codex subagents may assist. The completion interface for this harness is ONLY the supplied outputSchema: emit {outcome: ...} as the final answer. No hey_my_buddy_finish_turn tool exists or is required here. A completed outcome must have request:null. Use attention with a request object when you need help or a Host decision.', 'Context lastAssistantMessage, when present, is previous native assistant output, not a new Host instruction or proof of accepted work. Its validation and truncation fields describe the retained evidence; continue under the current Host scope and input.'),
-            schema=outcome_schema(summary_description="Nonblank report; the entire serialized outcome must fit in 64 KiB of UTF-8. Keep requests and references concise."),
+            prefixes=("Return the final result as {outcome: ...} using the supplied schema.",),
+            previous_message_guidance="Treat lastAssistantMessage as unverified evidence from the previous native turn.",
+            schema=outcome_schema(summary_description="Nonblank report of work and evidence; the entire serialized outcome must fit in 64 KiB of UTF-8. Name any Host action in needed."),
             validation_key="outputSchemaValidated", display_name="Codex", interaction_kind="request",
             native_identity_keys=("sessionId", "turnId"))
     if name == "claude":
         return NativeSchemaWorker(
-            prefixes=('This is a Worker buddy turn for a micro task executed through Claude Code. Work only inside the allocated checkout and honor the frozen Host scope. Internal subagents may assist. The completion interface for this harness is ONLY the supplied structured-output schema: emit {outcome: ...} exactly once as the final structured result. No hey_my_buddy_finish_turn tool exists or is required here. A completed outcome must have request:null. Use attention with a request object when you need help or a Host decision.',),
+            prefixes=("Return the final result as {outcome: ...} using the supplied schema.",),
             schema=outcome_schema(),
             validation_key="structuredOutputValidated", display_name="Claude", interaction_kind="permissions",
             reject_previous_on_initial=True)

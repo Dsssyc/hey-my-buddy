@@ -10,15 +10,13 @@ from unittest import mock
 
 from hey_my_buddy.protocol.requests import parse_request
 from hey_my_buddy.buddy.harnesses.base import Adapter, ExecutionContext, ReadOnlyStructuredRequest
-from hey_my_buddy.buddy.roles.router import DecisionAdapter
-from hey_my_buddy.buddy.roles.prompts import router_prompt
+from hey_my_buddy.buddy.roles.router import DecisionAdapter, render_selection_prompt, selection_prompt
 from hey_my_buddy.buddy.harnesses.dsh.adapter import DshAdapter
 from hey_my_buddy.buddy.harnesses.codex.adapter import CodexAdapter
 from hey_my_buddy.buddy.harnesses.claude.adapter import ClaudeAdapter
 from hey_my_buddy.buddy.harnesses.zcode.adapter import ZcodeAdapter
 from hey_my_buddy.blackboard.routing import router
 from hey_my_buddy.protocol import router_selection
-from hey_my_buddy.buddy.roles.router import render_selection_prompt
 from blackboard.routing.fixtures.selection import frozen_input
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.install.runtime import resource_path
@@ -129,11 +127,11 @@ class DecisionCapabilityTests(unittest.TestCase):
             self.assertIsInstance(request, ReadOnlyStructuredRequest)
             self.assertEqual(request.cwd, str(frozen))
             body = render_selection_prompt(document)
-            self.assertEqual(request.prompt, router_prompt(body))
+            self.assertEqual(request.prompt, selection_prompt(document))
             role = resource_path("roles.router").read_text(encoding="utf-8")
             self.assertTrue(request.prompt.startswith(role + "\n"))
-            self.assertEqual(request.prompt[len(role) + 1:], body)
-            self.assertEqual(request.output_schema, document["outputSchema"])
+            self.assertEqual(request.prompt.parts.task, body)
+            self.assertIsNone(request.output_schema)
             self.assertEqual(child.spec["modelResponseWaitSeconds"], 60)
             self.assertIsNone(child.turn)
             self.assertIsNone(child.agent_credential)
@@ -220,7 +218,7 @@ class RetiredRoutingInputWorkflowTests(WorkflowTestCase):
         self.assertNotIn("routingPreferences", document)
         self.assertNotIn("taskPreference", document["policyFacts"])
         self.assertNotIn("annotations", document)
-        board.call('execution_result', {'attemptId': owned['claim']['attempt']['attemptId'], 'generation': owned['claim']['attempt']['generation'], 'nonce': NONCE, 'status': 'ok', 'shutdownConfirmed': True, 'result': {**claim_tool_receipt(owned['claim'], state_dir=board.directory), 'status': 'ok', 'operation': 'select', 'usage': {'elapsedMs': 100, 'toolCalls': 0}, 'stopEvidence': {'shutdownConfirmed': True, 'native': {'shutdownConfirmed': True}}, 'inputVerification': {'unchanged': True, 'snapshotSha256': 'fixture-digest', 'manifestSha256': document['executionWorkspace']['manifestSha256']}, 'decision': {"domainNodeId": None, "taskType": "change", 'buddyId': BUDDY_ID, 'note': 'fixture selection', 'evidence': []}}})
+        board.call('execution_result', {'attemptId': owned['claim']['attempt']['attemptId'], 'generation': owned['claim']['attempt']['generation'], 'nonce': NONCE, 'status': 'ok', 'shutdownConfirmed': True, 'result': {**claim_tool_receipt(owned['claim'], state_dir=board.directory), 'status': 'ok', 'operation': 'select', 'usage': {'elapsedMs': 100, 'toolCalls': 1}, 'stopEvidence': {'shutdownConfirmed': True, 'native': {'shutdownConfirmed': True}}, 'inputVerification': {'unchanged': True, 'snapshotSha256': 'fixture-digest', 'manifestSha256': document['executionWorkspace']['manifestSha256']}, 'decision': {"domainNodeId": None, "taskType": "change", 'buddyId': BUDDY_ID, 'note': 'fixture selection', 'evidence': []}}})
         routed = board.call("workflow_get", {"runId": view["runId"]})
         self.assertEqual(routed["routing"]["source"], "model-selection")
         self.assertNotIn("routingPreferences", routed["routing"])
@@ -244,7 +242,7 @@ class RetiredRoutingInputWorkflowTests(WorkflowTestCase):
         document = frozen_input(board, owned["claim"]["decisionInput"])
         self.assertIn(SECOND_BUDDY_ID, [entry["buddyId"] for entry in document["buddies"]])
         self.assertIn(THIRD_BUDDY_ID, [entry["buddyId"] for entry in document["buddies"]])
-        board.call('execution_result', {'attemptId': owned['claim']['attempt']['attemptId'], 'generation': owned['claim']['attempt']['generation'], 'nonce': NONCE, 'status': 'ok', 'shutdownConfirmed': True, 'result': {**claim_tool_receipt(owned['claim'], state_dir=board.directory), 'status': 'ok', 'operation': 'select', 'usage': {'elapsedMs': 100, 'toolCalls': 0}, 'stopEvidence': {'shutdownConfirmed': True, 'native': {'shutdownConfirmed': True}}, 'inputVerification': {'unchanged': True, 'snapshotSha256': 'fixture-digest', 'manifestSha256': document['executionWorkspace']['manifestSha256']}, 'decision': {"domainNodeId": None, "taskType": "change", 'buddyId': SECOND_BUDDY_ID, 'note': 'fixture selection', 'evidence': []}}})
+        board.call('execution_result', {'attemptId': owned['claim']['attempt']['attemptId'], 'generation': owned['claim']['attempt']['generation'], 'nonce': NONCE, 'status': 'ok', 'shutdownConfirmed': True, 'result': {**claim_tool_receipt(owned['claim'], state_dir=board.directory), 'status': 'ok', 'operation': 'select', 'usage': {'elapsedMs': 100, 'toolCalls': 1}, 'stopEvidence': {'shutdownConfirmed': True, 'native': {'shutdownConfirmed': True}}, 'inputVerification': {'unchanged': True, 'snapshotSha256': 'fixture-digest', 'manifestSha256': document['executionWorkspace']['manifestSha256']}, 'decision': {"domainNodeId": None, "taskType": "change", 'buddyId': SECOND_BUDDY_ID, 'note': 'fixture selection', 'evidence': []}}})
         routed = board.call("workflow_get", {"runId": view["runId"]})
         self.assertEqual(routed["routing"]["status"], "completed")
         decision = board.call("selection_get", {"decisionId": view["routing"]["decisionId"]})["decision"]

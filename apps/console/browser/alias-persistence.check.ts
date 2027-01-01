@@ -59,17 +59,19 @@ for (const locale of ["zh-CN", "en-US"]) for (const theme of ["dark", "light"]) 
       };
       const contents = async (clipped?: boolean) => {
         const name = selected.locator(":scope > span").first();
-        await expectWholeAndApart(name, name.locator(":scope > *"));
-        await expectTextUncut(name.locator(":scope > span").first());
-        await expectTextUncut(selected.locator(":scope > span").nth(1));
-        await expect(selected.locator(":scope > span").nth(1)).toHaveText(zh ? "排除" : "Exclude");
+        const nameParts = name.locator(":scope > *");
+        if (await nameParts.count()) await expectWholeAndApart(name, nameParts);
+        else await expectTextUncut(name);
+        const preference = selected.locator('[data-slot=preference-icon]');
+        await expect(preference).toBeVisible();
+        await expect(preference).toHaveAttribute("aria-label", zh ? "排除" : "Exclude");
         const mark = selected.locator('[data-slot=unsaved-mark]');
         await expect(mark).toBeVisible();
         const box = (await mark.boundingBox())!;
         expect(box.width).toBe(6); expect(box.height).toBe(6);
         if (width >= 900) {
-          const scrollbar = (await list.locator('[data-slot=scroll-area-scrollbar]').boundingBox())!;
-          expect(box.x + box.width).toBeLessThanOrEqual(scrollbar.x);
+          const column = (await list.boundingBox())!;
+          expect(box.x + box.width).toBeLessThanOrEqual(column.x + column.width);
         }
         const fit = await tag.locator(":scope > span").evaluate(node => ({
           clipped: node.scrollWidth > node.clientWidth, requiredWidth: node.scrollWidth, availableWidth: node.clientWidth,
@@ -114,12 +116,12 @@ for (const locale of ["zh-CN", "en-US"]) for (const theme of ["dark", "light"]) 
         expect(await directoryTag.evaluate(node => node.getBoundingClientRect().width)).toBeLessThanOrEqual(136);
         expect(await directoryTag.locator(":scope > span").evaluate(node => node.scrollWidth > node.clientWidth)).toBe(kind === "long");
         const truncation = await tag.locator(":scope > span").evaluate(node => ({
-          ellipsis: getComputedStyle(node).textOverflow,
+          mask: getComputedStyle(node).maskImage,
           overflow: getComputedStyle(node).overflow,
           clipped: node.scrollWidth > node.clientWidth,
         }));
         expect(truncation.clipped).toBe(kind === "long");
-        if (kind === "long") expect(truncation).toEqual({ ellipsis: "ellipsis", overflow: "hidden", clipped: true });
+        if (kind === "long") expect(truncation).toMatchObject({ overflow: "hidden", clipped: true, mask: expect.stringContaining("linear-gradient") });
         await capture(kind);
       }
       for (const wide of ["日常审查专用工作伙伴", "审查工作伙伴"]) {

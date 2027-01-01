@@ -66,9 +66,9 @@ QUERY_COLUMNS = (
 )
 
 ACTIVE_TASK_STATES = ("queued", "running", "cancelling", "reconciliation-needed")
-UNCONCLUDED_RESULT_STATES = ("failed", "cancelled")
+UNSETTLED_RESULT_STATES = ("failed", "interrupted")
 _ACTIVE_TASK_SQL = ",".join(map(repr, ACTIVE_TASK_STATES))
-_RESULT_SQL = ",".join(map(repr, UNCONCLUDED_RESULT_STATES))
+_RESULT_SQL = ",".join(map(repr, UNSETTLED_RESULT_STATES))
 _ACTIVE_RUN_STATES_SQL = f"'executing','awaiting-host','waiting-owned',{_RESULT_SQL}"
 _REVIEW_RUN_STATE = "delivered"
 
@@ -158,9 +158,13 @@ SELECT
     dr_route.run_id AS delegated_parent_run_id,
     dr.decision_id AS decision_id,
     dr_route.run_id AS route_run_id,
-    r.title AS workflow_title,
-    routed_run.title AS route_run_title,
-    json_extract(routed_task.spec_json, '$.task') AS route_run_task,
+    CASE WHEN r.checkout='none' AND n.is_local=0 THEN replace(r.title, t.cwd, '.')
+         ELSE r.title END AS workflow_title,
+    CASE WHEN routed_run.checkout='none' AND root_node.is_local=0
+         THEN replace(routed_run.title, root_task.cwd, '.') ELSE routed_run.title END AS route_run_title,
+    CASE WHEN routed_run.checkout='none' AND root_node.is_local=0
+         THEN replace(json_extract(routed_task.spec_json, '$.task'), root_task.cwd, '.')
+         ELSE json_extract(routed_task.spec_json, '$.task') END AS route_run_task,
     routed_run.macro_task_id AS route_macro_task_id,
     routed_macro.title AS route_macro_task_title,
     dr.harness AS router_harness,
@@ -168,7 +172,8 @@ SELECT
     dr.model AS router_model,
     dr.effort AS router_effort,
     COALESCE(r.run_id, dr_route.run_id) AS root_run_id,
-    CASE WHEN root_run.run_id IS NOT NULL THEN json_extract(root_task.spec_json, '$.cwd')
+    CASE WHEN root_run.checkout='none' AND root_node.is_local=0 THEN NULL
+         WHEN root_run.run_id IS NOT NULL THEN json_extract(root_task.spec_json, '$.cwd')
          WHEN dr.decision_id IS NOT NULL OR t.adapter = 'decision' THEN NULL
          ELSE json_extract(t.spec_json, '$.cwd') END AS project_path,
     CASE WHEN root_run.run_id IS NOT NULL THEN
@@ -184,11 +189,13 @@ SELECT
         AND owner.manifest_sha256=artifact.input_manifest_sha256
       WHERE artifact.run_id = root_run.run_id AND artifact.kind = 'input'
       ORDER BY artifact.rowid LIMIT 1) AS project_repository_path,
-    json_extract(t.spec_json, '$.task') AS task,
+    CASE WHEN root_run.checkout='none' AND root_node.is_local=0
+         THEN replace(json_extract(t.spec_json, '$.task'), root_task.cwd, '.')
+         ELSE json_extract(t.spec_json, '$.task') END AS task,
     t.adapter AS effective_adapter,
     COALESCE(json_extract(r.buddy_json, '$.model'), json_extract(t.spec_json, '$.model'))
         AS effective_model,
-    CASE WHEN t.accepted_at IS NULL AND t.state IN ('completed','failed','cancelled')
+    CASE WHEN t.accepted_at IS NULL AND t.state IN ('completed','failed','interrupted','cancelled')
           AND dr.decision_id IS NULL AND t.adapter <> 'decision'
           AND (r.run_id IS NULL OR r.state = {_REVIEW_RUN_STATE!r})
           AND EXISTS (
@@ -227,6 +234,7 @@ LEFT JOIN tasks routed_task ON routed_task.task_id = routed_run.run_id
 LEFT JOIN macro_tasks routed_macro ON routed_macro.macro_task_id = routed_run.macro_task_id
 LEFT JOIN tasks root_task ON root_task.task_id = COALESCE(r.run_id, dr_route.run_id)
 LEFT JOIN workflow_runs root_run ON root_run.run_id = COALESCE(r.run_id, dr_route.run_id)
+LEFT JOIN execution_nodes root_node ON root_node.node_id=root_run.target_node_id
 LEFT JOIN macro_tasks root_macro ON root_macro.macro_task_id=root_run.macro_task_id
 LEFT JOIN workflow_lead_tasks root_lead
   ON root_lead.owned_run_id = COALESCE(r.run_id, dr_route.run_id)
@@ -292,7 +300,7 @@ def metadata_from_row(connection: sqlite3.Connection, row: sqlite3.Row) -> dict:
                      "macroTaskTitle": row["route_macro_task_title"]}
                     if row["route_run_id"] is not None else None)
     project = ({"id": identifier, "kind": row["project_kind"], "path": path,
-                "label": projects.label(path, row["project_repository_path"])}
+                "label": projects.label(path, row["project_repository_path"], identifier)}
                if identifier or path else None)
     result = {
         "kind": kind,

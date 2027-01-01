@@ -89,7 +89,7 @@ class BackupTests(BoardTestCase):
         current = Path(first['path'])
         manifest = backup.verify(current)
         self.assertTrue(first['verified'])
-        self.assertEqual(set(manifest['files']), {'board.sqlite3.gz', *(str(Path('state') / name) for name in STATE_FILES)})
+        self.assertEqual(set(manifest['files']), {'board.sqlite3.gz', *(f'state/{name}' for name in STATE_FILES)})
         assert_private_path(self, current / 'state/console-settings.json', 0o600)
         (board.directory / 'console-settings.json').write_text('{"generation":2}', encoding="utf-8", newline="\n")
         second = backup.create(board.directory, runtime_identity=None, plugin_commit=None, contract_version=CONTRACT_VERSION)

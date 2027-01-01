@@ -44,8 +44,8 @@ class DeletionSharingTests(RealWorkspaceTestCase):
         return {**board.call('workflow_get', {'runId': run['runId']}), **run}
 
     def close(self,board,run):
-        board.call('workflow_cancel',{'runId':run['runId']})
-        return board.call('workflow_conclude',{'runId':run['runId'],'note':'No execution was admitted'})
+        board.call('workflow_interrupt',{'runId':run['runId']})
+        return board.call('workflow_cancel',{'runId':run['runId'],'note':'No execution was admitted'})
 
     def test_two_existing_groups_on_the_same_checkout_can_both_be_deleted(self):
         board = self.board()

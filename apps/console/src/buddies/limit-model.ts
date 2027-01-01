@@ -4,8 +4,8 @@ import { modelServiceKey } from "../console-data";
 import type { ConcurrencyGroup, CoolingGroup, ExecutionNode, GroupMember, StandaloneCooling } from "../types";
 
 export type ConcurrencyBadge =
-  | { kind: "crossHarness"; count: number }
-  | { kind: "multiNode"; count: number }
+  | { kind: "multiNodeShared"; nodes: number; count: number }
+  | { kind: "multiNode"; nodes: number }
   | { kind: "shared"; count: number }
   | { kind: "empty" };
 
@@ -14,14 +14,10 @@ export type ConcurrencyGroupSummary = {
   title: string;
   eyebrow: { harness: string; provider: string } | null;
   harnesses: string[];
-  isDefaultAutoName: boolean;
   isCrossHarness: boolean;
-  isMultiNode: boolean;
-  isShared: boolean;
   isActive: boolean;
   isEmpty: boolean;
   hasEnabled: boolean;
-  enabledMemberCount: number;
   disabledMemberCount: number;
   isVisibleWhenEnabledOnly: boolean;
   isFeatured: boolean;
@@ -32,8 +28,6 @@ export type CoolingGroupSummary = {
   group: CoolingGroup;
   harnesses: string[];
   isCooling: boolean;
-  distinctNodes: number;
-  enabledMemberCount: number;
 };
 
 export type MemberGrouping = "flat" | "node" | "harness";
@@ -128,26 +122,22 @@ export function describeConcurrencyGroup(group: ConcurrencyGroup): ConcurrencyGr
 
   let badge: ConcurrencyBadge | null = null;
   if (isEmpty) badge = { kind: "empty" };
-  else if (isCrossHarness) badge = { kind: "crossHarness", count: members.length };
-  else if (isMultiNode && distinctModels === 1) badge = { kind: "multiNode", count: distinctNodes };
+  else if (isMultiNode && distinctModels === 1) badge = { kind: "multiNode", nodes: distinctNodes };
+  else if (isMultiNode) badge = { kind: "multiNodeShared", nodes: distinctNodes, count: members.length };
   else if (isShared) badge = { kind: "shared", count: members.length };
 
   const isVisibleWhenEnabledOnly = hasEnabled || isActive || isEmpty;
-  const isFeatured = isShared || !isDefaultAutoName || isActive || isEmpty;
+  const isFeatured = isShared || group.limit !== null || !isDefaultAutoName || isActive || isEmpty;
 
   return {
     group,
     title,
     eyebrow,
     harnesses,
-    isDefaultAutoName,
     isCrossHarness,
-    isMultiNode,
-    isShared,
     isActive,
     isEmpty,
     hasEnabled,
-    enabledMemberCount,
     disabledMemberCount,
     isVisibleWhenEnabledOnly,
     isFeatured,
@@ -169,8 +159,6 @@ export function describeCoolingGroup(group: CoolingGroup, activeCoolingIds: Read
     group,
     harnesses: uniqueHarnesses(group.members),
     isCooling: activeCoolingIds.has(group.groupId),
-    distinctNodes: new Set(group.members.map(member => member.nodeId)).size,
-    enabledMemberCount: group.members.filter(member => member.enabledEffortCount > 0).length,
   };
 }
 

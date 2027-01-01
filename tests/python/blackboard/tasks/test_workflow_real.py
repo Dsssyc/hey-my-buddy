@@ -227,17 +227,8 @@ class DirtyInputTests(RealWorkspaceTestCase):
             claim["claim"],
             outcome={
                 "disposition": "attention",
-                "summary": "need a decision",
-                "remaining": ["finish"],
-                "decisions": [],
-                "artifacts": [],
-                "request": {
-                    "summary": "review",
-                    "attempted": "tried",
-                    "neededWork": "decide",
-                    "expectedArtifacts": ["design"],
-                    "acceptance": "approved",
-                },
+                "summary": "Prepared a design. Implementation remains pending.",
+                "needed": "Review the design.",
             },
             session_id="sess-1", prompt_sha256=sha256_text("mock turn prompt"),
         )
@@ -445,18 +436,7 @@ class WorkspaceContinuationTestCase(RealWorkspaceTestCase):
             outcome={
                 "disposition": disposition,
                 "summary": f"{disposition} turn",
-                "remaining": [] if disposition == "completed" else ["finish the integration"],
-                "decisions": [],
-                "artifacts": [],
-                "request": None
-                if disposition == "completed"
-                else {
-                    "summary": "need guidance",
-                    "attempted": "tried",
-                    "neededWork": "decide",
-                    "expectedArtifacts": ["guidance"],
-                    "acceptance": "answered",
-                },
+                "needed": "Decide how to finish the integration." if disposition == "attention" else None,
             },
             session_id=session_id, prompt_sha256=sha256_text("mock turn prompt"),
         )

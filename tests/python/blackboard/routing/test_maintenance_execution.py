@@ -281,7 +281,7 @@ class MaintenanceExecutionTests(WorkflowTestCase):
                                 cwd=str(self.workdir("concluded-state")), kind="worktree")
         self.finish_turn(self.board_, self.claim(self.board_, run_id=concluded["runId"]))
         delivered = self.board_.call("workflow_get", {"runId": concluded["runId"]})
-        self.board_.call("workflow_conclude", {"runId": concluded["runId"],
+        self.board_.call("workflow_cancel", {"runId": concluded["runId"],
                                                 "artifactId": delivered["finalArtifactId"],
                                                 "note": "Investigation ended without acceptance"})
         self.assertEqual(self.board_.console_call("maintenance_pending", {}),
@@ -540,7 +540,7 @@ class MaintenanceExecutionTests(WorkflowTestCase):
             seen.append((raw, round_index, observations))
             return feedbacks[round_index]
 
-        observer = MaintenanceCorrection({}, "frozen prompt", publish)
+        observer = MaintenanceCorrection("frozen prompt", publish)
         for expected in ("correct", "correct", "continue"):
             action = observer.observer({"settled": True, "rawAnswer": "{}", **OBSERVATIONS})
             self.assertEqual(action.action, expected)
@@ -1152,7 +1152,8 @@ class MaintenanceExecutionTests(WorkflowTestCase):
                 actions.append(response.action)
                 if index < 2:
                     self.assertIn('"missingReads":[{', response.input_text)
-                    self.assertIn("LATE SUMMARY DRAFT", response.input_text)
+                    self.assertNotIn("LATE SUMMARY DRAFT", response.input_text)
+                    self.assertNotIn(request.input_text, response.input_text)
                     self.assertIn("need no resubmission", response.input_text)
                     self.assertNotIn("details details", response.input_text)
                 if index == 0:

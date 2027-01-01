@@ -122,6 +122,27 @@ describe("decision capability", () => {
     expect(routerRefusal({ ...worker, available: false })).toContain("不可用");
     expect(routerRefusal(disabled)).toContain("未启用");
   });
+
+  it("rejects remote execution node buddies for Router, maintenance and profile roles", () => {
+    const remote: Buddy = {
+      ...worker,
+      buddyId: "remote-router",
+      nodeId: "node-win",
+      nodeAlias: "win",
+      isLocal: false,
+      capabilities: ["execution:dsh", "decision", "routing:fast"],
+    };
+    expect(isDecisionCandidate(remote)).toBe(false);
+    expect(isFastRouterCandidate(remote)).toBe(false);
+    expect(decisionCandidates([worker, remote]).map(p => p.buddyId)).toEqual([worker.buddyId]);
+    expect(fastRouterCandidates([{ ...worker, capabilities: ["routing:fast"] }, remote]).map(p => p.buddyId)).toEqual([worker.buddyId]);
+    expect(routerRefusal(remote, "review")).toBe("Router 仅限本机 buddy");
+    expect(routerRefusal(remote, "fast")).toBe("Router 仅限本机 buddy");
+    const baseline = makeDraft(snapshot([worker, remote]));
+    expect(blockingIssues(baseline, { ...baseline, configuration: { ...baseline.configuration!, routerBuddyIds: [remote.buddyId] } })).toHaveLength(1);
+    expect(blockingIssues(baseline, { ...baseline, configuration: { ...baseline.configuration!, maintenanceBuddyId: remote.buddyId } })).toHaveLength(1);
+    expect(blockingIssues(baseline, { ...baseline, configuration: { ...baseline.configuration!, profileBuddyId: remote.buddyId } })).toHaveLength(1);
+  });
 });
 
 describe("execution capability admission", () => {

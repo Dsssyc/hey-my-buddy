@@ -1,5 +1,6 @@
 """A replacement private service reconnects executions using durable identity."""
 from __future__ import annotations
+from types import SimpleNamespace
 from hey_my_buddy.paths import native_path
 
 import json
@@ -20,14 +21,13 @@ from blackboard.routing.test_router_dispatch import RouterDispatchTestCase
 from blackboard.tasks.test_workflow import WorkflowTestCase
 from hey_my_buddy.blackboard.routing import router
 from hey_my_buddy.blackboard.store.store import BoardStore
-from hey_my_buddy.blackboard.tasks.inquiry import NodeInquiryChannel
 from hey_my_buddy.protocol.client import BoardClient
 from hey_my_buddy.protocol.execution import fsync_json
 from hey_my_buddy.protocol.process_identity import inspect_process_identity, kill_verified_process_session
 from hey_my_buddy.protocol.process_start import process_start
 from hey_my_buddy.protocol.run_identity import RunIdentity
 from hey_my_buddy.protocol.transport import _read_endpoint, _request
-from hey_my_buddy.protocol.local_node import attach_local_node
+from support import NodeEvidence
 from hey_my_buddy.protocol.node_client import attempt_directory
 from hey_my_buddy.private_dirs import attempt_root
 
@@ -114,8 +114,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
         self.assertEqual(daemon.wait(timeout=25), 0)
 
     def execution_dir(self, run_id, attempt_id, generation=1):
-        node = attach_local_node(self.directory)
-        self.addCleanup(node.client.close)
+        node = NodeEvidence(self.directory)
         binding = node.binding | {"taskId": run_id, "attemptId": attempt_id, "generation": generation}
         return attempt_directory(node.root, binding) / "files"
 
@@ -258,7 +257,8 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                     kill_verified_process_session(native)
 
     def test_bad_private_endpoint_does_not_release_the_node_owned_attempt(self):
-        from c_two.error import ResourceExecutionError
+        from hey_my_buddy.errors import BoardError
+
         with self.daemon(env={"HMB_MAX_CONCURRENT": "1"}) as daemon:
             run_id, release, before = self.command("bad-endpoint")
             endpoint = self.execution_dir(run_id, before["attemptId"]) / "execution-live.json"
@@ -269,18 +269,33 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
             self.restart(daemon)
         try:
             with self.daemon(env={"HMB_MAX_CONCURRENT": "1"}):
-                node = attach_local_node(self.directory)
-                self.addCleanup(node.client.close)
+                node = NodeEvidence(self.directory)
                 fact = node.binding | {"taskId": run_id, "attemptId": before["attemptId"],
                                        "generation": before["generation"]}
                 self.assert_retained(run_id, before["attemptId"])
-                with self.assertRaises(ResourceExecutionError):
-                    node.client.call("send_inquiry", fact | {"mode": "observe", "waitMs": 100})
-                self.assertFalse(node.client.query_attempt(fact)["stopped"])
+                from hey_my_buddy.buddy.node.ledger import Attempt
+                from hey_my_buddy.buddy.node.supervisor import Supervisor
+
+                supervisor = Supervisor(node.root, SimpleNamespace(capacity=1), None, None,
+                                        board_state=self.directory, local_board_id=node.binding["boardId"])
+                self.addCleanup(supervisor.close)
+                key = Attempt.from_fact(fact)
+                live = supervisor.live_endpoint(key)
+                try:
+                    with self.assertRaises(BoardError) as denied:
+                        live.observe(limit=1, timeout_ms=100)
+                    self.assertEqual(denied.exception.code, "LIVE_UNAVAILABLE")
+                    self.assertIn("Execution live identity refused", denied.exception.details["cause"])
+                finally:
+                    live.close()
+                self.assertFalse(node.query_attempt(fact)["stopped"])
                 native_path(endpoint).write_bytes(original)
-                channel = NodeInquiryChannel(node, fact, turn_id=None)
-                observation = channel.observe(after_seq=0, limit=1, timeout_ms=100, fields=())
-                self.assertIn("observed", observation)
+                live = supervisor.live_endpoint(key)
+                try:
+                    observation = live.observe(limit=1, timeout_ms=100)
+                    self.assertIn("observed", observation)
+                finally:
+                    live.close()
                 self.assertEqual(list(native_path(attempt_directory(node.root, fact)).glob("inquiry-*.json")), [])
                 release.touch()
                 self.assertIsNotNone(wait_for(lambda: self._finished(run_id), timeout=35))
@@ -304,7 +319,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
             "spec.loader.exec_module(module)\n"
             "class GatedAgent(module.WorkflowAgent):\n"
             "    def run_micro_task_prompt(self, message):\n"
-            "        if self.turn_input(message):\n"
+            "        if self.prompt_sections(message)[0]:\n"
             f"            root=Path({str(self.directory)!r})\n"
             "            (root/'worker.started').touch()\n"
             "            while not (root/'worker.release').exists(): time.sleep(.05)\n"
@@ -312,7 +327,8 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
             f"        root=Path({str(self.directory)!r})\n"
             "        (root/'router.started').touch()\n"
             "        while not (root/'router.release').exists(): time.sleep(.05)\n"
-            f"        self.final_answers=[json.dumps({{'domainNodeId':None,'taskType':'change','buddyId':{candidate!r},'note':'offline fixture choice','evidence':[]}})]\n"
+            f"        self.submitted_decision={{'domainNodeId':None,'taskType':'change','buddyId':{candidate!r},'note':'offline fixture choice','evidence':[]}}\n"
+            "        self.final_answers=['Done.']\n"
             "        return module.fake_agent.FakeAgent.run_final_prompt(self,message)\n"
             "module.WorkflowAgent=GatedAgent\n"
             f"sys.argv[1:1] = ['--fixture-root', {str(self.directory)!r}]\n"
@@ -635,7 +651,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 self.assertIsNotNone(bridge)
                 self.assertEqual(inspect_process_identity(identity), "alive")
                 frozen_process = self.freeze_execution(identity)
-                self.client().call("workflow_cancel", {"runId": run_id})
+                self.client().call("workflow_interrupt", {"runId": run_id})
                 stopped = self.client().get(runId=run_id)["selectedAttempt"]
                 self.assertEqual(stopped["stopInitiator"], "host")
                 self.assertIsNotNone(stopped["graceDeadline"], stopped)
@@ -651,7 +667,7 @@ class PrivateExecutionRecoveryTests(BoardTestCase):
                 self.assertIsNotNone(forced)
                 terminal = wait_for(lambda: self._finished(run_id), timeout=45)
                 self.assertIsNotNone(terminal, self.client().get(runId=run_id))
-                self.assertEqual(terminal["state"], "cancelled")
+                self.assertEqual(terminal["state"], "interrupted")
                 self.assertTrue(terminal["shutdownConfirmed"])
                 self.assertEqual(terminal["selectedAttempt"]["forceReason"], "grace-expired")
         finally:

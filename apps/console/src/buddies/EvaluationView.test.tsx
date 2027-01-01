@@ -230,3 +230,111 @@ it("keeps the accessibility description for a rich profile refusal", async () =>
   expect(button).toHaveProperty("disabled", true);
   expect(button.getAttribute("aria-description")).toBe("尚未指定画像 buddy。");
 });
+
+describe("multi-node evaluation scope and provenance", () => {
+  afterEach(() => setLanguageChoice("zh"));
+
+  function multiNodeState() {
+    const data = state();
+    data.executionNodes.push({
+      nodeId: "node-mac", alias: "mac-aebb", nodeName: "mac-aebb", userAlias: null, isLocal: false,
+      platform: "darwin", arch: "arm64", trustState: "active", relayRoute: "hmb-node-mac",
+      accountScope: "shared", peerBoardId: "board-mac", bridgeId: "bridge-1",
+      createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z",
+    });
+    // Shared model present on both local and mac-aebb
+    data.buddies.push({
+      ...data.buddies.find(b => b.buddyId === MEDIUM_ID)!,
+      buddyId: "mac:claude:anthropic:claude-sonnet-5:medium",
+      nodeId: "node-mac", nodeAlias: "mac-aebb", isLocal: false, enabled: true,
+    });
+    data.modelCorrespondences.push({
+      correspondenceId: "corr-mac-sonnet", nodeId: "node-mac", harness: "claude", provider: "anthropic",
+      model: "claude-sonnet-5", modelId: "claude-sonnet-5", createdAt: "2026-11-01T00:00:00Z", source: "same-name",
+      evidenceUrl: null, evidenceDate: null, canUndo: false,
+    });
+    // Remote-only enabled model with zero local samples and no profile
+    data.models.push({
+      modelId: "gemini-4-neon", displayName: "gemini-4-neon",
+      names: [{ nodeId: "node-mac", harness: "antigravity", provider: "antigravity", model: "gemini-4-neon" }],
+      profile: null, latestProfileRun: null,
+    });
+    data.modelCorrespondences.push({
+      correspondenceId: "corr-mac-neon", nodeId: "node-mac", harness: "antigravity", provider: "antigravity",
+      model: "gemini-4-neon", modelId: "gemini-4-neon", createdAt: "2026-11-01T00:00:00Z", source: "same-name",
+      evidenceUrl: null, evidenceDate: null, canUndo: false,
+    });
+    data.buddies.push({
+      ...data.buddies.find(b => b.buddyId === MEDIUM_ID)!,
+      buddyId: "mac:antigravity:antigravity:gemini-4-neon:xhigh",
+      nodeId: "node-mac", nodeAlias: "mac-aebb", isLocal: false,
+      harness: "antigravity", provider: "antigravity", model: "gemini-4-neon", effort: "xhigh",
+      enabled: true, available: true,
+    });
+    return data;
+  }
+
+  it("hides zero-evidence remote-only kinds by default, excludes them from batch build, and reveals them under All with node provenance", async () => {
+    const f = fixture(multiNodeState());
+    await open(f);
+    const links = () => within(list()).getAllByRole("link");
+    expect(links().some(link => link.textContent?.includes("gemini-4-neon"))).toBe(false);
+    expect(within(detail()).getByText("节点：local、mac-aebb")).toBeTruthy();
+
+    // Batch build excludes the hidden remote-only model
+    await userEvent.click(within(list()).getByRole("button", { name: "批量构建" }));
+    const dialog = screen.getByRole("dialog", { name: "确认构建画像" });
+    expect(within(dialog).queryByText("gemini-4-neon")).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+
+    // Checking All reveals remote-only entry with its quiet node label and English parity,
+    // without pulling hidden remote-only models into profileCount or batch build.
+    const countBeforeAll = within(list()).getByText(/已建画像 \d+ \/ \d+/).textContent;
+    await userEvent.click(within(list()).getByRole("checkbox", { name: "全部" }));
+    expect(within(list()).getByText(/已建画像 \d+ \/ \d+/).textContent).toBe(countBeforeAll);
+    await userEvent.click(within(list()).getByRole("button", { name: "批量构建" }));
+    const dialogAfterAll = screen.getByRole("dialog", { name: "确认构建画像" });
+    expect(within(dialogAfterAll).queryByText("gemini-4-neon")).toBeNull();
+    await userEvent.click(within(dialogAfterAll).getByRole("button", { name: "取消" }));
+
+    const remoteLink = links().find(link => link.textContent?.includes("gemini-4-neon"))!;
+    expect(remoteLink).toBeTruthy();
+    expect(within(remoteLink).getByText("仅 mac-aebb")).toBeTruthy();
+    await userEvent.click(remoteLink);
+    expect(within(detail()).getByText("节点：mac-aebb")).toBeTruthy();
+
+    act(() => setLanguageChoice("en"));
+    expect(within(remoteLink).getByText("mac-aebb only")).toBeTruthy();
+    expect(within(detail()).getByText("Nodes: mac-aebb")).toBeTruthy();
+
+    // Search filtering also leaves profileCount anchored to the default scope.
+    act(() => setLanguageChoice("zh"));
+    await userEvent.type(within(list()).getByRole("searchbox"), "gemini-4-neon");
+    expect(within(list()).getByText(/已建画像 \d+ \/ \d+/).textContent).toBe(countBeforeAll);
+  });
+
+  it("surfaces a remote-only enabled kind in the default list once it has local samples or a built profile, without surfacing disabled local efforts", async () => {
+    const data = multiNodeState();
+    data.models.find(m => m.modelId === "gemini-4-neon")!.profile = {
+      positioning: "Remote model with built profile.", builtAt: "2026-11-01T00:00:00Z", profileRunId: "profile-remote", claims: [],
+    };
+    data.models.find(m => m.modelId === "claude-sonnet-5")!.profile = {
+      positioning: "Local model with built profile.", builtAt: "2026-11-01T00:00:00Z", profileRunId: "profile-local", claims: [],
+    };
+    await open(fixture(data));
+    const links = within(list()).getAllByRole("link");
+    expect(links.some(link => link.textContent?.includes("gemini-4-neon"))).toBe(true);
+    // Disabled local effort (claude-sonnet-5 / high) stays hidden even though claude-sonnet-5 has a profile.
+    expect(links.some(link => link.textContent?.includes("claude-sonnet-5 / high"))).toBe(false);
+  });
+
+  it("automatically enables All when deep-linking directly to a hidden remote-only kind", async () => {
+    const f = fixture(multiNodeState());
+    window.location.hash = "#buddies/evaluation/antigravity/gemini-4-neon/xhigh";
+    render(createElement(App, { suppliedApi: f.api }));
+    await screen.findByRole("region", { name: "评价" });
+    expect(within(list()).getByRole("checkbox", { name: "全部" }).getAttribute("aria-checked")).toBe("true");
+    expect(within(list()).getByRole("link", { name: /gemini-4-neon/ }).getAttribute("aria-current")).toBe("page");
+    expect(within(detail()).getByText("节点：mac-aebb")).toBeTruthy();
+  });
+});

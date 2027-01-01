@@ -13,9 +13,12 @@ from ...errors import BoardError
 from ..store.db import TERMINAL_TASK_STATES, local_node_id
 from ...json_codec import canonical_json
 from ... import workspace
-from . import allocation_revocations, host_conclusions
+from . import allocation_revocations, workflow_cancellations
 from .macro_task_deletion_guard import reject_deleting_run
-from .macro_task_deletion_workspace import cleanup_node_workspace, remote_allocation
+from .macro_task_deletion_workspace import (
+    NEVER_DISPATCHED_SQL, NODE_CLEANUP_RETRYABLE, cleanup_node_workspace, managed_never_dispatched,
+    mark_workspace_cleaned, remote_allocation, worktree_allocation_id,
+)
 from .workspace_bindings import MANIFEST_OWNERS_CTE, RUN_BINDINGS_CTE
 
 NATIVE_RETENTION = timedelta(days=3)
@@ -33,7 +36,7 @@ def workspace_candidates(store, task_ids=None) -> list[str]:
         " JOIN workflow_artifacts initial ON initial.run_id=r.run_id AND initial.kind='input'"
         " JOIN manifest_owners allocation ON allocation.workspace_id=initial.workspace_id"
         " AND allocation.manifest_sha256=initial.input_manifest_sha256"
-        " WHERE r.state IN ('accepted','concluded') AND allocation.workspace_kind='worktree'"
+        " WHERE r.state IN ('accepted','cancelled') AND allocation.workspace_kind='worktree'"
         " AND NOT EXISTS (SELECT 1 FROM workspace_cleanup_plans p WHERE p.run_id=r.run_id"
         " AND p.path=o.checkout_root AND p.state='applied')"
     )
@@ -49,8 +52,8 @@ def _remote_workspaces(connection, run_id):
         " SELECT o.*,r.target_node_id AS node_id,"
         " EXISTS (SELECT 1 FROM workflow_turns wt JOIN attempts a USING(attempt_id)"
         " WHERE wt.workspace_id=o.workspace_id AND a.node_id=r.target_node_id"
-        " AND NOT EXISTS (SELECT 1 FROM attempt_dispatches d WHERE d.attempt_id=a.attempt_id"
-        " AND d.dispatch_state='preparing-input')) AS admitted_on_node"
+        " AND NOT EXISTS (SELECT 1 FROM attempt_shutdown_evidence e WHERE e.attempt_id=a.attempt_id"
+        f" AND {NEVER_DISPATCHED_SQL})) AS admitted_on_node"
         " FROM workflow_runs r JOIN run_bindings b USING(run_id)"
         " JOIN manifest_owners current ON current.workspace_id=b.workspace_id"
         " AND current.manifest_sha256=b.manifest_sha256"
@@ -100,13 +103,12 @@ def _reclaim_workspace(store, run_id):
     store._notify(head)
 
     try:
-        for allocation in owners:
-            if allocation["admitted_on_node"]:
-                cleanup_node_workspace(store, allocation["node_id"], allocation["workspace_id"])
+        allocations = {(item['node_id'], worktree_allocation_id(store, item))
+                       for item in owners if item['admitted_on_node']}
+        for node_id, allocation_id in sorted(allocations):
+            cleanup_node_workspace(store, node_id, allocation_id)
     except BoardError as error:
-        if error.code in ("C4_UNAVAILABLE", "NODE_REVOKED", "NODE_UNPAIRED", "NODE_CONTROL_UNAVAILABLE",
-                          "NODE_CLIENT_CLOSED", "NODE_CONNECT_PENDING", "NODE_RECONNECT_BACKOFF",
-                          "NODE_CALL_CAPACITY", "NODE_WORKSPACE_CLEANUP_PENDING"):
+        if error.code in NODE_CLEANUP_RETRYABLE:
             return {"removed": False, "reasons": [error.code], "planId": plan_id}
         raise
 
@@ -126,11 +128,29 @@ def _reclaim_workspace(store, run_id):
     return {"removed": True, "planId": plan_id, "path": path}
 
 
+def scratch_candidates(connection):
+    return connection.execute(
+        "SELECT * FROM remote_managed_workspaces WHERE run_id IS NOT NULL AND state='clearing'"
+        " ORDER BY created_at,workspace_id",
+    ).fetchall()
+
+
+def _reclaim_scratch(store, allocation):
+    with store.db.read() as connection:
+        reject_deleting_run(connection, allocation["run_id"])
+        never_dispatched = managed_never_dispatched(connection, allocation)
+    if not never_dispatched:
+        cleanup_node_workspace(store, allocation["node_id"], allocation["workspace_id"],
+                               ledger_id=allocation["node_ledger_id"])
+    with store.db.write() as connection:
+        mark_workspace_cleaned(connection, allocation["workspace_id"], store.now())
+
+
 def _finished_at(connection, run):
     if run['state'] == 'accepted':
         return connection.execute('SELECT accepted_at FROM tasks WHERE task_id=?', (run['run_id'],)).fetchone()[0]
-    if run['state'] == 'concluded':
-        return host_conclusions.current(connection, run)['created_at']
+    if run['state'] == 'cancelled':
+        return workflow_cancellations.current(connection, run)['created_at']
     return None
 
 
@@ -319,7 +339,7 @@ def _allocation_owner(store, item):
         run = _request_run(connection, item['requestId'])
     if run is not None:
         item['tasks'].add(run['task_id'])
-        if run['state'] not in ('accepted', 'concluded') or workspace._path_present(item['directory'] / 'manifest.json'):
+        if run['state'] not in ('accepted', 'cancelled') or workspace._path_present(item['directory'] / 'manifest.json'):
             item['owner'] = run['task_id']
             item['reasons'] = ['request-task-retained']
 
@@ -650,6 +670,18 @@ class Reclamation:
                 if isinstance(error, BoardError) and error.code in ('NOT_READY', 'TASK_DELETING', 'WORKSPACE_BUSY', 'STORAGE_BUSY', 'NOT_FOUND', 'WORKSPACE_REPOSITORY_NOT_FOUND'):
                     if error.code == 'NOT_FOUND':
                         self._workspaces.discard(run_id)
+                    continue
+                if failure is None:
+                    failure = error
+        with store.db.read() as connection:
+            scratch = scratch_candidates(connection)
+        for allocation in scratch:
+            if stopping():
+                return
+            try:
+                _reclaim_scratch(store, allocation)
+            except (BoardError, OSError) as error:
+                if isinstance(error, BoardError) and error.code in NODE_CLEANUP_RETRYABLE | {'TASK_DELETING'}:
                     continue
                 if failure is None:
                     failure = error

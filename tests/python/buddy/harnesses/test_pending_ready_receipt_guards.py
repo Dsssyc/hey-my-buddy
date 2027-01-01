@@ -23,8 +23,7 @@ from hey_my_buddy.errors import BoardError
 
 FINISH_IDENTITY = {"taskId": "micro-task", "attemptId": "attempt", "generation": 1, "turnId": "logical"}
 FINISH_KEY = "b" * 64
-FINISH_OUTCOME = {"disposition": "completed", "summary": "done", "remaining": [],
-                  "decisions": [], "artifacts": [], "request": None}
+FINISH_OUTCOME = {"disposition": "completed", "summary": "done", "needed": None}
 
 
 class QueuedSameRequestConflictTests(unittest.TestCase):

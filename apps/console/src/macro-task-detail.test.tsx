@@ -44,7 +44,7 @@ function workflowFixture(task: Task) {
   return { executionTarget: LOCAL_TARGET, checkout: "worktree", project: { kind: "git" }, runId: task.runId, revision: 1, state: task.workflow!.state, buddy: null, delegationAuthority: false,
     routing: null, turns: [], currentTurn: null, activeRequest: null, requests: [], counts: { turns: 0, openRequests: 0 },
     ownedMicroTasks: task.runId === "r2" ? [{ runId: "r3" }] : [], workspaceConflicts: [],
-    artifacts: [], integrations: [], finalArtifactId: null, hostConclusion: null, shutdown: null, workspace: { path: task.cwd },
+    artifacts: [], integrations: [], finalArtifactId: null, cancellation: null, interruption: null, shutdown: null, workspace: { path: task.cwd },
     task: { revision: task.revision, lineage: task.lineage } };
 }
 
@@ -74,7 +74,7 @@ function harness(options: HarnessOptions = {}) {
       const task = tasks.get(String(params.runId));
       if (!task) throw new Error(`Unknown run: ${String(params.runId)}`);
       return params.includeAudit
-        ? { ...workflowFixture(task), audit: { turns: [], continuations: [], requests: [], hostConclusions: [] },
+        ? { ...workflowFixture(task), audit: { turns: [], continuations: [], requests: [], cancellations: [], cancellationsTruncated: false },
           routingHistory: { entries: [{ routerIndex: 0, exploration: { quota: false, reselected: false, preferredBuddyId: null }, decisionId: "decision-r2-first", status: "completed", source: "model-selection", selectedBuddy: null, routerBuddy: null, routingMode: "fast", reason: "第一轮的路由依据" }], nextCursor: null, total: 1 } }
         : workflowFixture(task);
     }

@@ -14,12 +14,12 @@ export const tasks = {
     expected: "预期 {{duration}}", silent: "疑似停滞 · 静默 {{duration}}", silentLegend: "疑似停滞",
     waiting: "{{kind}} {{duration}}", inquiry: "问询", inquiryReadout: "问询 · {{at}} · {{state}}",
     gap: "空闲 {{start}}–{{end}} · {{duration}}", routingMode: "路由 · {{mode}}",
-    events: { dispatch: "派发", decide: "决定", continue: "续接", integrate: "整合", accept: "已验收", reject: "打回", conclude: "结论", takeover: "接管" },
+    events: { dispatch: "派发", decide: "决定", continue: "续接", integrate: "整合", accept: "已验收", reject: "打回", cancel: "取消", interrupt: "打断", takeover: "接管" },
   },
   legendMeaning: {
     execution: "buddy 执行工作的时段，颜色区分 buddy。", wait: "两项活动之间的等待时段。", waiting: "实心菱形标记工作交给 Host 或 Lead 的时刻，虚线表示仍在等待。", review: "空心橙色菱形标记等待验收的起点，虚线表示仍在等待。",
     silent: "执行仍在进行，但已有一段时间无原生活动。", inquiry: "Host 向运行中的回合提出的问题。", event: "已记录的一次决定或其他动作。",
-    accepted: "微任务已通过验收。", failed: "微任务以失败结论结束。", cluster: "相邻的记号合并显示，数字为记号数；点击可查看各项。", idle: "较长的无活动时段在时间轴上折叠显示。",
+    accepted: "微任务已通过验收。", failed: "微任务以失败结果结束。", cluster: "相邻的记号合并显示，数字为记号数；点击可查看各项。", idle: "较长的无活动时段在时间轴上折叠显示。",
   },
 
   waiting: "等待 Host 或 Lead", failed: "失败",

@@ -163,7 +163,7 @@ class MacroTaskGroupPagingTests(unittest.TestCase):
             # Settle the parents so the children alone determine filter membership.
             for parent in (*standalone, *(view["runId"] for view in macro_leads), ended):
                 connection.execute(
-                    "UPDATE workflow_runs SET state='concluded',workspace_id=NULL,workspace_manifest_sha256=NULL"
+                    "UPDATE workflow_runs SET state='cancelled',workspace_id=NULL,workspace_manifest_sha256=NULL"
                     " WHERE run_id=?", (parent,),
                 )
                 connection.execute("UPDATE tasks SET state='completed',accepted_at=updated_at WHERE task_id=?",

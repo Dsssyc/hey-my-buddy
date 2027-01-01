@@ -7,6 +7,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from hey_my_buddy.private_dirs import remove_tree
 from hey_my_buddy.protocol.snapshot_query import SnapshotQuery
 from hey_my_buddy.protocol.tool_evidence import read_tool_calls, summarize_tool_calls, write_tool_calls
 
@@ -17,6 +18,11 @@ path = Path(__file__).resolve().parents[3] / 'probes' / 'router_readonly_tools.p
 spec = importlib.util.spec_from_file_location('readonly_tools_probe', path)
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
+
+
+def _remove_private_root(root):
+    remove_tree(root)
+    return []
 
 
 class ReadonlyToolsProbeTests(unittest.TestCase):
@@ -33,10 +39,10 @@ class ReadonlyToolsProbeTests(unittest.TestCase):
         return json.loads(Path(report['packet']).read_text(encoding="utf-8"))
 
     def outcome(self, packet, *, state_dir):
-        result = {**tool_receipt(packet['binding'], 1, state_dir=state_dir), 'resolved': packet['buddy'],
-                  'usage': {'toolCalls': 1}, 'correctionCount': 0,
+        result = {**tool_receipt(packet['binding'], 1, state_dir=state_dir, decision_submission=True), 'resolved': packet['buddy'],
+                  'usage': {'toolCalls': 2}, 'correctionCount': 0,
                   'processState': {'shutdownConfirmed': True},
-                  'rawAnswer': {"domainNodeId": None, "taskType": "change", 'buddyId': packet['expected']['buddyId'],
+                  'decision': {"domainNodeId": None, "taskType": "change", 'buddyId': packet['expected']['buddyId'],
                                 'note': packet['expected']['marker'], 'evidence': []}}
         return AdapterOutcome(status='ok', result=result, shutdown_confirmed=True)
 
@@ -50,7 +56,9 @@ class ReadonlyToolsProbeTests(unittest.TestCase):
         self.assertNotIn(packet['expected']['marker'], packet['request']['prompt'])
         self.assertNotIn('budget', packet['request'])
         self.assertEqual(packet['request']['modelResponseWaitSeconds'], 60)
-        self.assertNotIn('enum', packet['request']['outputSchema']['properties']['buddyId'])
+        self.assertNotIn('outputSchema', packet['request'])
+        self.assertIn('submit_decision', packet['request']['prompt'])
+        self.assertEqual(report['maxSubmissionAttempts'], 4)
         query = SnapshotQuery(packet['selection'])
         details, _ = query.call('query_details', {'buddyIds': [packet['expected']['buddyId']]})
         self.assertTrue(any(item['field'] == 'summary' for item in details['items']))
@@ -63,7 +71,8 @@ class ReadonlyToolsProbeTests(unittest.TestCase):
         handle.shutdown_confirmed.return_value = True
         handle.model_responded = True
         self.args.execute = True
-        with patch.object(probe, 'adapter_for', return_value=native), \
+        with patch('hey_my_buddy.cli.checks.teardown_private_root', side_effect=_remove_private_root), \
+             patch.object(probe, 'adapter_for', return_value=native), \
              patch.object(probe, 'start_review', native.registered_start), \
              patch.object(probe.read_only, 'collect', side_effect=lambda _handle: self.outcome(
                  packet, state_dir=Path(native.registered_start.call_args.args[1].environment['HMB_STATE_DIR']))):
@@ -77,6 +86,7 @@ class ReadonlyToolsProbeTests(unittest.TestCase):
         self.assertEqual(context.decision_input['snapshot']['namespace'], 'routing')
         self.assertEqual(context.decision_input['inputSha256'], self.args.expected_packet_sha256)
         self.assertFalse(request.capture_evidence)
+        self.assertIsNone(request.output_schema)
         self.assertEqual(context.spec['modelResponseWaitSeconds'], 60)
         handle.wait.assert_called_once_with(timeout=0.25)
         self.assertTrue(Path(context.environment['HMB_STATE_DIR']).parent.name.startswith('hey-my-buddy-checks-'))
@@ -92,7 +102,8 @@ class ReadonlyToolsProbeTests(unittest.TestCase):
         handle.shutdown_confirmed.return_value = True
         handle.model_responded = False
         self.args.execute = True
-        with patch.object(probe, 'adapter_for', return_value=native), \
+        with patch('hey_my_buddy.cli.checks.teardown_private_root', side_effect=_remove_private_root), \
+             patch.object(probe, 'adapter_for', return_value=native), \
              patch.object(probe, 'start_review', native.registered_start), \
              patch.object(probe, 'ModelResponseWait') as wait, \
              patch.object(probe.read_only, 'collect', side_effect=lambda _handle: self.outcome(
@@ -109,6 +120,15 @@ class ReadonlyToolsProbeTests(unittest.TestCase):
         self.args.execute = True
         with patch.object(probe, 'adapter_for', side_effect=AssertionError('no native call')):
             with self.assertRaises(ValueError):
+                probe.run(self.args)
+
+    def test_previous_protocol_packet_requires_fresh_preparation(self):
+        packet = self.prepared()
+        packet['selection']['protocolVersion'] = 20
+        (self.args.output_root / 'prepared.json').write_text(json.dumps(packet), encoding="utf-8")
+        self.args.execute = True
+        with patch.object(probe, 'adapter_for', side_effect=AssertionError('no native call')):
+            with self.assertRaisesRegex(ValueError, 'selection protocol is outdated'):
                 probe.run(self.args)
 
     def test_changed_request_cannot_reuse_the_prepared_approval_digest(self):
@@ -132,8 +152,10 @@ class ReadonlyToolsProbeTests(unittest.TestCase):
             lambda out: out.result['toolEvidence']['binding'].update(attemptId='foreign'),
             lambda out: out.result['toolEvidence'].update(streamComplete=False),
             lambda out: out.result['usage'].update(toolCalls=0),
-            lambda out: out.result.update(correctionCount=2),
-            lambda out: out.result['rawAnswer'].update(reason='guessed'),
+            lambda out: out.result.update(correctionCount=4),
+            lambda out: out.result.pop('decisionCallId'),
+            lambda out: out.result.update(decisionCallId='fixture-call-0'),
+            lambda out: out.result['decision'].update(reason='guessed'),
             lambda out: out.result['processState'].update(shutdownConfirmed=False),
         )
         for mutate in mutations:
@@ -141,6 +163,7 @@ class ReadonlyToolsProbeTests(unittest.TestCase):
             mutate(bad)
             self.assertEqual(probe.evaluate(packet, bad, elapsed_ms=100, unchanged=True,
                                             state_dir=self.state_dir)['status'], 'failed')
+        good.result['correctionCount'] = 3
         self.assertEqual(probe.evaluate(packet, good, elapsed_ms=60001, unchanged=True,
                                         state_dir=self.state_dir)['status'], 'passed')
         self.assertEqual(probe.evaluate(packet, good, elapsed_ms=100, unchanged=False,
@@ -165,6 +188,8 @@ class ReadonlyToolsProbeTests(unittest.TestCase):
                 evidence = outcome.result['toolEvidence']
                 calls = list(read_tool_calls(evidence, state_dir=self.state_dir))
                 for call in calls:
+                    if call['callId'] == outcome.result['decisionCallId']:
+                        continue
                     call['categories'] = ['execute']
                     call['facts'] = [{'toolName': 'native-command', 'category': 'execute'}]
                 evidence['calls'] = write_tool_calls(evidence['binding'], calls, state_dir=self.state_dir)

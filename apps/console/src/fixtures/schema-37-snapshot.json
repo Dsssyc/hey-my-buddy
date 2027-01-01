@@ -26,21 +26,25 @@
   "concurrencyGroups": [],
   "coolingGroups": [],
   "standaloneCooling": [],
-  "nodeNetwork": {"configured": false, "state": "offline", "boardId": "fixture-board", "relayId": null, "bridgeUrl": null},
   "harnessesByNode": {},
-  "executionNodes": [{
-    "nodeId": "node-local",
-    "nodeName": "local",
-    "userAlias": null,
-    "alias": "local",
-    "isLocal": true,
-    "platform": "synthetic",
-    "arch": "synthetic",
-    "trustState": "active",
-    "relayRoute": null,
-    "createdAt": "2026-11-01T00:00:00Z",
-    "updatedAt": "2026-11-01T00:00:00Z"
-  }],
+  "executionNodes": [
+    {
+      "nodeId": "node-local",
+      "nodeName": "local",
+      "userAlias": null,
+      "alias": "local",
+      "isLocal": true,
+      "accountScope": "shared",
+      "peerBoardId": null,
+      "platform": "synthetic",
+      "arch": "synthetic",
+      "trustState": "active",
+      "relayRoute": null,
+      "createdAt": "2026-11-01T00:00:00Z",
+      "updatedAt": "2026-11-01T00:00:00Z",
+      "bridgeId": null
+    }
+  ],
   "domainNodes": [],
   "kindEvaluations": [
     {
@@ -332,5 +336,6 @@
       "providerCooling": null,
       "alias": null
     }
-  ]
+  ],
+  "bridges": []
 }

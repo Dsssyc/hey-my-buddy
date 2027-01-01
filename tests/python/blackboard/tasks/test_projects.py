@@ -191,8 +191,8 @@ class ProjectDeletionTests(WorkflowTestCase):
         run = self.submit(board, request_id="standalone-project", cwd=str(folder))
         identifier = board.call("workflow_get", {"macroTaskId": macro["macroTaskId"]})["project"]["id"]
         self.assertEqual(run["project"]["id"], identifier)
-        board.call("workflow_cancel", {"runId": run["runId"]})
-        board.call("workflow_conclude", {"runId": run["runId"], "note": "Settled fixture"})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
+        board.call("workflow_cancel", {"runId": run["runId"], "note": "Settled fixture"})
         macro_task_deletion.delete(board.store, macro["macroTaskId"], 0)
         with board.store.db.read() as db:
             self.assertIsNotNone(db.execute("SELECT 1 FROM projects WHERE project_id=?",

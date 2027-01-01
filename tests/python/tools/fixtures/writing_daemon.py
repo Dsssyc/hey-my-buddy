@@ -11,7 +11,8 @@ from pathlib import Path
 import threading
 
 from blackboard.service.fixtures.daemon_with_catalog import service as catalog_service
-from hey_my_buddy.blackboard.service.daemon import Daemon, main
+from hey_my_buddy.cli.daemon import main
+from hey_my_buddy.blackboard.service.daemon import Daemon
 
 stop = threading.Event()
 writers: list[threading.Thread] = []

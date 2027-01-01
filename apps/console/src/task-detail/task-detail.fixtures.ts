@@ -47,7 +47,7 @@ export function task(overrides: Record<string, unknown> = {}): Task {
       project: { id: "p1", kind: "git", label: "hey-my-buddy", path: "~/projects/hey-my-buddy" }, buddy: OPUS },
     workflow: { state: "delivered", awaitingHost: false, checkout: "worktree", projectKind: "git", revision: 9, title: "微任务详情", macroTaskId: "macro-1" },
     selectedAttempt: { attemptId: "att-2", executionState: "finished", issues: [], startedAt: at("10:42"), finishedAt: at("11:00"), error: null, shutdownConfirmed: true, tokenUsage: null,
-      reminders: { overdue: false, possiblyStuck: false, lastNativeEventAt: null, toolInProgress: false },
+      reminders: { possiblyStuck: false, lastNativeEventAt: null, toolInProgress: false },
       result: { terminationReason: "completed", result: { finalText: "完成。" } }, ...(selectedAttempt as object | undefined) },
     ...rest,
   } as Task;
@@ -63,7 +63,7 @@ function turn(index: number, overrides: Partial<Turn> = {}): Turn {
   };
 }
 
-export const result = (index: number, summary: string, remaining: string[] = []): ResultTurn => ({ ...turn(index), summary, remaining });
+export const result = (index: number, summary: string, needed: string | null = null): ResultTurn => ({ ...turn(index), summary, needed });
 
 export const NO_BASIS: Basis = { constraints: {}, requiredCapabilities: [], candidateCount: null, excluded: [], overloadedModelServices: [], cooling: [], preferences: [] };
 
@@ -72,10 +72,10 @@ export function workflow(overrides: Partial<Workflow> = {}): Workflow {
   return {
     executionTarget: LOCAL_TARGET, runId: "m1", taskRevision: 9, state: "delivered", checkout: "worktree", projectKind: "git", unsealedChanges: false, buddy: OPUS, delegationAuthority: false,
     routing: { status: "completed", decisionId: "decision-1", source: "model-selection", basis: NO_BASIS },
-    turns, currentTurn: result(2, "第二轮：详情页已经按回合重做。", ["浏览器检查还要补两项"]),
+    turns, currentTurn: result(2, "第二轮：详情页已经按回合重做。\n\n浏览器检查还要补两项。"),
     activeRequest: null,
     requests: [{ requestId: "req-1", state: "resolved", createdAt: at("10:30"), decidedAt: at("10:40"), decisionId: null, routing: false }],
-    counts: { turns: 2, openRequests: 0 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [], finalArtifactId: null, hostConclusion: null, cwd: "/work/m1",
+    counts: { turns: 2, openRequests: 0 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [], finalArtifactId: null, cancellation: null, interruption: null, cwd: "/work/m1",
     shutdown: { selfConfirmed: true, descendantsConfirmed: true, unconfirmedCount: 0 },
     ...overrides,
   };
@@ -83,13 +83,14 @@ export function workflow(overrides: Partial<Workflow> = {}): Workflow {
 
 export function audit(overrides: Partial<Audit> = {}): Audit {
   return {
-    turns: [result(1, "第一轮：读完了旧的详情，列出了要删的部分。"), result(2, "第二轮：详情页已经按回合重做。", ["浏览器检查还要补两项"])],
+    turns: [result(1, "第一轮：读完了旧的详情，列出了要删的部分。"), result(2, "第二轮：详情页已经按回合重做。\n\n浏览器检查还要补两项。")],
     continuations: [{ continuationId: "cont-1", requestId: "req-1", turnId: "turn-2", kind: "manual", note: "恢复后继续", createdAt: at("10:41"),
       input: "继续。工作区已恢复；顺带核对路径边界。" }],
     requests: [{ requestId: "req-1", state: "resolved", createdAt: at("10:30"), decidedAt: at("10:40"), decisionId: null, routing: false,
-      summary: "需要读取样例目录", reason: null, attempted: "已读完工作树", neededWork: ["核对样例目录"], expectedArtifacts: [], acceptance: "读取后继续",
+      summary: "核对样例目录后继续", reason: null,
       preparationError: null, turnId: "turn-1", resolution: { conflictId: "conflict-1", state: "restored", action: "restore", note: "已恢复授权范围", actor: HOST, continuationBlocked: false } }],
-    hostConclusions: [],
+    cancellations: [],
+    cancellationsTruncated: false,
     ...overrides,
   };
 }
@@ -142,7 +143,7 @@ export function timeline(overrides: Partial<MacroTaskTimeline> = {}): MacroTaskT
     event(2, "decide", at("10:40"), { requestId: "req-1" }),
     event(3, "continue", at("10:41"), { continuationId: "cont-1" }),
   ];
-  return { macroTask: macroTaskDetail(), observedAt: at("11:30"), cursor: 10, rows: [row()], spans, events,
+  return { macroTask: macroTaskDetail(), remoteWorkspaces: [], observedAt: at("11:30"), cursor: 10, rows: [row()], spans, events,
     totals: { rows: 1, spans: spans.length, events: events.length, allRows: 1 }, truncated: { rows: false, spans: false, events: false },
     filtered: false, scopeComplete: true, ...overrides };
 }

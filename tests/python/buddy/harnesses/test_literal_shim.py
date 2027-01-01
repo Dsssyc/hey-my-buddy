@@ -167,12 +167,14 @@ class LiteralShimTests(unittest.TestCase):
     def test_dsh_runtime_forwards_literal_environment_to_the_acp_launcher(self):
         root = self.root / 'turn'
         root.mkdir()
-        with harness_selection.bound([self.record()]),\
+        source = {'PATH': '/usr/bin', 'HOME': str(self.root), 'DSH_HOME': str(self.root / 'dsh')}
+        with harness_selection.bound([self.record()], environment=source),\
              mock.patch.object(native_run.AcpClient, 'start') as start:
             native_run._launch_agent(cwd=str(root), invocation_root=root,
                                      sessions_root=root / 'sessions', scope_rows=[],
                                      extra_env={'DSH_PERMISSION_MODE': 'read-only'}, permission_policy=None)
         self.assertEqual(start.call_args.args[0][:3], self.record()['command'])
+        self.assertEqual(start.call_args.kwargs['source_environment'], source)
         self.assertEqual(start.call_args.kwargs['launch_environment'], {'ELECTRON_RUN_AS_NODE': '1'})
         self.assertEqual(start.call_args.kwargs['extra_env'], {'DSH_PERMISSION_MODE': 'read-only'})
 
@@ -190,7 +192,9 @@ class LiteralShimTests(unittest.TestCase):
                              f'"%~dp0{entry.name}" "%~dp0..\\..\\payload.asar\\entry.js" %*\n', encoding='utf-8')
         result = discovery._candidate_handshake('dsh', self.candidate(), {'PATH': ''}, time.monotonic() + 10, version_probe=partial(discovery._probe_dsh_version, state_dir=Path(os.environ["HMB_STATE_DIR"])))
         self.assertEqual(result['status'], 'ready', result)
-        self.assertEqual(json.loads(capture.read_text())['ELECTRON_RUN_AS_NODE'], '1')
+        probe_env = json.loads(capture.read_text())
+        self.assertEqual(probe_env['ELECTRON_RUN_AS_NODE'], '1')
+        self.assertEqual(probe_env['PATH'].split(os.pathsep)[0], str(entry.parent))
         capture.unlink()
         root = self.root / 'launch'
         root.mkdir()
@@ -199,7 +203,9 @@ class LiteralShimTests(unittest.TestCase):
         process, handle = launch(command, private_root=root, source_environment={'PATH': ''}, launch_environment=extra)
         process.communicate(timeout=10)
         self.assertTrue(handle.shutdown_confirmed(settle_seconds=0.2))
-        self.assertEqual(json.loads(capture.read_text())['ELECTRON_RUN_AS_NODE'], '1')
+        launch_env = json.loads(capture.read_text())
+        self.assertEqual(launch_env['ELECTRON_RUN_AS_NODE'], '1')
+        self.assertEqual(launch_env['PATH'], probe_env['PATH'])
 
 
 if __name__ == '__main__':

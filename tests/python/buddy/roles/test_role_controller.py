@@ -259,25 +259,26 @@ class RouterCallPointTests(unittest.TestCase):
                                                "snapshot": {"namespace": "routing", "owner": "decision",
                                                             "reference": {"sha256": "a" * 64}, "round": 1}})
         handle = SimpleNamespace(router_input=(None, self.root, "digest"))
-        native = AdapterOutcome(status="ok", result={"rawAnswer": "native answer", "usage": {"elapsedMs": 200}},
+        decision = {"buddyId": "chosen", "domainNodeId": None, "taskType": "change",
+                    "note": "fixture decision", "evidence": []}
+        native = AdapterOutcome(status="ok", result={"decision": decision, "decisionCallId": "submitted",
+                                                      "usage": {"elapsedMs": 200}},
                                 shutdown_confirmed=True)
         unknown = {"unchanged": None, "code": "router-input-unknown", "manifestSha256": None}
         verified = {"unchanged": True, "manifestSha256": None, "snapshotSha256": "digest"}
         adapter = calls.DecisionAdapter()
         with mock.patch.object(calls.read_only, "collect", return_value=native) as collect, \
              mock.patch.object(calls.router_input, "verify", side_effect=[unknown, verified]) as verify, \
-             mock.patch.object(calls.router_input, "discard") as discard, \
-             mock.patch.object(calls, "read_snapshot", return_value={}), \
-             mock.patch.object(calls.router_selection, "validate_answer", return_value={"buddyId": "chosen"}) as answer:
+             mock.patch.object(calls.router_input, "discard") as discard:
             with self.assertRaises(BoardError) as waiting:
                 adapter.collect(handle, context)
             self.assertEqual(waiting.exception.code, "router-input-unknown")
-            self.assertEqual(native.result["rawAnswer"], "native answer")
-            answer.assert_not_called()
+            self.assertEqual(native.result["decision"], decision)
             discard.assert_not_called()
             result = adapter.collect(handle, context)
         self.assertEqual(result.status, "ok")
-        self.assertEqual(result.result["decision"]["buddyId"], "chosen")
+        self.assertEqual(result.result["decision"], decision)
+        self.assertEqual(result.result["decisionCallId"], "submitted")
         self.assertEqual(result.result["usage"]["elapsedMs"], 200)
         collect.assert_called_once_with(handle)
         self.assertEqual(verify.call_count, 2)

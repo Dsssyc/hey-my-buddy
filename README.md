@@ -8,7 +8,7 @@
 <p align="center"><b>Delegate the work. Keep the responsibility.</b></p>
 
 <p align="center">
-  The coding agent you work with hands bounded tasks to other coding agents on your machine,<br>
+  The coding agent you work with hands bounded tasks to other coding agents on your machine or paired devices,<br>
   and checks every result before accepting it.
 </p>
 
@@ -24,11 +24,13 @@
 
 ## What is hey-my-buddy
 
-hey-my-buddy lets the coding agent you already work with hand parts of its work to other coding agents on your machine, and check each result before it lands.
+hey-my-buddy lets the coding agent you already work with hand parts of its work to other coding agents on your machine or paired devices, and check each result before it lands.
 
 - **Your agent stays in charge.** The coding agent you work with is the *Host buddy*: it splits the work, hands bounded parts to other agents and decides what is accepted. Any agent that can run the hey-my-buddy command can be the Host.
 - **Other agents do the parts.** A *Worker buddy* is a coding agent in the CLI of DeepSeek Harness, ZCode, Codex, Claude Code or Antigravity, with the models and efforts you enabled. hey-my-buddy picks one for each part, or the Host names it.
 - **Nothing is accepted unchecked.** In a Git repository each Worker works in its own checkout, and the Host reviews the result and runs the checks before anything reaches your branch. A Worker can also work directly in a folder you name, which suits an answer or a document; what it writes there is not sealed, so the Host checks the folder itself.
+- **Use your own devices together.** The 0.90.1 source combines each device’s blackboard and execution node in one service. A Mesh connects trusted devices through multiple independent Bridges and single-use ten-minute `hmb-pair://` mesh links with server-synced expiry, revocation, and directed trust (outbound-only or bidirectional); each device retains its own harness settings and catalog, optional user-level login autostart keeps nodes online after sign-in, and unbinding a device clears its live catalog, stops its active inbound work and frees its alias.
+- **Keep remote work with its local project.** A remote micro task belongs to the local project named by the Host. The execution node provides a managed Git worktree, a temporary `scratch` directory or a `macro` directory shared by that macro task on that node; see [workflow](docs/reference/workflow.md#workspace-and-artifact-rules).
 - **Work outlives your session.** A closed terminal, a lost connection or a service restart never cancels work; pick it up again by its id.
 - **See who is doing what.** A private local console shows each piece of work as a timeline, every buddy's load and your settings.
 - **Your harnesses, as you set them up.** Workers run in your own harnesses with your settings, providers, sign-in, skills, MCP servers and hooks; hey-my-buddy changes none of them and never keeps or forwards your credentials. See [accounts and terms](docs/terms.md).
@@ -41,10 +43,10 @@ hey-my-buddy lets the coding agent you already work with hand parts of its work 
 ## How it works
 
 1. **Delegate.** The Host writes a *micro task*: what to do, which files it may change and how to check it. It hands the micro task to the *blackboard*, a local service that keeps every step.
-2. **Run.** The blackboard picks a Worker: the only one that fits, or a *Router buddy*'s choice among several, unless the Host names one. The Worker works in its own checkout, or directly in the folder the Host names. The Host can ask the running turn a question; when the Worker needs a decision, it stops and asks.
-3. **Seal.** When the turn ends, the blackboard seals the checkout as it stood, so the result cannot change afterwards. For work done directly in a folder it fixes the Worker's result instead; the folder itself is not sealed.
-4. **Review.** The Host checks the result against the micro task and runs the checks. If it is not right, the Host sends it back for another turn, to the same Worker unless it names another.
-5. **Accept.** The Host integrates the sealed result into your repository and accepts it; only accepted work lands there. A result from work done directly in a folder is accepted without integration.
+2. **Run.** The blackboard picks a Worker: the only one that fits, or a *Router buddy*'s choice among several, unless the Host names one. The Worker works in its own checkout, in a local folder the Host names, or in a remote managed directory. The Host can ask the running turn a question; when the Worker needs a decision, it stops and asks.
+3. **Seal.** When the turn ends, the blackboard seals the checkout as it stood, so the result cannot change afterwards. For work without a Git checkout it fixes the Worker's result instead; directory changes are not sealed.
+4. **Review.** The Host checks the result against the micro task and runs the checks. It can `interrupt` active or queued work, inspect the stopped output, then `continue` it or terminally `cancel` it with a note; cancellation is not acceptance. Host replies can include `unsettledRuns` reminders for other stopped work in the same scope.
+5. **Accept.** The Host integrates the sealed result into your repository and accepts it; only accepted work lands there. A fixed result from work without a Git checkout is accepted without integration.
 
 Related micro tasks form a *macro task*. The whole loop, with routing, inquiry, sending back and a *Lead buddy* that delegates on the Host's behalf:
 
@@ -65,11 +67,11 @@ uvx hey-my-buddy@0.79.2 install
 
 This installs one agent skill at `~/.agents/skills/hey-my-buddy`, which carries its own launcher, and a private service under `~/.local/share/hey-my-buddy` (`%LOCALAPPDATA%\hey-my-buddy` on Windows). Where Claude Code or Antigravity is installed, it also links the skill where that harness looks for skills: `~/.claude/skills/hey-my-buddy` and `~/.gemini/config/skills/hey-my-buddy`. It never changes your `PATH`, shell or agent settings.
 
-To install from a checkout of this repository instead, build the wheel and install it:
+The published package example above is 0.79.2. This checkout is 0.90.1; to try its source, build the wheel and install it:
 
 ```sh
 uv build --wheel --out-dir dist
-uvx --from "$PWD/dist/hey_my_buddy-0.83.2-py3-none-any.whl" hey-my-buddy install
+uvx --from "$PWD/dist/hey_my_buddy-0.90.1-py3-none-any.whl" hey-my-buddy install
 ```
 
 <details>
@@ -110,7 +112,7 @@ In the console, enable the buddies you want to work with and set how many may ru
 - **0.x.** While the version is 0.x the contract can change between middle versions; such an upgrade converts your board in one explicit, backed-up step.
 - **Platforms.** macOS, Linux and Windows 11 (x64 and ARM64).
 - **Harnesses.** Workers run in the CLI of DeepSeek Harness, ZCode, Codex, Claude Code or Antigravity. What each supports, and how far it is verified on each platform, is in [harnesses](docs/reference/harnesses.md).
-- **Execution nodes.** Use `executionTarget` to target an explicit paired node. Cross-node concurrency groups and optional cooling groups are supported in both the backend and the console. Local macOS ARM64 to Windows 11 x64 cross-machine `worktree` delegation, restarts, incremental empty-pack continuations and offline acceptance are verified with fixtures ([Phase 2 acceptance](docs/acceptance/adr038/phase2.md)); WAN-only bridge relay paths, laptop network roaming and live non-fixture remote model turns remain unverified. See [execution node operations](docs/reference/operations.md#execution-nodes-and-networking).
+- **Execution nodes.** Source version 0.90.1 (same contract 0.90.0, schema 53) adds optional user-level login autostart via `hey-my-buddy autostart`, `install` path refresh and Console Settings ([ADR-045](docs/decisions/045-login-autostart.md)) together with optional typed property hints on `submit_decision` (preventing ZCode tool parsers from stringifying `evidence` arrays), building on 0.90.0’s five-harness `submit_decision` routing (protocol 21, [ADR-044](docs/decisions/044-router-selection-submit-tool-and-zcode-mcp-readiness.md)), pre-send offline dispatch fencing, `c-two 0.13.0rc9` / `c4 0.9.0-rc.9`, and [ADR-043](docs/decisions/043-remote-managed-workspaces-and-project-attribution.md) remote managed workspaces. Verified across macOS ARM64 (`71` affected Python check files, `135` Vitest files, `60` headless Chromium Playwright checks) plus live 0.90.1 hot-upgrades, `direct_ipv4` peering, live ZCode first-try `submit_decision` routing and native CLI/install/Console autostart checks on macOS ARM64 and Windows 11 x64 ([0.90.1 install record](docs/acceptance/installs/0.90.1.md)); real-reboot macOS/Windows sign-in and Task Manager `StartupApproved` desktop checks, Linux `systemd --user` live reboot/`linger`, cross-machine `scratch`/`macro`/`worktree` model turns, `review`-mode `submit_decision` CLI probes, Windows `work.removing` fault recovery, Linux VPS `c4-install`/`bridge`, WAN roaming and four-platform CI remain unverified. See [execution node operations](docs/reference/operations.md#execution-nodes-and-networking).
 - **Accounts and terms.** hey-my-buddy works with your own harness accounts and plans. What it does with them, where your task text goes and which terms apply are in [accounts and terms](docs/terms.md).
 
 ## Documentation

@@ -837,9 +837,9 @@ class TestInquiry(BoardTestCase):
         client.submit_result(attempt["attemptId"], attempt["generation"], "a" * 32, {"status": "ok", "result": {"finalText": "fixture owner stopped"},
                               "shutdownConfirmed": True, "exitCode": 0})
         if concluded:
-            closed = board.call("workflow_conclude", {"runId": task["runId"],
+            closed = board.call("workflow_cancel", {"runId": task["runId"],
                 "note": "Stopped inquiry fixture"})
-            self.assertEqual(closed["state"], "concluded")
+            self.assertEqual(closed["state"], "cancelled")
         before = len(owner.requests)
         result = board.call("inquiry_observe", {"runId": task["runId"], "inquiryId": "q-terminal", "waitMs": 100})
         self.assertEqual(result["phase"], "terminal")
@@ -901,10 +901,8 @@ class TestInquiry(BoardTestCase):
                 owner.append({"inquiryId": inquiry_id(task["runId"], "status?"), "state": "unavailable", "reason": reason,
                               "limitation": "generic bridge delivery description"})
                 owner.close()
-                outcome = {"disposition": "attention", "summary": "Host review needed", "remaining": ["review"],
-                           "artifacts": [], "decisions": [], "request": {
-                               "summary": "review", "attempted": "bounded work", "neededWork": "review",
-                               "expectedArtifacts": ["reviewed work"], "acceptance": "Host accepts"}}
+                outcome = {"disposition": "attention", "summary": "Finished the bounded work.",
+                           "needed": "Review the work for acceptance."}
                 record = native_turn.claim_record(self._claim, outcome=outcome)
                 client.submit_result(attempt["attemptId"], attempt["generation"], "a" * 32,
                                      {"status": "ok", "result": {"turn": record},

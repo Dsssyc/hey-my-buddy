@@ -7,6 +7,7 @@ import threading
 import time
 from pathlib import Path
 
+from ....environment import merge_environment
 from ....errors import BoardError
 from ....protocol.owned_process import owned_popen
 from ....protocol.process_handle import ProcessHandle
@@ -33,13 +34,15 @@ class LaunchOwnershipError(BoardError):
 
 
 def child_environment(extra_env: dict | None = None, *, source: dict | None = None,
-                      launch_environment: dict | None = None) -> dict:
+                      launch_environment: dict | None = None,
+                      command: tuple[str, ...] | list[str] = ()) -> dict:
     """Inherit native configuration and add the caller's permission controls."""
-    environment = discovery.native_environment(dict(os.environ if source is None else source))
+    environment = discovery.native_environment(dict(os.environ if source is None else source),
+                                               command=command)
     if launch_environment:
-        environment.update(launch_environment)
+        merge_environment(environment, launch_environment)
     if extra_env:
-        environment.update({str(key): str(value) for key, value in extra_env.items()})
+        merge_environment(environment, extra_env)
     return environment
 
 
@@ -73,7 +76,7 @@ def launch(argv: list[str], *, private_root: Path, extra_env: dict | None = None
     root = Path(private_root)
     spawn_cwd = Path(cwd) if cwd is not None else root
     environment = child_environment(extra_env, source=source_environment,
-                                    launch_environment=launch_environment)
+                                    launch_environment=launch_environment, command=argv)
     process = owned_popen([str(part) for part in argv], env=environment, cwd=str(spawn_cwd),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,

@@ -15,6 +15,7 @@ describe("addresses of the Buddy page", () => {
       { view: "evaluation" as const, evaluation: { harness: "codex", modelId: "group/one", effort: "very high" } },
       { view: "evaluation" as const, evaluation: { harness: "codex", modelId: "group/one", effort: "very high" }, profile: true },
       { view: "harness" as const, target: "a/b c:d" },
+      { view: "models" as const, nodeId: "node/a b" },
       { view: "limits" as const },
       { view: "limits" as const, limitSection: "concurrency" as const, target: "group/a b" },
       { view: "limits" as const, limitSection: "cooling" as const, target: "cool/1 2" },

@@ -72,7 +72,7 @@ class CodexToolEventProjectionTests(unittest.TestCase):
     def test_typed_dynamic_calls_verify_signed_success_and_error_without_raw_frames(self):
         state_dir = Path(os.environ["HMB_STATE_DIR"])
         reference, _ = publish_snapshot(state_dir, "routing", "codex-dynamic", {
-            "task": "Frozen fixture input", "domainNodes": [], "buddies": [], "preferences": [],
+            "routingMode": "fast", "task": "Frozen fixture input", "domainNodes": [], "buddies": [], "preferences": [],
         }, round=1)
         with tempfile.TemporaryDirectory() as directory:
             mount = prepare_snapshot_mount(
@@ -88,7 +88,8 @@ class CodexToolEventProjectionTests(unittest.TestCase):
                 projector.observe_snapshot_request(ROOT, call_id, "query_task", arguments)
                 reply = service.direct_call("query_task", arguments, native_identity=ROOT, call_id=call_id)
                 projector.observe_notification(frame("item/completed", {**item, **reply, "status": status}))
-            verified, coverage = verify_mounted_calls(mount, projector.snapshot_calls, projector.roots)
+            pairing = verify_mounted_calls(mount, projector.snapshot_calls, projector.roots)
+            verified, coverage = pairing.keys, pairing.coverage
             self.assertEqual(len(verified), 2)
             self.assertEqual(len(coverage), 1)
             self.assertEqual(projector.evidence.read_tool_violations, 0)
@@ -117,7 +118,7 @@ class CodexToolEventProjectionTests(unittest.TestCase):
     def test_typed_dynamic_tool_name_mismatch_with_rpc_fails_verification(self):
         state_dir = Path(os.environ["HMB_STATE_DIR"])
         reference, _ = publish_snapshot(state_dir, "routing", "codex-mismatch", {
-            "task": "Frozen fixture input", "domainNodes": [], "buddies": [], "preferences": [],
+            "routingMode": "fast", "task": "Frozen fixture input", "domainNodes": [], "buddies": [], "preferences": [],
         }, round=1)
         with tempfile.TemporaryDirectory() as directory:
             mount = prepare_snapshot_mount(
@@ -131,10 +132,8 @@ class CodexToolEventProjectionTests(unittest.TestCase):
             projector.observe_snapshot_request(ROOT, "call-1", "query_task", {"limit": 5})
             reply = service.direct_call("query_task", {"limit": 5}, native_identity=ROOT, call_id="call-1")
             projector.observe_notification(frame("item/completed", {**item, **reply, "status": "completed"}))
-            verified, coverage = verify_mounted_calls(mount, projector.snapshot_calls, projector.roots)
-            self.assertEqual(verified, frozenset())
-            self.assertIsNone(coverage)
-            package = projector.finish(True, verified_session_calls=verified)
+            self.assertIsNone(verify_mounted_calls(mount, projector.snapshot_calls, projector.roots))
+            package = projector.finish(False)
             self.assertEqual(tool_evidence.judge_tool_evidence(package, "read", state_dir=state_dir),
                              "router-tools-forbidden")
 
@@ -624,21 +623,6 @@ class CodexReviewToolEvidenceTests(unittest.TestCase):
         self.assertLess(len(json.dumps(evidence)), 2048)
         self.assertIsNone(tool_evidence.judge_tool_evidence(evidence, "read", state_dir=Path(context.environment["HMB_STATE_DIR"])))
         self.assertTrue(outcome.result["nativeEvidenceTruncated"])
-
-    def test_correction_accumulates_roots_tool_counts_and_keeps_old_turn_facts(self):
-        outcome, context = self.run_review("readonly-repair-evidence", index=5)
-        self.assertEqual(outcome.status, "ok", outcome.result)
-        self.assertEqual(outcome.result["correctionCount"], 1)
-        evidence = outcome.result["toolEvidence"]
-        self.assertEqual(evidence["nativeIdentity"], [{"sessionId": "thread-1", "turnId": "native-turn-1"},
-                                                      {"sessionId": "thread-1", "turnId": "native-turn-2"}])
-        self.assertEqual(evidence["toolCalls"], 3)
-        self.assertEqual(evidence["unsettledToolCalls"], 1)
-        stale = [call for call in calls(evidence, state_dir=Path(context.environment["HMB_STATE_DIR"])) if call["callId"] == "item-stale"]
-        self.assertEqual([(call["nativeIdentity"], call["categories"], call["phases"]) for call in stale],
-                         [({"sessionId": "thread-1", "turnId": "native-turn-1"}, ["execute"], ["start"])])
-        self.assertEqual(outcome.result["usage"]["toolCalls"], 3)
-        self.assertFalse(evidence["streamComplete"])
 
     def test_failure_before_any_turn_still_carries_an_incomplete_package(self):
         outcome, context = self.run_review("no-efforts-row", index=6)

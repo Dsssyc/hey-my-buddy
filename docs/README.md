@@ -43,8 +43,8 @@ Both READMEs stay concise and avoid internal terminology; details belong in the 
 | [reference/antigravity.md](reference/antigravity.md) | Antigravity CLI (`agy acp`) Worker and Router execution: discovery, `antigravity` subscription billing, permission matrix, realtime steering, resume and conversation cleanup |
 | [reference/cli.md](reference/cli.md) | Host, user operations and role entry points with combinations and examples, model-generated help, action ids and wait envelopes |
 | [reference/operations.md](reference/operations.md) | Installation and upgrade, runtime lifecycle, private state and environment, session privacy, recovery and removal |
-| [reference/evaluation.md](reference/evaluation.md) | Shared buddies, preferences, model profiles and correspondences, buddy aliases, the private console HTTP surface, the four Buddy sections and the 设置 page |
-| [reference/console.md](reference/console.md) | Console access and CLI lifecycle, persistent sessions, buddy sections, deep links and verification |
+| [reference/evaluation.md](reference/evaluation.md) | Shared buddies, preferences, model profiles and correspondences, buddy aliases, the private console HTTP surface, the Buddy sections, node read surface and settings page |
+| [reference/console.md](reference/console.md) | Console access and CLI lifecycle, node topology status, persistent sessions, buddy sections, deep links and verification |
 | [reference/macro-tasks.md](reference/macro-tasks.md) | independent macro task creation and goals, Git and folder project identity, empty groups, Host collections and console timeline/deletion reads |
 | [reference/decision.md](reference/decision.md) | The harness-neutral Router protocol in both modes: the tool-free fast request and the read-only review request, frozen candidates, answer bounds, the model response wait, input verification and the native capability boundary |
 | [reference/workers.md](reference/workers.md) | The five harness adapters and the model-free `command` adapter, each harness's launch and turn, receipts, bounded activity and stop evidence |
@@ -99,6 +99,13 @@ Each ADR records the decision at its own point in time, with its dated amendment
 | [036](decisions/036-topic-wait-and-retire-buddy-wait.md) | Topic-driven waits on BuddyControl via c-two `@cc.topic`, retiring BuddyWait and WaitAdmission |
 | [037](decisions/037-antigravity-cli-harness-integration.md) | Integrate Google Antigravity CLI (`antigravity`) over `agy acp`, schema 44, shared ACP transport and multi-harness user-store sessions |
 | [038](decisions/038-execution-nodes-and-cross-machine-delegation.md) | Execution nodes, five-tuple buddy identity, `executionTarget` routing bounds, portable Git seals and `c-two[fastdb]` / `c4` cross-machine delegation |
+| [039](decisions/039-personal-mesh-and-unified-service.md) | Personal optimistic-trust mesh, single-process unified daemon, zero-copy decentralized pairing, single-source catalog/enablement sync, `accountScope` and dynamic mesh topology console |
+| [040](decisions/040-self-contained-bridge-and-multi-bridge-mesh.md) | Self-contained `c4` acquisition (`c4-install`), first-class `hey-my-buddy bridge` supervision (`hmb-bridge://`), multi-bridge mesh with per-bridge CRM isolation, and symmetric `0.86.0` upgrade rollback |
+| [041](decisions/041-directed-mesh-pairing-and-c4-rc8.md) | Initiator-directed pairing (`hmb-pair://`), seamless one-way to bidirectional upgrade, real invite countdown/revocation, peer auth-revocation sync and `c4 0.9.0-rc.8` |
+| [042](decisions/042-flat-worker-outcome-and-same-session-router-corrections.md) | Flat three-field Worker outcome contract (`v3`, schema 52), single active Worker request form, ZCode/DSH same-session format corrections, explicit no-fence prompts and `taskNextOffset` |
+| [043](decisions/043-remote-managed-workspaces-and-project-attribution.md) | Local-only project attribution, five-value local/remote `checkout` (`worktree`/`scratch`/`macro`), configurable node `workspaceRoot`, ASCII readable managed allocations, zero-RPC global `storage-plan`, per-macro remote clearing and schema 53 |
+| [044](decisions/044-router-selection-submit-tool-and-zcode-mcp-readiness.md) | Router selection private tool delivery (`submit_decision`) across all five harnesses, single-ledger atomic commit, protocol 21 byte-bounded validation, `router-no-answer` tool-evidence hardening and ZCode MCP readiness barrier |
+| [045](decisions/045-login-autostart.md) | User-level login autostart (`hey-my-buddy autostart` CLI and Console Settings toggle) via macOS `LaunchAgent`, Windows `HKCU\...\Run` with windowless `pythonw.exe`, and Linux `systemd --user`, refreshed on install without changing `CONTRACT_VERSION` |
 
 ## Acceptance records
 

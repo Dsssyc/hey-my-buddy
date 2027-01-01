@@ -97,8 +97,8 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
             "observedFingerprint": conflict["observedFingerprint"], "note": "Discard out-of-scope site",
         })
         self.assertEqual(abandoned["resolutionState"], "abandoned")
-        concluded = board.call("workflow_conclude", {"runId": run_id, "note": "Conclude after abandon"})
-        self.assertEqual(concluded["state"], "concluded")
+        concluded = board.call("workflow_cancel", {"runId": run_id, "note": "Conclude after abandon"})
+        self.assertEqual(concluded["state"], "cancelled")
         self.assertTrue(concluded["reclaim"]["removed"])
         self.assertFalse(checkout.exists())
 
@@ -118,7 +118,7 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
             console_authority={"sessionId": "browser"},
         )
 
-        self.assertEqual(board.call("workflow_get", {"runId": clean_run["runId"]})["state"], "concluded")
+        self.assertEqual(board.call("workflow_get", {"runId": clean_run["runId"]})["state"], "cancelled")
         after = board.call("workflow_get", {"runId": conflict_run["runId"]})
         self.assertEqual(after["state"], "awaiting-host")
         self.assertEqual(after["activeRequest"]["requestId"], request_id)
@@ -128,10 +128,10 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
             "runId": conflict_run["runId"], "requestId": request_id, "resolution": "abandon",
             "observedFingerprint": conflict["observedFingerprint"], "note": "Resolve after macro end",
         })
-        concluded = board.call("workflow_conclude", {
+        concluded = board.call("workflow_cancel", {
             "runId": conflict_run["runId"], "note": "Conclude conflict member",
         })
-        self.assertEqual(concluded["state"], "concluded")
+        self.assertEqual(concluded["state"], "cancelled")
         self.assertTrue(concluded["reclaim"]["removed"])
         self.assertFalse(conflict_checkout.exists())
 
@@ -148,8 +148,8 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
         conflict = child_view["workspaceConflicts"][0]
 
         # Stopping a live Lead must always succeed even when a child has an open conflict.
-        stopped = board.call("workflow_cancel", {"runId": lead["runId"], "note": "Stop live Lead"})
-        self.assertEqual(stopped["state"], "cancelled")
+        stopped = board.call("workflow_interrupt", {"runId": lead["runId"], "note": "Stop live Lead"})
+        self.assertEqual(stopped["state"], "executing")
         board.call("execution_result", {
             "attemptId": lead_claim["attempt"]["attemptId"],
             "generation": lead_claim["attempt"]["generation"],
@@ -162,21 +162,21 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
         self.assertEqual(child_after_stop["activeRequest"]["requestId"], request_id)
         self.assertEqual(child_after_stop["workspaceConflicts"][0]["state"], "open")
 
-        # Console resolves the child's conflict beneath the cancelled Lead without leaving stale state.
+        # Console resolves the child's conflict beneath the interrupted Lead without leaving stale state.
         board.store.workflow.continue_run({
             "runId": child["runId"], "requestId": request_id, "resolution": "abandon",
             "observedFingerprint": conflict["observedFingerprint"], "note": "Console abandons child site",
         }, console_authority={"sessionId": "browser"})
 
         child_resolved = board.call("workflow_get", {"runId": child["runId"]})
-        self.assertEqual(child_resolved["state"], "cancelled")
+        self.assertEqual(child_resolved["state"], "awaiting-host")
         self.assertIsNone(child_resolved["activeRequest"])
         self.assertEqual(child_resolved["workspaceConflicts"][0]["state"], "abandoned")
 
         # Lead tree can now conclude cleanly and reclaim the child worktree.
-        concluded = board.call("workflow_conclude", {"runId": lead["runId"], "note": "Conclude stopped Lead"})
-        self.assertEqual(concluded["state"], "concluded")
-        self.assertEqual(board.call("workflow_get", {"runId": child["runId"]})["state"], "concluded")
+        concluded = board.call("workflow_cancel", {"runId": lead["runId"], "note": "Conclude stopped Lead"})
+        self.assertEqual(concluded["state"], "cancelled")
+        self.assertEqual(board.call("workflow_get", {"runId": child["runId"]})["state"], "cancelled")
         self.assertFalse(child_checkout.exists())
 
     def test_service_stop_preserves_open_child_conflict_while_stopping_running_lead(self):
@@ -192,7 +192,7 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
 
         board.store.workflow.cancel_for_service_stop("service shutting down")
 
-        self.assertEqual(board.call("workflow_get", {"runId": lead["runId"]})["state"], "cancelled")
+        self.assertEqual(board.call("workflow_get", {"runId": lead["runId"]})["state"], "executing")
         child_after = board.call("workflow_get", {"runId": child["runId"]})
         self.assertEqual(child_after["state"], "awaiting-host")
         self.assertEqual(child_after["activeRequest"]["requestId"], request_id)
@@ -248,7 +248,7 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
                        "turnResultPath": "/tmp/turn-result.json"},
         })
 
-        board.call("workflow_cancel", {"runId": lead["runId"], "note": "Stop Lead"})
+        board.call("workflow_interrupt", {"runId": lead["runId"], "note": "Stop Lead"})
         board.call("execution_result", {
             "attemptId": lead_claim["attempt"]["attemptId"],
             "generation": lead_claim["attempt"]["generation"],
@@ -260,7 +260,7 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
         first_req = view["activeRequest"]["requestId"]
         first_fp = view["workspaceConflicts"][0]["observedFingerprint"]
 
-        # Partial restore leaves outside-b.txt open and must advance activeRequest cleanly beneath cancelled Lead.
+        # Partial restore leaves outside-b.txt open and must advance activeRequest cleanly beneath the interrupted Lead.
         partial = board.store.workflow.continue_run({
             "runId": child["runId"], "requestId": first_req, "resolution": "restore",
             "paths": ["outside-a.txt"], "observedFingerprint": first_fp, "note": "Restore first path",
@@ -272,62 +272,32 @@ class CancelWorkspaceConflictTests(RealWorkspaceTestCase):
         self.assertNotEqual(second_req, first_req)
         second_fp = mid["workspaceConflicts"][0]["observedFingerprint"]
 
-        # Resolving the last path must transition the child to cancelled (never delivered) beneath cancelled Lead.
+        # The resolved child stays available for its Lead's next decision.
         done = board.store.workflow.continue_run({
             "runId": child["runId"], "requestId": second_req, "resolution": "restore",
             "paths": ["outside-b.txt"], "observedFingerprint": second_fp, "note": "Restore second path",
         }, console_authority={"sessionId": "browser"})
         self.assertEqual(done["resolutionState"], "restored")
         final_child = board.call("workflow_get", {"runId": child["runId"]})
-        self.assertEqual(final_child["state"], "cancelled")
+        self.assertEqual(final_child["state"], "awaiting-host")
         self.assertIsNone(final_child["activeRequest"])
 
-        concluded = board.call("workflow_conclude", {"runId": lead["runId"], "note": "Conclude Lead tree"})
-        self.assertEqual(concluded["state"], "concluded")
+        concluded = board.call("workflow_cancel", {"runId": lead["runId"], "note": "Conclude Lead tree"})
+        self.assertEqual(concluded["state"], "cancelled")
         self.assertFalse(checkout.exists())
 
-    def test_schema_42_to_43_recovers_deadlocked_cancelled_conflict_to_conclude_and_reclaim(self):
-        from hey_my_buddy.blackboard.store import schema_42_43
-        from hey_my_buddy.blackboard.store.db import SCHEMA_VERSION
-
+    def test_open_conflict_takes_priority_over_another_selected_request(self):
+        from hey_my_buddy.protocol.reasons import reason
         board = self._board()
-        submitted = self._submit(board, "legacy-deadlocked-conflict")
-        run_id = submitted["runId"]
-        view, checkout = self._open_scope_conflict(board, run_id)
-        old_request_id = view["activeRequest"]["requestId"]
-        conflict = view["workspaceConflicts"][0]
-
-        # Reproduce the exact schema-42 deadlocked row produced by prior cancel-on-open-conflict.
+        run_id = self._submit(board, "priority-conflict")["runId"]
+        view, _checkout = self._open_scope_conflict(board, run_id)
+        conflict_request = view["activeRequest"]["requestId"]
         with board.store.db.write() as db:
-            db.execute("UPDATE workflow_requests SET state='cancelled' WHERE request_id=?", (old_request_id,))
-            db.execute("UPDATE workflow_runs SET state='cancelled', active_request_id=NULL WHERE run_id=?", (run_id,))
-            db.execute("UPDATE workspace_reservations SET state='released' WHERE holder_task_id=?", (run_id,))
-            board.store._append_event(
-                db, "workflow.cancelled", task_id=run_id, revision=None,
-                payload={"note": "Prior schema-42 cancel", "actor": {"role": "host"},
-                         "stopInitiator": "host", "honestShutdown": True},
-            )
-            schema_42_43.upgrade(db)
-            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "43")
-            db.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(SCHEMA_VERSION),))
-        board.store.db.close()
-
-        reopened = self._board()
-        after = reopened.call("workflow_get", {"runId": run_id, "includeAudit": True})
-        self.assertEqual(after["state"], "awaiting-host")
-        self.assertEqual(after["actions"], ["continue", "get"])
-        new_request_id = after["activeRequest"]["requestId"]
-        self.assertNotEqual(new_request_id, old_request_id)
-        statuses = {item["requestId"]: item["state"] for item in after["audit"]["requests"]}
-        self.assertEqual(statuses[old_request_id], "cancelled")
-        self.assertEqual(statuses[new_request_id], "open")
-
-        abandoned = reopened.call("workflow_continue", {
-            "runId": run_id, "requestId": new_request_id, "resolution": "abandon",
-            "observedFingerprint": conflict["observedFingerprint"], "note": "Abandon recovered schema-42 site",
-        })
-        self.assertEqual(abandoned["resolutionState"], "abandoned")
-        concluded = reopened.call("workflow_conclude", {"runId": run_id, "note": "Conclude recovered run"})
-        self.assertEqual(concluded["state"], "concluded")
-        self.assertTrue(concluded["reclaim"]["removed"])
-        self.assertFalse(checkout.exists())
+            workflow = board.store.workflow
+            run = workflow._run_row(db, run_id)
+            other = workflow._record_system_request(db, run, reason("workflow.interrupted-before-turn"), {},
+                                                    board.store.now(), sync=False)
+            db.execute("UPDATE workflow_runs SET active_request_id=? WHERE run_id=?", (other, run_id))
+        view = board.call("workflow_get", {"runId": run_id})
+        self.assertEqual(view["activeRequest"]["requestId"], conflict_request)
+        self.assertEqual(view["actions"], ["continue", "get"])

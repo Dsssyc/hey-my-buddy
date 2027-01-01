@@ -1,3 +1,4 @@
+import { autostartFromSource } from "./autostart-fixtures";
 import { nodeSnapshotFields } from "./node-fixtures";
 import { reasonText } from "./i18n/reason";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -156,7 +157,7 @@ function fixture(options: Options = {}) {
     macroTasks: vi.fn(async () => ({ groups: [], totals: { all: 0, active: 0, host: 0, review: 0 }, defaults: { firstLimit: 5, groupLimit: 20 }, cursor: 0, changed: false })),
     storagePlan: vi.fn(async (csrfToken: string) => command("storage_plan", {}, csrfToken)),
     storageApply: vi.fn(),
-    publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: "0.29.0", contractVersion: "fixture", schemaVersion: 15, sourceCommit: null, installedAt: null }, installed: null })),
+    autostart: vi.fn(async () => autostartFromSource), publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: "0.29.0", contractVersion: "fixture", schemaVersion: 15, sourceCommit: null, installedAt: null }, installed: null })),
   } as unknown as ConsoleApi;
   return { api, command, operations, published };
 }
@@ -315,7 +316,7 @@ describe("a level's own preference", () => {
     await openBuddy(f.api);
     await selectModel(user, SONNET, "Claude Code");
     expect(within(pane()).queryByRole("radiogroup", { name: "默认偏好" })).toBeNull();
-    expect(chip(SONNET, "medium").textContent).toBe("medium优先");
+    expect(within(chip(SONNET, "medium")).getByLabelText("优先", { exact: true })).toBeTruthy();
     expect(within(levelPreference("medium")).getByRole("radio", { name: "优先" }).getAttribute("aria-checked")).toBe("true");
     await choosePreference(user, "medium", "不设");
     expect(chip(SONNET, "medium").textContent).toBe("medium");
@@ -325,7 +326,7 @@ describe("a level's own preference", () => {
     expect(f.published.at(-1)).not.toHaveProperty("familyPreferenceChanges");
   });
 
-  it("writes enabled preferences as words and gives them the same styling", async () => {
+  it("aligns enabled preferences in the same slot and names the distinct icons", async () => {
     const f = fixture({ preferences: [
       { buddyId: highId, mode: "prefer", note: null },
       { buddyId: solMediumId, mode: "pin", note: null },
@@ -342,7 +343,9 @@ describe("a level's own preference", () => {
     await user.click(effortCell("low"));
     await user.click(levelSwitch("low"));
     const chips = [chip(SONNET, "high"), chip(SOL, "medium"), chip(SOL, "low")];
-    expect(chips.map(item => item.textContent)).toEqual(["high优先", "medium固定", "low排除"]);
+    expect(chips.map(item => item.textContent)).toEqual(["high", "medium", "low"]);
+    expect(chips.map(item => item.querySelector("[data-slot=preference-icon]")?.getAttribute("aria-label")))
+      .toEqual(["优先", "固定", "排除"]);
     expect(new Set(chips.map(item => item.className)).size).toBe(1);
     expect(new Set(chips.map(item => item.lastElementChild!.className)).size).toBe(1);
   });
@@ -372,7 +375,8 @@ describe("the settings page", () => {
     await user.click(await screen.findByRole("link", { name: "设置" }));
     const themes = screen.getByRole("radiogroup", { name: "主题" });
     const settings = screen.getByRole("heading", { name: "主题" }).closest("[data-slot=settings-page]")!;
-    expect(settings.querySelectorAll("[data-slot=settings-section]")).toHaveLength(7);
+    expect(within(settings as HTMLElement).getAllByRole("heading", { level: 2 }).map(heading => heading.textContent))
+      .toEqual(["主题", "语言", "Mesh", "提醒", "访问", "登录自启", "版本", "存储"]);
     expect(screen.getByRole("region", { name: "存储" }).getAttribute("data-slot")).toBe("settings-section");
     expect(within(themes).getAllByRole("radio").map(radio => radio.textContent))
       .toEqual(["跟随系统", "浅色", "深色"]);
@@ -381,7 +385,7 @@ describe("the settings page", () => {
     const overview = within(storage).getByRole("group", { name: "占用概览" });
     expect(overview.textContent).toContain("占用尚未检查");
     expect(overview.textContent).toContain("可回收尚未检查");
-    // The panel keeps its explicit check: mounting the page calls nothing.
+    // Storage still requires an explicit check before sending a command.
     expect(f.command).not.toHaveBeenCalled();
     await user.click(within(storage).getByRole("button", { name: "检查占用" }));
     await waitFor(() => expect(f.operations).toEqual(["storage_plan"]));

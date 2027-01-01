@@ -20,10 +20,9 @@ from ..paths import native_path, resolved_path
 from . import runtime
 from .launcher import write_active_runtime
 from ..protocol.contracts import CONTRACT_VERSION
-from ..protocol.local_node import attach_local_node, node_owner_lock, node_root, node_running
 from ..protocol.service_process import independent_service_popen
 from ..blackboard.store.db import SCHEMA_VERSION, utc_now
-from ..blackboard.store.upgrade import supported_schema, upgrade_state
+from ..blackboard.store.upgrade import require_remote_none_terminal, supported_schema, upgrade_state
 from ..blackboard.store.work import autonomous_tasks
 from ..errors import BoardError
 
@@ -69,6 +68,7 @@ def file_lock(path: Path, *, timeout: float = 0):
 def _idle_board(connection: sqlite3.Connection) -> int:
     schema = connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
     version = supported_schema(schema[0] if schema is not None else None)
+    require_remote_none_terminal(connection)
     active = autonomous_tasks(connection)
     unresolved = connection.execute("SELECT attempt_id FROM attempts WHERE execution_state!='finished' OR shutdown_confirmed!=1 OR cleanup_pending=1").fetchall()
     if active or unresolved:
@@ -77,13 +77,63 @@ def _idle_board(connection: sqlite3.Connection) -> int:
     return version
 
 
+def _node_root(state: Path) -> Path:
+    return state / 'local-node'
+
+
+def _legacy_node_lock(state: Path) -> Path:
+    return _node_root(state) / 'node-owner.lock'
+
+
+def _legacy_node_running(state: Path) -> bool:
+    try:
+        descriptor = private_dirs.open_lock_fd(_legacy_node_lock(state), blocking=False, create=False)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    os.close(descriptor)
+    return False
+
+
+def _idle_node(state: Path) -> None:
+    root = _node_root(state)
+    try:
+        config = _read_json(root / 'node-config.json')
+    except FileNotFoundError:
+        config = {}
+    path = root / 'node.sqlite3'
+    if not native_path(path).exists():
+        if 'ledgerId' in config:
+            raise BoardError('NODE_LEDGER_MISSING', 'The bound dispatch ledger is missing')
+        return
+    try:
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as connection:
+            connection.execute('BEGIN')
+            identity = connection.execute('SELECT node_id,ledger_id FROM node_identity WHERE id=1').fetchone()
+            if (identity is None or config.get('nodeId', identity[0]) != identity[0]
+                    or config.get('ledgerId', identity[1]) != identity[1]):
+                raise BoardError('NODE_LEDGER_MISMATCH', 'Dispatch ledger identity differs from its configuration')
+            unresolved = connection.execute(
+                "SELECT board_id,node_id,task_id,attempt_id,generation FROM dispatches"
+                " WHERE stopped=0 OR status IN ('sealing','cleaning') LIMIT 20").fetchall()
+    except sqlite3.DatabaseError as error:
+        raise BoardError('NODE_LEDGER_MISMATCH', 'The dispatch ledger could not be verified') from error
+    if unresolved:
+        fields = ('boardId', 'nodeId', 'taskId', 'attemptId', 'generation')
+        raise BoardError('UPGRADE_NOT_IDLE', 'Upgrade requires all node dispatches to settle',
+                         unresolvedInboundAttempts=[dict(zip(fields, row, strict=True)) for row in unresolved])
+
+
 def ensure_idle(state: Path) -> int:
+    _idle_node(state)
     with closing(sqlite3.connect((state / 'board.sqlite3').as_uri() + '?mode=ro', uri=True)) as connection:
         connection.execute('BEGIN')
         return _idle_board(connection)
 
 
 def idle_snapshot(state: Path, *, event_head: int | None = None) -> dict:
+    _idle_node(state)
     with closing(sqlite3.connect((state / 'board.sqlite3').as_uri() + '?mode=ro', uri=True)) as connection:
         connection.execute('BEGIN')
         schema = _idle_board(connection)
@@ -186,7 +236,7 @@ def probe(state: Path, target: Path) -> dict | None:
 
 
 def _detach_node(state: Path, target: Path, *, require_idle: bool) -> None:
-    if not node_running(state):
+    if not _legacy_node_running(state):
         return
     # Address the node with the runtime that registered its named contract.
     script = ("import sys; from pathlib import Path; "
@@ -199,12 +249,12 @@ def _detach_node(state: Path, target: Path, *, require_idle: bool) -> None:
                                 timeout=OWNER_LOCK_TIMEOUT_SECONDS + 8)
     except (OSError, subprocess.SubprocessError) as error:
         raise BoardError('UPGRADE_NODE_STOP_FAILED', 'Execution Node shutdown could not be confirmed') from error
-    if result.returncode or node_running(state):
+    if result.returncode or _legacy_node_running(state):
         raise BoardError('UPGRADE_NODE_STOP_FAILED', 'Execution Node shutdown could not be confirmed',
                          reason=result.stderr.strip().splitlines()[-1:] or ['Node ownership lock is held'])
 
 
-def detach(state: Path, target: Path, *, require_idle: bool) -> None:
+def detach(state: Path, target: Path, *, require_idle: bool, previous: Path | None = None) -> None:
     if (state / 'control.json').exists():
         try:
             command(state, target, 'restart', {'drainSeconds': 0})
@@ -215,7 +265,7 @@ def detach(state: Path, target: Path, *, require_idle: bool) -> None:
     # The old daemon must release both ownership locks before cutover proceeds.
     with file_lock(state / 'control-daemon.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS), \
          file_lock(state / 'board-owner.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS):
-        _detach_node(state, target, require_idle=require_idle)
+        _detach_node(state, previous if previous is not None else target, require_idle=require_idle)
 
 
 @contextmanager
@@ -224,16 +274,16 @@ def stopped_owners(state):
     with ExitStack() as locks:
         for name in ('control-daemon.lock', 'board-owner.lock'):
             locks.enter_context(file_lock(state / name, timeout=OWNER_LOCK_TIMEOUT_SECONDS))
-        if node_root(state).exists():
-            locks.enter_context(file_lock(node_root(state) / 'node-start.lock', timeout=OWNER_LOCK_TIMEOUT_SECONDS))
-            locks.enter_context(file_lock(node_owner_lock(state), timeout=OWNER_LOCK_TIMEOUT_SECONDS))
+        for path in (_node_root(state) / 'node-start.lock', _legacy_node_lock(state)):
+            if native_path(path).exists():
+                locks.enter_context(file_lock(path, timeout=OWNER_LOCK_TIMEOUT_SECONDS))
         yield
 
 
 def _rename_local_node_config_field(state, old_field, new_field):
     from ..protocol.c4_relay import read_private_json, write_private_json
 
-    path = node_root(state) / 'node-config.json'
+    path = _node_root(state) / 'node-config.json'
     try:
         config = read_private_json(path)
     except FileNotFoundError:
@@ -244,11 +294,18 @@ def _rename_local_node_config_field(state, old_field, new_field):
 
 
 def _restore_node_state(state, schema):
-    root = node_root(state)
+    if schema < 50:
+        network = state / 'network'
+        _restore_guard(network)
+        path = network / 'bridges.json'
+        _restore_guard(path, regular=True)
+        path.unlink(missing_ok=True)
+        private_dirs.remove_tree(network / 'bridges')
+    root = _node_root(state)
     if schema < FIRST_NODE_SCHEMA and root.exists():
         # The restored board predates the identity used to create this node.
         # Keep the ownership fences held by the caller throughout the restore.
-        keep = frozenset({node_owner_lock(state), root / 'node-start.lock'})
+        keep = frozenset({_legacy_node_lock(state), root / 'node-start.lock'})
         private_dirs.remove_tree(root, keep=keep)
         private_files.sync_directory(root)
     elif schema == 45:
@@ -344,6 +401,14 @@ def _restore_guard(path: Path, *, regular: bool = False) -> None:
             raise BoardError('UPGRADE_UNSAFE', 'Restore path is not an ordinary file', path=str(path))
 
 
+def _restore_guard_relative(root: Path, relative: str) -> None:
+    current = root
+    _restore_guard(current)
+    for part in Path(relative).parts:
+        current = current / part
+        _restore_guard(current)
+
+
 def _checkpoint_stopped_wal(state: Path) -> None:
     """Fold leftover committed WAL frames before copying the stopped board verbatim.
 
@@ -380,9 +445,11 @@ def restore(state: Path, current: Path) -> None:
     compressed = current / 'board.sqlite3.gz'
     for path in (snapshot, board, *sidecars):
         _restore_guard(path, regular=True)
-    backup.verify(current)
+    manifest = backup.verify(current)
     sources = list(backup._regular_files(current / 'state'))
     destinations = [(source, state / source.relative_to(current / 'state')) for source in sources]
+    for name in backup.STATE_FILES:
+        _restore_guard_relative(state, name)
     for source, destination in destinations:
         _restore_guard(source)
         _restore_guard(destination, regular=True)
@@ -427,8 +494,131 @@ def restore(state: Path, current: Path) -> None:
         finally:
             if not private_dirs.linked(temporary):
                 temporary.unlink(missing_ok=True)
+    for name in backup.STATE_FILES:
+        if f'state/{name}' not in manifest['files']:
+            destination = state / name
+            _restore_guard_relative(state, name)
+            _restore_guard(destination, regular=True)
+            destination.unlink(missing_ok=True)
     backup._guard(state)
     private_files.sync_directory(state, follow_symlinks=False)
+
+
+def _retire_pairing_records(state: Path) -> None:
+    """Discard in-flight links and claims bound to the replaced contract."""
+    from ..protocol.c4_relay import read_private_json, write_private_json
+
+    path = state / 'network' / 'pairing.json'
+    backup._guard_relative(state, 'network/pairing.json')
+    try:
+        read_private_json(path)
+    except FileNotFoundError:
+        return
+    write_private_json(path, {'invites': {}, 'claims': {}})
+
+
+def _migrate_single_bridge(state: Path) -> None:
+    """Move a stopped pre-50 network to one locally identified bridge."""
+    from ..protocol.c4_relay import read_private_json, write_private_json
+
+    network = state / 'network'
+    with closing(sqlite3.connect(state / 'board.sqlite3')) as connection:
+        board = connection.execute('SELECT board_id FROM board_identity WHERE id=1').fetchone()[0]
+    backup._guard_relative(state, 'network/config.json')
+    try:
+        config = read_private_json(network / 'config.json')
+    except FileNotFoundError:
+        config_path = _node_root(state) / 'node-config.json'
+        backup._guard_relative(state, 'local-node/node-config.json')
+        try:
+            node = read_private_json(config_path)
+        except FileNotFoundError:
+            pass
+        else:
+            node.pop('boardInputs', None)
+            for board_id, entry in node['boards'].items():
+                if board_id != board and isinstance(entry, dict) and 'bridgeId' not in entry:
+                    node['boards'][board_id] = {'token': entry['token'], 'state': 'draining-revoked'}
+            write_private_json(config_path, node)
+        pairing_path = network / 'pairing.json'
+        backup._guard_relative(state, 'network/pairing.json')
+        try:
+            pairing = read_private_json(pairing_path)
+        except FileNotFoundError:
+            pass
+        else:
+            for collection in ('invites', 'claims'):
+                if collection in pairing:
+                    pairing[collection] = {key: entry for key, entry in pairing[collection].items()
+                                           if 'bridgeId' in entry}
+            write_private_json(pairing_path, pairing)
+        return
+    if not isinstance(config, dict) or not isinstance(config.get('relayId'), str):
+        raise BoardError('UPGRADE_INVALID_NETWORK', 'The existing network configuration is invalid')
+    with closing(sqlite3.connect(state / 'board.sqlite3')) as connection:
+        bridge_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'hmb-migrated-bridge:{board}'))
+        root = network / 'bridges' / bridge_id
+        for name in ('bridges', 'bridges.json'):
+            backup._guard_relative(state, f'network/{name}')
+            if (network / name).exists():
+                raise BoardError('UPGRADE_INVALID_NETWORK', 'A multi-bridge configuration already exists')
+        private_dirs.ensure_private_dir(root)
+        for name in ('relay-state', 'known-peers.json'):
+            source = network / name
+            backup._guard_relative(state, f'network/{name}')
+            if name == 'relay-state' and source.exists():
+                if os.name == 'nt':
+                    if list(backup._regular_files(source)):
+                        from ..windows_files import copy_token_user_only_tree
+                        copy_token_user_only_tree(source, root / name)
+                else:
+                    for file in backup._regular_files(source):
+                        backup._private_copy(file, root / name / file.relative_to(source))
+            elif name != 'relay-state' and source.exists():
+                backup._private_copy(source, root / name)
+        config_path = _node_root(state) / 'node-config.json'
+        backup._guard_relative(state, 'local-node/node-config.json')
+        try:
+            node = read_private_json(config_path)
+        except FileNotFoundError:
+            node = None
+        if node is not None:
+            for board_id, entry in node['boards'].items():
+                if board_id != board and isinstance(entry, dict):
+                    entry['bridgeId'] = bridge_id
+            node.pop('boardInputs', None)
+            write_private_json(config_path, node)
+        pairing_path = network / 'pairing.json'
+        backup._guard_relative(state, 'network/pairing.json')
+        try:
+            pairing = read_private_json(pairing_path)
+        except FileNotFoundError:
+            pairing = None
+        if pairing is not None:
+            for collection in ('invites', 'claims'):
+                for entry in pairing.get(collection, {}).values():
+                    entry['bridgeId'] = bridge_id
+            write_private_json(pairing_path, pairing)
+        connection.execute("UPDATE execution_nodes SET bridge_id=? WHERE is_local=0 AND trust_state='active'", (bridge_id,))
+        connection.commit()
+        write_private_json(network / 'bridges.json', {'format': 1, 'bridges': [config | {'bridgeId': bridge_id}]})
+
+
+def _finish_network_migration(state: Path, journal: dict) -> dict:
+    """Retire the old network files only after verified cutover."""
+    if (not journal.get('contractChanged') or journal.get('before', {}).get('schema', SCHEMA_VERSION) >= 50
+            or not (state / 'network' / 'bridges.json').exists()):
+        return {}
+    try:
+        for name in ('config.json', 'known-peers.json', 'relay.json', 'c4-relay.log'):
+            path = state / 'network' / name
+            _restore_guard(path, regular=True)
+            path.unlink(missing_ok=True)
+        for name in ('relay-state', 'relay-ipc'):
+            private_dirs.remove_tree(state / 'network' / name)
+    except (OSError, BoardError) as error:
+        return {'networkCleanupError': str(error)}
+    return {}
 
 
 def verify_started(state: Path, target: Path, health: dict, before: dict, *, contract_changed: bool = True) -> dict:
@@ -442,14 +632,15 @@ def verify_started(state: Path, target: Path, health: dict, before: dict, *, con
     settings = before.get('runtimeSettings', {})
     if any(health.get(key) != value for key, value in settings.items()):
         raise BoardError('UPGRADE_VERIFY_FAILED', 'Configured runtime capacity changed')
-    if health.get('contractVersion') == CONTRACT_VERSION:
-        node = attach_local_node(state)
-        try:
-            info = node.call('node_info')
-        finally:
-            node.client.close()
-        if info.get('runtime') != 'runtime:' + target.name:
-            raise BoardError('UPGRADE_VERIFY_FAILED', 'Replacement Execution Node runtime identity did not match')
+    from .launcher import entry_modules
+    if entry_modules(target)['daemon'] == 'hey_my_buddy.cli.daemon':
+        info = health.get('localNode', {})
+        local = _read_json(_node_root(state) / 'node-config.json')
+        with closing(sqlite3.connect((state / 'board.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
+            node_id, = db.execute('SELECT node_id FROM execution_nodes WHERE is_local=1').fetchone()
+        if (info.get('pid') != health.get('pid') or info.get('runtime') != 'runtime:' + target.name
+                or info.get('nodeId') != node_id or info.get('ledgerId') != local['ledgerId']):
+            raise BoardError('UPGRADE_VERIFY_FAILED', 'Unified service node identity did not match')
     if contract_changed:
         actual = idle_snapshot(state, event_head=before.get('eventHead'))
         expected_tables = set(before['tables'])
@@ -675,8 +866,12 @@ def upgrade(state: Path, *, skill_source: Path | None = None, skill_target: Path
                         migration = upgrade_state(state)
                         if migration['sourceSchema'] == 45:
                             _rename_local_node_config_field(state, 'nodeAlias', 'nodeName')
+                        if migration['sourceSchema'] < 50:
+                            _migrate_single_bridge(state)
                         expected = {**idle_snapshot(state), 'runtimeSettings': target_settings}
                         journal['schemaUpgrade'] = migration
+                    if contract_changed:
+                        _retire_pairing_records(state)
                     journal.update(phase='prepared', expected=expected)
                     write_journal(marker, journal)
                     if contract_changed:
@@ -707,7 +902,7 @@ def upgrade(state: Path, *, skill_source: Path | None = None, skill_target: Path
                             error.setdefault('details', {})['reason'] = reason
                             return {'upgraded':False, 'error':error}
                     if active == target and detached:
-                        detach(state, active, require_idle=contract_changed)
+                        detach(state, active, require_idle=contract_changed, previous=previous)
                     if backed_up is not None:
                         with stopped_owners(state):
                             ensure_idle(state)
@@ -739,6 +934,7 @@ def upgrade(state: Path, *, skill_source: Path | None = None, skill_target: Path
                     raise BoardError('UPGRADE_RECOVERY_REQUIRED', f'Automatic rollback could not prove recovery; {retained}; rerun install to recover', journal=str(marker),
                                      reason=reason, recoveryReason=journal['recoveryFailure']) from recovery
             host_cleanup = _finish_host_retirement(state, journal)
+            network_cleanup = _finish_network_migration(state, journal)
             write_journal(state / 'upgrade-last.json', journal)
             skill_cleanup_error = _finish_skill(skill_paths)
             journal_error = None
@@ -750,6 +946,7 @@ def upgrade(state: Path, *, skill_source: Path | None = None, skill_target: Path
             return {'upgraded':True, **({'backup':backed_up} if backed_up is not None else {}), 'verification':evidence, 'previousRuntime':previous.name,
                     'rollback':None, 'runtimePruning':pruning,
                     **host_cleanup,
+                    **network_cleanup,
                     **({'skillCleanupError':skill_cleanup_error} if skill_cleanup_error is not None else {}),
                     **({'journalError':journal_error} if journal_error is not None else {})}
 
@@ -767,12 +964,14 @@ def recover(state: Path, root: Path) -> dict:
     target_health = probe(state, target)
     previous_health = probe(state, previous)
     if journal.get('phase') == 'verified' and target_health is not None:
+        _detach_node(state, previous, require_idle=contract_changed)
         evidence = verify_started(state, target, target_health, journal['expected'],
                                   contract_changed=contract_changed)
         _verify_skill_generation(skill_paths, target, target_health)
         write_active_runtime(state, target, journal.get('environment'))
         journal.update(verification=evidence)
         host_cleanup = _finish_host_retirement(state, journal)
+        network_cleanup = _finish_network_migration(state, journal)
         write_journal(state / 'upgrade-last.json', journal)
         skill_cleanup_error = _finish_skill(skill_paths)
         journal_error = None
@@ -783,6 +982,7 @@ def recover(state: Path, root: Path) -> dict:
         pruning = retain_runtimes(state, target, previous)
         return {'upgraded':True, 'recoveredJournal':True, 'verification':evidence, 'runtimePruning':pruning,
                 **host_cleanup,
+                **network_cleanup,
                 **({'backup':journal['backup']} if 'backup' in journal else {}),
                 **({'skillCleanupError':skill_cleanup_error} if skill_cleanup_error is not None else {}),
                 **({'journalError':journal_error} if journal_error is not None else {})}
@@ -791,7 +991,7 @@ def recover(state: Path, root: Path) -> dict:
     if journal.get('phase') == 'preflight' or (contract_changed and 'backup' not in journal):
         if target_health is not None:
             raise BoardError('UPGRADE_RECOVERY_REQUIRED', 'Unexpected target owner before a recorded cutover')
-        if previous_health is None:
+        if previous_health is None or _legacy_node_running(state):
             detach(state, previous, require_idle=False)
             # No backup/cutover happened: preserve old workers and any work that
             # raced the old-version preflight rather than attempting to retire it.
@@ -804,14 +1004,14 @@ def recover(state: Path, root: Path) -> dict:
         _restore_skill(journal, skill_paths)
         clear_journal(marker)
         return {'upgraded':False, 'recoveredJournal':True, 'rollback':evidence}
-    if contract_changed and (target_health is not None or previous_health is not None):
+    if contract_changed:
         ensure_idle(state)
     if target_health is not None:
-        detach(state, target, require_idle=contract_changed)
+        detach(state, target, require_idle=contract_changed, previous=previous)
     elif previous_health is not None:
         detach(state, previous, require_idle=contract_changed)
     else:
-        detach(state, target, require_idle=contract_changed)
+        detach(state, target, require_idle=contract_changed, previous=previous)
     with stopped_owners(state):
         if contract_changed:
             ensure_idle(state)

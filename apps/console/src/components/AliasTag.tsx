@@ -1,5 +1,7 @@
 import { createContext, useContext, Fragment } from "react";
 import type { ReactNode } from "react";
+import { cn } from "cn";
+import { ScrollingTitle } from "./ScrollingTitle";
 import type { Buddy } from "../types";
 
 import { buddyNameParts } from "../buddy-name";
@@ -24,9 +26,9 @@ export function useNamedBuddy() {
   };
 }
 
-export function AliasTag({ alias }: { alias: string | null | undefined }) {
-  return alias ? <span data-slot="alias-tag" className="ml-2 inline-flex h-5 max-w-[8.5rem] items-center rounded-[4px] border px-1.5 text-xs leading-none whitespace-nowrap"
-    style={{ color: "var(--alias)", borderColor: "var(--alias-line)", backgroundColor: "var(--alias-wash)" }}><span className="truncate">{alias}</span></span> : null;
+export function AliasTag({ alias, flush = false }: { alias: string | null | undefined; flush?: boolean }) {
+  return alias ? <span data-slot="alias-tag" tabIndex={-1} className={cn("inline-flex h-5 min-w-0 max-w-[min(100%,8.5rem)] shrink-0 items-center rounded-[4px] border px-1.5 text-xs leading-none whitespace-nowrap focus-visible:ring-1 focus-visible:ring-ring", !flush && "ml-2")}
+    style={{ color: "var(--alias)", borderColor: "var(--alias-line)", backgroundColor: "var(--alias-wash)" }}><ScrollingTitle text={alias} trigger="pill" compact /></span> : null;
 }
 
 /** A complete or abbreviated name followed by the same current alias everywhere. */

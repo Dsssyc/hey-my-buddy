@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from blackboard.store.upgrade_fixture import add_schema45_node_stock, add_schema46_cooling_stock, load_fixture
-from hey_my_buddy.blackboard.store.db import Database
+from hey_my_buddy.blackboard.store.db import Database, SCHEMA_VERSION
 from hey_my_buddy.blackboard.store.upgrade import STEPS, upgrade_state
 
 
@@ -38,18 +38,24 @@ class Schema46To47Tests(unittest.TestCase):
                 )]
                 self.assertTrue(any(row[5] for row in cooldowns))
                 self.assertTrue(any(row[5] is None for row in cooldowns))
-                self.assertEqual(upgrade_state(state), {"sourceSchema": 46, "targetSchema": 47})
+                local_node = db.execute(
+                    "SELECT node_id FROM execution_nodes WHERE is_local=1").fetchone()[0]
+                remote_node = db.execute(
+                    "SELECT node_id FROM execution_nodes WHERE is_local=0").fetchone()[0]
+                self.assertEqual(upgrade_state(state), {"sourceSchema": 46, "targetSchema": SCHEMA_VERSION})
                 for row in service_rows:
                     row["concurrency_group_id"] = row.pop("quota_group_id")
                     row["cooling_group_id"] = None
                 self.assertEqual([dict(row) for row in db.execute("SELECT rowid,* FROM model_services ORDER BY rowid")],
-                                 service_rows)
+                                 [row for row in service_rows if row["node_id"] == local_node])
                 self.assertEqual([tuple(row) for row in db.execute(
                     f"SELECT {group_fields} FROM concurrency_groups ORDER BY rowid",
                 )], group_rows)
                 self.assertEqual([tuple(row) for row in db.execute(
                     "SELECT * FROM model_service_cooling ORDER BY node_id,harness,provider,model",
-                )], cooldowns)
+                )], [row for row in cooldowns if row[0] == local_node])
+                self.assertIsNone(db.execute(
+                    "SELECT 1 FROM execution_nodes WHERE node_id=?", (remote_node,)).fetchone())
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM cooling_groups").fetchone()[0], 0)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                 schema = "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name"

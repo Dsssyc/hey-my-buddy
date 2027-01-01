@@ -64,8 +64,10 @@ describe("Router profile records", () => {
     expect(screen.getByText(/缓存输入 4,096/)).toBeTruthy();
   });
 
-  it("keeps assignment restricted to buddies with enforced web permission", async () => {
+  it("keeps assignment restricted to local buddies with enforced web permission", async () => {
     const data = snapshot();
+    data.executionNodes.push({ nodeId: "node-mac", alias: "mac-aebb", nodeName: "mac-aebb", userAlias: null, isLocal: false, platform: "darwin", arch: "arm64", trustState: "active", relayRoute: "hmb-node-mac", accountScope: "shared", peerBoardId: "board-mac", bridgeId: "b1", createdAt: "2026-10-28T00:00:00Z", updatedAt: "2026-10-28T00:00:00Z" });
+    data.buddies.push({ ...data.buddies.find(b => b.buddyId === MEDIUM_ID)!, buddyId: "remote-medium", nodeId: "node-mac", nodeAlias: "mac-aebb", isLocal: false, enabled: true, available: true });
     data.harnesses = data.harnesses.map(harness => ({ ...harness, permissions: harness.harness === "claude" ? { web: "enforced" } : { web: "convention" } }));
     const f = fixture(data);
     await openRoles(f, "#buddies/router/profiles");
@@ -74,6 +76,7 @@ describe("Router profile records", () => {
     await userEvent.setup().click(within(screen.getByRole("group", { name: "画像 buddy" })).getByRole("button", { name: "选择 buddy" }));
     const dialog = screen.getByRole("dialog", { name: "选择 buddy" });
     expect(within(dialog).getByRole("button", { name: MEDIUM })).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: /mac-aebb/ })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: /gpt-6-sol/ })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: /sonnet-5 \/ high/ })).toBeNull();
     await userEvent.setup().click(within(dialog).getByRole("button", { name: MEDIUM }));

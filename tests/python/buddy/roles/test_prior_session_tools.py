@@ -142,8 +142,7 @@ class PriorSessionToolsTests(unittest.TestCase):
         return services.inquiry.server_name if harness == "claude" else services.mount.server_name
 
     def check_mcp_mount(self, module, mount):
-        outcome = {"disposition": "completed", "summary": "Fixture work", "decisions": [],
-                   "artifacts": [], "remaining": [], "request": None}
+        outcome = {"disposition": "completed", "summary": "Fixture work", "needed": None}
         listed, history, inquiry, finish = mcp_requests(mount.bridge_config_path, [
             ("tools/list", {}),
             ("tools/call", {"name": PRIOR_SESSION_TOOL_NAMES[0]}),

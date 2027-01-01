@@ -10,7 +10,7 @@ The initial directory advertised `default` and `opus[1m]` both resolving to `cla
 
 ## Execution boundary
 
-New Worker turn records use version 2 and carry `completed` or `attention`. A Lead may also return `waiting` when its owned micro tasks are active.
+New Worker turn records use version 3 and carry `completed` or `attention`. A Lead may also return `waiting` when its owned micro tasks are active.
 
 Each micro task attempt runs the Python controller plus one native Claude process group with a preallocated `--session-id`. The first phase returns its outcome through `--json-schema` structured output, which the controller still passes through the Worker role's `validate_outcome`; a result is accepted only with the controller receipt, a validated terminal result and confirmed stop of the owned process group, as with Codex. A correlated native permission denial requires `attention`: a valid model-authored attention is retained with the denial evidence; otherwise the controller supplies an explicitly attributed attention outcome. The live permission probe exercised the former path; the fallback remains simulated-CLI tested. Cancellation and deadline send the native `interrupt` first, then close and, if necessary, terminate the owned process group; a completion already recorded before cancellation keeps its result. Source receipts record `nativeInterruptAcknowledged` separately from shutdown evidence, so forced termination cannot be reported as a successful native interrupt response.
 

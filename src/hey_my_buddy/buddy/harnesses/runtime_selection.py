@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from ... import harness_selection
+from ...environment import merge_environment
 from ...errors import BoardError
 
 
@@ -29,7 +30,7 @@ def launch_with_environment(harness, environment=None):
     source = harness_selection.environment_for(environment)
     command, overrides = launch_for(harness, source)
     result = clean(source, command=command)
-    result.update(overrides)
+    merge_environment(result, overrides)
     return command, result
 
 

@@ -90,3 +90,60 @@ test("a running narrow bar omits its repeated identity and places a changed iden
   await page.mouse.move(external.x + external.width / 2, external.y + external.height / 2);
   await expect(page.locator('[data-slot=timeline-status]')).toContainText("local / claude / anthropic / claude-opus-5-5 /");
 });
+
+test.describe("aliased changed-buddy execution bar", () => {
+  test.use({ locale: "zh-CN", viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" });
+
+  test("places the model name, alias tag and duration in order inside the bar without collapsing to x=0", async ({ page }, testInfo) => {
+    await page.addInitScript(() => localStorage.setItem("hey-my-buddy.console.theme", "dark"));
+    await page.route(`**/api/macro-tasks/${macro}/timeline*`, async route => {
+      const response = await route.fetch();
+      const timeline: MacroTaskTimeline = await response.json();
+      const live = timeline.spans.find(span => span.spanId === spanId)!;
+      const row = timeline.rows.find(entry => entry.runId === live.runId)!;
+      const templateRouting = timeline.spans.find(span => span.kind === "routing");
+      live.startAt = "2026-09-27T09:05:00.000Z";
+      live.endAt = "2026-09-27T09:47:00.000Z";
+      live.state = "finished";
+      live.terminationReason = "harness-error";
+      live.reminders = null;
+      live.buddy = { ...live.buddy!, harness: "dsh", provider: "deepseek-official", model: "deepseek-v4-flash", effort: "max", alias: "大肥鱼" };
+      row.buddy = { ...row.buddy!, harness: "zcode", provider: "bigmodel-api-2", model: "GLM-5.4", effort: "max", alias: "嘎啦嘛" };
+      timeline.rows = [row];
+      timeline.spans = [live];
+      if (templateRouting) {
+        timeline.spans.unshift({
+          ...structuredClone(templateRouting),
+          runId: live.runId,
+          spanId: "routing:preceding-failed",
+          startAt: "2026-09-27T09:03:00.000Z",
+          endAt: "2026-09-27T09:05:00.000Z",
+          state: "failed",
+        });
+      }
+      timeline.events = [];
+      await route.fulfill({ response, json: timeline });
+    });
+    await open(page, `#tasks/${macro}`);
+    const segment = page.locator(`[data-key="span:${spanId}"]`);
+    const track = segment.locator("xpath=ancestor::*[@data-slot='timeline-track']");
+    const bar = segment.locator("[data-slot=execution-bar]");
+    const icon = segment.locator("[data-slot=execution-buddy]");
+    const model = track.locator("[data-slot=track-label]", { hasText: /^deepseek-v4-flash$/ });
+    const alias = track.locator("[data-slot=alias-tag]", { hasText: /^大肥鱼$/ });
+    const duration = track.locator("[data-slot=track-label-duration]", { hasText: /·\s*42\s*分/ });
+    await expect(bar).toBeVisible();
+    await expect(model).toBeVisible();
+    await expect(alias).toBeVisible();
+    await expect(duration).toBeVisible();
+    const [barBox, iconBox, modelBox, aliasBox, durationBox] = await Promise.all([
+      bar.boundingBox(), icon.boundingBox(), model.boundingBox(), alias.boundingBox(), duration.boundingBox(),
+    ]);
+    expect(iconBox!.x).toBeGreaterThanOrEqual(barBox!.x);
+    expect(modelBox!.x).toBeGreaterThan(iconBox!.x + iconBox!.width);
+    expect(aliasBox!.x).toBeGreaterThan(modelBox!.x + modelBox!.width + 2);
+    expect(durationBox!.x).toBeGreaterThan(aliasBox!.x + aliasBox!.width + 2);
+    expect(durationBox!.x + durationBox!.width).toBeLessThanOrEqual(barBox!.x + barBox!.width);
+    await track.screenshot({ path: testInfo.outputPath("aliased-changed-buddy-bar.png") });
+  });
+});

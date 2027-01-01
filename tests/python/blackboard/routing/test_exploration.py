@@ -59,7 +59,7 @@ class ExplorationRoutingTests(WorkflowTestCase):
             'result': {**claim_tool_receipt(owned, state_dir=board.directory), 'status': 'ok',
                        'operation': 'select',
                        'stopEvidence': {'shutdownConfirmed': shutdown, 'native': {'shutdownConfirmed': shutdown}},
-                       'usage': {'elapsedMs': 100, 'toolCalls': 0},
+                       'usage': {'elapsedMs': 100, 'toolCalls': 1},
                        'inputVerification': {'unchanged': True, 'snapshotSha256': 'fixture-digest',
                                              'manifestSha256': owned['decisionInput']['executionWorkspace']['manifestSha256']},
                        'decision': decision}})
@@ -318,7 +318,7 @@ class ExplorationRoutingTests(WorkflowTestCase):
                                                 "includeAudit": True})["decision"]
         self.assertTrue(decision["requested"].get("selectionRetry"))
         self.assertEqual(decision["input"]["exploration"], {"quota": True})
-        self.assertEqual(decision["input"]["protocolVersion"], 20)
+        self.assertEqual(decision["input"]["protocolVersion"], 21)
         self.assertNotIn("outputSchema", decision["input"])
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute("SELECT exploration FROM workflow_routes WHERE decision_id=?",

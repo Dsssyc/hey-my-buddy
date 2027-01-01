@@ -18,6 +18,7 @@ def main(state):
     session_dir = state / "sessions"
     session_dir.mkdir(exist_ok=True)
     send_native = codex.send
+    managed_summary = None
 
     def send(reply):
         result = reply.get("result", {})
@@ -27,9 +28,15 @@ def main(state):
         if "thread" in result and not result["thread"]["turns"]:
             thread = result["thread"]
             (session_dir / f'{thread["id"]}.json').write_text(json.dumps(thread), encoding="utf-8")
+        item = reply.get("params", {}).get("item", {})
+        if managed_summary and item.get("phase") == "final_answer" and item.get("text"):
+            output = json.loads(item["text"])
+            output["outcome"]["summary"] = managed_summary
+            item["text"] = json.dumps(output)
         send_native(reply)
 
     def requests(source):
+        nonlocal managed_summary
         for raw in source:
             request = json.loads(raw)
             method = request.get("method")
@@ -44,8 +51,18 @@ def main(state):
             if method == "turn/start":
                 params = request["params"]
                 prompt = params["input"][0]["text"]
+                cwd = Path(params.get("cwd") or codex.read_state()["threads"][params["threadId"]]["cwd"])
+                if "MATRIX_MANAGED" in prompt:
+                    assert cwd.name == "work"
+                    marker = cwd / "folder-input"
+                    if "MATRIX_REUSE" in prompt:
+                        assert marker.read_text() == "folder evidence"
+                    else:
+                        assert not marker.exists()
+                        marker.write_text("folder evidence", encoding="utf-8")
+                    managed_summary = f"Opened {marker} under {cwd.parent.parent.parent}"
+                    (state / "managed-cwd").write_text(str(cwd), encoding="utf-8")
                 if "MATRIX_EDIT" in prompt:
-                    cwd = Path(params.get("cwd") or codex.read_state()["threads"][params["threadId"]]["cwd"])
                     native_path(cwd / "tracked.txt").write_bytes(b"matrix portable edit\n")
                 if "MATRIX_HOLD" in prompt:
                     (state / "held").touch()

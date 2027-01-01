@@ -21,6 +21,8 @@ from protocol.fixtures import native_turn
 from blackboard.tasks.test_workflow_real import BUDDY, GIT_ENV, RealWorkspaceTestCase
 
 from hey_my_buddy.blackboard.tasks import workflow as workflow_module
+from hey_my_buddy.blackboard.store.schema_51_52 import upgrade as upgrade_to_schema_52
+from hey_my_buddy.protocol.turn_output import SEALED_V2_TURN_OUTPUT_VERSION
 from hey_my_buddy import workspace as workspace_module
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
@@ -93,16 +95,8 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         The record passes the board's real import validator; no harness ran, so
         it is not real native verification (``protocol.fixtures.native_turn``).
         """
-        outcome = {"disposition": disposition, "summary": "did the work", "remaining": [], "decisions": [],
-                   "artifacts": [], "request": None}
-        if disposition == "attention":
-            outcome["request"] = {
-                "summary": "please review the failed seal",
-                "attempted": "tried the obvious fix",
-                "neededWork": "decide the scope",
-                "expectedArtifacts": ["a reviewed decision"],
-                "acceptance": "the scope decision is recorded",
-            }
+        outcome = {"disposition": disposition, "summary": "Tried the obvious fix.",
+                   "needed": "Decide the scope." if disposition == "attention" else None}
         return native_turn.claim_record(claim, outcome=outcome)
 
     def finish_turn(self, board, claimed, seal, *, disposition="completed", worker_id=None):
@@ -133,7 +127,8 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         """Read the detailed facts from get and immutable records after a compact action reply."""
         self.assertFalse(set(reply) - {"runId", "state", "actions", "requestId",
                                        "nextRequestId", "artifactId", "turnId", "continuationId",
-                                       "alreadyResponded", "resolutionState", "resolvedFingerprint", "executionTarget", "continuationBlocked"})
+                                       "alreadyResponded", "resolutionState", "resolvedFingerprint", "executionTarget",
+                                       "continuationBlocked", "unsettledRuns"})
         view = self.view(board, run_id)
         conflict = next(row for row in view["workspaceConflicts"] if row["conflictId"] == conflict_id)
         with board.store.db.read() as connection:
@@ -612,7 +607,7 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         self.assertTrue(first["resolved"])
         self.assertEqual(first["remainingPaths"], ["local-cache.txt"])
         self.assertIsNone(first["activeRequest"])
-        self.assertEqual(first["reply"]["actions"], ["continue", "conclude", "get"])
+        self.assertEqual(first["reply"]["actions"], ["continue", "cancel", "get"])
         self.assertEqual(first["reply"]["turnId"], view["currentTurn"]["turnId"])
         self.assertIsNotNone(first["artifactId"])
         self.assertTrue(first["reply"]["continuationBlocked"])
@@ -648,11 +643,11 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         self.finish_turn(board, resumed, sealed)
         self.assertEqual(self.view(board, run_id)["state"], "delivered")
 
-    def managed_failure_with_deleted_exclusion(self):
+    def managed_failure_with_deleted_exclusion(self, suffix=""):
         board = self.board()
-        submitted = self.micro_task_submit(board, kind="worktree")
+        submitted = self.micro_task_submit(board, request_id=f"scope-run{suffix}", kind="worktree")
         run_id = submitted["runId"]
-        first = self.claim(board, run_id)
+        first = self.claim(board, run_id, request_id=f"claim-first{suffix}")
         manifest = turn_manifest(self.directory, first["claim"]["turn"]["input"])
         checkout = Path(manifest["path"])
         sealed = workspace_module.seal(self.directory, manifest, run_id, first["claim"]["attempt"]["attemptId"])
@@ -662,7 +657,7 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         for name in ("local-cache.txt", "kept-cache.txt"):
             (checkout / name).write_text("Local cache\n", encoding="utf-8")
         self.continue_run(board, submitted)
-        second = self.claim(board, run_id, request_id="claim-second")
+        second = self.claim(board, run_id, request_id=f"claim-second{suffix}")
         self.assertIsNotNone(second["claim"], second)
         manifest = turn_manifest(self.directory, second["claim"]["turn"]["input"])
         self.assertEqual(sorted(manifest["snapshot"]["excludedEntries"]), ["kept-cache.txt", "local-cache.txt"])
@@ -690,33 +685,33 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         # Conclude starts normal reclamation. The surviving checkout on resume
         # has a new fingerprint and needs the full sealed-tree comparison.
         with patch.object(workspace_module, "cleanup_remove", side_effect=interrupt_removal):
-            concluded = board.call("workflow_conclude", {"runId": run_id, "note": "End the stopped run"})
-        self.assertEqual(concluded["state"], "concluded")
+            concluded = board.call("workflow_cancel", {"runId": run_id, "note": "End the stopped run"})
+        self.assertEqual(concluded["state"], "cancelled")
         self.assertEqual(concluded["reclaim"]["reasons"], ["WORKSPACE_IO_ERROR"])
         concluded = self.view(board, run_id)
         self.assertEqual(concluded["cleanup"]["state"], "applying")
-        partial = self.resolution_record(board, concluded["hostConclusion"])
+        partial = self.resolution_record(board, concluded["cancellation"])
         self.assertEqual(partial["snapshot"]["excludedChangedPaths"], ["local-cache.txt"])
         self.assertTrue(board.store.workflow._reclaim_checkout(run_id=run_id)["removed"])
         self.assertEqual(self.view(board, run_id)["cleanup"]["state"], "applied")
         self.assertFalse(checkout.exists())
 
     def test_conclude_after_abandon_refuses_new_out_of_scope_edits(self):
-        board, view, _, checkout, _ = self.managed_failure_with_deleted_exclusion()
-        self.resolve(board, view, view["workspaceConflicts"][0], "abandon", note="Discard the failed turn")
-        for name in ("outside.txt", "local-cache.txt", "kept-cache.txt"):
+        for index, name in enumerate(("outside.txt", "local-cache.txt", "kept-cache.txt")):
             with self.subTest(path=name):
+                board, view, _, checkout, _ = self.managed_failure_with_deleted_exclusion(f"-edit-{index}")
+                self.resolve(board, view, view["workspaceConflicts"][0], "abandon", note="Discard the failed turn")
                 path = checkout / name
-                original = path.read_bytes() if path.exists() else None
                 path.write_text("New unapproved edit\n", encoding="utf-8")
                 with self.assertRaises(BoardError) as refused:
-                    board.call("workflow_conclude", {"runId": view["runId"], "note": "End the stopped run"})
+                    board.call("workflow_cancel", {"runId": view["runId"], "note": "End the stopped run"})
                 self.assertEqual(refused.exception.code, "WORKSPACE_SCOPE_VIOLATION")
                 self.assertEqual(refused.exception.details["paths"], [name])
-                if original is None:
-                    path.unlink()
-                else:
-                    path.write_bytes(original)
+                self.assertTrue(refused.exception.details.get("requestId"))
+                self.assertTrue(refused.exception.details.get("conflictIds"))
+                opened = self.view(board, view["runId"])
+                self.assertEqual(opened["state"], "awaiting-host")
+                self.assertEqual(opened["activeRequest"]["requestId"], refused.exception.details["requestId"])
 
     def test_abandon_settles_previous_open_conflict_with_pinned_abandoned_site(self):
         board, view, manifest, checkout, attempt_id = self.managed_failure_with_deleted_exclusion()
@@ -746,8 +741,8 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         self.assertEqual(settled["artifactId"], stuck["artifactId"])
         self.assertEqual(settled["remainingPaths"], ["local-cache.txt"])
         self.assertEqual([native_path(path).read_bytes() for path in paths], before)
-        concluded = board.call("workflow_conclude", {"runId": run_id, "note": "End the recovered run"})
-        self.assertEqual(concluded["state"], "concluded")
+        concluded = board.call("workflow_cancel", {"runId": run_id, "note": "End the recovered run"})
+        self.assertEqual(concluded["state"], "cancelled")
         self.assertTrue(concluded["reclaim"]["removed"], concluded)
         self.assertFalse(checkout.exists())
 
@@ -1058,8 +1053,7 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
         self.assertEqual(resolved["state"], "awaiting-host")
         self.assertIsNotNone(resolved["nextBoundaryRequestId"])
         self.assertEqual(resolved["activeRequest"]["requestId"], resolved["nextBoundaryRequestId"])
-        self.assertEqual(resolved["activeRequest"]["neededWork"], ["decide the scope"])
-        self.assertEqual(resolved["activeRequest"]["summary"], "please review the failed seal")
+        self.assertEqual(resolved["activeRequest"]["summary"], "Decide the scope.")
         self.assertEqual(resolved["activeRequest"]["attemptId"], claimed["claim"]["attempt"]["attemptId"])
         with board.store.db.read() as connection:
             delivery = connection.execute(
@@ -1067,6 +1061,44 @@ class ScopeRecoveryTestCase(RealWorkspaceTestCase):
                 (conflict["conflictId"],),
             ).fetchone()["delivery_json"]
         self.assertIsNone(delivery)
+
+    def test_scope_resolution_rebuilds_a_worker_request_from_a_sealed_v2_turn(self):
+        board, submitted, claimed, _, _ = self.native_scope_failure(
+            request_id="sealed-v2-attention", disposition="attention")
+        run_id = submitted["runId"]
+        attempt_id = claimed["claim"]["attempt"]["attemptId"]
+        with board.store.db.write() as connection:
+            report = json.loads(connection.execute(
+                "SELECT result_json FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()[0])
+            report["result"]["turn"].update(version=SEALED_V2_TURN_OUTPUT_VERSION, outcome={
+                "disposition": "attention", "summary": "The draft is ready.",
+                "remaining": [], "decisions": [], "artifacts": [],
+                "request": {"summary": "Review the proposed scope.", "attempted": "Prepared a draft.",
+                            "neededWork": "Decide which files to authorize.",
+                            "expectedArtifacts": ["An approved file list."],
+                            "acceptance": "Record the decision."},
+            })
+            retained = json.dumps(report)
+            connection.execute("UPDATE attempts SET result_json=? WHERE attempt_id=?", (retained, attempt_id))
+            connection.execute("UPDATE meta SET value='51' WHERE key='schema_version'")
+            upgrade_to_schema_52(connection)
+        view = self.view(board, run_id)
+        resolved = self.resolve(board, view, view["workspaceConflicts"][0], "restore",
+                                paths=["outside.txt", "tracked.txt"], note="Restore the affected files.")
+        self.assertTrue(resolved["resolved"])
+        self.assertFalse(resolved["delivered"])
+        request = resolved["activeRequest"]
+        self.assertEqual(request["requestId"], resolved["nextBoundaryRequestId"])
+        self.assertEqual(request["attemptId"], attempt_id)
+        for fact in ("Review the proposed scope.", "Prepared a draft.", "Decide which files to authorize.",
+                     "An approved file list.", "Record the decision."):
+            self.assertIn(fact, request["summary"])
+        with board.store.db.read() as connection:
+            self.assertEqual(connection.execute(
+                "SELECT payload_json FROM workflow_requests WHERE request_id=?",
+                (request["requestId"],)).fetchone()[0], "{}")
+            self.assertEqual(connection.execute(
+                "SELECT result_json FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()[0], retained)
 
     # -- scope v1 rows for every creation path --------------------------------
     def test_current_contract_runs_require_a_real_scope_v1_row(self):

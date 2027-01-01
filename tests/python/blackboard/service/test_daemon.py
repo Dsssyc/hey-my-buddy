@@ -10,14 +10,16 @@ from c_two.error import CoreError
 
 from support import BoardTestCase
 from hey_my_buddy import locking
-from hey_my_buddy.blackboard.service.daemon import Daemon, _env_int, main
+from hey_my_buddy.blackboard.service.daemon import Daemon, _env_int
+from hey_my_buddy.cli.daemon import start_node
+from hey_my_buddy.cli.daemon import main
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.protocol.transport import LIFETIME_LOCKS, ServiceError
 
 
 class DaemonAdmissionTests(BoardTestCase):
     def test_cleanup_propagates_native_shutdown_failure(self):
-        daemon = Daemon(self.directory / "state")
+        daemon = Daemon(self.directory / "state", start_node=start_node)
         self.addCleanup(daemon.store.db.close)
         error = CoreError("lifecycle", "fixture shutdown failure")
         with patch("hey_my_buddy.blackboard.service.daemon.cc.shutdown", side_effect=error):
@@ -38,19 +40,19 @@ class DaemonAdmissionTests(BoardTestCase):
 
     def test_machine_ceiling_is_store_admission_only(self):
         with patch.dict(os.environ, {"HMB_MAX_CONCURRENT": "3"}):
-            daemon = Daemon(self.directory / "state")
+            daemon = Daemon(self.directory / "state", start_node=start_node)
         self.assertEqual(daemon.store.max_concurrent, 3)
         self.assertFalse(hasattr(daemon, "pool"))
         self.assertIsNone(daemon.scheduler)
 
     def test_construction_does_not_start_an_execution(self):
-        with patch("hey_my_buddy.blackboard.service.daemon.configure_local_node") as launch:
-            daemon = Daemon(self.directory / "state")
+        launch = Mock()
+        daemon = Daemon(self.directory / "state", start_node=launch)
         launch.assert_not_called()
         self.assertFalse(hasattr(daemon, "_sweeper"))
 
     def test_zero_drain_delivers_connected_stops_before_observers_exit(self):
-        daemon = Daemon(self.directory / "state")
+        daemon = Daemon(self.directory / "state", start_node=start_node)
         daemon.directory.mkdir(parents=True)
         order = []
         daemon.scheduler = Mock()
@@ -74,11 +76,11 @@ class DaemonAdmissionTests(BoardTestCase):
         for value in ("0", "33", "-1"):
             with self.subTest(value=value), patch.dict(os.environ, {"HMB_MAX_CONCURRENT": value}):
                 with self.assertRaises(BoardError) as caught:
-                    Daemon(self.directory / "state")
+                    Daemon(self.directory / "state", start_node=start_node)
                 self.assertEqual(caught.exception.code, "INVALID_ARGUMENT")
 
     def test_a_held_lifetime_lock_refuses_the_second_daemon_with_the_shared_explanation(self):
-        daemon = Daemon(self.directory / "state")
+        daemon = Daemon(self.directory / "state", start_node=start_node)
         daemon.directory.mkdir(parents=True)
         holder = os.open(daemon.directory / LIFETIME_LOCKS[0], os.O_CREAT | os.O_RDWR, 0o600)
         try:
@@ -94,7 +96,7 @@ class DaemonAdmissionTests(BoardTestCase):
 
 
     def test_cancel_failure_is_visible_and_remaining_tasks_are_cancelled(self):
-        daemon = Daemon(self.directory / "state")
+        daemon = Daemon(self.directory / "state", start_node=start_node)
         self.addCleanup(daemon.store.db.close)
         daemon.store.initialize()
         for method, stage, source, work, empty in (
@@ -132,7 +134,7 @@ class DaemonAdmissionTests(BoardTestCase):
         error.lifecycle_kind = "startup_timeout"
         with patch.dict(os.environ, {"HMB_STATE_DIR": str(self.directory)}), \
              patch.object(Daemon, "run", side_effect=error), \
-             patch("hey_my_buddy.blackboard.service.daemon.signal.signal"), \
+             patch("hey_my_buddy.cli.daemon.signal.signal"), \
              patch("sys.stderr", new_callable=io.StringIO) as stderr:
             self.assertEqual(main(), 2)
         failure = json.loads((self.directory / "startup-error.json").read_text(encoding="utf-8"))
@@ -161,14 +163,14 @@ class DaemonAdmissionTests(BoardTestCase):
                 error.lifecycle_kind = kind
                 with patch.dict(os.environ, {"HMB_STATE_DIR": str(self.directory)}), \
                      patch.object(Daemon, "run", side_effect=error), \
-                     patch("hey_my_buddy.blackboard.service.daemon.signal.signal"):
+                     patch("hey_my_buddy.cli.daemon.signal.signal"):
                     with self.assertRaises(CoreError) as caught:
                         main()
                 self.assertIs(caught.exception, error)
         self.assertFalse((self.directory / "startup-error.json").exists())
 
     def test_reclamation_failure_is_visible_and_does_not_drop_durable_candidates(self):
-        daemon = Daemon(self.directory / 'state')
+        daemon = Daemon(self.directory / 'state', start_node=start_node)
         self.addCleanup(daemon.store.db.close)
         daemon.store.initialize()
         with patch('hey_my_buddy.blackboard.tasks.reclamation.workspace_candidates', return_value=['one', 'two']), \
@@ -178,7 +180,7 @@ class DaemonAdmissionTests(BoardTestCase):
         issue = daemon.store.service_issues()[0]
         self.assertEqual((issue['stage'], issue['code']), ('workspace-cleanup', 'OSError'))
         daemon.store.db.close()
-        recovered = Daemon(daemon.directory)
+        recovered = Daemon(daemon.directory, start_node=start_node)
         self.addCleanup(recovered.store.db.close)
         recovered.store.initialize()
         self.assertEqual(recovered.store.service_issues(), [issue])
@@ -189,7 +191,7 @@ class DaemonAdmissionTests(BoardTestCase):
         self.assertEqual(recovered.store.service_issues(), [])
 
     def test_maintenance_reclaims_at_startup_and_every_sixty_seconds(self):
-        daemon = Daemon(self.directory / 'state')
+        daemon = Daemon(self.directory / 'state', start_node=start_node)
         self.addCleanup(daemon.store.db.close)
         daemon.store.initialize()
         clock = [0]
@@ -211,7 +213,7 @@ class DaemonAdmissionTests(BoardTestCase):
         for failure in (BoardError('STORAGE_UNSAFE', 'fixture storage root'), OSError('fixture I/O'),
                         RuntimeError('fixture unexpected failure')):
             with self.subTest(failure=type(failure).__name__):
-                daemon = Daemon(self.directory / type(failure).__name__)
+                daemon = Daemon(self.directory / type(failure).__name__, start_node=start_node)
                 self.addCleanup(daemon.store.db.close)
                 daemon.store.initialize()
                 clock = [0]
@@ -232,8 +234,33 @@ class DaemonAdmissionTests(BoardTestCase):
 
 
     def test_clearing_an_absent_service_issue_does_not_open_a_writer(self):
-        daemon = Daemon(self.directory / 'empty-service-issues')
+        daemon = Daemon(self.directory / 'empty-service-issues', start_node=start_node)
         self.addCleanup(daemon.store.db.close)
         daemon.store.initialize()
         with patch.object(daemon.store.db, 'write', side_effect=AssertionError('empty issue acquired the writer')):
             daemon.store.clear_service_issue('storage-reclamation')
+
+    def test_drain_waits_for_local_node_cleanup_and_ignores_foreign_inbound_wait(self):
+        daemon = Daemon(self.directory / 'drain-local-cleanup', start_node=start_node)
+        self.addCleanup(daemon.store.db.close)
+        daemon.store.initialize()
+        daemon.node = Mock(node_id='local-node', board_id='local-board')
+        daemon.scheduler = Mock()
+        cleaning = {'boardId': 'local-board', 'nodeId': 'local-node', 'taskId': 't1',
+                    'attemptId': 'a1', 'generation': 1, 'status': 'cleaning', 'stopped': True}
+        daemon.node.unresolved.side_effect = [[], [cleaning], []]
+        with patch.object(daemon.store, 'active_work', return_value={'attempts': [], 'queuedTasks': []}), \
+             patch.object(daemon.store, 'has_pending_cleanup', side_effect=[True, False, False]), \
+             patch('hey_my_buddy.blackboard.service.daemon.time.sleep') as sleep:
+            self.assertEqual(daemon.drain(5), [])
+        self.assertEqual(sleep.call_count, 2)
+
+        foreign = {'boardId': 'remote-board', 'nodeId': 'local-node', 'taskId': 't2',
+                   'attemptId': 'a2', 'generation': 1, 'status': 'running', 'stopped': False}
+        daemon.node.unresolved.side_effect = None
+        daemon.node.unresolved.return_value = [foreign]
+        with patch.object(daemon.store, 'active_work', return_value={'attempts': [], 'queuedTasks': []}), \
+             patch.object(daemon.store, 'has_pending_cleanup', return_value=False), \
+             patch('hey_my_buddy.blackboard.service.daemon.time.sleep') as sleep:
+            self.assertEqual(daemon.drain(5), [])
+        sleep.assert_not_called()

@@ -9,6 +9,7 @@ assertions against the same server.
 from __future__ import annotations
 
 import json
+import inspect
 import os
 import tempfile
 import textwrap
@@ -17,6 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 from buddy.harnesses.fixture_selection import select_fixture
+from buddy.harnesses.zcode.fixtures.mcp import list_private_tools
 
 from hey_my_buddy.protocol import tool_evidence
 from hey_my_buddy.buddy.harnesses.base import ExecutionContext, NoToolStructuredRequest
@@ -36,8 +38,9 @@ BINDING = {"harness": "zcode", "taskId": "task-1", "attemptId": "attempt-1", "ge
 ROOT = {"sessionId": "s-1", "turnId": "t-1"}
 
 FAKE = '''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 from pathlib import Path
+''' + inspect.getsource(list_private_tools) + '''
 sys.stdin.reconfigure(encoding='utf-8')
 if '--version' in sys.argv:
     print('fixture-0.16.9'); sys.exit(0)
@@ -47,7 +50,10 @@ snapshot_name = 'mcp__hey_my_buddy_snapshot__query_task'
 session = 0
 subscribed = False
 closed = False
-prompt_sent = False
+prompt_count = 0
+inputs = []
+requests = []
+messages = []
 workspace = {}
 provider = 'fixture-api'
 if case == 'native-config':
@@ -58,10 +64,13 @@ Path(__file__).with_name('launch-environment.json').write_text(json.dumps(
 def send(data):
     print(json.dumps(data), flush=True)
 def event(kind, seq, payload):
-    send({'method':'session/event','params':{'sessionId':f's-{session}','turnId':f't-{session}',
-          'seq':seq,'type':kind,'payload':payload}})
+    send({'method':'session/event','params':{'sessionId':f's-{session}','turnId':f't-{prompt_count or 1}',
+          'seq':prompt_count * 100 + seq,'type':kind,'payload':payload}})
 for line in sys.stdin:
     call = json.loads(line); method = call['method']; p = call.get('params', {})
+    if method in ('session/create', 'session/subscribe', 'session/send', 'session/close'):
+        requests.append({'method': method, 'params': p})
+        Path(__file__).with_name('rpc-trace.json').write_text(json.dumps(requests), encoding='utf-8')
     result = {}
     if method == 'runtime/capabilities':
         send({'method':'startup/storageState','params':{'phase':'ready','elapsedMs':10}})
@@ -83,7 +92,9 @@ for line in sys.stdin:
         else:
             assert p['toolAllowlist'] == [] and p['mcpServers'] == []
             assert p['offPeakToolEnabled'] is False and p['dynamicWorkflowEnabled'] is False
-        session += 1; workspace = p['workspace']; subscribed = False; closed = False; prompt_sent = False
+        if p.get('mcpServers'):
+            list_private_tools(p['mcpServers'])
+        session += 1; workspace = p['workspace']; subscribed = False; closed = False; prompt_count = 0; messages = []
         result = {'session':{'sessionId':f's-{session}','sessionKind':'interactive','workspace':workspace},
           'settings':{'model':{'available':[{'ref':{'providerId':provider,'modelId':'fixture-model'},
           'reasoning':{'levels':[{'value':'low'}]}}]},'thoughtLevel':{'current':'low'}}}
@@ -106,29 +117,25 @@ for line in sys.stdin:
           'settings':{'model':{'current':{'providerId':provider,'modelId':'fixture-model',
           'options':{'reasoningLevel':'low'}}},'thoughtLevel':{'current':'low'}}}
     elif method == 'session/messages':
-        if case == 'quota-read-error' and subscribed and prompt_sent:
+        cursor = p.get('afterMessageId')
+        if case == 'quota-read-error' and subscribed and prompt_count:
             result = {'messages':'invalid'}
-        elif p.get('afterMessageId') == f'a-{session}' and subscribed and prompt_sent:
-            result = {'messages':[]}
-        elif case in ('usage-ok', 'usage-quota', 'usage-projection-quota', 'usage-correct',
-                    'usage-correct-quota', 'quota-truncated', 'snapshot-none', 'snapshot-read') and subscribed and prompt_sent:
-            result = {'messages':[{'info':{'sessionId':f's-{session}', 'messageId':f'a-{session}',
-                'parentMessageId':f'u-{session}', 'role':'assistant',
-                'tokens':{'input':12, 'output':3, 'reasoning':1, 'cache':{'read':2,'write':1}}},
-                'parts':[]}]}
-            if case == 'quota-truncated':
-                result['messages'] = [dict(result['messages'][0],
-                    info={**result['messages'][0]['info'], 'messageId':f'a-{session}-{index}'})
-                    for index in range(64)]
+        elif case == 'usage-correct-lost-cursor' and prompt_count == 2:
+            result = {'messages': messages if cursor == 'a-1' else []}
+        elif cursor:
+            start = next((i + 1 for i, item in enumerate(messages)
+                          if item['info']['messageId'] == cursor), 0)
+            result = {'messages': messages[start:]}
         else:
-            result = {'messages':[]}
+            result = {'messages': messages}
     elif method == 'session/subscribe':
         assert p['deliveryKind'] == 'web-remote-replayable' and p['includeSnapshot'] is False
         subscribed = True
     elif method == 'session/send':
         assert case != 'discovery', 'discovery must never send an input'
-        assert subscribed
-        assert 'Return only one JSON value matching this schema:' in p['content']
+        assert subscribed and not closed and p['sessionId'] == f's-{session}'
+        assert p['inputId'] not in inputs
+        inputs.append(p['inputId'])
         if case == 'reverse-before-send-reply':
             send({'id':'srv-before-reply','method':'interaction/requestPermission',
                   'params':{'sessionId':f's-{session}','kind':'shell'}})
@@ -143,7 +150,7 @@ for line in sys.stdin:
             send({'id':call['id'],'error':{'code':-32004,'message':'Session is not active'}})
             continue
         closed = True
-        result = {'closed': case != 'close-fail'}
+        result = {'closed': case not in ('close-fail', 'correct-close-fail')}
     if case == 'native-stream' and method == 'session/create':
         event('session.created',1,{})
         send({'method':'state.updated','params':{'scope':'server','reason':'session_created'}})
@@ -159,22 +166,43 @@ for line in sys.stdin:
                   else {'kind':'scheduled','toolName':'mcp'}
         event('tool.updated',3,payload)
     if method == 'session/send':
-        prompt_sent = True
+        prompt_count += 1
+        if case.startswith('usage-') or case in ('quota-truncated', 'correct-quota-before') or case.startswith('snapshot-'):
+            if case != 'correct-quota-before' or prompt_count == 1:
+                record = {'info':{'sessionId':f's-{session}', 'messageId':f'a-{prompt_count}',
+                    'parentMessageId':f'u-{prompt_count}', 'role':'assistant',
+                    'tokens':{'input':12, 'output':3, 'reasoning':1, 'cache':{'read':2,'write':1}}},
+                    'parts':[]}
+                messages.append(record)
         ident = p['inputId']
         if case == 'native-stream':
             send({'method':'computer-use/operation-event','params':{'sessionId':f's-{session}',
-                  'turnId':f't-{session}','kind':'turn-started','sequenceNumber':2}})
+                  'turnId':f't-{prompt_count}','kind':'turn-started','sequenceNumber':2}})
             send({'method':'v4/telemetry/event','params':{'sessionId':f's-{session}',
-                  'turnId':f't-{session}','kind':'turn.started','eventSeq':1}})
+                  'turnId':f't-{prompt_count}','kind':'turn.started','eventSeq':1}})
         event('turn.started',1,{'inputId':ident})
         if case == 'unmounted-stream':
             event('model.streaming', 2, {'kind': 'tool_input_start', 'toolCallId': 'page',
                   'toolName': snapshot_name})
             continue
         if case.startswith('snapshot-'):
+            send({'id':f'reply-language-{prompt_count}','method':'session/readReplyLanguage',
+                  'params':{'sessionId':f's-{session}'}})
+            lang_reply = json.loads(sys.stdin.readline())
+            assert lang_reply['error']['code'] == -32601
             seq = 1
-            for call_id, args in (('page', {'limit': 5}), ('error', {'offset': 999})):
-                name = 'rogue_tool' if snapshot_fault == 'rogue' else snapshot_name
+            calls = [('page', 'query_task', {'limit': 5}), ('error', 'query_task', {'offset': 999})]
+            if not snapshot_fault:
+                decision = {"buddyId": None, "domainNodeId": None, "taskType": "change",
+                            "note": "fixture decision",
+                            "evidence": [{"kind": "modelProfile", "ref": "fixture profile"}]}
+                args = decision
+                if case == 'snapshot-route':
+                    args['buddyId'] = 'legal'
+                calls.extend([('rejected', 'submit_decision', {'evidence': [{'kind': 'tool'}]}),
+                              ('submitted', 'submit_decision', args)])
+            for call_id, bare_name, args in calls:
+                name = 'rogue_tool' if snapshot_fault == 'rogue' else 'mcp__hey_my_buddy_snapshot__' + bare_name
                 tool = {'toolCallId': call_id, 'toolName': name}
                 start = {'kind': 'tool_input_start', **tool}
                 if snapshot_fault == 'child':
@@ -184,7 +212,7 @@ for line in sys.stdin:
                       'delta': json.dumps(args)})
                 event('model.streaming', seq + 3, {'kind': 'tool_input_end', 'toolCallId': call_id})
                 event('model.streaming', seq + 4, {'kind': 'tool_call', **tool, 'input': args, 'done': False})
-                root = {'sessionId': f's-{session}', 'turnId': f't-{session}'}
+                root = {'sessionId': f's-{session}', 'turnId': f't-{prompt_count}'}
                 send({'method': 'v4/telemetry/model-request-metrics', 'params': {**root, 'kind': 'model.request.metrics'}})
                 send({'method': 'v4/conversation/contextCompositionChanged', 'params': {**root}})
                 event('session.updated', seq + 5, {'stopReason': 'tool-calls', 'toolCallCount': 1})
@@ -199,7 +227,7 @@ for line in sys.stdin:
                     send({'method': 'v4/telemetry/event', 'params': {
                         **root, **tool, 'kind': 'permission.lifecycle', 'phase': 'requested',
                         'eventSeq': seq + 3}})
-                reply = service.mcp_call('query_task', args)
+                reply = service.mcp_call(bare_name, args)
                 send({'method': 'v4/telemetry/event', 'params': {
                     **root, **tool, 'kind': 'tool.lifecycle', 'phase': 'completed', 'eventSeq': seq + 4}})
                 prefix = 'MCP tool returned an error:' + chr(10) if reply['isError'] else ''
@@ -210,22 +238,13 @@ for line in sys.stdin:
                 seq += 8
             send({'method': 'v4/telemetry/event', 'params': {
                 **root, 'kind': 'turn.terminal', 'eventSeq': seq,
-                'toolCallCount': 3 if snapshot_fault == 'count' else 2}})
-            if case == 'snapshot-route':
-                answer = '{"buddyId":"legal","domainNodeId":null,"taskType":"change","note":"fixture","evidence":[]}'
-            elif session == 1:
-                answer = 'wrong'
-            elif snapshot_scope == 'read':
-                answer = '{"buddyId":null,"domainNodeId":null,"taskType":"change","note":"fixture","evidence":[]}'
-            else:
-                answer = '{"choice":"a"}'
-            event('turn.completed', seq + 1, {'resultType': 'success', 'inputId': ident, 'response': answer,
-                  'toolCalls': 2})
+                'toolCallCount': 3 if snapshot_fault == 'count' else len(calls)}})
+            event('turn.completed', seq + 1, {'resultType': 'success', 'inputId': ident, 'toolCalls': len(calls)})
             send({'method':'state.updated','params':{'sessionId':f's-{session}','reason':'prompt_completed'}})
             continue
         if case in ('usage-quota', 'usage-projection-quota', 'usage-correct-quota'):
-            send({'method':'v4/telemetry/event','params':{'version':1,'eventId':f'usage-{session}',
-                  'eventSeq':3,'sessionId':f's-{session}','turnId':f't-{session}',
+            send({'method':'v4/telemetry/event','params':{'version':1,'eventId':f'usage-{prompt_count}',
+                  'eventSeq':3,'sessionId':f's-{session}','turnId':f't-{prompt_count}',
                   'kind':'usage.delta','inputTokens':12,'outputTokens':3,'totalTokens':15,
                   'reasoningTokens':1,'cacheReadTokens':2,'cacheWriteTokens':1}})
         if case == 'native-stream':
@@ -247,10 +266,10 @@ for line in sys.stdin:
                   'params':{'sessionId':f's-{session}','providerId':'fixture-account'}})
             time.sleep(30)
         if case in ('usage-quota', 'usage-projection-quota', 'quota-before',
-                    'quota-truncated', 'quota-read-error') or case == 'usage-correct-quota' and session == 2:
+                    'quota-truncated', 'quota-read-error') or case in ('usage-correct-quota', 'correct-quota-before') and prompt_count == 2:
             if case == 'usage-projection-quota':
                 send({'method':'computer-use/operation-event','params':{'sessionId':f's-{session}',
-                      'turnId':f't-{session}','kind':'turn-failed','sequenceNumber':2}})
+                      'turnId':f't-{prompt_count}','kind':'turn-failed','sequenceNumber':2}})
             event('turn.failed',2,{'inputId':ident, 'turnPhase':'execute', 'error':{
                 'type':'AiSdkModelAdapterError','code':'model_rate_limited','retryable':False,
                 'message':'private-test-secret', 'attribution':{'source':'provider', 'reason':'rate_limited', 'errorPhase':'stream',
@@ -272,13 +291,15 @@ for line in sys.stdin:
         elif case == 'truncated':
             sys.exit(0)
         else:
-            answer = ('bad JSON' if case in ('correct', 'usage-correct', 'usage-correct-quota', 'preference-correct') and session == 1 else
+            answer = ('bad JSON' if case in ('correct', 'correct-close-fail', 'usage-correct', 'usage-correct-quota',
+                                            'usage-correct-lost-cursor', 'correct-quota-before',
+                                            'preference-correct') and prompt_count == 1 else
                       '{"choice":"b"}' if case == 'enum' else '{"choice":"a"}')
             if case == 'native-stream':
                 send({'method':'computer-use/operation-event','params':{'sessionId':f's-{session}',
-                      'turnId':f't-{session}','kind':'turn-completed','sequenceNumber':12}})
+                      'turnId':f't-{prompt_count}','kind':'turn-completed','sequenceNumber':12}})
                 send({'method':'v4/telemetry/event','params':{'sessionId':f's-{session}',
-                      'turnId':f't-{session}','kind':'turn.terminal','eventSeq':9,'toolCallCount':0}})
+                      'turnId':f't-{prompt_count}','kind':'turn.terminal','eventSeq':9,'toolCallCount':0}})
             event('turn.completed',6 if case == 'native-stream' else 2,{'inputId':ident,'resultType':'success','response':answer})
             send({'method':'state.updated','params':{'sessionId':f's-{session}','reason':'prompt_completed'}})
 '''
@@ -373,6 +394,35 @@ class ProjectionTests(unittest.TestCase):
                     fragment = frame({"kind": kind, "toolCallId": "call", "toolName": None},
                                      kind="model.streaming")
                     self.assertTrue(facts.explains_tool_frame(fragment, read=read))
+
+    def test_only_mounted_call_arguments_are_opaque_to_tool_marker_detection(self):
+        from copy import deepcopy
+        from hey_my_buddy.buddy.harnesses.zcode.native_run import _Classifier, _RunFacts
+
+        name = "mcp__hey_my_buddy_snapshot__query_task"
+        facts = ZcodeToolFacts(dict(BINDING), state_dir=self.state_dir, session_tools=(name,))
+        facts.add_root("s-1", "t-1")
+        for event_type, phase in (("model.streaming", "tool_call"), ("tool.updated", "scheduled")):
+            for slot in ("input", "arguments"):
+                call = {"kind": phase, "toolCallId": "call", "toolName": name,
+                        slot: {"evidence": [{"kind": "tool", "toolCallId": "model-data"}]}}
+                message = frame(call, kind=event_type)
+                facts.observe(message)
+                for where, extra in ((None, {}), ("outer", {"toolCallId": "hidden"}),
+                                     ("params", {"extra": {"type": "tool.unrecognized"}}),
+                                     ("payload", {"extra": {"childToolCallId": "child"}}),
+                                     ("payload", {"toolCallIds": ["unknown"]})):
+                    with self.subTest(event_type=event_type, slot=slot, where=where, extra=extra):
+                        candidate = deepcopy(message)
+                        envelope = {"outer": candidate, "params": candidate["params"],
+                                    "payload": candidate["params"]["payload"]}
+                        if where is not None:
+                            envelope[where].update(extra)
+                        run_facts = _RunFacts()
+                        classifier = _Classifier(run_facts)
+                        if not facts.explains_tool_frame(candidate, read=False):
+                            classifier.observe(candidate)
+                        self.assertEqual(run_facts.markers, int(where is not None))
 
     def test_metadata_start_counts_for_the_observer_but_still_requires_a_canonical_start(self):
         name = "mcp__hey_my_buddy_snapshot__query_task"
@@ -727,13 +777,36 @@ class ProjectionOrderingTests(unittest.TestCase):
 
     def chain(self, facts: ZcodeToolFacts):
         from hey_my_buddy.buddy.harnesses.zcode import native_run
-        from hey_my_buddy.buddy.roles.run_observers import FastCorrection
+        from hey_my_buddy.buddy.roles.run_observers import NoToolObserver
         run_facts = native_run._RunFacts()
         classifier = native_run._Classifier(run_facts)
         classifier.admitted = True
-        protocol = native_run.NoToolProtocol("s-1", "input", facts)
-        correction = FastCorrection({"type": "object"}, "base prompt")
+        protocol = native_run.NoToolProtocol("s-1", facts)
+        protocol.start_prompt("input")
+        correction = NoToolObserver()
         return protocol, classifier, run_facts, correction
+
+    def test_correction_preserves_subscription_sequence_and_requires_settlement(self):
+        from hey_my_buddy.buddy.harnesses.zcode.protocol import NativeError
+
+        facts = self.facts()
+        protocol, _, _, _ = self.chain(facts)
+        protocol.observe(frame({"inputId": "input"}, seq=5, kind="turn.started"), 1)
+        protocol.observe(frame({"inputId": "input", "resultType": "success", "response": "old"},
+                               seq=6, kind="turn.completed"), 2)
+        with self.assertRaisesRegex(NativeError, "requires a settled turn"):
+            protocol.start_prompt("next-input")
+        protocol.observe({"method": "state.updated",
+                          "params": {"sessionId": "s-1", "reason": "prompt_completed"}}, 3)
+        protocol.start_prompt("next-input")
+        with self.assertRaisesRegex(NativeError, "event order"):
+            protocol.observe(frame({"inputId": "next-input"}, turn="t-2", seq=6, kind="turn.started"), 4)
+        self.assertIsNone(protocol.raw_answer)
+        self.assertFalse(protocol.completed)
+        self.assertFalse(protocol.settled)
+        protocol.observe(frame({"inputId": "next-input"}, turn="t-2", seq=7, kind="turn.started"), 5)
+        self.assertEqual(protocol.events, 3)
+        self.assertEqual(facts.roots, [ROOT, {"sessionId": "s-1", "turnId": "t-2"}])
 
     def test_rejected_tool_frames_are_projected_before_the_no_tool_refusal(self):
         for payload, session in (({"kind": "scheduled", "toolCallId": "c-1", "toolName": "shell"}, "s-1"),
@@ -823,7 +896,8 @@ class ProjectionOrderingTests(unittest.TestCase):
         run_facts = native_run._RunFacts()
         classifier = native_run._Classifier(run_facts)
         classifier.admitted = True
-        protocol = native_run.NoToolProtocol("s-1", "input", facts)
+        protocol = native_run.NoToolProtocol("s-1", facts)
+        protocol.start_prompt("input")
         state = native_run._RunState()
         conn = mock.Mock()
         conn.messages = py_queue.Queue()
@@ -908,17 +982,6 @@ class NoToolReceiptWiringTests(FakeAppServerTests):
         self.assertEqual(outcome.result["usage"]["toolCalls"], 0)
         self.assertIsNone(tool_evidence.judge_tool_evidence(package, "none", state_dir=self.state_dir))
 
-    def test_format_correction_accumulates_roots_counts_and_one_stream(self):
-        outcome = self.execute("correct")
-        self.assertEqual(outcome.status, "ok", outcome.to_report())
-        package = outcome.result["toolEvidence"]
-        self.assertEqual(package["nativeIdentity"], [{"sessionId": "s-1", "turnId": "t-1"},
-                                                     {"sessionId": "s-2", "turnId": "t-2"}])
-        self.assertEqual(package["toolCalls"], 0)
-        self.assertTrue(package["streamComplete"])
-        self.assertEqual(outcome.result["correctionCount"], 1)
-        self.assertIn(outcome.result["nativeIdentity"], package["nativeIdentity"])
-
     def test_tool_call_receipt_keeps_the_fact_and_fails_the_judge(self):
         outcome = self.execute("tool")
         self.assertEqual(outcome.status, "failed")
@@ -986,7 +1049,7 @@ class NoToolReceiptWiringTests(FakeAppServerTests):
             PrivateStatePaths, RunBudget, RunBuddy, RunIdentity, RunRequest,
         )
         from hey_my_buddy.buddy.harnesses.zcode import native_run
-        from hey_my_buddy.buddy.roles.run_observers import FastCorrection
+        from hey_my_buddy.buddy.roles.run_observers import NoToolObserver
         from hey_my_buddy.buddy.roles.structured_call import structured_prompt
 
         prompt = structured_prompt("Choose a buddy", SCHEMA)
@@ -1005,15 +1068,15 @@ class NoToolReceiptWiringTests(FakeAppServerTests):
         expired_at_prompt = []
         original_pump = native_run.NativeConnection._pump
 
-        def pump(connection):
+        def pump(connection, wait_seconds):
             if not expired_at_prompt and ready.exists() and ready.read_text(encoding="utf-8"):
                 expired_at_prompt.append(True)
                 connection.deadline = time.monotonic() - 1
-            return original_pump(connection)
+            return original_pump(connection, wait_seconds)
 
         with mock.patch.dict(os.environ, {**self.environment, "HMB_ZCODE_TEST_CASE": "timeout"}, clear=True), \
                 mock.patch.object(native_run.NativeConnection, "_pump", pump):
-            result = native_run.run(request, observer=FastCorrection(SCHEMA, prompt).observer,
+            result = native_run.run(request, observer=NoToolObserver().observer,
                                     services=None, cancelled=lambda: False)
 
         self.assertTrue(expired_at_prompt, "fake native turn never received the prompt")
@@ -1025,6 +1088,52 @@ class NoToolReceiptWiringTests(FakeAppServerTests):
         self.assertEqual(list(tool_evidence.read_tool_calls(package, state_dir=self.state_dir)), [])
         self.assertFalse(package["streamComplete"])
         self.assertEqual(package["toolCalls"], 0)
+
+    def test_terminal_drain_rejects_outer_tool_marker_and_streamed_arguments_preserve_input(self):
+        from hey_my_buddy.buddy.harnesses.zcode.session_content import ZcodeSessionProjector
+        from hey_my_buddy.buddy.harnesses.zcode.tool_evidence import ZcodeToolFacts
+        from hey_my_buddy.buddy.harnesses.session_record import SessionRecord
+
+        submit = "mcp__hey_my_buddy_snapshot__submit_decision"
+        facts = ZcodeToolFacts({"harness": "zcode", "taskId": "t", "attemptId": "a", "generation": 1},
+                               state_dir=self.state_dir, session_tools=(submit,))
+        facts.add_root("s-1", "t-1")
+        args = {"buddyId": None, "domainNodeId": None, "taskType": "change", "note": "ok", "evidence": []}
+        streamed = {"method": "session/event", "params": {
+            "sessionId": "s-1", "turnId": "t-1", "type": "model.streaming",
+            "payload": {"kind": "tool_call", "toolCallId": "c-1", "toolName": submit, "arguments": args}}}
+        scheduled = {"method": "session/event", "params": {
+            "sessionId": "s-1", "turnId": "t-1", "type": "tool.updated",
+            "payload": {"kind": "scheduled", "toolCallId": "c-1", "toolName": submit, "inputOmitted": True}}}
+        facts.observe(streamed)
+        facts.observe(scheduled)
+        rows = facts.snapshot_calls.calls()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["arguments"], args)
+
+        class Recorder:
+            def __init__(self):
+                self.events = []
+
+            def append(self, item):
+                self.events.append(item)
+
+        record = Recorder()
+        projector = ZcodeSessionProjector(record)
+        projector.start_prompt("s-1", "in-1", "prompt", "inv-1")
+        projector.observe_notification({"method": "session/event", "params": {
+            "sessionId": "s-1", "turnId": "t-1", "type": "turn.started", "payload": {"inputId": "in-1"}}})
+        projector.observe_notification(streamed)
+        projector.observe_notification(scheduled)
+        tool_calls = [item for item in record.events if getattr(item, "tool_call_id", None) == "c-1"]
+        self.assertEqual(len(tool_calls), 1)
+        self.assertEqual(tool_calls[0].raw_input, args)
+
+        clean_terminal = {"method": "v4/telemetry/event", "params": {
+            "sessionId": "s-1", "turnId": "t-1", "kind": "turn.terminal", "toolCallCount": 1}}
+        smuggled_terminal = {**clean_terminal, "toolCallId": "hidden-call"}
+        self.assertTrue(facts.explains_terminal_metadata(clean_terminal, read=False))
+        self.assertFalse(facts.explains_terminal_metadata(smuggled_terminal, read=False))
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -18,27 +18,142 @@ unchanged without freezing state that must expire.
 from __future__ import annotations
 
 import json
+import math
 import time as _time
 from urllib.parse import urlsplit
 
 from ..blackboard.routing.evidence import kind_domain_statistics
 from ..blackboard.routing.maintenance_data import pending_count
 from ..protocol.reasons import reason_from_json
+from ..protocol.c4_relay import cached_c4_status
 
 
-def node_network_view(status: dict) -> dict:
-    """Expose the relay state and bridge origin without credentials or peer routes."""
-    bridge = None
-    if status.get("bridgeUrl"):
-        try:
-            url = urlsplit(status["bridgeUrl"])
-            if url.scheme in {"http", "https"} and url.hostname:
-                bridge = f"{url.scheme}://{url.netloc.rsplit('@', 1)[-1]}"
-        except ValueError:
-            pass
+_UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+
+def _selected_path(peer: dict) -> dict | None:
+    """Extract the active transport path from real c4 0.9.0-rc.8+ /_peers connection telemetry."""
+    connections = peer.get("connections")
+    if not isinstance(connections, list):
+        return None
+    candidates = []
+    for connection in connections:
+        if not isinstance(connection, dict):
+            continue
+        paths = connection.get("paths")
+        if not isinstance(paths, list):
+            continue
+        lane = connection.get("lane")
+        stats = connection.get("stats") if isinstance(connection.get("stats"), dict) else {}
+        for path in paths:
+            if isinstance(path, dict) and path.get("selected") is True:
+                candidates.append((lane, path, stats))
+    if not candidates:
+        return None
+
+    def number(raw: dict, name: str):
+        value = raw.get(name)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if value >= 0 and (isinstance(value, int) or math.isfinite(value)):
+                return value
+        return None
+
+    def priority(item: tuple[str | None, dict, dict]):
+        lane, raw, _ = item
+        kind = raw.get("kind") or ""
+        rtt = number(raw, "rtt_ms")
+        return (
+            0 if lane == "data" else 1,
+            0 if isinstance(kind, str) and kind.startswith("direct") else 1,
+            rtt if rtt is not None else float("inf"),
+        )
+
+    _, best_path, best_stats = min(candidates, key=priority)
+    raw_kind = best_path.get("kind")
     return {
-        "configured": status["configured"], "state": "online" if status["running"] else "offline",
-        "boardId": status["boardId"], "relayId": status["relayId"], "bridgeUrl": bridge,
+        "kind": raw_kind.strip() if isinstance(raw_kind, str) and raw_kind.strip() else None,
+        "rttMs": number(best_path, "rtt_ms"),
+        "sentBytes": number(best_stats, "udp_tx_bytes"),
+        "receivedBytes": number(best_stats, "udp_rx_bytes"),
+    }
+
+
+def _live_peers(status: dict) -> list[dict]:
+    import re
+    peers = []
+    for peer in status.get("peers") or []:
+        if not isinstance(peer, dict):
+            continue
+        relay_id = peer.get("relay_id") or peer.get("relayId")
+        node_id = None
+        if isinstance(relay_id, str) and relay_id.startswith("hmb-node-"):
+            candidate = relay_id.removeprefix("hmb-node-")
+            if re.fullmatch(_UUID_PATTERN, candidate):
+                node_id = candidate
+        route_count = peer.get("route_count", peer.get("routeCount", 0))
+        peers.append({
+            "relayId": relay_id,
+            "nodeId": node_id,
+            "status": peer.get("status"),
+            "routeCount": route_count if isinstance(route_count, int) and not isinstance(route_count, bool) else 0,
+            "selectedPath": _selected_path(peer),
+        })
+    return peers
+
+
+def bridge_views(statuses: list[dict]) -> list[dict]:
+    views = []
+    for status in statuses:
+        bridge = None
+        if status.get('bridgeUrl'):
+            try:
+                url = urlsplit(status['bridgeUrl'])
+                if url.scheme in {'http', 'https'} and url.hostname:
+                    bridge = f"{url.scheme}://{url.netloc.rsplit('@', 1)[-1]}"
+            except ValueError:
+                pass
+        views.append({'bridgeId': status['bridgeId'], 'label': status.get('label'),
+                      'configured': status['configured'], 'state': status['state'], 'bridgeUrl': bridge,
+                      'relayId': status['relayId'], 'seedUrl': status.get('seedUrl'),
+                      'peers': _live_peers(status), 'lastError': status.get('lastError')})
+    return views
+
+
+def nodes_live(service) -> dict:
+    """The independent live node/topology read surface; no board cursor or cache."""
+    status = service.network_status()
+    network = getattr(service, "network", None)
+    mesh = getattr(network, "mesh", None)
+    scheduler = getattr(network, "scheduler", None)
+    bridges = bridge_views(status['bridges'])
+    probe = cached_c4_status()
+    local_node = getattr(service, "node", None) or getattr(service.store, "local_node", None)
+    inbound_peers = []
+    inbound_executions = []
+    workspace_root = getattr(local_node, "workspace_root", None)
+    if local_node is not None:
+        if callable(getattr(local_node, "list_inbound_peers", None)):
+            inbound_peers = local_node.list_inbound_peers()
+        if callable(getattr(local_node, "list_inbound_attempts", None)):
+            inbound_executions = local_node.list_inbound_attempts(limit=100)
+    from ..blackboard.store.store import BoardStore
+    with service.store.db.read() as connection:
+        active = {
+            row["node_id"]: row["count"] for row in connection.execute(
+                "SELECT a.node_id, COUNT(*) AS count FROM attempts a"
+                " JOIN execution_nodes n ON n.node_id=a.node_id AND n.trust_state='active'"
+                f" WHERE {BoardStore.UNRESOLVED_SQL} GROUP BY a.node_id")
+        }
+    return {
+        "boardId": status['boardId'],
+        "bridges": bridges,
+        "c4": {key: probe[key] for key in ('available', 'version', 'pinnedVersion', 'minimumVersion', 'source')},
+        "inboundPeers": inbound_peers,
+        "inboundExecutions": inbound_executions,
+        "activeExecutionsByNode": active,
+        "activeInvites": mesh.active_invites() if mesh is not None else [],
+        "authRevokedNodeIds": scheduler.auth_revoked_node_ids() if scheduler is not None else [],
+        "workspaceRoot": workspace_root() if callable(workspace_root) else None,
     }
 
 
@@ -117,7 +232,9 @@ def _previous_groups(connection) -> dict[tuple[str, str, str], list[dict]]:
 def _kind_evaluations(connection) -> list[dict]:
     from ..blackboard.evaluation.models import CURRENT_CORRESPONDENCES, model_view
     kinds = [dict(row) for row in connection.execute(
-        'SELECT b.harness,m.model_id,b.effort FROM buddies b JOIN (' + CURRENT_CORRESPONDENCES + ') m'
+        'SELECT b.harness,m.model_id,b.effort FROM buddies b'
+        " JOIN execution_nodes n ON n.node_id=b.node_id AND n.trust_state='active'"
+        ' JOIN (' + CURRENT_CORRESPONDENCES + ') m'
         ' ON m.node_id=b.node_id AND m.harness=b.harness AND m.provider=b.provider AND m.model=b.model'
         ' UNION SELECT harness,model_id,effort FROM kind_statistics'
         ' UNION SELECT harness,model_id,effort FROM kind_summaries ORDER BY harness,model_id,effort')]
@@ -168,7 +285,7 @@ def console_snapshot_projection(service, *, clock=_time.time) -> tuple[dict, flo
         node["nodeId"]: projection["harnesses"] if node["isLocal"] else service.harnesses.all(node_id=node["nodeId"])
         for node in projection["executionNodes"] if node["trustState"] == "active"
     }
-    projection["nodeNetwork"] = node_network_view(service.network_status())
+    projection["bridges"] = bridge_views(service.network_status()['bridges'])
     projection["routingHealth"] = service.decisions.health_summary()
     projection["capabilities"] = service.evaluation.capabilities()
     projection["reminderSettings"] = service.reminder_settings_view()

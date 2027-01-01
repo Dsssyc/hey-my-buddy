@@ -10,14 +10,15 @@ import { SessionBlocks, CallSummary } from "./SessionBlocks";
 import { Answer } from "./Answer";
 import { MessageResponse } from "./Markdown";
 import { HighlightedCode } from "./MarkdownCode";
-import { parseSession, records } from "./types";
+import { parseSession, records, type SessionPage } from "./types";
 import { sessionBlocks } from "./blocks";
 import { sessionRows, toolObject, displayPath, unwrappedCommand, taskExcerpt, answerContent, markerBody, commandFirstLine, groupStatus } from "./rows";
 
 const project = "/home/worker/project";
 const tool = (id: string, kind = "read", extra = {}) => ({ sessionUpdate: "tool_call", toolCallId: id, title: id, kind, status: "completed", ...extra });
 const message = (text: string, extra = {}) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...extra });
-const rows = (updates: unknown[]) => sessionRows(sessionBlocks(records(parseSession({ state: "ended", stopped: null, coverage: fixtureCoverage, before: 0, after: 10, hasEarlier: false, events: updates.map(update => ({ sessionId: "attempt", update })) }))));
+const rows = (updates: unknown[], acceptedDecision?: SessionPage["acceptedDecision"], state: SessionPage["state"] = "ended") =>
+  sessionRows(sessionBlocks(records(parseSession({ state, stopped: null, coverage: fixtureCoverage, before: 0, after: 10, hasEarlier: false, events: updates.map(update => ({ sessionId: "attempt", update })) }))), acceptedDecision, state);
 afterEach(cleanup);
 
 describe("session rows", () => {
@@ -58,12 +59,80 @@ describe("session rows", () => {
     expect(taskExcerpt("# Title\n\nFirst\nSecond\nThird")).toEqual({ title: "Title", opening: "First\nSecond" });
   });
   it("uses native StructuredOutput outcome as the answer instead of the interim note", () => {
-    const outcome = { summary: "Complete", remaining: [], request: null };
+    const outcome = { disposition: "completed", summary: "Complete", needed: null };
     const result = rows([message("I found the source"), tool("finish", "other", { title: "StructuredOutput", rawInput: { outcome } }), { sessionUpdate: "tool_call_update", toolCallId: "finish", status: "in_progress" }, { sessionUpdate: "tool_call_update", toolCallId: "finish", status: "completed" }]);
     expect(result.map(row => row.type)).toEqual(["note", "answer"]);
     expect(result[1]).toMatchObject({ content: { format: "fields", value: outcome } });
     expect(answerContent(' {"buddyId":null,"note":"No candidate","evidence":[]} ')).toMatchObject({ format: "fields", value: { buddyId: null } });
     expect(answerContent("ordinary prose")).toEqual({ format: "markdown", text: "ordinary prose" });
+  });
+  it("shows the verified submission between the failed attempt and the closing note", () => {
+    const decision = { buddyId: "chosen", note: "Fits", evidence: [{ kind: "modelProfile", ref: "fixture-model" }] };
+    const title = "submit_decision";
+    const result = rows([
+      tool("rejected", "other", { title, status: "failed" }),
+      tool("accepted", "other", { title, rawInput: { arguments: { note: "Native input" } } }),
+      message("Done."),
+    ], { callId: "accepted", decision });
+    expect(result.map(row => row.type)).toEqual(["tool", "answer", "note"]);
+    expect(result[0]).toMatchObject({ tool: { update: { status: "failed" } } });
+    expect(result[1]).toEqual({ type: "answer", key: "tool:accepted", content: { format: "fields", value: decision },
+      copyText: JSON.stringify(decision, null, 2) });
+    expect(result[2]).toMatchObject({ message: { update: { content: { text: "Done." } } } });
+  });
+  it("matches the Antigravity title by call ID and retains the rejected duplicate", () => {
+    const decision = { buddyId: null, note: "Abstain" };
+    const result = rows([
+      tool("accepted", "other", { title: "Submit a routing decision" }),
+      tool("duplicate", "other", { title: "mcp_hey_my_buddy_snapshot_submit_decision",
+        rawOutput: { response: { error: { code: "decision-already-accepted" } } } }),
+      message("Done."),
+    ], { callId: "accepted", decision });
+    expect(result.map(row => row.type)).toEqual(["answer", "tool", "note"]);
+    expect(result[0]).toMatchObject({ key: "tool:accepted", content: { format: "fields", value: decision } });
+    expect(result[1]).toMatchObject({ key: "tool:duplicate", tool: { update: { status: "failed" } } });
+  });
+  const fallbackDecision = { buddyId: "chosen", note: "Fits" };
+  it.each([fallbackDecision, JSON.stringify(fallbackDecision)])("decodes Codex arguments during a running session only with an explicit acceptance receipt", argumentsValue => {
+    const text = JSON.stringify({ response: { data: { accepted: true } } });
+    const result = rows([
+      tool("accepted", "other", { title: "submit_decision", rawInput: { arguments: argumentsValue },
+        rawOutput: { result: { success: true, contentItems: [{ type: "inputText", text }] } } }),
+      message("Done."),
+    ], undefined, "running");
+    expect(result.map(row => row.type)).toEqual(["answer", "note"]);
+    expect(result[0]).toMatchObject({ content: { format: "fields", value: fallbackDecision } });
+    const endedUnverified = rows([
+      tool("accepted", "other", { title: "submit_decision", rawInput: { arguments: argumentsValue },
+        rawOutput: { result: { success: true, contentItems: [{ type: "inputText", text }] } } }),
+      message("Done."),
+    ], undefined, "ended");
+    expect(endedUnverified.map(row => row.type)).toEqual(["tool", "note"]);
+    const wrappedAgy = rows([
+      tool("accepted", "other", { title: "MCP Tool submit_decision",
+        rawInput: { ServerName: "hey_my_buddy_snapshot", ToolName: "submit_decision", Arguments: argumentsValue },
+        rawOutput: { response: { data: { accepted: true } } } }),
+      message("Done."),
+    ], undefined, "running");
+    expect(wrappedAgy.map(row => row.type)).toEqual(["answer", "note"]);
+    expect(wrappedAgy[0]).toMatchObject({ content: { format: "fields", value: fallbackDecision } });
+  });
+  it("keeps wrapped ZCode errors and calls without a usable acceptance receipt out of the answer", () => {
+    const title = "mcp__hey_my_buddy_snapshot__submit_decision";
+    const content = [{ type: "text", text: JSON.stringify({ response: { error: { code: "answer-shape" } } }) }];
+    const result = rows([
+      tool("rejected", "other", { title, rawInput: fallbackDecision, rawOutput: { success: true, content } }),
+      tool("no-receipt", "other", { title, rawInput: fallbackDecision, rawOutput: { success: true } }),
+      tool("failed", "other", { title, status: "failed", rawInput: fallbackDecision,
+        rawOutput: { response: { data: { accepted: true } } } }),
+      message("Done."),
+    ]);
+    expect(result.map(row => row.type)).toEqual(["calls", "note"]);
+    expect(result[0]).toMatchObject({ failed: 2, items: [
+      { key: "tool:rejected", update: { status: "failed" } },
+      { key: "tool:no-receipt", update: { status: "completed" } },
+      { key: "tool:failed", update: { status: "failed" } },
+    ] });
   });
   it("keeps diff markers collapsed and renders their literal body as diff code, never Markdown", async () => {
     const text = "[turn/diff/updated]\ndiff --git a/test.py b/test.py\n--- a/test.py\n+++ b/test.py\n@@ -1 +1 @@\n- old\n+ **literal** <img src=x>";

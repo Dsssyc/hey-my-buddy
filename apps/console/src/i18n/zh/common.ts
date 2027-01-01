@@ -2,6 +2,7 @@
 /** Text shared by data reads and snapshot labels across pages. */
 export default {
   error: {
+    autostart: "登录自启状态无法识别，请刷新后重试。",
     codes: {
       REVISION_CONFLICT: "记录已更新；请刷新核对后重试。", CONFLICT: "记录冲突；请刷新核对后重试。", FORBIDDEN: "无操作权限；请重新打开控制台。",
       STALE_GENERATION: "操作资格已失效；请刷新核对负责人。", SHUTDOWN_UNCONFIRMED: "停止未确认；请稍后核对再重试。",

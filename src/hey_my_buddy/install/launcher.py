@@ -15,6 +15,17 @@ import re
 import sys
 import tempfile
 
+if __name__ == '__main__':
+    # Absolute script execution makes this package's upgrade bootstrap independent
+    # of inherited PYTHONPATH or an older runtime pin.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from hey_my_buddy.environment import (
+    WINDOWS_BASIC_ENVIRONMENT_KEYS,
+    allowlisted_environment,
+    merge_environment,
+)
+
 LAUNCH_KEYS = {'HMB_MAX_CONCURRENT': (1, 32)}
 HOST_INTERNAL_KEYS = frozenset({
     'HMB_RUNTIME', 'HMB_RUNTIME_IDENTITY',
@@ -29,10 +40,8 @@ HOST_INTERNAL_KEYS = frozenset({
 #: authentication stays with each harness's own native configuration directory.
 SERVICE_ENVIRONMENT_KEYS = frozenset({
     # Process basics every child, native harness and interpreter needs.
-    'HOME', 'PATH', 'USER', 'LOGNAME', 'USERNAME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
-    'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
-    'SystemDrive', 'SystemRoot', 'SYSTEMROOT', 'windir', 'COMSPEC', 'PATHEXT',
-    'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS',
+    'HOME', 'PATH', 'USER', 'LOGNAME', 'USERNAME',
+    *WINDOWS_BASIC_ENVIRONMENT_KEYS,
     'TMPDIR', 'TMP', 'TEMP',
     'LANG', 'LANGUAGE', 'TERM', 'COLORTERM',
     'LC_ALL', 'LC_CTYPE', 'LC_MESSAGES', 'LC_COLLATE', 'LC_NUMERIC', 'LC_TIME',
@@ -186,22 +195,25 @@ def write_active_runtime(state: Path, target: Path, settings: dict[str, str] | N
 
 
 def entry_modules(target: Path) -> dict[str, str]:
-    """The entry modules of a materialized runtime's *own* package layout.
-
-    The lookup reads only the target's shipped ``src`` tree, so a coordinator
-    addresses only the current package layout. An unrecognized target fails
-    explicitly. This runs in the
-    system-Python bootstrap, so the shared table is imported lazily: the module
-    top level stays stdlib-only and works when the launcher is executed
-    directly as a script, before any package dependency exists.
-    """
+    """Read the target runtime's literal entry table without importing it."""
+    import ast
     from hey_my_buddy.errors import BoardError
-    from hey_my_buddy.install.entrypoints import COORDINATED_ROLES, ENTRY_MODULES
-    if not (target / 'src' / 'hey_my_buddy').is_dir():
-        raise BoardError('RUNTIME_LAYOUT_UNKNOWN',
-                         'The runtime ships no single package layout this coordinator can address',
-                         runtimeDir=str(target), known=sorted(ENTRY_MODULES))
-    return {role: ENTRY_MODULES['hey_my_buddy'][role] for role in COORDINATED_ROLES}
+
+    path = target / 'src' / 'hey_my_buddy' / 'install' / 'entrypoints.py'
+    try:
+        tree = ast.parse(path.read_bytes())
+        assignment, = (statement for statement in tree.body if isinstance(statement, ast.Assign)
+                       and any(isinstance(name, ast.Name) and name.id == 'ENTRY_MODULES'
+                               for name in statement.targets))
+        modules = ast.literal_eval(assignment.value)['hey_my_buddy']
+        selected = {role: modules[role] for role in ('client', 'daemon', 'cli')}
+        if not all(isinstance(module, str) and all(part.isidentifier() for part in module.split('.'))
+                   for module in selected.values()):
+            raise ValueError('invalid module name')
+        return selected
+    except (OSError, SyntaxError, KeyError, TypeError, ValueError) as error:
+        raise BoardError('RUNTIME_LAYOUT_UNKNOWN', 'Runtime entry modules could not be read',
+                         runtimeDir=str(target)) from error
 
 
 def selected_runtime(state: Path, *, allow_overrides: bool = True) -> Path | None:
@@ -245,7 +257,7 @@ def service_environment(overrides: dict[str, str] | None = None) -> dict[str, st
     allowed = SERVICE_ENVIRONMENT_KEYS
     if os.environ.get('HMB_DEV_SOURCE') == '1':
         allowed = allowed | DEVELOPMENT_ENVIRONMENT_KEYS
-    environment = {key: value for key, value in os.environ.items() if key in allowed}
+    environment = allowlisted_environment(os.environ, allowed)
     if 'HMB_CHECKS_TMPDIR' in os.environ or 'PYTEST_CURRENT_TEST' in os.environ:
         environment.setdefault('HMB_DISABLE_PYPI_CHECK', '1')
     if 'PATH' in environment and sys.prefix != sys.base_prefix:
@@ -254,7 +266,7 @@ def service_environment(overrides: dict[str, str] | None = None) -> dict[str, st
             entry for entry in environment['PATH'].split(os.pathsep)
             if os.path.normcase(os.path.abspath(entry)) != os.path.normcase(os.path.abspath(executable_directory)))
     if overrides:
-        environment.update(overrides)
+        merge_environment(environment, overrides)
     return environment
 
 
@@ -310,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8", newline="\n")
     args = list(sys.argv[1:] if argv is None else argv)
+    state = None
     try:
         clean_host_environment()
         from hey_my_buddy.home import default_state_dir
@@ -326,8 +339,15 @@ def main(argv: list[str] | None = None) -> int:
                 raise BoardError('UPGRADE_IN_PROGRESS', 'Installation verification or recovery is in progress; rerun install to recover an interrupted installation, then retry the same command and identity')
             target = selected_runtime(state)
             if target is not None:
-                from hey_my_buddy.install.runtime import runtime_python
-                python = str(runtime_python(target))
+                from hey_my_buddy.install.runtime import runtime_python, runtime_pythonw
+                interpreter = runtime_python(target)
+                if os.name == 'nt' and Path(sys.executable).stem.lower() == 'pythonw':
+                    from hey_my_buddy.errors import BoardError
+                    from hey_my_buddy.paths import native_path
+                    interpreter = runtime_pythonw(target)
+                    if not native_path(interpreter).is_file():
+                        raise BoardError('ACTIVE_RUNTIME_UNAVAILABLE', 'Selected runtime has no pythonw.exe; reinstall the runtime')
+                python = str(interpreter)
                 environment = runtime_environment(target)
                 if credential is not None:
                     # The source file was read once. Transfer its validated contents
@@ -344,12 +364,25 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:
         from hey_my_buddy.errors import BoardError
         payload = error.payload() if isinstance(error, BoardError) else {'code':'LAUNCH_FAILED', 'message':str(error)}
-        print(json.dumps({'contractVersion': bootstrap_contract_version(), 'error':payload}))
+        if sys.stdout is None and sys.stderr is None:
+            from hey_my_buddy.home import default_state_dir
+            from hey_my_buddy.private_dirs import open_regular_fd
+            try:
+                fd = open_regular_fd((state or default_state_dir()) / 'autostart.log',
+                                     os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, 'wb') as log:
+                    if hasattr(os, 'fchmod'):
+                        os.fchmod(log.fileno(), 0o600)
+                    message = ' '.join(f"{payload['code']}: {payload['message'][:2000]}".splitlines())
+                    line = message.encode('utf-8', errors='replace')[:2047].decode('utf-8', errors='ignore')
+                    log.write(line.encode('utf-8') + b'\n')
+            except (OSError, BoardError):
+                # A failed diagnostic must preserve the launcher exit status.
+                pass
+        else:
+            print(json.dumps({'contractVersion': bootstrap_contract_version(), 'error':payload}))
         return 1
 
 
 if __name__ == '__main__':
-    # Absolute script execution makes this package's upgrade bootstrap independent
-    # of inherited PYTHONPATH or an older runtime pin.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     raise SystemExit(main())

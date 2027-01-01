@@ -94,12 +94,12 @@ class RouterAnswerTests(unittest.TestCase):
             self.validate(answer)
         self.assertEqual(caught.exception.code, code)
 
-    def test_dict_and_json_string_answers_match_and_never_mutate_input(self):
+    def test_object_answers_do_not_mutate_input_and_strings_are_rejected(self):
         import json
         answer = self.answer(evidence=[{"kind": "file", "ref": "src/example.py"}])
         frozen = copy.deepcopy(answer)
         self.assertEqual(self.validate(answer), frozen)
-        self.assertEqual(self.validate(json.dumps(answer)), frozen)
+        self.assert_code("answer-shape", json.dumps(answer))
         self.assertEqual(answer, frozen)
 
     def test_preference_references_are_advisory(self):
@@ -125,7 +125,7 @@ class RouterAnswerTests(unittest.TestCase):
             del answer[key]
             self.assert_code("answer-shape", answer)
         for value in (None, [], "{not json", "[]"):
-            self.assert_code({None: "router-no-answer", "{not json": "answer-invalid-json"}.get(value, "answer-shape") if not isinstance(value, list) else "answer-shape", value)
+            self.assert_code("router-no-answer" if value is None else "answer-shape", value)
 
     def test_note_and_reference_shape_are_bounded(self):
         for value in (None, "", 1, "x" * (router_selection.MAX_NOTE + 1)):
@@ -148,27 +148,6 @@ class RouterAnswerTests(unittest.TestCase):
                 self.assert_code("answer-shape", self.answer(evidence=[{"kind": "file", "ref": ref}]))
         self.validate(self.answer(evidence=[{"kind": "file", "ref": "src/module.py"}]))
 
-    def test_schema_freezes_candidates_and_has_no_model_policy_fields(self):
-        from hey_my_buddy.buddy.roles.structured_call import correction_code
-        from hey_my_buddy.protocol.structured_schema import schema_errors
-        schema = router_selection.answer_schema("review")
-        self.assertNotIn("enum", schema["properties"]["buddyId"])
-        self.assertEqual(set(schema["properties"]), {"buddyId", "domainNodeId", "taskType", "note", "evidence"})
-        self.assertEqual(schema_errors(self.answer(), schema), [])
-        self.assertEqual(schema_errors(self.answer(buddyId=None), schema), [])
-        self.assertEqual(schema_errors(self.answer(buddyId="ghost"), schema), [])
-        self.assertIn("additionalProperties", schema_errors(self.answer(policyCheck={}), schema))
-        self.assertIn("minLength", schema_errors(self.answer(note=""), schema))
-        self.assertIn("enum", schema_errors(self.answer(evidence=[{"kind": "card", "ref": "retired"}]), schema))
-        self.assertIn("enum", schema_errors(self.answer(evidence=[{"kind": "web", "ref": "x"}]), schema))
-        self.assertIn("type", schema_errors(self.answer(buddyId=True), schema))
-        # Out-of-bounds choices are never format-corrected; shape errors are.
-        self.assertIsNone(correction_code(self.answer(buddyId="ghost"), schema))
-        self.assertEqual(correction_code(self.answer(note=""), schema), "answer-shape")
-        self.assertEqual(correction_code("{", schema), "answer-invalid-json")
-        self.assertIsNone(correction_code(self.answer(), schema))
-        with self.assertRaises(ValueError):
-            schema_errors({}, {"type": "object", "pattern": "x"})
 
 
 if __name__ == "__main__":

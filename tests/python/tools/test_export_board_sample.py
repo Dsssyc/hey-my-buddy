@@ -225,7 +225,7 @@ class ExportBoardSampleTests(WorkflowTestCase):
         unselected_manifest = Path(board.call('workflow_get', {'runId': unaccepted['runId']})['workspace']['manifestFile']['path'])
         self.finish_turn(board, self.claim(board, run_id=unaccepted['runId']))
         cancelled = self.submit(board, request_id='cancelled', kind='worktree')
-        board.call('workflow_cancel', {'runId': cancelled['runId'], 'note': 'Fixture'})
+        board.call('workflow_interrupt', {'runId': cancelled['runId'], 'note': 'Fixture'})
         running = self.submit(board, request_id='running', kind='worktree')
         self.claim(board, run_id=running['runId'])
         historical_group = 'run:former-session-owner'
@@ -495,8 +495,8 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(dict(sample.execute("SELECT key,value FROM meta"))["schema_version"], "44")
             self.assertEqual(sample.execute("PRAGMA foreign_key_check").fetchall(), [])
 
-    def test_schema47_exports_keep_node_bindings_and_recount_failures(self):
-        from hey_my_buddy.protocol.local_node import configure_local_node
+    def test_current_schema_exports_keep_node_identity_and_clear_bridge_assignments(self):
+        from hey_my_buddy.protocol.c4_relay import write_private_json
 
         board = self.source_board()
         run, attempt = self.accepted(board, 'node-sample', kind='none')
@@ -509,9 +509,12 @@ class ExportBoardSampleTests(WorkflowTestCase):
             source.row_factory = sqlite3.Row
             source.execute('BEGIN IMMEDIATE')
             source.execute(
-                "INSERT INTO execution_nodes(node_id,node_name,alias,platform,arch,relay_route,ledger_id,created_at,updated_at) "
-                "VALUES('sample-remote','Remote','Lab','win32','AMD64','private-route','private-ledger',?,?)", (now, now))
+                "INSERT INTO execution_nodes(node_id,node_name,alias,platform,arch,relay_route,ledger_id,"
+                "created_at,updated_at,account_scope,peer_board_id) "
+                "VALUES('sample-remote','Remote','Lab','win32','AMD64','private-route','private-ledger',"
+                "?,?,'separate','private-peer-board')", (now, now))
             source.execute("UPDATE execution_nodes SET ledger_id='private-local-ledger' WHERE is_local=1")
+            source.execute("UPDATE execution_nodes SET bridge_id='private-bridge' WHERE node_id='sample-remote'")
             service = tuple(source.execute(
                 'SELECT model_harness,model_provider,model_model,model_id FROM attempts WHERE attempt_id=?',
                 (attempt,)).fetchone())
@@ -534,14 +537,25 @@ class ExportBoardSampleTests(WorkflowTestCase):
             buddy_id = source.execute(
                 'SELECT buddy_id FROM buddies WHERE node_id=? AND harness=? AND provider=? AND model=?',
                 (local_node, *service[:3])).fetchone()[0]
-        node = configure_local_node(board.directory, source_id, local_node, 'local', 1)
-        node.client.close()
+        write_private_json(board.directory / "local-node" / "node-config.json",
+                           {"nodeId": local_node, "nodeName": "local", "capacity": 1,
+                            "boards": {source_id: "a" * 64}})
+        private_files = {
+            'network/known-peers.json': {'seed': 'private-seed'},
+            'network/config.json': {'clusterSecret': 'private-mesh-secret'},
+            'nodes/sample-remote.json': {'token': 'private-node-token'},
+            'pairing/ticket.json': {'ticket': 'private-ticket'},
+        }
+        for filename, contents in private_files.items():
+            write_private_json(board.directory / filename, contents)
         before = files(board.directory)
-        output47 = export_sample(board.directory, self.directory / 'sample47')
-        self.assertFalse((output47 / 'local-node').exists())
-        with closing(sqlite3.connect(output47 / DB_FILE)) as sample:
+        output = export_sample(board.directory, self.directory / 'current-sample')
+        self.assertFalse((output / 'local-node').exists())
+        for filename in private_files:
+            self.assertFalse((output / filename).exists())
+        with closing(sqlite3.connect(output / DB_FILE)) as sample:
             meta = dict(sample.execute('SELECT key,value FROM meta'))
-            self.assertEqual(meta['schema_version'], '47')
+            self.assertEqual(meta['schema_version'], str(SCHEMA_VERSION))
             self.assertNotEqual(meta[SECRET_KEY], source_secret)
             [(sample_id,)] = sample.execute('SELECT board_id FROM board_identity')
             self.assertNotEqual(sample_id, source_id)
@@ -570,10 +584,148 @@ class ExportBoardSampleTests(WorkflowTestCase):
             self.assertEqual(sample.execute(
                 "SELECT correspondence_id FROM model_correspondences WHERE node_id='sample-remote'").fetchall(),
                 [('catalog-on-remote',)])
+            self.assertEqual(sample.execute(
+                'SELECT account_scope,peer_board_id,bridge_id FROM execution_nodes ORDER BY is_local DESC',
+            ).fetchall(), [('shared', None, None), ('separate', None, None)])
+            self.assertFalse(sample.execute('SELECT 1 FROM buddies WHERE enabled != 0').fetchone())
             self.assertEqual(sample.execute('SELECT * FROM node_pairings').fetchall(), [])
             self.assertEqual(sample.execute('SELECT * FROM agent_credentials').fetchall(), [])
             self.assertEqual(sample.execute('PRAGMA foreign_key_check').fetchall(), [])
         self.assert_source_unchanged(before, files(board.directory))
+
+    def test_schema53_exports_only_retired_managed_bindings_and_keeps_historical_none(self):
+        from hey_my_buddy.blackboard.tasks.reclamation import scratch_candidates, workspace_candidates
+
+        board = self.source_board()
+        macro = board.call('workflow_create', {'cwd': str(self.workdir('research-project')),
+                                               'title': 'Research', 'goal': 'Keep accepted evidence'})['macroTaskId']
+        history, history_attempt = self.accepted(
+            board, 'schema53-history', kind='none', cwd=str(self.workdir('historical-remote')))
+        runs = {}
+        for name, kind, state in (('retired-scratch', 'scratch', 'cleaned'), ('pending-scratch', 'scratch', 'clearing'),
+                                  ('retired-macro', 'macro', 'cleaned'), ('retained-macro', 'macro', 'active')):
+            options = {'macroTaskId': macro, 'cwd': str(self.workdir('research-project'))} if kind == 'macro' else {}
+            run, attempt = self.accepted(board, name, kind='none', **options)
+            runs[name] = (run['runId'], attempt, kind, state)
+        now = board.store.now()
+        node_id = '00000000-0000-4000-8000-000000000053'
+        ledger_id = '00000000-0000-4000-8000-000000000089'
+        retained = {}
+        with board.store.db.write() as db:
+            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
+                       " VALUES(?,'Remote','win32','AMD64',?,?)", (node_id, now, now))
+            historical_run = history['runId']
+            db.execute("UPDATE workflow_runs SET target_node_id=?,project_kind='folder' WHERE run_id=?",
+                       (node_id, historical_run))
+            db.execute('UPDATE attempts SET node_id=? WHERE attempt_id=?', (node_id, history_attempt))
+            historical_project = db.execute('SELECT standalone_project_id FROM workflow_runs WHERE run_id=?',
+                                             (historical_run,)).fetchone()[0]
+            db.execute("UPDATE projects SET kind='folder',path=NULL WHERE project_id=?", (historical_project,))
+            original_turn = db.execute('SELECT input_json FROM workflow_turns WHERE run_id=?',
+                                       (historical_run,)).fetchone()[0]
+            for index, (name, (run_id, attempt, kind, state)) in enumerate(runs.items(), start=1):
+                identifier = 'ws-' + str(index) * 32
+                turn = json.loads(db.execute('SELECT input_json FROM workflow_turns WHERE run_id=?',
+                                             (run_id,)).fetchone()[0])
+                turn.update(version=6, executionWorkspace={'kind': kind, 'workspaceId': identifier,
+                                                           'access': turn['executionWorkspace']['access'],
+                                                           'integrator': turn['executionWorkspace']['integrator']})
+                db.execute('UPDATE workflow_runs SET target_node_id=?,checkout=?,execution_workspace_json=? WHERE run_id=?',
+                           (node_id, kind, json.dumps(turn['executionWorkspace']), run_id))
+                db.execute('UPDATE attempts SET node_id=? WHERE attempt_id=?', (node_id, attempt))
+                db.execute('UPDATE workflow_turns SET input_json=?,workspace_id=? WHERE run_id=?',
+                           (json.dumps(turn), identifier, run_id))
+                db.execute('INSERT INTO remote_managed_workspaces(workspace_id,node_id,run_id,macro_task_id,state,'
+                           'node_ledger_id,created_at,cleared_at) VALUES(?,?,?,?,?,?,?,?)',
+                           (identifier, node_id, run_id if kind == 'scratch' else None, macro if kind == 'macro' else None,
+                            state, ledger_id, now, now if state == 'cleaned' else None))
+                if state == 'cleaned':
+                    retained[identifier] = (run_id if kind == 'scratch' else None, macro if kind == 'macro' else None)
+        before = files(board.directory)
+        output = export_sample(board.directory, self.directory / 'schema53-sample')
+        self.assert_source_unchanged(before, files(board.directory))
+        sample = self.board(directory=output)
+        with sample.store.db.read() as db:
+            self.assertIsNone(db.execute('SELECT path FROM projects WHERE project_id=?', (historical_project,)).fetchone()[0])
+            self.assertEqual(db.execute('SELECT input_json FROM workflow_turns WHERE run_id=?',
+                                        (historical_run,)).fetchone()[0], original_turn)
+            self.assertEqual({row['workspace_id']: (row['run_id'], row['macro_task_id']) for row in db.execute(
+                "SELECT * FROM remote_managed_workspaces WHERE state='cleaned'")}, retained)
+            self.assertEqual(db.execute('SELECT count(*) FROM remote_managed_workspaces').fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM workflow_turns WHERE workspace_id IS NOT NULL").fetchone()[0], 4)
+            self.assertEqual(scratch_candidates(db), [])
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+        self.assertEqual(workspace_candidates(sample.store), [])
+        self.assertFalse(sample.call('storage_plan', {'macroTaskId': macro})['candidates'])
+
+    def test_schema49_accepted_export_does_not_require_schema50_cancellations(self):
+        from hey_my_buddy.blackboard.store.upgrade import STEPS
+        source = self.directory / 'schema49-source'
+        fixture = load_fixture(source)
+        with closing(sqlite3.connect(source / DB_FILE)) as db, db:
+            db.row_factory = sqlite3.Row
+            for version in range(30, 49):
+                STEPS[version](db)
+            db.execute("UPDATE attempts SET execution_state='finished',shutdown_confirmed=1,cleanup_pending=0")
+            db.execute("UPDATE tasks SET active_attempt_id=NULL WHERE active_attempt_id IS NOT NULL")
+            accepted_runs = [row[0] for row in db.execute(
+                "SELECT r.run_id FROM workflow_runs r JOIN tasks t ON t.task_id=r.run_id "
+                "WHERE r.state='accepted' AND t.accepted_at IS NOT NULL AND r.checkout='existing' ORDER BY r.rowid")]
+            self.assertGreaterEqual(len(accepted_runs), 2)
+            db.execute(
+                "INSERT INTO workflow_fixes(run_id,fixed_run_id,created_at) VALUES(?,?,?)",
+                (accepted_runs[-1], accepted_runs[0], '2026-01-01T00:02:00.000Z'),
+            )
+        output = export_sample(fixture['state'], self.directory / 'schema49-export')
+        with closing(sqlite3.connect(output / DB_FILE)) as db:
+            self.assertEqual(dict(db.execute('SELECT key,value FROM meta'))['schema_version'], '49')
+            self.assertFalse(db.execute("SELECT 1 FROM workflow_runs WHERE state!='accepted'").fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM workflow_runs WHERE state='accepted'").fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='workflow_cancellations'").fetchone())
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM workflow_fixes").fetchone()[0], 1)
+        self.assertEqual(upgrade_state(output), {'sourceSchema': 49, 'targetSchema': SCHEMA_VERSION})
+
+    def test_schema50_sample_upgrades_reminders_and_exports_again_on_current_schema(self):
+        from hey_my_buddy.blackboard.store.upgrade import STEPS
+
+        source = self.directory / 'schema50-source'
+        load_fixture(source)
+        with closing(sqlite3.connect(source / DB_FILE)) as db, db:
+            db.row_factory = sqlite3.Row
+            for version in range(30, 50):
+                STEPS[version](db)
+            db.execute("UPDATE attempts SET execution_state='finished',shutdown_confirmed=1,cleanup_pending=0")
+            db.execute("UPDATE tasks SET active_attempt_id=NULL WHERE active_attempt_id IS NOT NULL")
+            attempt_id, run_id = db.execute(
+                "SELECT a.attempt_id,a.task_id FROM attempts a JOIN workflow_runs r ON r.run_id=a.task_id"
+                " WHERE r.state='accepted' AND r.checkout='existing' ORDER BY a.rowid LIMIT 1"
+            ).fetchone()
+            now = '2026-12-24T01:00:00Z'
+            silence = db.execute(
+                "INSERT INTO attempt_reminders(attempt_id,task_id,kind,silence_started_at,tool_in_progress,"
+                "created_at,delivered_at,delivery_id) VALUES(?,?,'native-silence',?,0,?,?,'sample-delivery')",
+                (attempt_id, run_id, now, now, now),
+            ).lastrowid
+            db.execute(
+                "INSERT INTO attempt_reminders(attempt_id,task_id,kind,expected_multiple,tool_in_progress,created_at)"
+                " VALUES(?,?,'expected-duration',5,0,?)", (attempt_id, run_id, now),
+            )
+
+        before = files(source)
+        sample50 = export_sample(source, self.directory / 'reminder-sample50')
+        self.assert_source_unchanged(before, files(source))
+        with closing(sqlite3.connect(sample50 / DB_FILE)) as db:
+            self.assertEqual(db.execute(
+                "SELECT kind FROM attempt_reminders WHERE attempt_id=? ORDER BY reminder_id", (attempt_id,)
+            ).fetchall(), [('native-silence',), ('expected-duration',)])
+        self.assertEqual(upgrade_state(sample50), {'sourceSchema': 50, 'targetSchema': SCHEMA_VERSION})
+        current_sample = export_sample(sample50, self.directory / 'reminder-current-sample')
+        with closing(sqlite3.connect(current_sample / DB_FILE)) as db:
+            self.assertEqual(dict(db.execute('SELECT key,value FROM meta'))['schema_version'], str(SCHEMA_VERSION))
+            self.assertEqual(db.execute(
+                "SELECT reminder_id,delivery_id FROM attempt_reminders WHERE attempt_id=?", (attempt_id,)
+            ).fetchall(), [(silence, 'sample-delivery')])
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
 
     def test_schema46_recounts_failed_turns_for_removed_buddies_on_both_nodes(self):
         board = self.source_board()

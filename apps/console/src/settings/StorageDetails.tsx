@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { StorageApplyResult, StorageCategory, StorageOrphanProcess } from "../api";
+import type { StorageApplyResult, StorageCategory, StorageOrphanProcess, StoragePlan } from "../api";
 import { Hint } from "../components/hint";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger, Disclosure } from "../components/ui/collapsible";
 import { StateMark } from "../components/ui/state-mark";
@@ -11,7 +11,7 @@ function Bytes({ value, hint }: { value: number; hint?: string }) {
   return <Hint text={hint}><span tabIndex={hint ? 0 : undefined} className="whitespace-nowrap tabular-nums">{byteText(value)}</span></Hint>;
 }
 
-export function StorageTable({ categories }: { categories: StorageCategory[] }) {
+export function StorageTable({ categories, candidates }: { categories: StorageCategory[]; candidates: StoragePlan["candidates"] }) {
   const { t } = useTranslation("settingsStorage");
   const [open, setOpen] = useState<Set<string>>(new Set());
   return <table className="w-full text-left text-sm">
@@ -29,8 +29,11 @@ export function StorageTable({ categories }: { categories: StorageCategory[] }) 
           </button></CollapsibleTrigger> : <span className="block pl-5">{categoryText(category.id)}</span>}
         </th>
         <td className="pl-3 text-right tabular-nums text-ink2">{formatNumber(category.count)}</td>
-        <td className="pl-3 text-right"><Bytes value={category.bytes} /></td>
-        <td className={`pl-3 text-right ${category.reclaimableBytes > 0 ? "text-hand" : "text-ink3"}`}><Bytes value={category.reclaimableBytes} hint={ALWAYS_PROTECTED.has(category.id) ? t("protected") : undefined} /></td>
+        <td className="pl-3 text-right">{category.id === "remote-workspaces" && category.count > 0
+          && candidates.some(item => item.category === category.id && item.bytes === null) ? t("notMeasured") : <Bytes value={category.bytes} />}</td>
+        <td className={`pl-3 text-right ${category.reclaimableBytes > 0 ? "text-hand" : "text-ink3"}`}>
+          <Bytes value={category.reclaimableBytes} hint={category.id === "remote-workspaces" ? t("remoteReadOnly") : ALWAYS_PROTECTED.has(category.id) ? t("protected") : undefined} />
+        </td>
       </tr>
       {category.reasons.length > 0 && <tr><td colSpan={4}><CollapsibleContent>
         <ul className="flex list-none flex-wrap gap-x-5 gap-y-2 bg-muted px-5 py-3 text-xs text-ink2">{category.reasons.map(code => <li key={code}>{reasonText(code)}</li>)}</ul>
@@ -59,12 +62,14 @@ export function StorageOutcome({ result }: { result: StorageApplyResult }) {
   return <div role="status" className="space-y-2 text-xs">
     <p className="flex items-center gap-2"><StateMark kind="done" />{t("removed", { bytes: byteText(result.removedBytes), n: formatNumber(result.removed.length) })}</p>
     {result.removed.length > 0 && <Collapsible open={removed} onOpenChange={setRemoved}><CollapsibleTrigger className="inline-flex h-7 items-center gap-2 px-0 text-xs"><Disclosure open={removed} />{t(removed ? "hideRemoved" : "showRemoved")}</CollapsibleTrigger>
-      <CollapsibleContent><ul className="space-y-2 py-2 font-mono text-ink2">{result.removed.map(item => <li key={item.id} className="break-all">{t("item", { path: item.path, detail: byteText(item.bytes) })}</li>)}</ul></CollapsibleContent>
+      <CollapsibleContent><ul className="space-y-2 py-2 text-ink2">{result.removed.map(item => <li key={item.id} className="wrap-anywhere">{t("item", { path: item.path ?? item.workspaceId ?? item.id, detail: item.missingAtPath ? `${t("missingAtPath")} · ${byteText(0)}` : byteText(item.bytes) })}</li>)}</ul></CollapsibleContent>
     </Collapsible>}
     {result.skipped.length > 0 && <Collapsible open={skipped} onOpenChange={setSkipped}>
       <p className="flex items-center gap-2"><StateMark kind="hand" />{t("skipped", { n: formatNumber(result.skipped.length) })}</p>
       <CollapsibleTrigger className="inline-flex h-7 items-center gap-2 px-0 text-xs"><Disclosure open={skipped} />{t(skipped ? "hideSkipped" : "showSkipped")}</CollapsibleTrigger>
-      <CollapsibleContent><ul className="space-y-2 py-2 text-ink2">{result.skipped.map(item => <li key={item.id} className="break-all">{t("item", { path: item.path, detail: item.reasons.length ? formatList(item.reasons.map(reason => reasonText(reason))) : t("changed") })}</li>)}</ul></CollapsibleContent>
+      <CollapsibleContent><ul className="space-y-2 py-2 text-ink2">{result.skipped.map(item => <li key={item.id} className="wrap-anywhere">{t("item", { path: item.path ?? item.workspaceId ?? item.id, detail: formatList([
+        ...(item.missingAtPath ? [t("missingAtPath")] : []), ...(item.reasons.length ? item.reasons.map(reason => reasonText(reason)) : [t("changed")]),
+      ]) })}</li>)}</ul></CollapsibleContent>
     </Collapsible>}
   </div>;
 }

@@ -13,6 +13,7 @@ from unittest import mock
 
 from hey_my_buddy.install import launcher, runtime
 from hey_my_buddy.errors import BoardError
+from support import write_runtime_entries
 from install.test_packaging import LAUNCHER, current_environment, launcher_argv
 
 
@@ -53,6 +54,7 @@ class LauncherTests(unittest.TestCase):
             target = root / ('a' * 32)
             venv.EnvBuilder(with_pip=False, symlinks=os.name != 'nt').create(target / 'venv')
             python = runtime.runtime_python(target)
+            write_runtime_entries(target)
             entry = target / 'src/hey_my_buddy/cli/main.py'
             entry.parent.mkdir(parents=True)
             entry.write_text("import json, sys\nprint(json.dumps({'used': 'active', 'python': sys.executable, 'args': sys.argv[1:]}))\nraise SystemExit(int(sys.argv[-1]))\n", encoding="utf-8", newline="\n")
@@ -75,7 +77,7 @@ class LauncherTests(unittest.TestCase):
             state = Path(temporary)
             target = state / 'runtime' / ('a' * 32)
             python = runtime.runtime_python(target)
-            (target / 'src' / 'hey_my_buddy').mkdir(parents=True)
+            write_runtime_entries(target)
             with mock.patch.dict(os.environ, {'HMB_STATE_DIR': str(state)}, clear=True), \
                     mock.patch('hey_my_buddy.install.launcher.selected_runtime', return_value=target), \
                     mock.patch('hey_my_buddy.install.launcher._exec_runtime', side_effect=SystemExit(0)) as execute:
@@ -93,7 +95,7 @@ class LauncherTests(unittest.TestCase):
             credential.write_text(json.dumps({'token': 'fixture-secret', 'stateDir': str(state)}), encoding="utf-8", newline="\n")
             credential.chmod(0o600)
             target = root / 'runtime' / ('a' * 32)
-            (target / 'src' / 'hey_my_buddy').mkdir(parents=True)
+            write_runtime_entries(target)
             transferred = {}
             def capture_exec(_python, _arguments, environment):
                 transferred.update(json.loads(os.read(int(environment['HMB_AGENT_CREDENTIAL_FD']), 65537)))

@@ -586,15 +586,6 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertFalse(list(native_path(Path(context.environment["HMB_STATE_DIR"])).rglob("codex-home")))
         self.assertEqual(source_auth.read_text(encoding="utf-8"), 'private fixture auth')
 
-    def test_readonly_repairs_format_once_in_same_thread_but_not_bounds(self):
-        for index, (case, calls) in enumerate((('readonly-repair', 2), ('readonly-outside', 1)), 47):
-            with self.subTest(case=case):
-                result, _context = self.review(case, index=index, capture=False)
-                self.assertEqual(result.status, 'ok', result.result)
-                self.assertEqual(result.result['correctionCount'], calls - 1)
-                state = json.loads((self.root / 'fixture.json').read_text(encoding="utf-8"))
-                self.assertEqual(len(state['threads'][result.result['sessionId']]['turns']), calls)
-
 
 if __name__ == "__main__":
     unittest.main()

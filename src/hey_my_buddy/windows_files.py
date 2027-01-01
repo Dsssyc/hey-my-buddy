@@ -7,6 +7,8 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import os
+from pathlib import Path
+import secrets
 import struct
 
 from .errors import BoardError
@@ -327,6 +329,142 @@ def check_state_root(path, *, create=False):
     except BoardError as error:
         error.details['path'] = str(path)
         raise
+
+
+def _token_user_security_attributes(api):
+    win32api, con, security = _security()
+    token = api._call(security.OpenProcessToken, win32api.GetCurrentProcess(), con.TOKEN_QUERY)
+    try:
+        user, _ = api._call(security.GetTokenInformation, token, security.TokenUser)
+    finally:
+        api.close(token)
+    user_sid = security.ConvertSidToStringSid(user)
+    descriptor = api._call(security.ConvertStringSecurityDescriptorToSecurityDescriptor,
+                           f'O:{user_sid}D:P(A;;FA;;;{user_sid})', 1)
+    attributes = api.pywintypes.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = descriptor
+    return user_sid, attributes
+
+
+def _has_token_user_only_security(api, path, *, directory):
+    handle = api._open(path, READ_CONTROL | FILE_READ_ATTRIBUTES, OPEN_EXISTING, share_delete=True)
+    try:
+        attributes, _ = api.info(handle)
+        if bool(attributes & FILE_ATTRIBUTE_DIRECTORY) != directory or attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+            raise BoardError('PRIVATE_PATH_UNSAFE',
+                             'Path is not an ordinary directory' if directory else 'Path is not an ordinary file',
+                             path=str(path))
+        security, user, owner, descriptor = _root_security(api, handle, include_dacl=True)
+        _validate_root_owner(owner, user)
+        if owner != user:
+            return False
+        control, _ = descriptor.GetSecurityDescriptorControl()
+        dacl = descriptor.GetSecurityDescriptorDacl()
+        if (not (control & security.SE_DACL_PRESENT)
+                or not (control & security.SE_DACL_PROTECTED)
+                or (control & security.SE_DACL_AUTO_INHERITED)
+                or dacl is None or dacl.GetAceCount() != 1):
+            return False
+        try:
+            ace = dacl.GetAce(0)
+        except NotImplementedError:
+            return False
+        return (len(ace) == 3 and ace[0] == (0, 0) and ace[1] == FILE_ALL_ACCESS
+                and security.ConvertSidToStringSid(ace[2]) == user)
+    finally:
+        api.close(handle)
+
+
+def _write_token_user_file(api, source, destination, security_attributes):
+    with os.fdopen(open_regular_fd(source, os.O_RDONLY, api=api), 'rb') as stream:
+        data = stream.read()
+    handle = api._call(api.win32file.CreateFile, windows_path(destination), GENERIC_WRITE, 0,
+                       security_attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, None)
+    try:
+        view = memoryview(data)
+        while view:
+            code, written = api._call(api.win32file.WriteFile, handle, view)
+            if code != 0 or written <= 0:
+                raise OSError(f'WriteFile failed for {destination}: code={code}, written={written}')
+            view = view[written:]
+        api._call(api.win32file.FlushFileBuffers, handle)
+    finally:
+        api.close(handle)
+
+
+def copy_token_user_only_tree(source, target):
+    """Copy a Windows directory tree with c4's native TokenUser owner and protected DACL.
+
+    Creates each directory and file with ``O:<TokenUser>D:P(A;;FA;;;<TokenUser>)``
+    so c4 --state-dir accepts the migrated state directory without inherited ACEs.
+    """
+    from .private_dirs import _absolute, linked, remove_tree
+    source, target = _absolute(source), _absolute(target)
+    if linked(source) or linked(target):
+        raise BoardError('PRIVATE_PATH_UNSAFE', 'State directory must not be linked', path=str(source))
+    api = WindowsFileAPI()
+    _, security_attributes = _token_user_security_attributes(api)
+    api._call(api.win32file.CreateDirectory, windows_path(target), security_attributes)
+    try:
+        for root, directories, files in os.walk(native_path(source), followlinks=False):
+            current = Path(root)
+            relative = current.relative_to(native_path(source))
+            destination_root = target / relative
+            for name in directories:
+                entry = current / name
+                if linked(entry):
+                    raise BoardError('PRIVATE_PATH_UNSAFE', 'Directory must not be linked', path=str(entry))
+                api._call(api.win32file.CreateDirectory, windows_path(destination_root / name), security_attributes)
+            for name in files:
+                entry = current / name
+                if linked(entry):
+                    raise BoardError('PRIVATE_PATH_UNSAFE', 'Path must not be linked', path=str(entry))
+                _write_token_user_file(api, entry, destination_root / name, security_attributes)
+    except BaseException:
+        remove_tree(target)
+        raise
+
+
+def ensure_token_user_only_tree(path):
+    """Ensure an existing Windows c4 state directory matches c4's TokenUser-only SDDL."""
+    from .private_dirs import _absolute, linked, remove_tree
+    path = _absolute(path)
+    if linked(path):
+        raise BoardError('PRIVATE_PATH_UNSAFE', 'Directory must not be linked', path=str(path))
+    api = WindowsFileAPI()
+    compliant = _has_token_user_only_security(api, path, directory=True)
+    for root, directories, files in os.walk(native_path(path), followlinks=False):
+        current = Path(root)
+        for name in directories:
+            entry = current / name
+            if linked(entry):
+                raise BoardError('PRIVATE_PATH_UNSAFE', 'Directory must not be linked', path=str(entry))
+            if not _has_token_user_only_security(api, entry, directory=True):
+                compliant = False
+        for name in files:
+            entry = current / name
+            if linked(entry):
+                raise BoardError('PRIVATE_PATH_UNSAFE', 'Path must not be linked', path=str(entry))
+            if not _has_token_user_only_security(api, entry, directory=False):
+                compliant = False
+    if compliant:
+        return False
+    token = secrets.token_hex(8)
+    stage = path.with_name(f'.{path.name}.c4-stage-{token}')
+    old = path.with_name(f'.{path.name}.c4-old-{token}')
+    copy_token_user_only_tree(path, stage)
+    try:
+        os.rename(native_path(path), native_path(old))
+        try:
+            os.rename(native_path(stage), native_path(path))
+        except BaseException:
+            os.rename(native_path(old), native_path(path))
+            raise
+    except BaseException:
+        remove_tree(stage)
+        raise
+    remove_tree(old)
+    return True
 
 
 def open_regular_fd(path, flags, mode=0o600, *, delete=False, api=None):

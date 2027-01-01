@@ -210,6 +210,40 @@ class SelectionPublicationTests(RouterDispatchTestCase):
         view = self.board_.call("selection_get", {"decisionId": request["decisionId"], "includeAudit": True})["decision"]
         self.assertEqual(view["reason"], {"code": "router-out-of-bounds", "params": {"bound": "not-an-active-domain"}})
 
+    def _assert_forbidden_tool_checked(self, bad_code, *, succeeded):
+        from blackboard.routing.fixtures.router_tool_receipt import claim_tool_receipt
+
+        self.set_settings(ids=[A], mode="fast", wait=60)
+        request, first = self.start(three=False, micro_task=True)
+        forbidden = claim_tool_receipt(first, tool_calls=1, state_dir=self.board_.directory,
+                                       decision_submission=False)
+        payload = {
+            **self.answer(first, buddy_id=B),
+            **forbidden,
+            "usage": {"elapsedMs": 100, "toolCalls": 1},
+        }
+        payload.pop("decisionCallId", None)
+        if not succeeded:
+            payload["status"] = "error"
+            payload.pop("decision", None)
+            if bad_code is None:
+                payload.pop("code", None)
+            else:
+                payload["code"] = bad_code
+        response = self.report(first, payload)
+        self.assertEqual(response["decision"]["status"], "needs-host")
+        view = self.board_.call("selection_get", {"decisionId": request["decisionId"], "includeAudit": True})["decision"]
+        self.assertEqual(view["reason"]["code"], "router-tools-forbidden")
+
+    def test_missing_failure_code_still_checks_tool_evidence(self):
+        self._assert_forbidden_tool_checked(None, succeeded=False)
+
+    def test_blank_failure_code_still_checks_tool_evidence(self):
+        self._assert_forbidden_tool_checked("   ", succeeded=False)
+
+    def test_missing_decision_call_id_preserves_forbidden_tool_priority(self):
+        self._assert_forbidden_tool_checked(None, succeeded=True)
+
 
 class CatalogAndPreferencePublicationTests(DecisionTestCase):
     def begin(self, board):

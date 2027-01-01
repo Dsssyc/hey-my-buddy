@@ -3594,6 +3594,91 @@ def _derive_helper_retirement_stock(fixed, scratch):
         json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def generate_worker_request_stock(floor: Path, output: Path) -> None:
+    """Derive schema-51 request variants from a floor-written Worker row."""
+    base = (floor / "board.sql").read_bytes()
+    metadata = json.loads((floor / "metadata.json").read_text(encoding="utf-8"))
+    base_sha = digest(base)
+    if base_sha != metadata["sqlSha256"]:
+        raise ValueError("Fixed floor board digest changed")
+    sql = f"""-- Derived on the private schema-51 upgrade of floor board.sql ({base_sha}).
+-- The floor already supplies an answered Worker request with a single-action
+-- list and system boundaries. Derive an open request with a multi-action list
+-- and a request with a string action from a floor-written Worker row.
+UPDATE workflow_requests SET
+    payload_json=json_set(payload_json,
+        '$.neededWork[#]','Ask Host to select scope',
+        '$.expectedArtifacts[#]','Review the fixture task'),
+    state='open',decided_at=NULL,resolution_json=NULL,response_kind=NULL,response_id=NULL
+WHERE request_id=(
+    SELECT request_id FROM workflow_requests WHERE summary IS NOT NULL ORDER BY rowid LIMIT 1
+);
+INSERT INTO workflow_requests(request_id,run_id,summary,payload_json,state,created_at,updated_at)
+SELECT 'fixture-schema-51-string-needed',run_id,summary,
+       json_set(payload_json,'$.neededWork',json_extract(payload_json,'$.neededWork[0]'),
+                '$.trigger',json('{{"kind":"retained-fact"}}')),
+       'open',created_at,updated_at
+FROM workflow_requests WHERE summary IS NOT NULL ORDER BY rowid LIMIT 1;
+"""
+    with (output / "schema-51-worker-request-stock.sql").open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(sql)
+
+
+def generate_remote_none_stock(floor: Path, output: Path) -> None:
+    """Derive retired schema-52 remote none stock from floor-written work."""
+    base_sha = digest((floor / "board.sql").read_bytes())
+    metadata = json.loads((floor / "metadata.json").read_text(encoding="utf-8"))
+    if base_sha != metadata["sqlSha256"]:
+        raise ValueError("Fixed floor board digest changed")
+    sql = f"""-- Derived on the private schema-52 upgrade of floor board.sql ({base_sha}).
+-- Copy a floor-written cancelled task's adapter, brief and time. Give its
+-- derived row the remote none folder, project binding and frozen v5 context
+-- that schema 52 accepted. The path belongs to a synthetic Windows node.
+INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)
+VALUES('00000000-0000-4000-8000-000000000053','Historical fixture','win32','AMD64','{AT}','{AT}');
+INSERT INTO projects(project_id,kind,path)
+VALUES('fixture-retired-remote-project','folder','Z:/retired-remote-fixture');
+INSERT INTO tasks(task_id,request_id,spec_json,input_fingerprint,fingerprint_version,adapter,cwd,state,
+                  revision,selected_attempt_id,created_at,updated_at)
+SELECT 'fixture-retired-remote-run','fixture-retired-remote-request',
+       json_set(spec_json,'$.cwd','Z:/retired-remote-fixture'),input_fingerprint,fingerprint_version,
+       adapter,'Z:/retired-remote-fixture','cancelled',revision,'fixture-retired-remote-attempt',created_at,updated_at
+FROM tasks WHERE state='cancelled' AND adapter!='decision' ORDER BY rowid LIMIT 1;
+INSERT INTO workflow_runs(target_node_id,run_id,standalone_project_id,project_kind,checkout,title,
+                          execution_workspace_json,state,current_turn_id,current_attempt_id,created_at,updated_at)
+SELECT '00000000-0000-4000-8000-000000000053',task_id,'fixture-retired-remote-project','folder','none',
+       'Historical remote folder',
+       json_object('kind','none','cwd',cwd,'projectId','fixture-retired-remote-project',
+                   'access','read','integrator',json_object('role','host')),
+       'cancelled','fixture-retired-remote-turn','fixture-retired-remote-attempt',created_at,updated_at
+FROM tasks WHERE task_id='fixture-retired-remote-run';
+INSERT INTO workflow_scope_versions(run_id,scope_version,actor_role,write_scope_json,stopped_evidence_json,created_at)
+SELECT task_id,1,'host','[]',json_object('kind','initial'),created_at
+FROM tasks WHERE task_id='fixture-retired-remote-run';
+INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,adapter,
+                     result_json,result_form,shutdown_confirmed,created_at,updated_at)
+SELECT '00000000-0000-4000-8000-000000000053',selected_attempt_id,task_id,1,'fixture','finished',adapter,
+       json_object('status','failed','terminationReason','harness-error','error',cwd,'result',json_object('diagnostic',cwd)),
+       'archived-report-v1',1,created_at,updated_at
+FROM tasks WHERE task_id='fixture-retired-remote-run';
+INSERT INTO workflow_turns(turn_id,run_id,attempt_id,generation,turn_index,resume_mode,input_json,access,
+                           expected_seconds,state,created_at,updated_at)
+SELECT 'fixture-retired-remote-turn',task_id,selected_attempt_id,1,1,'initial',
+       json_object('version',5,'taskId',task_id,'attemptId',selected_attempt_id,'generation',1,
+                   'turnId','fixture-retired-remote-turn','resumeMode','initial','previousSessionId',NULL,
+                   'context',json_object('buddy',NULL),
+                   'executionWorkspace',json_object('kind','none','path',cwd,'projectId','fixture-retired-remote-project',
+                                                    'projectKind','folder','access','read','integrator',json_object('role','host'))),
+       'read',json_extract(spec_json,'$.expectedSeconds'),'failed',created_at,updated_at
+FROM tasks WHERE task_id='fixture-retired-remote-run';
+INSERT INTO events(kind,task_id,attempt_id,payload_json,created_at)
+SELECT 'task.submitted',task_id,selected_attempt_id,json_object('cwd',cwd),created_at
+FROM tasks WHERE task_id='fixture-retired-remote-run';
+"""
+    with (output / "schema-52-remote-none-stock.sql").open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(sql)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path)
@@ -3608,6 +3693,8 @@ def main():
     parser.add_argument("--model-stock-for", type=Path, help="Generate schema-36 model stock through historical catalog, policy and maintenance writers")
     parser.add_argument("--alias-stock-for", type=Path, help="Derive schema-39 alias migration cases from the fixed floor stock")
     parser.add_argument("--helper-retirement-stock-for", type=Path, help="Generate Schema 41 helper-retirement stock through the pinned 0.69.11 writers")
+    parser.add_argument("--remote-none-stock-for", type=Path, help="Derive schema-52 remote none stock from the fixed floor")
+    parser.add_argument("--worker-request-stock-for", type=Path, help="Derive schema-51 Worker request stock from the fixed floor")
     parser.add_argument("--populate-helper-retirement", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--populate-model-floor", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--populate-model-maintenance", action="store_true", help=argparse.SUPPRESS)
@@ -3615,6 +3702,13 @@ def main():
     parser.add_argument("--populate", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--verify", action="store_true", help="Only restore and validate; no old-source imports")
     args = parser.parse_args()
+    if args.worker_request_stock_for or args.remote_none_stock_for:
+        floor = args.worker_request_stock_for or args.remote_none_stock_for
+        if args.output_dir is None or args.output_dir.resolve() == floor.resolve():
+            parser.error("Supplement stock requires an existing output-dir separate from the fixed floor")
+        supplement = generate_worker_request_stock if args.worker_request_stock_for else generate_remote_none_stock
+        supplement(floor, args.output_dir)
+        return
     if args.work_dir is None:
         parser.error("--work-dir is required for this mode")
     if args.output_dir is None:

@@ -24,8 +24,7 @@ class RootTurnEvidenceTests(unittest.TestCase):
         self.bridge = {"identity": dict(IDENTITY), "inputSha256": "a" * 64, "key": "b" * 64,
                        "attentionPath": str(self.root / "absent-attention.json"),
                        "finishAcceptedPath": str(self.root / "finish-accepted.json")}
-        self.outcome = {"disposition": "completed", "summary": "done", "remaining": [], "decisions": [],
-                        "artifacts": [], "request": None}
+        self.outcome = {"disposition": "completed", "summary": "done", "needed": None}
         self.finish = "mcp__buddy_x__hey_my_buddy_finish_turn"
         self.checkpoint = "mcp__buddy_x__hey_my_buddy_checkpoint"
         self.answer = "mcp__buddy_x__hey_my_buddy_answer_inquiry"

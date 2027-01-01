@@ -36,32 +36,34 @@ describe("recorded row state", () => {
     expect(rowStateInfo({ state: "awaiting-host", rootLeadRunId: "lead-1" } as TimelineRow).label).toBe("等待 Lead");
     expect(rowStateInfo({ state: "waiting-owned" } as TimelineRow).label).toBe("等待名下的微任务");
   });
-  it("keeps a cancelled Lead stopping while its owned execution has no stop evidence", () => {
-    const lead = { runId: "lead", state: "cancelled", status: "cancelled", shutdownConfirmed: true } as TimelineRow;
-    const owned = { runId: "owned", rootLeadRunId: lead.runId, state: "cancelled", status: "cancelling", shutdownConfirmed: false } as TimelineRow;
+  it("keeps an interrupted Lead stopping while its owned execution has no stop evidence", () => {
+    const lead = { runId: "lead", state: "interrupted", status: "interrupted", shutdownConfirmed: true } as TimelineRow;
+    const owned = { runId: "owned", rootLeadRunId: lead.runId, state: "interrupted", status: "cancelling", shutdownConfirmed: false } as TimelineRow;
     expect(rowStateInfo(owned, [lead, owned]).label).toBe("正在停止");
     expect(rowStateInfo(lead, [lead, owned]).label).toBe("正在停止");
-    expect(rowStateInfo(lead, [lead, { ...owned, status: "cancelled", shutdownConfirmed: true }]).label).toBe("已取消，等待 Host");
+    expect(rowStateInfo(lead, [lead, { ...owned, status: "cancelled", shutdownConfirmed: true }]).label).toBe("已打断，等待 Host");
   });
-  it("keeps unconcluded failures and cancellations waiting for their recorded owner in both languages", async () => {
+  it("keeps stopped failures and interrupts waiting for their recorded owner and terminal cancellation settled in both languages", async () => {
     try {
       for (const language of ["zh", "en"] as const) {
         await i18n.changeLanguage(language);
-        for (const [state, rootLeadRunId, zh, en] of [
-          ["failed", null, "失败，等待 Host", "Failed, waiting for Host"],
-          ["cancelled", null, "已取消，等待 Host", "Cancelled, waiting for Host"],
-          ["failed", "lead", "失败，等待 Lead", "Failed, waiting for Lead"],
-          ["cancelled", "lead", "已取消，等待 Lead", "Cancelled, waiting for Lead"],
+        for (const [state, rootLeadRunId, zh, en, tone, settled] of [
+          ["failed", null, "失败，等待 Host", "Failed, waiting for Host", "amber", false],
+          ["interrupted", null, "已打断，等待 Host", "Interrupted, waiting for Host", "amber", false],
+          ["failed", "lead", "失败，等待 Lead", "Failed, waiting for Lead", "amber", false],
+          ["interrupted", "lead", "已打断，等待 Lead", "Interrupted, waiting for Lead", "amber", false],
+          ["cancelled", null, "已取消", "Cancelled", "neutral", true],
+          ["cancelled", "lead", "已取消", "Cancelled", "neutral", true],
         ] as const) {
           expect(rowStateInfo({ state, rootLeadRunId } as TimelineRow)).toMatchObject({
-            label: language === "zh" ? zh : en, tone: "amber", settled: false,
+            label: language === "zh" ? zh : en, tone, settled,
           });
         }
       }
     } finally { await i18n.changeLanguage("zh"); }
   });
-  it("uses the execution's active state before a root's failed or cancelled result", () => {
-    for (const state of ["failed", "cancelled"]) {
+  it("uses the execution's active state before a root's failed, interrupted or cancelled result", () => {
+    for (const state of ["failed", "interrupted", "cancelled"]) {
       for (const status of ["queued", "running", "cancelling", "reconciliation-needed"]) {
         const row = rowStateInfo({ kind: "micro-task", state, status, category: "active" } as TimelineRow);
         expect(row.label).not.toContain("等待 Host");

@@ -40,3 +40,20 @@ def select_command(environment: dict[str, str], directory: Path, harness: str,
     records[harness] = {"harness": harness, "status": "ready", "command": command}
     record.write_text(json.dumps(records), encoding="utf-8", newline="\n")
     environment["HMB_HARNESS_RECORD_FILE"] = str(record)
+
+
+def correct_once(*, cancel=None):
+    from hey_my_buddy.buddy.harnesses.run_contract import FEEDBACK_CONTINUE, RunFeedback
+
+    corrected = False
+
+    def observe(facts):
+        nonlocal corrected
+        if facts.get("settled") and not corrected:
+            corrected = True
+            if cancel is not None:
+                cancel()
+            return RunFeedback(action="correct", input_text="Follow-up fixture prompt")
+        return FEEDBACK_CONTINUE
+
+    return observe

@@ -18,6 +18,7 @@ import { StateMark } from "./components/ui/state-mark";
 import { formatClockMinutes, formatNumber } from "./i18n/format";
 import { MacroTaskList } from "./MacroTaskList";
 import { TaskWork } from "./timeline/TaskWork";
+import type { RemoteClearReceipt } from "./MacroRemoteWorkspaces";
 import { TaskDetail } from "./task-detail/TaskDetail";
 import { createTaskDetailClient } from "./task-detail/client";
 import { TASKS_ROOT, tasksHash, tasksLocation } from "./task-detail/location";
@@ -146,6 +147,7 @@ function MacroTasksWorkspace({ snapshot, api, refresh, active, authority, writes
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<MacroTaskSummary | null>(null);
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
+  const [remoteReceipts, setRemoteReceipts] = useState<Record<string, RemoteClearReceipt>>({});
   const [deletionNotice, setDeletionNotice] = useState<{ macroTaskId: string; title: string | null; refreshFailed: boolean } | null>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
   const live = useRef(false), selectedRef = useRef(selected);
@@ -195,8 +197,8 @@ function MacroTasksWorkspace({ snapshot, api, refresh, active, authority, writes
   // The header uses the selected timeline's summary; before that first read
   // completes, the list supplies the selected row.
   const listSummary = rows.find(row => row.macroTaskId === selected);
-  const timelineSummary = timeline.timeline?.macroTask.macroTaskId === selected ? timeline.timeline.macroTask : null;
-  const selectedSummary = timelineSummary ?? listSummary ?? null;
+  const selectedTimeline = timeline.timeline?.macroTask.macroTaskId === selected ? timeline.timeline : null;
+  const selectedSummary = selectedTimeline?.macroTask ?? listSummary ?? null;
   // Receipts retain their command identity independently of current view facts.
   const reload = async () => {
     list.retry();
@@ -250,11 +252,22 @@ function MacroTasksWorkspace({ snapshot, api, refresh, active, authority, writes
     onMore={list.more} onApplyReorder={list.applyReorder} />;
 
   const timelinePane = selected ? <TaskWork key={selected} readGoals={api.macroTaskGoals}
-    active={active} summary={selectedSummary} timeline={timeline.timeline}
+    remoteStorage={{
+      api, csrfToken: snapshot.csrfToken, canWrite: writesAvailable && !connectionError && !timeline.stale,
+      receipt: remoteReceipts[selected],
+      refreshTimeline: () => { if (live.current && selectedRef.current === selected) void timeline.retry(); },
+      onReceipt: receipt => setRemoteReceipts(previous => {
+        const next = { ...previous };
+        if (receipt) next[selected] = receipt;
+        else delete next[selected];
+        return next;
+      }),
+    }}
+    active={active} summary={selectedSummary} timeline={selectedTimeline}
     displayObservedAt={timeline.displayObservedAt} loading={timeline.loading} error={timeline.error}
     stale={timeline.stale} newRunIds={timeline.newRunIds} openedRunId={detailRunId}
     detail={runId => <TaskDetail key={runId} client={detailClient} runId={runId}
-      timeline={timeline.timeline} timelineLoading={timeline.loading && !timeline.timeline}
+      timeline={selectedTimeline} timelineLoading={timeline.loading && !selectedTimeline}
       nowMs={timeline.displayObservedAt ? Date.parse(timeline.displayObservedAt) : null}
       step={location.step} origin={origin} active={active} sessionClient={api} tab={location.tab ?? "overview"}
       onTab={(tab, replace) => { const { tab: _tab, ...next } = location; go({ ...next, ...(tab === "session" ? { tab: "session" } : {}) }, replace ? "replace" : "push", origin); }}

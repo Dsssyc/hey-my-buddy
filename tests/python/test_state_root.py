@@ -9,7 +9,8 @@ from unittest import mock
 from hey_my_buddy import state_root
 from hey_my_buddy import windows_files
 from hey_my_buddy.blackboard.service.daemon import Daemon
-from hey_my_buddy.blackboard.service import daemon
+from hey_my_buddy.cli.daemon import start_node
+from hey_my_buddy.cli import daemon
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.install import runtime, skill_install
 from hey_my_buddy.protocol import rpc_config, transport
@@ -105,7 +106,7 @@ class StateRootTests(BoardTestCase):
         reached = ReachedBoundary(name)
         if name == 'daemon':
             with mock.patch.object(rpc_config, 'configure_server', side_effect=reached):
-                Daemon(selected).run()
+                Daemon(selected, start_node=start_node).run()
         elif name == 'cold':
             with mock.patch.object(rpc_config, 'configure_local_endpoint', side_effect=reached):
                 transport._cold_start_preflight(selected)

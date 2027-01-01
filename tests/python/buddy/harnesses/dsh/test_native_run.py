@@ -28,6 +28,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
+from buddy.harnesses.fixture_selection import correct_once
 from hey_my_buddy.buddy.harnesses import run_contract
 from hey_my_buddy.buddy.harnesses.run_contract import (
     FEEDBACK_CONTINUE,
@@ -44,12 +45,13 @@ from hey_my_buddy.buddy.harnesses.acp.connection import AcpConnection
 from hey_my_buddy.buddy.harnesses.dsh.native_run import SessionServices, prepare_session_service, run
 from hey_my_buddy.protocol import tool_evidence
 from hey_my_buddy.buddy.roles import worker_services
-from hey_my_buddy.buddy.roles.run_observers import FastCorrection, worker_observer
+from hey_my_buddy.buddy.roles.run_observers import NoToolObserver, MaintenanceCorrection, worker_observer
 from hey_my_buddy.buddy.roles.structured_call import structured_prompt
 from hey_my_buddy.protocol.turn_checkpoint import input_hash
 from hey_my_buddy.protocol.turn_output import validate_outcome
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.paths import native_path
+from buddy.harnesses.session_record_support import updates
 
 from buddy.harnesses.acp.support import FAKE_AGENT
 
@@ -209,7 +211,7 @@ class FastSeamTests(NativeRunCase):
     def test_initial_native_input_refusal_keeps_structured_admission_facts(self):
         self.extra_agent_args += ["--error-data-on", "session/prompt"]
         result = run(self.fast_request("fixture prompt"),
-                     observer=FastCorrection(SCHEMA, "fixture prompt").observer,
+                     observer=NoToolObserver().observer,
                      services=None, cancelled=lambda: False)
         self.assertIs(result.native_request_sent, True)
         self.assertIs(result.model_responded, False)
@@ -255,7 +257,7 @@ class FastSeamTests(NativeRunCase):
 
     def test_a_settled_answer_is_a_final_message_fact(self):
         self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}']
-        correction = FastCorrection(SCHEMA, "prompt")
+        correction = NoToolObserver()
         seen = []
 
         def observer(facts):
@@ -338,7 +340,7 @@ class FastSeamTests(NativeRunCase):
         # with a seen completed turn end) on the record path.
         self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}',
                                  "--session-record", "usage"]
-        correction = FastCorrection(SCHEMA, "prompt")
+        correction = NoToolObserver()
         result = run(self.fast_request("prompt"), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
@@ -369,7 +371,7 @@ class FastSeamTests(NativeRunCase):
     def test_a_quota_turn_end_keeps_its_machine_code_and_partial_usage(self):
         self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}',
                                  "--session-record", "quota"]
-        correction = FastCorrection(SCHEMA, "prompt")
+        correction = NoToolObserver()
         result = run(self.fast_request("prompt"), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
@@ -394,7 +396,7 @@ class FastSeamTests(NativeRunCase):
                 self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}',
                                          "--session-record", mode]
                 result = run(self.fast_request("prompt"),
-                             observer=FastCorrection(SCHEMA, "prompt").observer,
+                             observer=NoToolObserver().observer,
                              services=None, cancelled=lambda: False)
                 self.assertEqual(result.provider_rejection.value["rejectionPhase"], expected)
                 self.assertEqual(result.provider_rejection.value["nativeCode"], "QUOTA")
@@ -402,7 +404,7 @@ class FastSeamTests(NativeRunCase):
     def test_a_foreign_session_record_is_never_attributed(self):
         self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}',
                                  "--session-record", "foreign"]
-        correction = FastCorrection(SCHEMA, "prompt")
+        correction = NoToolObserver()
         result = run(self.fast_request("prompt"), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
@@ -414,7 +416,7 @@ class FastSeamTests(NativeRunCase):
     def test_an_unreadable_record_keeps_every_other_fact(self):
         self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}',
                                  "--session-record", "corrupt"]
-        correction = FastCorrection(SCHEMA, "prompt")
+        correction = NoToolObserver()
         result = run(self.fast_request("prompt"), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
@@ -427,7 +429,7 @@ class FastSeamTests(NativeRunCase):
     def test_an_over_bound_record_is_partial_but_usable(self):
         self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}',
                                  "--session-record", "flood"]
-        correction = FastCorrection(SCHEMA, "prompt")
+        correction = NoToolObserver()
         result = run(self.fast_request("prompt"), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
@@ -441,32 +443,70 @@ class FastSeamTests(NativeRunCase):
     def test_an_uncompressed_record_rolls_out_too(self):
         self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}',
                                  "--session-record", "plain"]
-        correction = FastCorrection(SCHEMA, "prompt")
+        correction = NoToolObserver()
         result = run(self.fast_request("prompt"), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
         self.assertEqual(result.usage.value["completeness"], "complete")
 
-    def test_one_format_correction_runs_a_second_session_on_the_same_process(self):
-        self.extra_agent_args = ["--prompt-mode", "final",
-                                 "--final-answer", "not json", "--final-answer", '{"choice":"a"}']
-        prompt = structured_prompt("Choose a buddy", SCHEMA)
-        correction = FastCorrection(SCHEMA, prompt)
-        result = run(self.fast_request(prompt), observer=correction.observer,
+    def assert_session_rounds(self, rounds):
+        methods = {"session/new", "session/prompt", "session/close"}
+        requests = [entry["raw"] for entry in self.agent_log() if entry.get("dir") == "in"
+                    and entry.get("raw", {}).get("method") in methods]
+        self.assertEqual([row["method"] for row in requests],
+                         ["session/new", *["session/prompt"] * rounds, "session/close"])
+        self.assertEqual({row["params"]["sessionId"] for row in requests[1:]}, {"fake-session-1"})
+        return [row["params"]["prompt"][0]["text"] for row in requests[1:-1]]
+
+
+    def test_maintenance_executes_both_corrections_on_one_session(self):
+        self.extra_agent_args = ["--prompt-mode", "final", "--session-record", "usage"]
+        published = []
+
+        def publisher(raw, index, _observations):
+            published.append((index, raw))
+            return {"errors": [{"field": "$.summaries"}] if index < 2 else [],
+                    "missingReads": [], "staged": {}}
+
+        correction = MaintenanceCorrection("prompt", publisher, session_preserved=True)
+        result = run(self.fast_request("prompt"), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", result.end.message)
-        self.assertEqual(result.value.correction_count, 1)
-        self.assertEqual(result.value.raw, '{"choice":"a"}')
-        # Both root sessions are listed as native roots of this one run.
-        self.assertEqual(len(result.tool_evidence.value["nativeIdentity"]), 2)
-        self.assertEqual(correction.correction_count, 1)
-        started = [entry for entry in self.agent_log() if entry.get("event") == "startup"]
-        self.assertEqual(1, len(started), "the correction reuses the one process")
+        self.assertEqual(result.value.correction_count, 2)
+        self.assertEqual(published, [(index, '{"choice":"a"}') for index in range(3)])
+        self.assert_session_rounds(3)
+        self.assertEqual(result.usage.value["nativeRecords"], 6)
+        self.assertEqual(result.usage.value["inputTokens"], 9450)
+        self.assertEqual(result.usage.value["completeness"], "complete")
+
+    def test_second_prompt_refusal_cannot_reuse_the_first_answer_or_stop_reason(self):
+        self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", "bad JSON",
+                                 "--prompt-failure-round", "2"]
+        observer = correct_once()
+        result = run(self.fast_request("prompt"), observer=observer,
+                     services=None, cancelled=lambda: False)
+        self.assertEqual(result.end.reason_code, "native-prompt-refused")
+        self.assertIsNone(result.value)
+        self.assertIsNone(result.completion_evidence)
+        self.assertFalse(result.tool_evidence.value["streamComplete"])
+        self.assert_session_rounds(2)
+
+    def test_cancel_at_settlement_closes_without_sending_the_correction(self):
+        self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", "bad JSON"]
+        cancelled = threading.Event()
+        observer = correct_once(cancel=cancelled.set)
+
+        result = run(self.fast_request("prompt"), observer=observer, services=None, cancelled=cancelled.is_set)
+        self.assertEqual(result.end.status, "cancelled")
+        self.assertIsNone(result.completion_evidence)
+        self.assertEqual(result.stop_evidence.native.group_state, "gone")
+        self.assert_session_rounds(1)
+
 
     def test_a_tool_fact_stops_the_run_through_the_observer_feedback(self):
         self.extra_agent_args = ["--prompt-mode", "final", "--emit-tool-update",
                                  "--final-answer", '{"choice":"a"}']
-        correction = FastCorrection(SCHEMA, "prompt")
+        correction = NoToolObserver()
         result = run(self.fast_request("prompt"), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "cancelled")
@@ -487,7 +527,7 @@ class FastSeamTests(NativeRunCase):
     def test_an_unknown_event_is_retained_and_continues_to_a_result(self):
         self.extra_agent_args = ["--prompt-mode", "final", "--emit-unknown-update",
                                  "--final-answer", '{"choice":"a"}']
-        correction = FastCorrection(SCHEMA, "prompt")
+        correction = NoToolObserver()
         seen = []
 
         def observer(facts):
@@ -750,7 +790,7 @@ class FastSeamTests(NativeRunCase):
         # reaches the role observer, whose no-tool rule then refuses the run.
         self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}',
                                  "--late-tool-update"]
-        correction = FastCorrection(SCHEMA, "prompt")
+        correction = NoToolObserver()
         result = run(self.fast_request("prompt"), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertTrue(self.wait_for(
@@ -866,7 +906,7 @@ class FastSeamTests(NativeRunCase):
         # settled answer, and the native start plus group stop stay honest.
         self.extra_agent_args = ["--prompt-mode", "final", "--final-answer", '{"choice":"a"}',
                                  "--stop-reason", "max_tokens"]
-        correction = FastCorrection(SCHEMA, "prompt")
+        correction = NoToolObserver()
         result = run(self.fast_request("prompt"), observer=correction.observer,
                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "error")
@@ -972,7 +1012,7 @@ class WorkerSeamTests(NativeRunCase):
     def test_large_utf8_worker_prompt_reaches_native_acp_peer_complete(self):
         capture = self.base / "native-prompt.ndjson"
         task_text = "核对文件🙂，正文只出现一次-97ba54"
-        context = {"evidence": "完整上下文😀\n\"quoted\"\\path " * 75000}
+        context = {"continuation": {"kind": "continue", "input": "完整上下文😀\n\"quoted\"\\path " * 75000}}
         frozen_context = json.dumps(context, ensure_ascii=False)
         request, bound, mount = self.worker_request(task_text=task_text, context=context)
         self.assertGreater(len(request.input_text.encode("utf-8")), 2 * 1024 * 1024)

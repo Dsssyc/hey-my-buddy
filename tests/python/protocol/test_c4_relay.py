@@ -13,9 +13,13 @@ import uuid
 import c_two as cc
 from c_two import error as rpc_error
 
+from hey_my_buddy.blackboard.service.daemon import Daemon
+from hey_my_buddy.cli.daemon import start_node
 from hey_my_buddy.buddy.node.daemon import _BoardControl
 from hey_my_buddy.errors import BoardError
-from hey_my_buddy.protocol.c4_relay import C4RelaySupervisor, free_loopback_port, resolve_c4_binary
+from hey_my_buddy.protocol.c4_relay import (
+    C4RelaySupervisor, free_loopback_port, read_private_json, resolve_c4_binary, write_private_json,
+)
 from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, _Target
 from hey_my_buddy.protocol.node_control import BOARD_ID_METADATA, NodeControl
 from support import BoardTestCase
@@ -23,16 +27,22 @@ from support import BoardTestCase
 
 def until(action, *, timeout=25):
     deadline = time.monotonic() + timeout
+    last = None
+    last_detail = None
     while time.monotonic() < deadline:
         try:
             result = action()
         except (BoardError, rpc_error.CCBaseError, FileNotFoundError) as error:
             last = error
+            if not (isinstance(error, BoardError) and error.code == "NODE_RECONNECT_BACKOFF"):
+                last_detail = error
         else:
             if result:
                 return result
             last = result
         time.sleep(0.1)
+    if last_detail is not None and last_detail is not last:
+        raise AssertionError(f"Condition did not become true: {last} (last non-backoff error: {last_detail!r})")
     raise AssertionError(f"Condition did not become true: {last}")
 
 
@@ -69,10 +79,48 @@ def bridge(root, binary):
 
 
 class RelayTests(BoardTestCase):
+    def test_manifest_pins_rc8_platform_assets(self):
+        from hey_my_buddy.protocol.c4_relay import _MANIFEST
+        expected = {
+            'darwin-arm64': ('c4-aarch64-apple-darwin', 16095936, '1bd8e5c215ec85df72e69c3f62d929ac89e58450036318cf333868ed652a3ff2'),
+            'darwin-x64': ('c4-x86_64-apple-darwin', 17667336, 'c783904d111b13e25dda6935edaef796c47fb1c79752c6a9997f66ea4166cc55'),
+            'linux-arm64': ('c4-aarch64-unknown-linux-gnu', 18252224, '04a7475046fa246c141e88fc2606524c5ca49a21ac2b17d753e42cbff593662c'),
+            'linux-x64': ('c4-x86_64-unknown-linux-gnu', 20584968, '97f38437a00acdd77d8014aedced07a332aaca3375a1fbf007421889436d7a96'),
+            'win32-arm64': ('c4-aarch64-pc-windows-msvc.exe', 18975232, '55ea022b73d87e4c999afd6eafbc97594628ae98ae614c120480235bd7444bca'),
+            'win32-x64': ('c4-x86_64-pc-windows-msvc.exe', 22227456, 'ea96fc863cf5bc6c0780906552eea4c1c89935c265a7b239200e618a76335f71'),
+        }
+        self.assertEqual((_MANIFEST['version'], _MANIFEST['minimumVersion']), ('0.9.0-rc.9', '0.9.0-rc.9'))
+        self.assertEqual(_MANIFEST['baseUrl'], 'https://github.com/world-in-progress/c-two/releases/download/c4-v0.9.0-rc.9/')
+        self.assertEqual(_MANIFEST['platforms'], {
+            key: {'filename': filename, 'bytes': size, 'sha256': digest}
+            for key, (filename, size, digest) in expected.items()
+        })
+
+    def test_explicit_private_and_path_binary_lookup_order(self):
+        module = "hey_my_buddy.protocol.c4_relay"
+        explicit = str(self.directory / "explicit-c4")
+        system_binary = str(self.directory / "system-c4")
+        for platform, filename in (("posix", "c4"), ("nt", "c4.exe")):
+            with self.subTest(platform=platform), patch(f"{module}.data_root", return_value=self.directory), \
+                    patch(f"{module}.os", SimpleNamespace(name=platform, path=os.path)), \
+                    patch(f"{module}.shutil.which") as which, patch(f"{module}.subprocess.run") as run:
+                run.return_value = Mock(stdout="c4 0.9.0-rc.9\n", returncode=0)
+                private = str(self.directory / "bin" / filename)
+                for requested, found, calls in (
+                    (explicit, explicit, [call(explicit)]),
+                    (None, private, [call(private)]),
+                    (None, system_binary, [call(private), call("c4")]),
+                ):
+                    which.reset_mock()
+                    which.side_effect = [None, found] if len(calls) == 2 else [found]
+                    self.assertEqual(resolve_c4_binary(requested), found)
+                    self.assertEqual(which.call_args_list, calls)
+                    self.assertEqual(run.call_args.args[0], [found, "--version"])
+
     def test_release_and_release_candidate_order(self):
         with patch("hey_my_buddy.protocol.c4_relay.shutil.which", return_value="c4"), \
                 patch("hey_my_buddy.protocol.c4_relay.subprocess.run") as run:
-            for version, accepted in (("0.9.0-rc.6", False), ("0.9.0-rc.7", True), ("0.9.0", True),
+            for version, accepted in (("0.9.0-rc.8", False), ("0.9.0-rc.9", True), ("0.9.0", True),
                                       ("0.9.1", True), ("0.8.9", False)):
                 with self.subTest(version=version):
                     run.return_value = Mock(stdout=f"c4 {version}\n", returncode=0)
@@ -83,6 +131,7 @@ class RelayTests(BoardTestCase):
                             resolve_c4_binary()
                         self.assertEqual(failure.exception.code, "C4_VERSION_UNSUPPORTED")
                         self.assertIn(version, failure.exception.message)
+                        self.assertIn('require c4 >= 0.9.0-rc.9', failure.exception.message)
 
     def test_platform_specific_directory_ownership(self):
         module = "hey_my_buddy.protocol.c4_relay"
@@ -90,13 +139,18 @@ class RelayTests(BoardTestCase):
             relay = C4RelaySupervisor(self.directory, {"bridge": "https://example.test", "clusterSecret": "secret"},
                                       Mock())
         with patch(f"{module}.os") as windows, \
-                patch(f"{module}.ensure_private_dir", side_effect=lambda path: path) as ensure:
+                patch(f"{module}.ensure_private_dir", side_effect=lambda path: path) as ensure, \
+                patch("hey_my_buddy.windows_files.ensure_token_user_only_tree") as ensure_tree:
             windows.name = "nt"
             argv = relay._command(12345)
             self.assertNotIn("--ipc-root", argv)
             self.assertEqual(argv[argv.index("--state-dir") + 1], str(relay.state_dir))
             ensure.assert_called_once_with(relay.state_dir.parent)
             self.assertFalse(relay.state_dir.exists())
+            ensure_tree.assert_not_called()
+            relay.state_dir.mkdir(parents=True)
+            relay._command(12345)
+            ensure_tree.assert_called_once_with(relay.state_dir)
         with patch(f"{module}.os") as posix, patch(f"{module}.ensure_private_dir", side_effect=lambda path: path):
             posix.name = "posix"
             self.assertIn("--ipc-root", relay._command(12345))
@@ -133,12 +187,34 @@ class RelayTests(BoardTestCase):
         child.wait.assert_called_once_with()
         child.terminate.assert_not_called()
 
+    def test_seed_only_relay_publishes_its_seed_from_its_own_log(self):
+        module = "hey_my_buddy.protocol.c4_relay"
+        runtime = Mock()
+        child = Mock(pid=4321)
+        child.poll.return_value = None
+        runtime.shutdown.return_value = {"completed": True}
+        with patch(f"{module}.resolve_c4_binary", return_value="c4"):
+            relay = C4RelaySupervisor(self.directory, {"seeds": ["iroh://" + "a" * 64], "bindPort": 12345},
+                                      lambda *_: runtime)
+        own_seed = "iroh://" + "b" * 64
+
+        def spawn(*_args, **_kwargs):
+            relay.log_path.write_bytes(f"C-Two relay mesh seed {own_seed}\n".encode())
+            return child
+
+        with patch.object(relay, "_command", return_value=["c4"]), \
+                patch(f"{module}._json_request", return_value={"status": "ok"}), \
+                patch(f"{module}.owned_popen" if os.name == "nt" else f"{module}.subprocess.Popen", side_effect=spawn):
+            relay._spawn()
+            self.assertEqual(relay.endpoint()["seedUrl"], own_seed)
+            relay._retire()
+
     def test_shutdown_withdraws_routes_before_stopping_a_live_child(self):
         with patch("hey_my_buddy.protocol.c4_relay.resolve_c4_binary", return_value="c4"):
             relay = C4RelaySupervisor(self.directory, {}, Mock())
         owned = Mock()
         relay._child = owned.child
-        relay._runtime = owned.runtime
+        relay._runtimes = [owned.runtime]
         owned.child.poll.return_value = None
         owned.runtime.shutdown.return_value = {"completed": True}
         relay._retire()
@@ -151,7 +227,7 @@ class RelayTests(BoardTestCase):
             relay = C4RelaySupervisor(self.directory, {}, Mock())
         owned = Mock()
         relay._child = owned.child
-        relay._runtime = owned.runtime
+        relay._runtimes = [owned.runtime]
         owned.child.poll.return_value = -9
         owned.runtime.shutdown.return_value = {"completed": False}
         with self.assertLogs(level="WARNING"):
@@ -159,8 +235,95 @@ class RelayTests(BoardTestCase):
         self.assertEqual(owned.mock_calls, [
             call.child.poll(), call.child.wait(), call.runtime.shutdown(timeout=5),
         ])
-        self.assertIsNone(relay._runtime)
+        self.assertEqual(relay._runtimes, [])
         self.assertIsNone(relay._child)
+
+    def test_three_routes_are_required_and_each_runtime_is_closed(self):
+        module = "hey_my_buddy.protocol.c4_relay"
+        with patch(f"{module}.resolve_c4_binary", return_value="c4"):
+            relay = C4RelaySupervisor(self.directory, {}, Mock(), routes=("pair", "node", "input"))
+        relay.url = "http://127.0.0.1:1"
+        with patch(f"{module}._json_request", return_value={"routes": ["pair", "node", "input"]}):
+            self.assertTrue(relay._routes_registered())
+        with patch(f"{module}._json_request", return_value={"routes": ["pair", "input"]}):
+            self.assertFalse(relay._routes_registered())
+        with patch(f"{module}._json_request", return_value={"routes": [
+                {"name": "pair", "locality": "local"}, {"name": "node", "locality": "peer"},
+                {"name": "input", "locality": "local"}]}):
+            self.assertFalse(relay._routes_registered())
+        runtimes = [Mock() for _ in range(3)]
+        for runtime in runtimes:
+            runtime.shutdown.return_value = {"completed": True}
+        relay._runtimes = runtimes
+        relay._retire()
+        for runtime in runtimes:
+            runtime.shutdown.assert_called_once_with(timeout=5)
+
+    def test_partial_registration_closes_every_runtime_already_created(self):
+        daemon = Daemon(self.directory, start_node=start_node)
+        self.addCleanup(daemon.store.db.close)
+        for failed_stage in ("node", "input"):
+            with self.subTest(failed_stage=failed_stage):
+                pairing = Mock()
+                node = Mock()
+                daemon.register_pairing_relay = Mock(return_value=pairing)
+                daemon.node = SimpleNamespace(register_relay=Mock(return_value=node))
+                if failed_stage == "node":
+                    daemon.node.register_relay.side_effect = RuntimeError("node registration failed")
+                with patch.object(daemon, "_register_relay_input", side_effect=RuntimeError("input registration failed")):
+                    with self.assertRaises(RuntimeError):
+                        daemon._register_relay_runtimes(str(uuid.uuid4()), "http://127.0.0.1:1", None)
+                pairing.shutdown.assert_called_once_with(timeout=5)
+                if failed_stage == "input":
+                    node.shutdown.assert_called_once_with(timeout=5)
+                else:
+                    node.shutdown.assert_not_called()
+
+    def test_known_peers_are_scoped_bounded_and_removed_on_revoke(self):
+        module = "hey_my_buddy.protocol.c4_relay"
+        config = {"bridge": "https://bridge.test", "clusterSecret": "secret", "relayId": "self"}
+        with patch(f"{module}.resolve_c4_binary", return_value="c4"):
+            relay = C4RelaySupervisor(self.directory, config, Mock())
+            peers = [{"relay_id": "self", "status": "Alive",
+                      "address": {"iroh": {"endpoint_id": "self"}}}]
+            peers.extend({"relay_id": f"peer-{index}", "status": "Alive",
+                          "address": {"iroh": {"endpoint_id": f"seed-{index}"}}}
+                         for index in range(40))
+            peers.append({"relay_id": "dead", "status": "Dead",
+                          "address": {"iroh": {"endpoint_id": "dead"}}})
+            peers.append({"relay_id": "alias", "status": "Alive",
+                          "address": {"iroh": {"endpoint_id": "seed-39"}}})
+            relay._endpoint = {"seedUrl": "iroh://own-endpoint"}
+            peers.append({"relay_id": "aliased-self", "status": "Alive",
+                          "address": {"iroh": {"endpoint_id": "own-endpoint"}}})
+            relay._remember_seeds(peers)
+            saved = read_private_json(relay.known_peers_path)
+            self.assertEqual(saved["network"], relay.network_fingerprint)
+            self.assertEqual(len(saved["peers"]), 32)
+            self.assertNotIn("self", saved["peers"])
+            self.assertNotIn("dead", saved["peers"])
+            self.assertNotIn("aliased-self", saved["peers"])
+            self.assertEqual(list(saved["peers"].values()).count("iroh://seed-39"), 1)
+            restored = C4RelaySupervisor(self.directory, config, Mock())
+            self.assertEqual(restored._peer_seeds, saved["peers"])
+            self.assertIn("iroh://seed-39", restored._command(12345)[-1])
+            restored.forget_peer("alias")
+            self.assertNotIn("alias", read_private_json(relay.known_peers_path)["peers"])
+            restored._remember_seeds([{"relay_id": "alias", "status": "Alive",
+                                       "address": {"iroh": {"endpoint_id": "seed-39"}}}])
+            self.assertNotIn("alias", restored._peer_seeds)
+            restarted = C4RelaySupervisor(self.directory, config, Mock())
+            restarted._remember_seeds([{"relay_id": "alias", "status": "Alive",
+                                        "address": {"iroh": {"endpoint_id": "seed-39"}}}])
+            self.assertNotIn("alias", restarted._peer_seeds)
+            restarted.allow_peer("alias")
+            restarted._remember_seeds([{"relay_id": "alias", "status": "Alive",
+                                        "address": {"iroh": {"endpoint_id": "seed-39"}}}])
+            self.assertEqual(restarted._peer_seeds["alias"], "iroh://seed-39")
+            other = C4RelaySupervisor(self.directory, config | {"clusterSecret": "other"}, Mock())
+            self.assertEqual(other._peer_seeds, {})
+            self.assertEqual(read_private_json(relay.known_peers_path)["peers"], {})
+            self.assertNotEqual(other.network_fingerprint, relay.network_fingerprint)
 
     def test_peer_call_child_restart_registration_and_force_leave(self):
         binary = test_binary(self)
@@ -192,10 +355,10 @@ class RelayTests(BoardTestCase):
         def node_ready(url, root):
             runtime = board_ready(url, root)
             runtime.set_server(admission_hook=lambda context: cc.AdmissionDecision.allow(
-                extension=(context.metadata[BOARD_ID_METADATA], False)))
+                extension=context.metadata[BOARD_ID_METADATA]))
             ledger = SimpleNamespace(ledger_id=ledger_id, capacity=4, active_count=lambda _: 0)
-            node = SimpleNamespace(node_id=node_id, name="remote", ledger=ledger, runtime=None,
-                                   runtime_id=ledger_id, board_state=None)
+            node = SimpleNamespace(node_id=node_id, local_board_id=board_id, name="remote", ledger=ledger, runtime=None,
+                                   runtime_id=ledger_id)
             runtime.register(NodeControl, _BoardControl(node), name=route)
             registrations.append(runtime)
             return SimpleNamespace(connection_events=lambda: ObserveEvents(runtime.connection_events()),
@@ -218,8 +381,15 @@ class RelayTests(BoardTestCase):
                     self.assertEqual(node.endpoint()["seedUrl"], first["seedUrl"])
                     self.assertGreaterEqual(len(registrations), 2)
                     self.assertIn("closed", connection_events)
-                    self.assertEqual(until(lambda: client.call("node_info", binding))["ledgerId"], ledger_id)
+                    self.assertEqual(until(lambda: client.call("node_info", binding), timeout=75)["ledgerId"], ledger_id)
                     self.assertTrue(board.status()["peers"])
+                    stable_pid = node.endpoint()["pid"]
+                    client.close()
+                    time.sleep(0.8)
+                    self.assertEqual(node.endpoint()["pid"], stable_pid)
+                    self.assertTrue(node._routes_registered())
+                    client = NodeClient(board_id, {node_id: NodeTarget(
+                        "a" * 64, lambda: NodeEndpoint(node_id, board.url, board.ipc_root, route))}, timeout=2)
 
                     first = board.endpoint()
                     new_port = free_loopback_port()
@@ -229,6 +399,7 @@ class RelayTests(BoardTestCase):
                     self.assertEqual(restarted["url"], f"http://127.0.0.1:{new_port}")
                     self.assertNotEqual(restarted["url"], first["url"])
                     self.assertEqual(until(lambda: client.call("node_info", binding), timeout=75)["ledgerId"], ledger_id)
+                    self.assertEqual(node.endpoint()["pid"], stable_pid)
 
                     node._child.kill()
                     node._stop.set()
@@ -241,6 +412,45 @@ class RelayTests(BoardTestCase):
                 self.assertFalse((node.directory / "relay.json").exists())
             finally:
                 board.stop()
+
+    def test_one_of_three_local_routes_drops_and_supervisor_rebuilds_all(self):
+        binary = test_binary(self)
+        board_id, node_id, ledger_id = (str(uuid.uuid4()) for _ in range(3))
+        routes = (f"hmb-pair-{node_id}", f"hmb-node-{node_id}", f"hmb-board-input-{board_id}")
+        generations = []
+
+        def register(url, root):
+            self.assertFalse(relay.publication.exists())
+            runtimes = []
+            ledger = SimpleNamespace(ledger_id=ledger_id, capacity=4, active_count=lambda _: 0)
+            node = SimpleNamespace(node_id=node_id, local_board_id=board_id, name="remote", ledger=ledger,
+                                   runtime=None, runtime_id=ledger_id)
+            for route in routes:
+                runtime = cc.Runtime(inherit_env=False)
+                runtime.set_local_endpoint(root=root)
+                runtime.set_relay_anchor(url)
+                runtime.set_server(admission_hook=lambda context: cc.AdmissionDecision.allow(
+                    extension=context.metadata.get(BOARD_ID_METADATA, board_id)))
+                runtime.register(NodeControl, _BoardControl(node), name=route)
+                runtimes.append(runtime)
+            generations.append(runtimes)
+            return runtimes
+
+        with bridge(self.directory, binary) as config:
+            relay = C4RelaySupervisor(self.directory / "three", config | {"relayId": f"hmb-node-{node_id}"},
+                                      register, routes=routes)
+            relay.start()
+            try:
+                first = relay.endpoint()["pid"]
+                self.assertEqual(len(generations[0]), 3)
+                for index in range(3):
+                    generations[index][index].shutdown(timeout=5)
+                    first = until(lambda: relay.endpoint()["pid"] if relay.endpoint()["pid"] != first else None,
+                                  timeout=30)
+                    self.assertGreaterEqual(len(generations), index + 2)
+                    self.assertTrue(relay._routes_registered())
+            finally:
+                relay.stop()
 
 
 if __name__ == "__main__":

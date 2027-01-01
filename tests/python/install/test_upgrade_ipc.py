@@ -17,7 +17,7 @@ from hey_my_buddy.blackboard.store.db import SCHEMA_VERSION
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.install import launcher, upgrade
 from hey_my_buddy.protocol.contracts import CONTRACT_VERSION
-from support import BoardTestCase
+from support import BoardTestCase, write_runtime_entries
 
 
 @unittest.skipIf(os.name == 'nt', 'Windows has no filesystem endpoint namespace')
@@ -29,7 +29,8 @@ class UpgradeIpcTests(BoardTestCase):
         self.state = board.directory
         self.root = self.directory / 'runtimes'
         self.previous, self.target = self.root / ('a' * 32), self.root / ('b' * 32)
-        self.previous.mkdir(parents=True)
+        write_runtime_entries(self.previous, legacy=True)
+        write_runtime_entries(self.target, legacy=True)
         self.ipc = self.state / 'ipc'
         self.ipc.mkdir(mode=0o700)
         (self.ipc / '.gate.marker').write_bytes(b'previous format')

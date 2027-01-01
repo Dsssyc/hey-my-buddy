@@ -2,15 +2,15 @@ import i18n from "i18next";
 import { z } from "zod";
 import { ApiError } from "../api";
 import { parseActor } from "../actor";
-import { blockingTaskSchema, executionTargetSchema } from "../types";
+import { blockingTaskSchema, CHECKOUT_MODES, executionTargetSchema } from "../types";
 import { isReason } from "../reason";
 import type { Reason } from "../reason";
 import { parseInputFailure } from "./input-failure";
 import type { ActivityPhase, Actor, ProviderRejection, RoutingMode, Task, TokenUsage } from "../types";
 import type {
-  Activity, Artifact, Attempt, Audit, AuditRequest, Basis, Buddy, CompactRequest, Continuation, CumulativePatch, Ending,
-  HostConclusion, Inquiries, Inquiry, InquiryState, Integration, OpenRequest, ResultTurn, Routing, RoutingEntry,
-  TaskView, Turn, Workflow,
+  Activity, Artifact, Attempt, Audit, AuditRequest, Basis, Buddy, Cancellation, CompactRequest, Continuation,
+  CumulativePatch, Ending, Inquiries, Inquiry, InquiryState, Integration, Interruption, OpenRequest, ResultTurn,
+  Routing, RoutingEntry, TaskView, Turn, Workflow,
 } from "./types";
 
 /**
@@ -153,7 +153,7 @@ function parseTurn(value: unknown): Turn {
     state: str(turn.state, "turn.state"), disposition: strOrNull(turn.disposition, "turn.disposition"),
     createdAt: str(turn.createdAt, "turn.createdAt"), updatedAt: str(turn.updatedAt, "turn.updatedAt"),
     buddy: parseBuddy(turn.buddy, "turn.buddy"),
-    checkout: oneOf(turn.checkout, ["none", "worktree", "existing"] as const, "turn.checkout"),
+    checkout: oneOf(turn.checkout, CHECKOUT_MODES, "turn.checkout"),
     projectKind: oneOf(turn.projectKind, ["git", "folder"] as const, "turn.projectKind"),
     access: oneOf(turn.access, ["read", "write", "full"] as const, "turn.access"),
     routing: routing && { decisionId: strOrNull(routing.decisionId, "turn.routing"), buddyRevision: int(routing.buddyRevision, "turn.routing") },
@@ -166,7 +166,7 @@ function parseTurn(value: unknown): Turn {
 /** A turn with its result; a turn that has returned nothing has no `summary` yet. */
 function parseResultTurn(value: unknown): ResultTurn {
   const turn = rec(value, "turn");
-  return { ...parseTurn(value), summary: strOrNull(turn.summary, "turn.summary"), remaining: strings(turn.remaining, "turn.remaining") };
+  return { ...parseTurn(value), summary: strOrNull(turn.summary, "turn.summary"), needed: strOrNull(turn.needed, "turn.needed") };
 }
 
 function parseCompactRequest(value: unknown): CompactRequest {
@@ -188,10 +188,6 @@ function parseOpenRequest(value: unknown): OpenRequest {
     ...parseCompactRequest(value),
     summary: strOrNull(request.summary, "request.summary"),
     reason: reasonOrNull(request.reason, "request.reason"),
-    attempted: strOrNull(request.attempted, "request.attempted"),
-    neededWork: strings(request.neededWork, "request.neededWork"),
-    expectedArtifacts: strings(request.expectedArtifacts, "request.expectedArtifacts"),
-    acceptance: strOrNull(request.acceptance, "request.acceptance"),
     preparationError: problem && { code: str(problem.code, "request.preparationError"), message: str(problem.message, "request.preparationError") },
   };
 }
@@ -287,15 +283,24 @@ function parseIntegration(value: unknown): Integration {
   };
 }
 
-function parseConclusion(value: unknown): HostConclusion {
-  const conclusion = rec(value, "hostConclusion");
+function parseCancellation(value: unknown): Cancellation {
+  const cancellation = rec(value, "cancellation");
   return {
-    conclusionId: str(conclusion.conclusionId, "hostConclusion.conclusionId"),
-    executionStatus: str(conclusion.executionStatus, "hostConclusion.executionStatus"),
-    note: strOrNull(conclusion.note, "hostConclusion.note"), reason: reasonOrNull(conclusion.reason, "hostConclusion.reason"),
-    artifactId: strOrNull(conclusion.artifactId, "hostConclusion.artifactId"),
-    attemptId: strOrNull(conclusion.attemptId, "hostConclusion.attemptId"),
-    actor: actor(conclusion.actor, "hostConclusion.actor"), createdAt: str(conclusion.createdAt, "hostConclusion.createdAt"),
+    cancellationId: str(cancellation.cancellationId, "cancellation.cancellationId"),
+    executionStatus: str(cancellation.executionStatus, "cancellation.executionStatus"),
+    note: strOrNull(cancellation.note, "cancellation.note"), reason: reasonOrNull(cancellation.reason, "cancellation.reason"),
+    artifactId: strOrNull(cancellation.artifactId, "cancellation.artifactId"),
+    attemptId: strOrNull(cancellation.attemptId, "cancellation.attemptId"),
+    actor: actor(cancellation.actor, "cancellation.actor"), createdAt: str(cancellation.createdAt, "cancellation.createdAt"),
+  };
+}
+
+function parseInterruption(value: unknown): Interruption {
+  const interruption = rec(value, "interruption");
+  return {
+    eventId: int(interruption.eventId, "interruption.eventId"),
+    actor: actorOrNull(interruption.actor, "interruption.actor"),
+    note: strOrNull(interruption.note, "interruption.note"),
   };
 }
 
@@ -351,7 +356,7 @@ export function parseWorkflow(value: unknown, runId: string): Workflow {
     runId, taskRevision: int(taskSummary.revision, "workflow.task.revision"), state: str(workflow.state, "workflow.state"),
     blockingTask: parseBlockingTask(workflow.blockingTask, "workflow.blockingTask"),
     buddy: parseBuddy(workflow.buddy, "workflow.buddy"),
-    checkout: oneOf(workflow.checkout, ["none", "worktree", "existing"] as const, "workflow.checkout"),
+    checkout: oneOf(workflow.checkout, CHECKOUT_MODES, "workflow.checkout"),
     projectKind: oneOf(project.kind, ["git", "folder"] as const, "workflow.project.kind"),
     unsealedChanges: workflow.unsealedChanges === true,
     delegationAuthority: bool(workflow.delegationAuthority, "workflow.delegationAuthority"),
@@ -376,7 +381,8 @@ export function parseWorkflow(value: unknown, runId: string): Workflow {
     artifacts: parseArtifacts(workflow.artifacts),
     integrations: list(workflow.integrations, "workflow.integrations").map(parseIntegration),
     finalArtifactId: strOrNull(workflow.finalArtifactId, "workflow.finalArtifactId"),
-    hostConclusion: workflow.hostConclusion === null || workflow.hostConclusion === undefined ? null : parseConclusion(workflow.hostConclusion),
+    cancellation: workflow.cancellation == null ? null : parseCancellation(workflow.cancellation),
+    interruption: workflow.interruption == null ? null : parseInterruption(workflow.interruption),
     cwd: workspace ? strOrNull(workspace.path, "workflow.workspace.path") : null,
     shutdown: shutdown && {
       selfConfirmed: bool(shutdown.selfConfirmed, "workflow.shutdown"),
@@ -477,7 +483,8 @@ export function parseAudit(value: unknown, runId: string): { audit: Audit; routi
       turns: list(audit.turns, "audit.turns").map(parseResultTurn),
       continuations: list(audit.continuations, "audit.continuations").map(parseContinuation),
       requests: list(audit.requests, "audit.requests").map(parseAuditRequest),
-      hostConclusions: list(audit.hostConclusions, "audit.hostConclusions").map(parseConclusion),
+      cancellations: list(audit.cancellations, "audit.cancellations").map(parseCancellation),
+      cancellationsTruncated: bool(audit.cancellationsTruncated, "audit.cancellationsTruncated"),
     },
     routing: parseRoutingPage(value, runId),
   };
@@ -527,7 +534,7 @@ export function parseInquiries(value: unknown, limit: number): Inquiries {
 }
 
 const PHASES: readonly ActivityPhase[] = ["starting", "waiting-model", "streaming-model", "tool-running", "waiting-external", "waiting-host", "finishing", "unknown"];
-const STOPPERS = ["host", "lead", "console", "service", "unknown"] as const;
+const STOPPERS = ["host", "lead", "console", "service", "node-owner", "unknown"] as const;
 
 export function parseActivity(value: unknown): Activity | null {
   const activity = recOrNull(value, "task.activity");
@@ -589,7 +596,6 @@ function parseAttempt(task: Rec): Attempt | null {
     startedAt: strOrNull(attempt.startedAt, "task.selectedAttempt"), finishedAt: strOrNull(attempt.finishedAt, "task.selectedAttempt"),
     error: strOrNull(attempt.error, "task.selectedAttempt"),
     releaseReason: reasonOrNull(attempt.releaseReason, "task.selectedAttempt.releaseReason"),
-    overdue: active && bool(reminders.overdue, "task.selectedAttempt.reminders"),
     possiblyStuck: active && bool(reminders.possiblyStuck, "task.selectedAttempt.reminders"),
     activity: active ? parseActivity(task.activity) : null,
     ending,
@@ -630,7 +636,7 @@ function parseLineage(value: unknown): Rec {
 export function parseTask(value: unknown, runId: string): TaskView {
   const task = rec(value, "task");
   if (task.runId !== runId) refuse("task.runId");
-  for (const key of ["task", "state", "cwd", "createdAt", "updatedAt"]) str(task[key], `task.${key}`);
+  for (const key of ["task", "state", "createdAt", "updatedAt"]) str(task[key], `task.${key}`);
   for (const key of ["acceptedAt", "reviewRejectedAt", "reviewRejectionNote", "activeAttemptId", "terminationReason"]) strOrNull(task[key], `task.${key}`);
   const lineage = parseLineage(task.lineage);
   const workflow = rec(task.workflow, "task.workflow");
@@ -638,8 +644,13 @@ export function parseTask(value: unknown, runId: string): TaskView {
   parseBlockingTask(task.blockingTask, "task.blockingTask");
   parseBlockingTask(workflow.blockingTask, "task.workflow.blockingTask");
   for (const key of ["title", "macroTaskId"]) strOrNull(workflow[key], `task.workflow.${key}`);
-  oneOf(workflow.checkout, ["none", "worktree", "existing"] as const, "task.workflow.checkout");
+  const checkout = oneOf(workflow.checkout, CHECKOUT_MODES, "task.workflow.checkout");
+  if (checkout === "none") strOrNull(task.cwd, "task.cwd");
+  else str(task.cwd, "task.cwd");
   oneOf(workflow.projectKind, ["git", "folder"] as const, "task.workflow.projectKind");
+  if (workflow.cancellation !== undefined && workflow.cancellation !== null) parseCancellation(workflow.cancellation);
+  if (workflow.interruption !== undefined && workflow.interruption !== null) parseInterruption(workflow.interruption);
+  if (workflow.actions !== undefined) list(workflow.actions, "task.workflow.actions").map(item => str(item, "task.workflow.actions"));
   return {
     task: task as unknown as Task, updatedAt: task.updatedAt as string, acceptanceNote: strOrNull(task.acceptanceNote, "task.acceptanceNote"), attempt: parseAttempt(task),
     inputFailure: parseInputFailure(task.inputFailure, "task.inputFailure"),

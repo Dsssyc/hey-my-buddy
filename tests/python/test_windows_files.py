@@ -3,6 +3,7 @@ import ctypes
 import errno
 import os
 from pathlib import Path, PureWindowsPath
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -137,17 +138,19 @@ class StateRootACLTests(unittest.TestCase):
 
         self.security = mock.Mock(TokenUser=1, SE_FILE_OBJECT=1, OWNER_SECURITY_INFORMATION=1,
                                   DACL_SECURITY_INFORMATION=4, PROTECTED_DACL_SECURITY_INFORMATION=-0x80000000,
-                                  SE_DACL_PRESENT=4, ACL_REVISION=2)
+                                  SE_DACL_PRESENT=4, SE_DACL_PROTECTED=0x1000, SE_DACL_AUTO_INHERITED=0x0400,
+                                  ACL_REVISION=2)
         self.security.OpenProcessToken.side_effect = lambda *_: FakeHandle(3)
         self.security.GetTokenInformation.return_value = (USER, 0)
         self.security.ConvertSidToStringSid.side_effect = lambda value: value
         self.security.ConvertStringSidToSid.side_effect = lambda value: value
         self.enterContext(mock.patch.object(files, '_security', return_value=(mock.Mock(), mock.Mock(), self.security)))
 
-    def descriptor(self, *, owner=USER, present=True, aces=()):
+    def descriptor(self, *, owner=USER, present=True, protected=False, auto_inherited=False, aces=()):
         descriptor = mock.Mock()
         descriptor.GetSecurityDescriptorOwner.return_value = owner
-        descriptor.GetSecurityDescriptorControl.return_value = (4 if present else 0, 1)
+        control = (4 if present else 0) | (0x1000 if protected else 0) | (0x0400 if auto_inherited else 0)
+        descriptor.GetSecurityDescriptorControl.return_value = (control, 1)
         if aces is None:
             descriptor.GetSecurityDescriptorDacl.return_value = None
         else:
@@ -249,6 +252,84 @@ class StateRootACLTests(unittest.TestCase):
         self.security.SetSecurityInfo.assert_not_called()
         self.assertTrue(self.reader.closed)
         self.assertTrue(self.writer.closed)
+
+    def test_ensure_token_user_only_tree_is_noop_when_already_compliant(self):
+        self.root.mkdir()
+        child = self.root / 'mesh-key.ed25519'
+        child.write_bytes(b'key-bytes')
+        dir_handle, file_handle = FakeHandle(10), FakeHandle(11)
+        self.api._open.side_effect = [dir_handle, file_handle]
+        self.api.info.side_effect = [(files.FILE_ATTRIBUTE_DIRECTORY, 0), (files.FILE_ATTRIBUTE_NORMAL, 0)]
+        self.security.GetSecurityInfo.side_effect = [
+            self.descriptor(owner=USER, protected=True, aces=[((0, 0), files.FILE_ALL_ACCESS, USER)]),
+            self.descriptor(owner=USER, protected=True, aces=[((0, 0), files.FILE_ALL_ACCESS, USER)]),
+        ]
+        self.assertFalse(files.ensure_token_user_only_tree(self.root))
+        self.api.win32file.CreateDirectory.assert_not_called()
+        self.assertTrue(dir_handle.closed)
+        self.assertTrue(file_handle.closed)
+
+    def test_ensure_token_user_only_tree_rebuilds_noncompliant_tree_with_c4_sddl(self):
+        self.root.mkdir()
+        child = self.root / 'mesh-key.ed25519'
+        child.write_bytes(b'secret-key-data')
+        dir_handle, file_handle = FakeHandle(10), FakeHandle(11)
+        self.api._open.side_effect = [dir_handle, file_handle]
+        self.api.info.side_effect = [(files.FILE_ATTRIBUTE_DIRECTORY, 0), (files.FILE_ATTRIBUTE_NORMAL, 0)]
+        self.security.GetSecurityInfo.side_effect = [
+            self.descriptor(owner=files.ADMINISTRATORS_SID, protected=True, auto_inherited=True,
+                            aces=[((0, 3), files.FILE_ALL_ACCESS, USER)]),
+            self.descriptor(owner=files.ADMINISTRATORS_SID, protected=True, auto_inherited=True,
+                            aces=[((0, 0), files.FILE_ALL_ACCESS, USER)]),
+        ]
+        written_files = {}
+
+        def fake_mkdir(path, sa):
+            Path(path).mkdir()
+            self.assertIs(sa.SECURITY_DESCRIPTOR, self.security.ConvertStringSecurityDescriptorToSecurityDescriptor.return_value)
+
+        def fake_create(path, access, share, sa, disp, attrs, template):
+            self.assertEqual(access, files.GENERIC_WRITE)
+            self.assertEqual(disp, files.CREATE_NEW)
+            self.assertIs(sa.SECURITY_DESCRIPTOR, self.security.ConvertStringSecurityDescriptorToSecurityDescriptor.return_value)
+            handle = FakeHandle(len(written_files) + 20)
+            written_files[handle] = (Path(path), bytearray())
+            return handle
+
+        def fake_write(handle, data):
+            path, buf = written_files[handle]
+            buf.extend(bytes(data))
+            path.write_bytes(bytes(buf))
+            return 0, len(data)
+
+        self.api.win32file.CreateDirectory.side_effect = fake_mkdir
+        self.api.win32file.CreateFile.side_effect = fake_create
+        self.api.win32file.WriteFile.side_effect = fake_write
+
+        def fake_open_regular(path, flags, mode=0o600, *, delete=False, api=None):
+            return os.open(path, flags | getattr(os, 'O_BINARY', 0))
+
+        with mock.patch.object(files, 'open_regular_fd', side_effect=fake_open_regular), \
+                mock.patch.object(files, 'windows_path', side_effect=lambda value, extended=True: str(value)), \
+                mock.patch.object(private_dirs, 'remove_tree', side_effect=shutil.rmtree):
+            self.assertTrue(files.ensure_token_user_only_tree(self.root))
+        self.security.ConvertStringSecurityDescriptorToSecurityDescriptor.assert_called_once_with(
+            f'O:{USER}D:P(A;;FA;;;{USER})', 1)
+        self.assertEqual((self.root / 'mesh-key.ed25519').read_bytes(), b'secret-key-data')
+        self.assertEqual([p.name for p in self.root.parent.iterdir()], ['state'])
+        self.assertTrue(dir_handle.closed)
+        self.assertTrue(file_handle.closed)
+
+    def test_ensure_token_user_only_tree_refuses_foreign_owner(self):
+        self.root.mkdir()
+        dir_handle = FakeHandle(12)
+        self.api._open.side_effect = [dir_handle]
+        self.api.info.side_effect = [(files.FILE_ATTRIBUTE_DIRECTORY, 0)]
+        self.security.GetSecurityInfo.return_value = self.descriptor(owner=FOREIGN)
+        with self.assertRaisesRegex(BoardError, 'foreign owner'):
+            files.ensure_token_user_only_tree(self.root)
+        self.api.win32file.CreateDirectory.assert_not_called()
+        self.assertTrue(dir_handle.closed)
 
     def test_failed_post_write_check_propagates_and_closes_handle(self):
         self.security.GetSecurityInfo.return_value = self.descriptor(aces=None)

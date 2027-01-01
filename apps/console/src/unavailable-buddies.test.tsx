@@ -463,7 +463,7 @@ describe("stale settings and unrelated saves", () => {
     render(<App suppliedApi={f.api} />);
     await openRetired(user);
     await screen.findByText(/固定选择指向.*请启用或改为/);
-    expect(chip(RETIRED, "max").textContent).toBe("max固定");
+    expect(chip(RETIRED, "max").querySelector("[data-preference=pin]")).toBeTruthy();
     await selectModel(user, FLASH, "DSH");
     await user.click(effortCell("high"));
     await user.click(levelSwitch("high"));

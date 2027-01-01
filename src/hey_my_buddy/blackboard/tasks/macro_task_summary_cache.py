@@ -142,8 +142,8 @@ def dependencies(connection, members):
              " CASE WHEN t.state='returned' THEN json_extract(a.result_json,'$.result.turn.outcome.disposition') END"
              " FROM workflow_turns t LEFT JOIN attempts a ON a.attempt_id=t.attempt_id"
              " WHERE t.run_id IN ({}) ORDER BY t.run_id,t.turn_index"),
-            ("conclusion", "SELECT run_id,conclusion_id,execution_status"
-             " FROM workflow_host_conclusions WHERE run_id IN ({}) ORDER BY run_id"),
+            ("cancellation", "SELECT run_id,cancellation_id,execution_status"
+             " FROM workflow_cancellations WHERE run_id IN ({}) ORDER BY run_id"),
             ("request", "SELECT run_id,request_id,turn_id,attempt_id,state,response_kind,response_id,decided_at"
              " FROM workflow_requests WHERE run_id IN ({}) ORDER BY run_id,request_id"),
             ("route", "SELECT route.run_id,route.decision_id,decision.task_id,route.state"

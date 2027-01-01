@@ -14,18 +14,30 @@ import uuid
 
 from c_two import error as rpc_error
 
+from ..tasks.workspace_bindings import historical_remote_cwd
 from ...errors import BoardError
 from ...json_codec import canonical_json, decode_strict_json
 from ...private_dirs import attempt_root, ensure_private_dir, cleanup_attempt_credentials, session_record_path
 from ...private_files import open_read, read_bytes
 from ...protocol.execution import RECEIPT, fsync_json, read_execution_receipt
-from ...protocol.local_node import node_running
 from ...protocol.node_control import node_transport_failed
 from ...protocol.remote_redaction import redact_remote_report
 from ...protocol.node_client import (
-    private_node_path, publish_node_artifact, unpack_execution_archive,
+    private_node_path, publish_node_artifact, stream_transfer_timeout, unpack_execution_archive,
 )
 from ..tasks.interruption import attempt_private_adapter
+
+
+_UNSENT_DISPATCH_STATES = ("preparing-input", "pending-unstarted")
+
+
+def _auth_denied(error):
+    if isinstance(error, rpc_error.AdmissionDenied):
+        return True
+    if isinstance(error, BoardError):
+        return (error.code in {"NODE_AUTH_FAILED", "FORBIDDEN"}
+                or str(error.details.get("transportCode")) == "724")
+    return isinstance(error, rpc_error.CCBaseError) and str(getattr(error, "code", "")) == "724"
 
 
 class NodeScheduler:
@@ -49,9 +61,10 @@ class NodeScheduler:
     def wake(self, task_ids=None):
         self._wake.set()
         with self._lock:
-            for worker in self._workers.values():
-                worker.wake()
-                worker.request_stops()
+            workers = tuple(self._workers.values())
+        for worker in workers:
+            worker.wake()
+            worker.request_stops()
 
     def _run(self):
         while not self._stopping.is_set():
@@ -62,10 +75,11 @@ class NodeScheduler:
                     desired[node_id] = self.nodes.get(node_id, require_relay=False)
                 except BoardError:
                     continue
+            detaching = []
             with self._lock:
                 for node_id, worker in list(self._workers.items()):
-                    if desired.get(node_id) is not worker.node:
-                        worker.detach()
+                    if desired.get(node_id) is not worker.node and not worker.detached:
+                        detaching.append(worker)
                     if worker.detached and not worker.reconciling:
                         del self._workers[node_id]
                 for node_id, handle in desired.items():
@@ -73,7 +87,27 @@ class NodeScheduler:
                         worker = ExecutionScheduler(self.service, handle, live_registry=self.live_registry)
                         self._workers[node_id] = worker
                         worker.start()
+            for worker in detaching:
+                worker.detach()
+            if detaching:
+                self._wake.set()
             self._wake.wait(ExecutionScheduler.TICK_SECONDS)
+
+    def request_catalog_sync(self, node_id=None):
+        self._wake.set()
+        with self._lock:
+            workers = list(self._workers.values())
+        for worker in workers:
+            if node_id is None or worker.node.node_id == node_id:
+                worker._auth_revoked.clear()
+                worker._next_catalog_sync = 0.0
+                worker._catalog_check.set()
+                worker.wake()
+
+    def auth_revoked_node_ids(self):
+        with self._lock:
+            return sorted(node_id for node_id, worker in self._workers.items()
+                          if not worker.detached and worker._auth_revoked.is_set())
 
     def send_pending_stops(self):
         with self._lock:
@@ -93,8 +127,8 @@ class NodeScheduler:
             self._thread.join()
         with self._lock:
             workers = tuple(self._workers.values())
-            for worker in workers:
-                worker.detach()
+        for worker in workers:
+            worker.detach(clear_issue=False)
         # Workers can publish Board changes while leaving a tick. Joining
         # outside the pool lock lets those callbacks finish before teardown.
         for worker in workers:
@@ -110,6 +144,7 @@ class ExecutionScheduler:
     TICK_SECONDS = 0.5
     STOP_GRACE_SECONDS = 8.0
     NODE_INFO_SECONDS = 60.0
+    CATALOG_SYNC_SECONDS = 30.0
 
     def __init__(self, service, node, *, live_registry):
         self.service = service
@@ -122,6 +157,10 @@ class ExecutionScheduler:
         self._stop_wake = threading.Event()
         self.stops_forwarded = threading.Event()
         self._next_node_info = 0.0
+        self._catalog_check = threading.Event()
+        self._last_catalog_digest = None
+        self._next_catalog_sync = 0.0
+        self._auth_revoked = threading.Event()
         self._channels = {}
         self._stops_sent = {}
         self._thread = threading.Thread(target=self._run, name=f"execution-reconcile:{node.node_id}", daemon=True)
@@ -149,10 +188,13 @@ class ExecutionScheduler:
     def reconciling(self):
         return self._thread.is_alive() or self._stops.is_alive()
 
-    def detach(self):
+    def detach(self, *, clear_issue: bool = True):
+        self._auth_revoked.clear()
         self._stopping.set()
         self.wake()
         self._stop_wake.set()
+        if clear_issue:
+            self.store.clear_service_issue(f"catalog-sync:{self.node.node_id}")
 
     def join(self, *, timeout=None):
         """Wait for Board work to finish. The client owns hint-stream closure."""
@@ -165,9 +207,12 @@ class ExecutionScheduler:
         while not self._stopping.is_set():
             try:
                 self.client.next_change(self.node.node_id)
-            except (BoardError, rpc_error.CCBaseError):
-                self._stopping.wait(self.TICK_SECONDS)
+            except (BoardError, rpc_error.CCBaseError) as error:
+                if not self.node.is_local and _auth_denied(error):
+                    self._mark_auth_revoked()
+                self._stopping.wait(self.CATALOG_SYNC_SECONDS if self._auth_revoked.is_set() else self.TICK_SECONDS)
             else:
+                self._catalog_check.set()
                 self.wake()
 
     def _run(self):
@@ -176,24 +221,33 @@ class ExecutionScheduler:
             while not self._stopping.is_set():
                 self._wake.clear()
                 try:
-                    stopping_node = self.node.is_local and self.service.control.get("local_node_stop_requested")
-                    if self._stopping.is_set():
-                        break
-                    if self.node.is_local and not stopping_node:
-                        self.node.ensure(timeout=2)
-                    if self._stopping.is_set():
-                        break
-                    if not stopping_node or node_running(self.store.directory):
-                        self._reconcile()
+                    self._reconcile()
                     if self._stopping.is_set():
                         break
                     self.store.clear_service_issue(stage)
                 except (BoardError, rpc_error.CCBaseError, OSError, sqlite3.OperationalError) as error:
                     if not self._stopping.is_set():
-                        self._issue(stage, error)
+                        if not self.node.is_local and _auth_denied(error):
+                            self._mark_auth_revoked()
+                            self.store.clear_service_issue(stage)
+                        else:
+                            self._issue(stage, error)
                 if self._stopping.is_set():
                     break
-                if self.node.is_local and self._admitting(for_admission=True):
+                if not self.node.is_local:
+                    try:
+                        self._sync_catalog()
+                    except (BoardError, rpc_error.CCBaseError, OSError, sqlite3.OperationalError,
+                            ValueError, KeyError, tarfile.TarError) as error:
+                        self._last_catalog_digest = None
+                        if _auth_denied(error):
+                            self._mark_auth_revoked()
+                        else:
+                            self._next_catalog_sync = time.monotonic() + (
+                                self.CATALOG_SYNC_SECONDS if self._auth_revoked.is_set() else 1.0)
+                        if not self._stopping.is_set() and not _auth_denied(error) and not self._lost_contact(error):
+                            self._issue(f"catalog-sync:{self.node.node_id}", error)
+                if self.node.is_local and self._admitting():
                     try:
                         self._admit_available()
                         self.store.clear_service_issue("admission")
@@ -204,6 +258,59 @@ class ExecutionScheduler:
             for attempt_id in tuple(self._channels):
                 self._unbind(attempt_id)
 
+    def _sync_catalog(self, *, force=False):
+        """Compare the target's catalogDigest and pull its committed snapshot on drift."""
+        from ..catalog import catalog_store
+        if self.store.upgrading():
+            return
+        now = time.monotonic()
+        forced = self._catalog_check.is_set()
+        if not force and now < self._next_catalog_sync and (not forced or self._auth_revoked.is_set()):
+            return
+        self._next_catalog_sync = now + self.CATALOG_SYNC_SECONDS
+        if forced:
+            self._catalog_check.clear()
+        try:
+            info = self._node_info()
+        except (BoardError, rpc_error.CCBaseError) as error:
+            if not _auth_denied(error):
+                raise
+            self._mark_auth_revoked()
+            return
+        if not isinstance(info, dict):
+            return
+        self.store.clear_service_issue(f"catalog-sync:{self.node.node_id}")
+        digest = info.get("catalogDigest")
+        if not isinstance(digest, str):
+            return
+        if digest == self._last_catalog_digest:
+            return
+        generation = self.store.catalog_generation(self.node.node_id)
+        try:
+            snapshot = self.client.get_catalog_snapshot(self.node.binding)
+        except (BoardError, rpc_error.CCBaseError) as error:
+            if not _auth_denied(error):
+                raise
+            self._mark_auth_revoked()
+            return
+        applied = catalog_store.apply_remote_catalog_snapshot(
+            self.store, self.node.node_id, snapshot, generation=generation)
+        if applied:
+            self._last_catalog_digest = snapshot["catalogDigest"]
+        else:
+            self._next_catalog_sync = now + self.TICK_SECONDS
+
+    def _mark_auth_revoked(self):
+        if not self._auth_revoked.is_set():
+            self._auth_revoked.set()
+            self._next_catalog_sync = time.monotonic() + self.CATALOG_SYNC_SECONDS
+        self.store.clear_service_issue(f"catalog-sync:{self.node.node_id}")
+
+    def _node_info(self):
+        info = self.client.call("node_info", self.node.binding)
+        self._auth_revoked.clear()
+        return info
+
     def _issue(self, stage, error, *, attempt_id=None):
         try:
             if attempt_id is None:
@@ -213,14 +320,13 @@ class ExecutionScheduler:
         except (BoardError, OSError, sqlite3.OperationalError):
             logging.exception("Could not record %s for execution %s: %s", stage, attempt_id, error)
 
-    def _admitting(self, *, for_admission=False):
+    def _admitting(self):
         return not (self._stopping.is_set() or self.service.control.get("stopping")
                     or self.service.control.get("restart_requested")
-                    or (not for_admission and self.node.is_local and self.service.control.get("local_node_stop_requested"))
                     or self.store.upgrading())
 
     def _admit_available(self):
-        while self._admitting(for_admission=True):
+        while self._admitting():
             try:
                 result = self.service.admit_execution()
             except BoardError as error:
@@ -243,6 +349,8 @@ class ExecutionScheduler:
                     for row in self.store.dispatch_snapshots(self.node.node_id):
                         if self._stopping.is_set():
                             break
+                        if row["dispatch_state"] in _UNSENT_DISPATCH_STATES:
+                            continue
                         try:
                             reply = self._send_stop(row, self._binding(row), node_requested=True)
                             if reply is not None:
@@ -264,25 +372,56 @@ class ExecutionScheduler:
         with self.store.db.write() as connection:
             return self.store.update_attempt_dispatch(connection, attempt_id, dispatch_state=state, **fields)
 
+    def _accept_dispatch(self, row, *, call_id):
+        with self.store.db.write() as connection:
+            if not self.node.is_local:
+                allocation = json.loads(row["input_ref_json"])["allocationId"]
+                ledger_id = self._pinned_ledger(row)
+                connection.execute(
+                    "UPDATE remote_managed_workspaces SET node_ledger_id=?"
+                    " WHERE workspace_id=? AND node_id=? AND node_ledger_id IS NULL",
+                    (ledger_id, allocation, row["node_id"]),
+                )
+                owner = connection.execute("SELECT node_ledger_id FROM remote_managed_workspaces WHERE workspace_id=?",
+                                           (allocation,)).fetchone()
+                if owner is not None and owner["node_ledger_id"] != ledger_id:
+                    raise BoardError("NODE_LEDGER_MISMATCH", "Workspace dispatch belongs to another node ledger")
+            self.store.update_attempt_dispatch(connection, row["attempt_id"], dispatch_state="accepted",
+                                               current_call_id=call_id)
+
     def _reconcile(self):
         if self.store.upgrading():
             # The Node keeps accepting progress and results while the installer
             # fences the Blackboard. Import them after the fence is released.
             return
         node_id = self.node.node_id
+        snapshots = self.store.dispatch_snapshots(node_id)
+        dispatches = []
+        for row in snapshots:
+            if self._stopping.is_set() or self.service.control.get("restart_requested"):
+                return
+            if row["dispatch_state"] in _UNSENT_DISPATCH_STATES and (
+                    row["cancel_requested_at"] or row["force_requested_at"] or row["execution_state"] == "finished"):
+                self._reconcile_attempt(row)
+            else:
+                dispatches.append(row)
+        if snapshots and not dispatches:
+            return
         ledger_id = self.store.node_ledger_id(node_id)
         if ledger_id is None:
-            info = self.client.call("node_info", self.node.binding)
-            self.store.bind_node_ledger(node_id, info["ledgerId"])
+            if self._auth_revoked.is_set() and time.monotonic() < self._next_catalog_sync:
+                return
+            info = self._node_info()
+            ledger_id = info["ledgerId"]
+            self.store.bind_node_ledger(node_id, ledger_id)
             if not self.node.is_local:
-                self.store.reconcile_node_name(node_id, info["nodeName"], info["ledgerId"])
+                self.store.reconcile_node_name(node_id, info["nodeName"], ledger_id)
                 self._next_node_info = time.monotonic() + self.NODE_INFO_SECONDS
-        dispatches = self.store.dispatch_snapshots(node_id)
-        if (ledger_id is not None and dispatches and not self.node.is_local
+        elif (dispatches and not self.node.is_local
                 and (now := time.monotonic()) >= self._next_node_info):
             self._next_node_info = now + self.NODE_INFO_SECONDS
             try:
-                info = self.client.call("node_info", self.node.binding)
+                info = self._node_info()
             except (BoardError, rpc_error.CCBaseError, OSError) as error:
                 # Each dispatch's observation below owns its connection state.
                 if not (self._lost_contact(error)
@@ -295,15 +434,27 @@ class ExecutionScheduler:
         for row in dispatches:
             if self._stopping.is_set() or self.service.control.get("restart_requested"):
                 return
-            try:
-                self._observe(row)
-                self.store.clear_execution_issue(row["attempt_id"], "node-reconciliation")
-            except (BoardError, rpc_error.CCBaseError, OSError, ValueError, KeyError,
-                    sqlite3.OperationalError, tarfile.TarError) as error:
-                if not self._stopping.is_set():
-                    if not self.node.is_local and self._lost_contact(error):
-                        self.store.execution_connection(row["attempt_id"], connected=False)
-                    self._issue("node-reconciliation", error, attempt_id=row["attempt_id"])
+            self._reconcile_attempt(row | {"ledger_id": ledger_id})
+
+    def _reconcile_attempt(self, row):
+        attempt_id = row["attempt_id"]
+        try:
+            self._observe(row)
+            self.store.clear_execution_issue(attempt_id, "node-reconciliation")
+        except (BoardError, rpc_error.CCBaseError, OSError, ValueError, KeyError,
+                sqlite3.OperationalError, tarfile.TarError) as error:
+            if self._stopping.is_set():
+                return
+            if not self.node.is_local and _auth_denied(error):
+                self._mark_auth_revoked()
+            elif not self.node.is_local and self._lost_contact(error):
+                # A failed reply can follow a committed send from an unsent
+                # snapshot. Use the current dispatch state to project the loss.
+                with self.store.db.read() as connection:
+                    dispatch = self.store.attempt_dispatch(connection, attempt_id)
+                if dispatch is not None and dispatch["dispatch_state"] not in _UNSENT_DISPATCH_STATES:
+                    self.store.execution_connection(attempt_id, connected=False)
+            self._issue("node-reconciliation", error, attempt_id=attempt_id)
 
     @staticmethod
     def _lost_contact(error):
@@ -317,9 +468,6 @@ class ExecutionScheduler:
         if not row["cancel_requested_at"] and not row["force_requested_at"]:
             return None
         if row["execution_state"] == "finished":
-            return None
-        if row["dispatch_state"] == "preparing-input":
-            self._release_preparation(row["attempt_id"])
             return None
         if node_requested and row["force_reason"] == "deadline":
             return None
@@ -356,23 +504,33 @@ class ExecutionScheduler:
             self._cleanup(row, binding)
             return
 
+        if state in _UNSENT_DISPATCH_STATES and (row["cancel_requested_at"] or row["force_requested_at"]):
+            self._release_unsent(row, binding)
+            return
+
         if state == "preparing-input":
             self._prepare(row, binding)
             return
 
         if state in ("pending-unstarted", "busy-backoff"):
-            cancelled = self._send_stop(row, binding)
+            cancelled = self._send_stop(row, binding) if state == "busy-backoff" else None
             if cancelled and cancelled.get("stopped"):
                 self._settle_stop(row, binding, cancelled)
                 return
             if not self._admitting() or cancelled:
                 return
+            if not self.node.is_local and self._auth_revoked.is_set():
+                return
             if row["retry_after"] is None or datetime.fromisoformat(row["retry_after"]) <= datetime.now(timezone.utc):
                 self._dispatch(row, binding)
             return
 
+        if state == "inflight-unknown" and not self.node.is_local and self._auth_revoked.is_set() and time.monotonic() < self._next_catalog_sync:
+            return
         observation = self.client.query_attempt(binding)
         self._require_same_ledger(row, observation)
+        if any(observation.get(field) != value for field, value in binding.items()):
+            raise BoardError("NODE_RESPONSE_BINDING", "Execution Node observation belongs to a different attempt")
         status = observation["status"]
         if status == "unknown":
             if state == "inflight-unknown":
@@ -387,7 +545,10 @@ class ExecutionScheduler:
         if status != "tombstoned" and digest != row["request_sha256"]:
             raise BoardError("NODE_RESPONSE_BINDING", "Execution Node observation changed the request digest")
         if state != "accepted":
-            self._update(attempt_id, "accepted", current_call_id=row["current_call_id"])
+            if status == "tombstoned" and not digest:
+                self._update(attempt_id, "accepted", current_call_id=row["current_call_id"])
+            else:
+                self._accept_dispatch(row, call_id=row["current_call_id"])
         if not row["force_requested_at"]:
             if observation.get("stopInitiator") == "deadline":
                 self.store.record_execution_deadline(attempt_id, "deadline")
@@ -424,19 +585,16 @@ class ExecutionScheduler:
         if response.get("ledgerId") != self._pinned_ledger(row):
             raise BoardError("NODE_LEDGER_MISMATCH", "Attempt observation has a different or missing node ledger identity")
 
-    def _release_preparation(self, attempt_id):
-        self.store.release_execution(attempt_id, reason="execution-process-not-created",
+    def _release_unsent(self, row, binding):
+        self.store.release_execution(row["attempt_id"], reason="execution-process-not-created",
                                      stop_evidence={"kind": "board-input-not-dispatched"})
+        self._cleanup(row, binding)
         self.wake()
 
     def _prepare(self, row, binding):
         from .portable_dispatch import package
 
         attempt_id = row["attempt_id"]
-        if row["cancel_requested_at"] or row["force_requested_at"]:
-            self._release_preparation(attempt_id)
-            self._cleanup(row, binding)
-            return
         if not self._admitting() or not self.store.node_is_active(row["node_id"]):
             return
         request, launch = package(self.store, self.client, binding)
@@ -455,29 +613,61 @@ class ExecutionScheduler:
         self.wake()
 
     def _dispatch(self, row, binding):
+        node_id = row["node_id"]
+        if not self.store.node_is_active(node_id):
+            raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=node_id)
         attempt_id = row["attempt_id"]
         suffix = uuid.uuid4().hex
         call_id = f"{self.node.board_id}_{suffix}"
-        # Write uncertainty before invoking the transport. If the reply or this
-        # process is lost, the same node must answer Query before another send.
-        with self.store.db.write() as connection:
-            attempt = self.store._attempt_row(connection, attempt_id)
-            if not self.store.node_is_active(attempt["node_id"], connection=connection):
-                raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=attempt["node_id"])
-            ledger_id = self._pinned_ledger(row)
-            if attempt["cancel_requested_at"] or attempt["force_requested_at"]:
-                self.wake()
-                return
-            self.store.update_attempt_dispatch(connection, attempt_id, dispatch_state="inflight-unknown",
-                                               current_call_id=call_id)
-        fact = binding | json.loads(row["input_ref_json"]) | {
+        ledger_id = self._pinned_ledger(row)
+        launch = json.loads(row["input_ref_json"])
+        fact = binding | launch | {
             "requestSha256": row["request_sha256"], "ledgerId": ledger_id}
-        reply = self.client.dispatch_attempt(fact, suffix=suffix)
+
+        def commit():
+            # Once this commits, loss of the reply or the service leaves the
+            # same node responsible for answering whether the attempt started.
+            with self.store.db.write() as connection:
+                attempt = self.store._attempt_row(connection, attempt_id)
+                if not self.store.node_is_active(attempt["node_id"], connection=connection):
+                    raise BoardError("NODE_REVOKED", "Execution node is not trusted", nodeId=attempt["node_id"])
+                dispatch = self.store.attempt_dispatch(connection, attempt_id)
+                if (not self._admitting() or attempt["execution_state"] == "finished"
+                        or dispatch["dispatch_state"] not in ("pending-unstarted", "busy-backoff", "inflight-unknown")):
+                    return False
+                if attempt["cancel_requested_at"] or attempt["force_requested_at"]:
+                    self.wake()
+                    return False
+                if not self.node.is_local:
+                    owner = connection.execute(
+                        "SELECT node_ledger_id,state FROM remote_managed_workspaces WHERE workspace_id=? AND node_id=?",
+                        (launch["allocationId"], node_id),
+                    ).fetchone()
+                    if owner is not None and (owner["state"] != "active"
+                                              or owner["node_ledger_id"] not in (None, ledger_id)):
+                        raise BoardError("NODE_WORKSPACE_UNAVAILABLE", "Workspace dispatch is fenced by its original allocation")
+                self.store.update_attempt_dispatch(connection, attempt_id, dispatch_state="inflight-unknown",
+                                                   current_call_id=call_id)
+            return True
+
+        reply = self.client.dispatch_attempt(fact, suffix=suffix, on_sending=commit)
+        if reply is None:
+            return
         if reply.get("errorCode") == "NODE_CAPACITY_BUSY":
             retry_after = datetime.now(timezone.utc) + timedelta(milliseconds=reply.get("retryAfterMs", 250))
             self._update(attempt_id, "busy-backoff", current_call_id=call_id, retry_after=retry_after.isoformat())
-        elif reply["status"] in ("accepted", "running", "archived", "sealing", "tombstoned"):
+        elif reply.get("errorCode") == "NODE_WORKSPACE_RETIRED":
+            # NodeControl checks the pinned ledger before admitting dispatch.
+            self.store.release_execution(
+                attempt_id, reason="workspace-retired",
+                stop_evidence={"kind": "board-input-not-dispatched", "ledgerId": ledger_id},
+            )
+            self._cleanup(row, binding)
+            self.wake()
+        elif reply.get("errorCode") == "NODE_CANCEL_TOMBSTONE":
             self._update(attempt_id, "accepted", current_call_id=call_id)
+        elif reply["status"] in ("accepted", "running", "archived", "sealing", "tombstoned"):
+            self._accept_dispatch(row, call_id=call_id)
         else:
             raise BoardError(reply.get("errorCode", "NODE_DISPATCH_REFUSED"), "Execution Node refused dispatch")
 
@@ -518,7 +708,10 @@ class ExecutionScheduler:
         manifest = retained / "members.json"
         if row["archive_sha256"] is None:
             download = retained / "result.tar"
-            self.client.pull_archive(binding | {"archiveSha256": archive_sha}, download, timeout=60)
+            self.client.pull_archive(
+                binding | {"archiveSha256": archive_sha}, download,
+                timeout=stream_transfer_timeout(observation.get("archiveBytes"), base_seconds=60.0),
+            )
             try:
                 members = unpack_execution_archive(download, retained, binding=binding,
                                                    request_sha256=row["request_sha256"], receipt_sha256=receipt_sha,
@@ -542,13 +735,11 @@ class ExecutionScheduler:
             projected = None
             if not self.node.is_local:
                 report = receipt["report"]
-                if row["workspace_id"] is not None:
+                if row["workspace_manifest_sha256"] is not None:
                     report = self._portable_result(row, binding, retained, report)
-                cwd = None
-                if row["workspace_id"] is None:
-                    with self.store.db.read() as connection:
-                        cwd = self.store._remote_folder_cwd(connection, row["task_id"])
-                projected = redact_remote_report(report, preserve_cwd=cwd)
+                with self.store.db.read() as connection:
+                    cwd = historical_remote_cwd(connection, row["task_id"])
+                projected = redact_remote_report(report, checkout_root=cwd)
             self.store.finalize_execution_receipt(attempt_id, receipt, proof, archive_members=members,
                                                   projected_report=projected)
             self._cleanup(row | {"archive_sha256": archive_sha}, binding)
@@ -573,7 +764,7 @@ class ExecutionScheduler:
         if row["session_group_id"] is not None:
             allowed.add(session_record_path(directory, row["session_group_id"], attempt_id))
         outputs = None
-        if self.node.is_local and row["workspace_id"] is not None:
+        if self.node.is_local and row["workspace_manifest_sha256"] is not None:
             output_id = hashlib.sha256(canonical_json([task_id, attempt_id]).encode()).hexdigest()
             outputs = directory / "workspaces" / row["workspace_id"] / "outputs" / output_id
         for member in members:
@@ -590,7 +781,9 @@ class ExecutionScheduler:
     def _stop_evidence(binding, observation):
         return binding | {"kind": "execution-node", "ledgerId": observation["ledgerId"],
                           "stopped": observation["stopped"], "cancelRequested": observation.get("cancelRequested", False),
-                          "execution": observation.get("stopReason"), "exitCode": observation.get("exitCode")}
+                          "execution": observation.get("stopReason"), "exitCode": observation.get("exitCode"),
+                          "stopInitiator": observation.get("stopInitiator"),
+                          "terminationReason": observation.get("terminationReason")}
 
     def _settle_stop(self, row, binding, observation):
         status = observation["status"]
@@ -601,18 +794,23 @@ class ExecutionScheduler:
         settled = self.store.recover_executions(row["attempt_id"], stopped_evidence={
             **self._stop_evidence(binding, observation), "status": status, "requestSha256": row["request_sha256"]})
         if settled:
-            self._cleanup(row, binding)
+            self._cleanup(row, binding, tombstone=True)
 
-    def _cleanup(self, row, binding):
+    def _cleanup(self, row, binding, *, tombstone=False):
         attempt_id = row["attempt_id"]
         if row["archive_sha256"] is not None:
             self.store.require_archive_cleanup(binding, row["archive_sha256"])
             reply = self.client.call("cleanup_archive", binding | {"archiveSha256": row["archive_sha256"]})
             if not reply["accepted"]:
                 raise BoardError("NODE_CLEANUP_REFUSED", "Execution Node did not confirm archive cleanup")
+        elif tombstone or row["dispatch_state"] == "accepted" and row["execution_state"] == "finished":
+            reply = self.client.call("cleanup_archive", binding)
+            if not reply["accepted"]:
+                raise BoardError("NODE_CLEANUP_REFUSED", "Execution Node did not confirm tombstone cleanup")
         cleanup_attempt_credentials(self.store.directory, attempt_private_adapter(row), row["task_id"], attempt_id)
         self.store.discard_node_input(binding, portable=not self.node.is_local)
         self._unbind(attempt_id)
         self._stops_sent.pop(attempt_id, None)
-        self.client.forget_attempt(binding)
+        if not self.node.is_local:
+            self.client.forget_attempt(binding)
         self.store.complete_execution_cleanup(attempt_id)

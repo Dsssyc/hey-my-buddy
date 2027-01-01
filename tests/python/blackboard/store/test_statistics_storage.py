@@ -49,21 +49,21 @@ class StatisticsStorageTests(WorkflowTestCase):
             original(*args)
             raise RuntimeError("after-statistics-write")
 
-        for action in ("accept", "conclude"):
+        for action in ("accept", "cancel"):
             with self.subTest(action=action):
                 with patch.object(statistics, "_add_sample", side_effect=fail_after_write), self.assertLogs(level="ERROR"):
                     with self.assertRaisesRegex(RuntimeError, "after-statistics-write"):
                         if action == "accept":
                             self.accept_run(self.board_, self.delivered)
                         else:
-                            self.board_.call("workflow_conclude", {"runId": self.run["runId"],
+                            self.board_.call("workflow_cancel", {"runId": self.run["runId"],
                                             "artifactId": self.delivered["finalArtifactId"],
                                             "note": "Observed failure"})
                 self.assertEqual(self.facts()["overall"]["samples"], 0)
                 with self.board_.store.db.read() as db:
                     self.assertEqual(db.execute("SELECT state FROM workflow_runs WHERE run_id=?", (self.run["runId"],)).fetchone()[0], "delivered")
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM workflow_integrations").fetchone()[0], 0)
-                    self.assertEqual(db.execute("SELECT COUNT(*) FROM workflow_host_conclusions").fetchone()[0], 0)
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM workflow_cancellations").fetchone()[0], 0)
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM kind_statistics_buckets").fetchone()[0], 0)
         self.accept_run(self.board_, self.delivered)
         self.assertEqual(self.facts()["overall"]["samples"], 1)

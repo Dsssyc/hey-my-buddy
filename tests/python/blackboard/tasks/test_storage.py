@@ -27,6 +27,82 @@ class StorageTests(BoardTestCase):
         with storage.locked(board.directory, blocking=True) as directory:
             self.assertEqual(directory, board.directory / 'storage')
 
+    def test_inbound_workspace_and_old_cache_are_counted_once_and_cleaned_by_node(self):
+        import uuid
+        from hey_my_buddy.blackboard.store.db import board_id, local_node_id
+        from hey_my_buddy.buddy.node.daemon import NodeRuntime
+
+        board = self.board()
+        store = board.store
+        with store.db.read() as db:
+            local_board, node_id = board_id(db), local_node_id(db)
+        node_root = store.directory / 'local-node'
+        node = NodeRuntime(node_root, local_board_id=local_board, node_identity={
+            'nodeId': node_id, 'nodeName': 'Local fixture', 'capacity': 1})
+        node._load()
+        self.addCleanup(node.ledger.close)
+        store.local_node = node
+        remote_board = str(uuid.uuid4())
+        node.grant_inbound({'boardId': remote_board, 'peerNodeId': str(uuid.uuid4()), 'token': 'a' * 64,
+                            'peerNodeName': 'Peer', 'bridgeId': str(uuid.uuid4()), 'pairedAt': store.now(),
+                            'state': 'active'})
+        owner = node.attempt_state(remote_board)
+        identifier = 'ws-' + '1' * 32
+        work = node.workspaces.allocation(owner, remote_board, identifier, 'scratch', 'Project', 'Fixture')
+        publish_bytes(work / 'research.dat', b'research')
+        cache_id, cache = node.workspaces.git_cache(owner, remote_board, 'b' * 64, None, None,
+                                                   create_for='a' * 40)
+        node.workspace_root(path=str(self.workdir('new-node-root')))
+        node.revoke_inbound(remote_board)
+        plan = board.call('storage_plan', {})
+        orphan, = [row for row in plan['candidates'] if row['category'] == 'inbound-workspaces']
+        old_cache, = [row for row in plan['candidates'] if row['category'] == 'repository-caches']
+        durable, = [row for row in plan['candidates'] if row.get('path') == str(node_root)]
+        self.assertTrue(orphan['eligible'] and old_cache['eligible'])
+        self.assertEqual((orphan['workspaceId'], old_cache['cacheId']), (identifier, cache_id))
+        self.assertEqual(orphan['ledgerId'], node.ledger.ledger_id)
+        self.assertEqual(durable['bytes'] + orphan['bytes'] + old_cache['bytes'], storage.tree_info(node_root)[0])
+        params = {'planId': plan['planId'], 'commandId': 'clean-local-node', 'confirm': True}
+        result = board.call('storage_apply', params)
+        self.assertEqual(result['removedBytes'], orphan['bytes'] + old_cache['bytes'])
+        self.assertEqual(board.call('storage_apply', params), result)
+        self.assertFalse(work.exists())
+        self.assertFalse(cache.exists())
+
+    def test_inbound_plan_recovers_an_empty_windows_removal_sibling(self):
+        import uuid
+        from hey_my_buddy.blackboard.store.db import board_id, local_node_id
+        from hey_my_buddy.buddy.node.daemon import NodeRuntime
+        from hey_my_buddy.checkout_processes import removal_sibling
+
+        board = self.board()
+        store = board.store
+        with store.db.read() as db:
+            local, node_id = board_id(db), local_node_id(db)
+        node = NodeRuntime(store.directory / 'local-node', local_board_id=local, board_state=store.directory,
+                           node_identity={'nodeId': node_id, 'nodeName': 'Fixture', 'capacity': 1})
+        node._load()
+        self.addCleanup(node.ledger.close)
+        store.local_node = node
+        peer, identifier = str(uuid.uuid4()), "ws-" + "5" * 32
+        work = node.workspaces.allocation(node.attempt_state(peer), peer, identifier, 'scratch', 'Fixture', 'Empty')
+        sibling = removal_sibling(work)
+        work.rename(sibling)
+        self.assertEqual(node.inbound_workspace_leftovers()['workspaces'], [])
+        with node.ledger.write() as db:
+            db.execute("UPDATE managed_workspaces SET state='clearing' WHERE allocation_id=?", (identifier,))
+        work.mkdir()
+        self.assertEqual(node.inbound_workspace_leftovers()['workspaces'], [])
+        work.rmdir()
+        plan = board.call('storage_plan', {})
+        candidate, = [row for row in plan['candidates'] if row['category'] == 'inbound-workspaces']
+        self.assertEqual((candidate['path'], candidate['eligible'], candidate['bytes']), (str(sibling), True, 0))
+        with mock.patch('hey_my_buddy.buddy.node.managed_workspaces.os', SimpleNamespace(name='nt')):
+            result = board.call('storage_apply', {'planId': plan['planId'], 'commandId': 'resume', 'confirm': True})
+        self.assertEqual([row['id'] for row in result['removed']], [candidate['id']])
+        self.assertFalse(sibling.exists())
+        self.assertFalse(work.parent.exists())
+
     def test_deep_inventory_and_pending_tomb_keep_ordinary_paths(self):
         root = self.directory / 'long-storage'
         deep = root
@@ -917,10 +993,10 @@ class ProcessInventoryServiceTests(BoardTestCase):
         fixtures = [
             process(101, ['/usr/bin/python3', '-P', '-m', 'buddy.daemon', '--state-dir', str(foreign)]),
             process(102, ['/usr/bin/python3', '-m', 'buddy.worker.supervisor', '--worker-id', 'old-0', '--state-dir', str(foreign)]),
-            process(103, [python, '-P', '-m', 'hey_my_buddy.blackboard.service.daemon'],
+            process(103, [python, '-P', '-m', 'hey_my_buddy.cli.daemon'],
                     files=[foreign / 'board-owner.lock']),
             process(104, [python, '-m', 'hey_my_buddy.buddy.runtime.execution', '--startup',
-                          str(foreign / 'harnesses/dsh/micro-tasks/t/attempts/a/execution-start.json')]),
+                          str(foreign / 'local-node/attempts/attempt-key/files/execution-input.json')]),
             *[process(pid, ['/usr/bin/python3', '-m', module, '--state-dir', str(foreign)])
               for pid, module in enumerate([
                   'buddy.daemonization', 'xbuddy.daemon', 'hey_my_buddy.buddy.runtime.supervisord',
@@ -943,7 +1019,7 @@ class ProcessInventoryServiceTests(BoardTestCase):
         foreign = self.directory / '另一个 execution-start.json board'
         foreign.mkdir()
         execution = process(104, ['/usr/bin/python3', '-m', 'hey_my_buddy.buddy.runtime.execution',
-                                  '--startup', str(foreign / 'harnesses/dsh/micro-tasks/t/attempts/a/execution-start.json')])
+                                  '--startup', str(foreign / 'local-node/attempts/attempt-key/files/execution-input.json')])
         with processes(execution):
             orphans, _, known = storage.process_inventory(state)
         execution.open_files.assert_not_called()
@@ -977,7 +1053,7 @@ class ProcessInventoryServiceTests(BoardTestCase):
             self.assertTrue(storage.process_inventory(self.directory)[2])
 
     def test_unreadable_service_files_keep_state_and_runtime_usage_unknown(self):
-        fixture = process(104, ['python', '-m', 'hey_my_buddy.blackboard.service.daemon'])
+        fixture = process(104, ['python', '-m', 'hey_my_buddy.cli.daemon'])
         fixture.open_files.side_effect = storage.psutil.AccessDenied(104)
         with processes(fixture):
             orphans, _, known = storage.process_inventory(self.directory)
@@ -988,7 +1064,7 @@ class ProcessInventoryServiceTests(BoardTestCase):
         for phase in ('cmdline', 'open_files'):
             for error in (storage.psutil.NoSuchProcess(104), storage.psutil.ZombieProcess(104)):
                 with self.subTest(phase=phase, error=type(error).__name__):
-                    fixture = process(104, ['python', '-m', 'hey_my_buddy.blackboard.service.daemon'])
+                    fixture = process(104, ['python', '-m', 'hey_my_buddy.cli.daemon'])
                     getattr(fixture, phase).side_effect = error
                     with processes(fixture):
                         orphans, commands, known = storage.process_inventory(self.directory)

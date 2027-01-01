@@ -29,8 +29,12 @@ class PromptText(str):
         return PromptText((*self.fragments, (part, text)))
 
 
-def _role_prompt(resource: str, sections: tuple[tuple[tuple[str, str], ...], ...]) -> PromptText:
-    fragments = [("role", resource_path(resource).read_text(encoding="utf-8") + "\n")]
+def _role_text(resource: str) -> str:
+    return resource_path(resource).read_text(encoding="utf-8")
+
+
+def _role_prompt(role: str, sections: tuple[tuple[tuple[str, str], ...], ...]) -> PromptText:
+    fragments = [("role", role + "\n")]
     for index, section in enumerate(sections):
         if index:
             fragments.append((section[0][0], "\n\n"))
@@ -59,8 +63,7 @@ def _canonical_member_span(document: dict, path: tuple[str, ...]) -> tuple[int, 
         current = current[key]
 
 
-def _turn_fragments(turn_input: dict) -> tuple[tuple[str, str], ...]:
-    document = _prompt_turn_input(turn_input)
+def _turn_fragments(document: dict) -> tuple[tuple[str, str], ...]:
     text = canonical_json(document)
     # These fields carry the Host's continuation text.
     paths = (("context", "continuation", "input"), ("context", "continuation", "note"))
@@ -73,45 +76,98 @@ def _turn_fragments(turn_input: dict) -> tuple[tuple[str, str], ...]:
     return tuple(fragments)
 
 
-def _prompt_turn_input(turn_input: dict) -> dict:
-    """Project the Worker's operating context without service-side accounts.
+def _present(source: dict, keys: tuple[str, ...]) -> dict:
+    return {key: source[key] for key in keys if source.get(key)}
 
-    The runtime resolves the frozen ManifestRef before calling this function.
-    Workspace paths, access and scope guide work. The snapshot stays in its frozen
-    workspace record and the stash inventory in the frozen input; get/audit retain
-    their evidence for service comparison and review.
-    """
-    workspace = {key: value for key, value in turn_input["executionWorkspace"].items()
-                 if key != "snapshot"}
-    context = {key: value for key, value in turn_input["context"].items() if key != "sharedStash"}
-    if turn_input.get("resumeMode") == "native-session":
-        context.pop("lastAssistantMessage", None)
-        if "interruptedTurn" not in context:
-            context.pop("previousEvidenceNotice", None)
-    return {**turn_input, "executionWorkspace": workspace, "context": context}
+
+def _prompt_turn_input(turn_input: dict) -> dict:
+    """Project the resolved workspace and the facts that guide this Worker turn."""
+    source = turn_input["executionWorkspace"]
+    workspace = _present(source, ("kind", "projectKind", "path", "access", "accessNote",
+                                  "relativeBase", "inputCommit", "baseCommit"))
+    if source.get("checkoutRoot") and source["checkoutRoot"] != source.get("path"):
+        workspace["checkoutRoot"] = source["checkoutRoot"]
+    if isinstance(source.get("writeScope"), list) and source["writeScope"]:
+        workspace["writeScope"] = source["writeScope"]
+
+    source = turn_input["context"]
+    mode = turn_input.get("resumeMode")
+    context = _present(source, ("partialOutput", "previousArtifacts", "retainedArtifacts"))
+    for key, members in (
+        ("continuation", ("kind", "trigger", "input", "note")),
+        ("interruptedTurn", ("terminationReason", "evidence", "partialOutput")),
+        ("lastCheckpoint", ("disposition", "summary", "needed")),
+        ("latestHandoff", ("kind", "artifactId", "snapshotSha256", "commit", "tree")),
+    ):
+        if value := _present(source.get(key) or {}, members):
+            context[key] = value
+    if mode != "native-session":
+        context.update(_present(source, ("lastAssistantMessage",)))
+    if mode != "native-session" or source.get("interruptedTurn"):
+        context.update(_present(source, ("previousEvidenceNotice",)))
+    if source.get("microTaskInputCommit") != workspace.get("inputCommit"):
+        context.update(_present(source, ("microTaskInputCommit",)))
+    if source.get("delegationAuthority") is True:
+        context.update(_present(source, ("ownedMicroTasks",)))
+        if (source.get("ownedMicroTasksTotal") or 0) > 0:
+            context["ownedMicroTasksTotal"] = source["ownedMicroTasksTotal"]
+    document = {}
+    if workspace:
+        document["executionWorkspace"] = workspace
+    if context:
+        document["context"] = context
+    return document
+
+
+def _workspace_guidance(workspace: dict) -> str:
+    if workspace.get("access") == "read":
+        return "This workspace is read-only. Do not modify files."
+    if workspace.get("kind") == "worktree":
+        return ("Do not use git stash or create, switch, move or delete branches or tags. "
+                "Leave changes in the worktree or commit on the current detached HEAD.")
+    # An existing checkout comes from a Git manifest, whose kind already
+    # identifies it as Git even without the projectKind of a none workspace.
+    if workspace.get("kind") == "existing" and workspace.get("projectKind", "git") == "git":
+        return ("Work in the specified checkout. Do not use git stash or create, switch, move or "
+                "delete branches or tags. Leave changes in the checkout or commit on the current HEAD.")
+    return ""
 
 
 def worker_prompt(task_text: str, turn_input: dict, *, delivery: tuple[str, ...],
-                  credential_file: str | None = None, wrap_up: bool = False) -> PromptText:
+                  credential_file: str | None = None, wrap_up: bool = False,
+                  previous_message_guidance: str = "") -> PromptText:
     """Shared Worker assembly; delivery describes its native completion channel."""
-    if not wrap_up and turn_input.get("resumeMode") == "native-session":
-        task_text = ("Continue the same micro task in this existing native session; "
-                     "follow the original task from earlier turns together with the updated scope and continuation input below.")
-    lead = ()
+    if wrap_up:
+        workspace = _present(turn_input["executionWorkspace"], ("kind", "path", "access"))
+        return _role_prompt(wrap_up_prompt(), (*((("delivery", line),) for line in delivery),
+                            _turn_fragments({"executionWorkspace": workspace})))
+
+    document = _prompt_turn_input(turn_input)
+    if turn_input.get("resumeMode") == "native-session":
+        task_text = "Continue the original task using the updated workspace and continuation input below."
+    role = _role_text("roles.worker")
     if turn_input.get("context", {}).get("delegationAuthority") is True:
-        lead = ((("role", resource_path("roles.lead").read_text(encoding="utf-8")),),)
+        role += "\n" + _role_text("roles.lead")
         if credential_file is not None:
-            lead += ((("delivery", f"Credential file path: {canonical_json(credential_file)}"),),)
-    return _role_prompt("roles.worker",
-                        (*lead, *((("delivery", text),) for text in delivery),
-                         (("task", task_text),), _turn_fragments(turn_input)))
+            delivery = (f"Credential file path: {canonical_json(credential_file)}", *delivery)
+    else:
+        role += "\nDo not delegate through the blackboard. Native subagents may assist within scope.\n"
+    if previous_message_guidance and "lastAssistantMessage" in document.get("context", {}):
+        delivery += (previous_message_guidance,)
+    workspace_guidance = _workspace_guidance(document.get("executionWorkspace", {}))
+    if workspace_guidance:
+        delivery += (workspace_guidance,)
+    return _role_prompt(role, (*((("delivery", text),) for text in delivery if text),
+                              (("task", task_text),), _turn_fragments(document)))
 
 
-def router_prompt(call_text: str) -> PromptText:
-    """All Router calls start with the same role, before the call's instructions."""
-    return _role_prompt("roles.router", ((("task", call_text),),))
+def router_prompt(call_text: str, *, resources: tuple[str, ...] = (),
+                  guidance: tuple[str, ...] = ()) -> PromptText:
+    """Place only the selected Router instructions before the task data."""
+    role = [_role_text(resource) for resource in ("roles.router", *resources)]
+    return _role_prompt("\n".join((*role, *guidance)), ((("task", call_text),),))
 
 
 def wrap_up_prompt() -> str:
     """One short continuation of the interrupted Worker session."""
-    return resource_path("roles.wrap_up").read_text(encoding="utf-8")
+    return _role_text("roles.wrap_up")

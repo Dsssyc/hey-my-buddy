@@ -1,15 +1,20 @@
 """Attempt-local frozen snapshot service for stdio MCP and direct queries."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import sys
 
 from ... import locking, private_dirs
+from ...errors import BoardError
 from ...json_codec import canonical_json, decode_strict_json
-from ...private_files import read_snapshot, read_text
+from ...private_files import publish_bytes, read_snapshot, read_text
+from ...protocol import router_selection
+from ...protocol.router_selection import SUBMIT_DECISION
 from ...protocol.snapshot_query import QueryError, SnapshotQuery
 from ...protocol.tool_evidence import TOOL_EVIDENCE_UNVERIFIED
+from ..harnesses.run_contract import RunValue
 from ..harnesses.session_receipts import (
     MAX_SNAPSHOT_RESULT_BYTES,
     SNAPSHOT_MCP_SERVER_NAME,
@@ -19,9 +24,13 @@ from ..harnesses.session_receipts import (
     verify_snapshot_reply,
 )
 
+MCP_READY_NAME = "mcp-ready.json"
 _LEDGER_NAME = "snapshot-queries.jsonl"
 _MCP_PREFIX = f"mcp__{SNAPSHOT_MCP_SERVER_NAME}__"
-_MAX_REQUEST_BYTES = 64 * 1024
+_MAX_REQUEST_BYTES = 512 * 1024
+_MAX_LEDGER_ROW_BYTES = 64 * 1024
+MAX_SUBMIT_ATTEMPTS = 4
+_SUBMIT_LOCK_CODES = frozenset({"decision-already-accepted", "submit-retries-exhausted"})
 _RPC_HEADER_BYTES = 256
 
 
@@ -38,15 +47,55 @@ def _result(envelope: dict, *, ok: bool, direct: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": not ok}
 
 
+@dataclass(frozen=True)
+class VerifiedSnapshotCalls:
+    keys: frozenset[tuple[str, str]]
+    coverage: list[dict]
+    submission: RunValue | None
+
+
+def _append_row(stream, row: dict) -> None:
+    encoded = canonical_json(row).encode() + b"\n"
+    if len(encoded) > _MAX_LEDGER_ROW_BYTES:
+        raise ValueError("Snapshot query ledger row exceeded its byte limit")
+    stream.write(encoded)
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def _read_rows(stream) -> dict:
+    stream.seek(0)
+    rows = {}
+    while line := stream.readline(_MAX_LEDGER_ROW_BYTES + 1):
+        if len(line) > _MAX_LEDGER_ROW_BYTES or not line.endswith(b"\n"):
+            raise ValueError("Invalid snapshot query ledger frame")
+        row = decode_strict_json(line)
+        sequence = row["receiptSeq"]
+        if type(sequence) is not int or sequence != len(rows) + 1:
+            raise ValueError("Invalid snapshot query ledger sequence")
+        rows[sequence] = row
+    return rows
+
+
 class SnapshotService:
     """The only writer of this attempt's signed delivery ledger."""
 
-    def __init__(self, query: SnapshotQuery, invocation_root: Path, configuration: dict):
-        self.query = query
+    def __init__(self, document: dict, invocation_root: Path, configuration: dict, *, plane: str = "routing"):
+        self.document = document
+        self.query = SnapshotQuery(document, plane=plane)
         self.configuration = configuration
         # A new attempt receives a new invocation root and a new HMAC key.
         self.ledger = private_dirs.ensure_private_dir(invocation_root) / _LEDGER_NAME
-        self.tools = query.tools()
+        self.tools = self.query.tools()
+        if plane == "routing":
+            exploration = (document.get("exploration") or {}).get("quota") is True
+            self.tools.append({
+                "name": SUBMIT_DECISION,
+                "description": router_selection.submit_decision_description(
+                    document["routingMode"], exploration=exploration),
+                "inputSchema": router_selection.submit_decision_schema(
+                    document["routingMode"], exploration=exploration),
+            })
         self.tool_names = {tool["name"] for tool in self.tools}
 
     @classmethod
@@ -55,15 +104,14 @@ class SnapshotService:
         source = configuration["snapshot"]
         document = read_snapshot(Path(source["stateDir"]), source["namespace"], source["owner"],
                                  source["reference"], round=source.get("round"))
-        query = SnapshotQuery(document, plane=source["namespace"])
-        return cls(query, config_path.parent, configuration)
+        return cls(document, config_path.parent, configuration, plane=source["namespace"])
 
     def _last_sequence(self, stream) -> int:
         size = stream.seek(0, os.SEEK_END)
         if not size:
             return 0
         # A ledger row is bounded by the page that delivered its coverage.
-        stream.seek(max(0, size - _MAX_REQUEST_BYTES))
+        stream.seek(max(0, size - _MAX_LEDGER_ROW_BYTES))
         tail = stream.read()
         if not tail.endswith(b"\n"):
             raise ValueError("Incomplete snapshot query ledger row")
@@ -80,6 +128,9 @@ class SnapshotService:
         args_digest = snapshot_digest(args)
         direct = key is not None
         byte_limit = MAX_SNAPSHOT_RESULT_BYTES - (0 if direct else _RPC_HEADER_BYTES)
+
+        if tool_name == SUBMIT_DECISION:
+            return self._submit_decision(args, args_digest, key, byte_limit)
 
         def fits(data: dict, coverage: dict) -> bool:
             effective = {} if data.get("items") == [] or data.get("text") == "" else coverage
@@ -112,13 +163,70 @@ class SnapshotService:
                 envelope = sign_snapshot_reply(self.configuration, row, {"error": "Snapshot result exceeded its byte limit"})
                 if len(canonical_json(_result(envelope, ok=False, direct=direct)).encode()) > byte_limit:
                     raise ValueError("Snapshot receipt configuration exceeded its byte limit")
-            encoded = canonical_json(row).encode() + b"\n"
-            if len(encoded) > _MAX_REQUEST_BYTES:
-                raise ValueError("Snapshot query ledger row exceeded its byte limit")
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
+            _append_row(stream, row)
         return envelope, ok
+
+    def _submit_decision(self, args, args_digest, key, byte_limit) -> tuple[dict, bool]:
+        fd = private_dirs.open_regular_fd(self.ledger, os.O_RDWR | os.O_CREAT | os.O_APPEND)
+        with os.fdopen(fd, "a+b") as stream:
+            locking.lock(stream.fileno())
+            rows = _read_rows(stream)
+            submits = [row for row in rows.values() if row["toolName"] == SUBMIT_DECISION]
+            rejected = sum(row["ok"] is False and row["errorCode"] not in _SUBMIT_LOCK_CODES
+                           for row in submits)
+            row = {"receiptSeq": len(rows) + 1, "toolName": SUBMIT_DECISION, "argsDigest": args_digest,
+                   "ok": False, "coverage": {}, "directCall": list(key) if key is not None else None}
+            if any(previous["ok"] is True for previous in submits):
+                error = {"code": "decision-already-accepted", "remainingRetries": 0,
+                         "message": "The decision was already accepted. End the turn now."}
+            elif rejected >= MAX_SUBMIT_ATTEMPTS:
+                error = {"code": "submit-retries-exhausted", "remainingRetries": 0,
+                         "message": "No submission retries remain. End the turn now."}
+            else:
+                try:
+                    router_selection.validate_answer(args, self.document)
+                except BoardError as failure:
+                    error = {"code": failure.code, "remainingRetries": MAX_SUBMIT_ATTEMPTS - rejected - 1,
+                             "errors": failure.details.get("errors", []), "message": failure.message}
+                    if "bound" in failure.details:
+                        error["bound"] = failure.details["bound"]
+                else:
+                    error = None
+
+            if error is None:
+                row["ok"] = True
+                response = {"data": {"accepted": True,
+                                     "message": "Decision accepted. End the turn now."}}
+                envelope = sign_snapshot_reply(self.configuration, row, response)
+                wrapped = _result(envelope, ok=True, direct=key is not None)
+                if len(canonical_json(wrapped).encode()) >= min(byte_limit, 1024):
+                    raise ValueError("Snapshot acceptance exceeded its byte limit")
+            else:
+                row["errorCode"] = error["code"]
+                envelope = self._sign_submit_error(row, error, direct=key is not None, byte_limit=byte_limit)
+            _append_row(stream, row)
+        return envelope, row["ok"]
+
+    def _sign_submit_error(self, row, error, *, direct, byte_limit):
+        detail_limit = 1024
+        message = error["message"]
+        details = error.get("errors", [])
+        count = len(details)
+        while True:
+            error["message"] = message[:detail_limit]
+            if "errors" in error:
+                error["errors"] = [{key: value[:detail_limit] if isinstance(value, str) else value
+                                    for key, value in detail.items()}
+                                   for detail in details[:count]]
+            envelope = sign_snapshot_reply(self.configuration, row, {"error": error})
+            if len(canonical_json(_result(envelope, ok=False, direct=direct)).encode()) <= byte_limit:
+                return envelope
+            if detail_limit > 64:
+                detail_limit //= 2
+            elif count:
+                count -= 1
+            else:
+                raise ValueError("Snapshot receipt configuration exceeded its byte limit")
 
     def mcp_call(self, tool_name: str, args: object) -> dict:
         envelope, ok = self.call(tool_name, args)
@@ -136,16 +244,7 @@ class SnapshotService:
             return {}
         with os.fdopen(fd, "rb") as stream:
             locking.lock(stream.fileno(), shared=True)
-            rows = {}
-            while line := stream.readline(_MAX_REQUEST_BYTES + 1):
-                if len(line) > _MAX_REQUEST_BYTES or not line.endswith(b"\n"):
-                    raise ValueError("Invalid snapshot query ledger frame")
-                row = decode_strict_json(line)
-                sequence = row["receiptSeq"]
-                if type(sequence) is not int or sequence != len(rows) + 1:
-                    raise ValueError("Invalid snapshot query ledger sequence")
-                rows[sequence] = row
-            return rows
+            return _read_rows(stream)
 
     @classmethod
     def issued_micro_task_coverage(cls, invocation_root: Path) -> list[dict]:
@@ -155,7 +254,7 @@ class SnapshotService:
                 if row["ok"] is True and row["toolName"] == "query_micro_tasks" and row["coverage"]]
 
     def verify_calls(self, calls, native_roots, *, mcp_prefix: str = _MCP_PREFIX
-                     ) -> tuple[frozenset[tuple[str, str]], list[dict]]:
+                     ) -> VerifiedSnapshotCalls:
         """Pair complete mounted-tool calls and ledger rows in both directions.
 
         Each call supplies nativeIdentity, callId, toolName, arguments, result,
@@ -166,6 +265,7 @@ class SnapshotService:
             unmatched = self._read_ledger(self.ledger)
             keys = set()
             accepted = {}
+            submits = {}
             for call in calls:
                 key = _call_key(call["nativeIdentity"], call["callId"])
                 tool = call["toolName"]
@@ -176,7 +276,7 @@ class SnapshotService:
                 name = tool.removeprefix(mcp_prefix)
                 if name not in self.tool_names:
                     raise ValueError
-                receipt = verify_snapshot_reply(call["result"], self.configuration, name, ok=call["ok"])
+                receipt, response = verify_snapshot_reply(call["result"], self.configuration, name, ok=call["ok"])
                 sequence = receipt["receiptSeq"]
                 row = unmatched.pop(sequence)
                 if (row["toolName"] != name or row["ok"] is not call["ok"]
@@ -187,13 +287,48 @@ class SnapshotService:
                         or (not row["ok"] and row["coverage"])):
                     raise ValueError
                 keys.add(key)
+                if name == SUBMIT_DECISION:
+                    submits[sequence] = (row, call, response)
                 if row["ok"] and row["coverage"]:
                     accepted[sequence] = row["coverage"]
             if unmatched:
                 raise ValueError
-            return frozenset(keys), [accepted[sequence] for sequence in sorted(accepted)]
-        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            submission = self._submission(submits) if SUBMIT_DECISION in self.tool_names else None
+            return VerifiedSnapshotCalls(frozenset(keys), [accepted[seq] for seq in sorted(accepted)], submission)
+        except (BoardError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             raise ReceiptError(TOOL_EVIDENCE_UNVERIFIED, "Snapshot query ledger and native root calls do not match") from None
+
+
+    def _submission(self, submits: dict) -> RunValue:
+        accepted = None
+        rejection = None
+        validated = 0
+        for sequence in sorted(submits):
+            row, call, response = submits[sequence]
+            if row["ok"]:
+                if accepted is not None or validated >= MAX_SUBMIT_ATTEMPTS:
+                    raise ValueError
+                decision = router_selection.validate_answer(call["arguments"], self.document)
+                accepted = decision, call["callId"]
+                validated += 1
+                continue
+            error = response["error"]
+            if row["errorCode"] != error["code"]:
+                raise ValueError
+            if error["code"] in _SUBMIT_LOCK_CODES:
+                continue
+            if accepted is not None or validated >= MAX_SUBMIT_ATTEMPTS:
+                raise ValueError
+            rejection = error
+            validated += 1
+        corrections = max(0, validated - 1)
+        if accepted is not None:
+            decision, call_id = accepted
+            return RunValue(schema_status="valid", parsed=decision, call_id=call_id, correction_count=corrections)
+        if rejection is not None:
+            return RunValue(schema_status="invalid", rejection_code=rejection["code"],
+                            rejection_bound=rejection.get("bound"), correction_count=corrections)
+        return RunValue(schema_status="unsubmitted")
 
 
 def _rpc(service: SnapshotService, request: dict) -> dict | None:
@@ -229,9 +364,16 @@ def _rpc(service: SnapshotService, request: dict) -> dict | None:
     return {**response, "result": result}
 
 
+def publish_mcp_ready(directory: Path) -> None:
+    """Publish the flushed tools/list fact once per private configuration directory."""
+    publish_bytes(directory / MCP_READY_NAME, b'{"ready":true}', immutable=True)
+
+
 def serve(service: SnapshotService, source, destination) -> None:
     """Serve newline-framed MCP on binary streams."""
+    ready = False
     while line := source.readline(_MAX_REQUEST_BYTES + 1):
+        listed = False
         if len(line) > _MAX_REQUEST_BYTES:
             while line and not line.endswith(b"\n"):
                 line = source.readline(_MAX_REQUEST_BYTES + 1)
@@ -245,9 +387,13 @@ def serve(service: SnapshotService, source, destination) -> None:
                 reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
             else:
                 reply = _rpc(service, request)
+                listed = reply is not None and "result" in reply and request["method"] == "tools/list"
         if reply is not None:
             destination.write(canonical_json(reply).encode() + b"\n")
             destination.flush()
+            if listed and not ready:
+                publish_mcp_ready(service.ledger.parent)
+                ready = True
 
 
 if __name__ == "__main__":

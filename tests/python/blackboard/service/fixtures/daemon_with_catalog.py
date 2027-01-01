@@ -4,7 +4,8 @@ import os
 import sys
 from pathlib import Path
 
-from hey_my_buddy.blackboard.service.daemon import Daemon, main
+from hey_my_buddy.cli.daemon import main
+from hey_my_buddy.blackboard.service.daemon import Daemon
 from hey_my_buddy.blackboard.service.harness_health import HARNESSES
 from hey_my_buddy.harness_selection import bound
 

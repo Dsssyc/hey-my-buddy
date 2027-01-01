@@ -98,4 +98,4 @@ class UpgradeServiceTests(BoardTestCase):
             self.assertIn(fixture["stableIds"]["delivered"], {task["runId"] for task in tasks})
             view = call("workflow_get", {"runId": fixture["stableIds"]["delivered"]})
             self.assertEqual(view["runId"], fixture["stableIds"]["delivered"])
-            self.assertEqual(view["state"], "concluded")
+            self.assertEqual(view["state"], "cancelled")

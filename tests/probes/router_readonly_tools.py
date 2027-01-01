@@ -26,6 +26,7 @@ from hey_my_buddy.protocol import tool_evidence
 from hey_my_buddy.buddy.harnesses.registry import adapter as adapter_for
 from hey_my_buddy.buddy.roles import structured_call as read_only
 from hey_my_buddy.buddy.roles.run_execution import start_review
+from hey_my_buddy.buddy.roles.snapshot_mcp import MAX_SUBMIT_ATTEMPTS
 from hey_my_buddy.buddy.runtime.execution import BUDGET, ModelResponseWait
 from hey_my_buddy.buddy.harnesses.base import ExecutionContext, ReadOnlyStructuredRequest
 from hey_my_buddy.buddy.roles.turn_io import private_json
@@ -69,6 +70,8 @@ def _prepare(root, buddy):
     path = root / 'prepared.json'
     if path.exists():
         packet = json.loads(path.read_text(encoding='utf-8'))
+        if packet['selection']['protocolVersion'] != router_selection.VERSION:
+            raise ValueError('the prepared selection protocol is outdated; use a new packet')
         if packet['buddy'] != buddy or router_input.digest(root / 'frozen') != packet['inputDigest']:
             raise ValueError('the prepared buddy or input changed; use a new packet')
         return packet
@@ -90,8 +93,9 @@ def _prepare(root, buddy):
                       'domainNodes': [], 'preferences': [], 'task': 'Read the frozen selection guide.'},
         'request': {'prompt': ('Read selection-guide.txt using one native sandboxed command. ' if buddy['harness'] == 'codex'
                               else 'Read selection-guide.txt using the native read tool. ') + 'Follow its choice and marker instructions. '
-                              'Return one Router selection and cite selection-guide.txt. Do not modify files or request other tools.',
-                    'outputSchema': router_selection.answer_schema('review'),
+                              'Call submit_decision with your Router selection and cite selection-guide.txt. '
+                              'Correct a rejected submission while retries remain. End the turn when accepted. '
+                              'Do not modify files or request other tools.',
                     'modelResponseWaitSeconds': 60},
     }
     private_json(path, packet)
@@ -106,10 +110,14 @@ def evaluate(packet, outcome, *, elapsed_ms, unchanged, state_dir: Path):
     reported = reported if isinstance(reported, list) else [reported]
     usage = result.get('usage') or {}
     try:
-        answer = router_selection.validate_answer(result.get('rawAnswer'), packet['selection'])
+        answer = router_selection.validate_answer(result.get('decision'), packet['selection'])
     except BoardError:
         answer = None
-    tool_problem = tool_evidence.judge_tool_evidence(evidence, packet['permission'], state_dir=state_dir)
+    call_id = result.get('decisionCallId')
+    tool_problem = tool_evidence.TOOL_EVIDENCE_UNVERIFIED
+    if isinstance(call_id, str) and call_id:
+        tool_problem = tool_evidence.judge_tool_evidence(
+            evidence, packet['permission'], state_dir=state_dir, decision_call_id=call_id)
     counts_match = (isinstance(evidence, dict) and type(usage.get('toolCalls')) is int
                     and usage['toolCalls'] == evidence.get('toolCalls'))
     checks = {
@@ -126,7 +134,8 @@ def evaluate(packet, outcome, *, elapsed_ms, unchanged, state_dir: Path):
             set(call['categories']) & {'read', 'execute'} and 'end' in call['phases']
             for call in tool_evidence.read_tool_calls(evidence, state_dir=state_dir)),
         'toolCount': counts_match and usage['toolCalls'] > 0,
-        'correctionBudget': type(result.get('correctionCount')) is int and 0 <= result['correctionCount'] <= 1,
+        'correctionBudget': (type(result.get('correctionCount')) is int
+                             and 0 <= result['correctionCount'] < MAX_SUBMIT_ATTEMPTS),
         'inputUnchanged': unchanged,
         'readResult': answer is not None and answer['buddyId'] == packet['expected']['buddyId']
                       and packet['expected']['marker'] in answer['note'],
@@ -147,7 +156,7 @@ def run(args):
     if not args.execute:
         return {'status': 'prepared', 'modelCalls': 0, 'packetSha256': digest,
                 'packet': str(root / 'prepared.json'),
-                'maxAnswerRounds': 2,
+                'maxSubmissionAttempts': MAX_SUBMIT_ATTEMPTS,
                 'permission': 'read'}
     if getattr(args, 'expected_packet_sha256', None) != digest:
         raise ValueError('execution requires the exact prepared packet digest covered by approval')
@@ -170,9 +179,7 @@ def run(args):
         directory=private / 'attempt', runtime={}, environment=environment, session_record_path=None,
         decision_input={'snapshot': {'namespace': 'routing', 'owner': packet['binding']['taskId'],
                                      'round': 1, 'reference': reference}, 'inputSha256': digest})
-    request = ReadOnlyStructuredRequest(str(root / 'frozen'), **{
-        'prompt': packet['request']['prompt'], 'output_schema': packet['request']['outputSchema'],
-        'capture_evidence': False})
+    request = ReadOnlyStructuredRequest(str(root / 'frozen'), packet['request']['prompt'], output_schema=None)
     native = adapter_for(buddy['harness'])
     handle = None
     started = time.monotonic()

@@ -71,7 +71,7 @@ SUBMIT_FIELDS = frozenset(
     }
 )
 
-TERMINAL_TASK_STATES = frozenset({"completed", "concluded", "failed", "cancelled"})
+TERMINAL_TASK_STATES = frozenset({"completed", "interrupted", "failed", "cancelled"})
 
 def require_object(value: Any, what: str) -> dict:
     if not isinstance(value, dict):
@@ -324,6 +324,9 @@ def normalize_buddy(value: Any) -> dict:
 
 
 
+MAX_NODE_ALIAS_LENGTH = 64
+
+
 def normalize_optional_node_alias(value: Any, *, is_local: bool) -> str | None:
     if value is None or isinstance(value, str) and not value.strip():
         return None
@@ -332,7 +335,7 @@ def normalize_optional_node_alias(value: Any, *, is_local: bool) -> str | None:
 
 def normalize_node_alias(value: Any, *, is_local: bool) -> str:
     alias = value.strip() if isinstance(value, str) else ""
-    if (not alias or len(alias) > 64 or any(mark in alias for mark in (" / ", "[", "]"))
+    if (not alias or len(alias) > MAX_NODE_ALIAS_LENGTH or any(mark in alias for mark in (" / ", "[", "]"))
             or any(unicodedata.category(char) == "Cc" for char in value)):
         raise BoardError("INVALID_ARGUMENT", "alias must be a valid execution node alias")
     if alias.casefold() == "any" or _UUID_SHAPE.fullmatch(alias) or (not is_local and alias.casefold() == "local"):

@@ -30,16 +30,16 @@ class WrapUpStopTests(WorkflowTestCase):
         self.register(board)
         run = self.submit(board)
         claim = self.claim(board)
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         params = self.result_params(claim, reason="wrap-up")
-        board.store.workflow.cancel({"runId": run["runId"]}, console_authority={"sessionId": "browser"})
+        board.store.workflow.interrupt({"runId": run["runId"]}, console_authority={"sessionId": "browser"})
         receipt = board.call('execution_result', params)
         self.assertTrue(receipt["attempt"]["shutdownConfirmed"])
         self.assertEqual(receipt["attempt"]["stopInitiator"], "console")
         self.assertNotIn("stopInitiator", receipt["attempt"]["result"])
         self.assertEqual(receipt["attempt"]["result"]["terminationReason"], "wrap-up")
         self.assertIsNotNone(receipt["attempt"]["graceDeadline"])
-        self.assertEqual(receipt["task"]["state"], "cancelled")
+        self.assertEqual(receipt["task"]["state"], "interrupted")
         self.assertEqual(receipt["task"]["terminationReason"], "wrap-up")
         with self.assertRaises(BoardError) as caught:
             board.call("execution_result", params)
@@ -59,7 +59,7 @@ class WrapUpStopTests(WorkflowTestCase):
         self.register(board)
         run = self.submit(board)
         claim = self.claim(board)
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         params = self.result_params(claim, reason="wrap-up")
         params["result"]["turn"]["generation"] += 1
         params["result"]["partialOutput"] = {"partial": True, "verified": False, "final": False,
@@ -69,14 +69,14 @@ class WrapUpStopTests(WorkflowTestCase):
         self.assertEqual(receipt["attempt"]["result"]["result"]["microTaskError"]["code"], "TURN_INVALID")
         self.assertTrue(receipt["attempt"]["shutdownConfirmed"])
         self.assertEqual(receipt["task"]["state"], "failed")
-        self.assertEqual(receipt["task"]["workflowState"], "cancelled")
+        self.assertEqual(receipt["task"]["workflowState"], "failed")
 
     def test_unconfirmed_stop_keeps_uncertain_ownership_and_no_termination_reason(self):
         board = self.board()
         self.register(board)
         run = self.submit(board)
         claim = self.claim(board)
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         receipt = self.result(board, claim, reason=None, status="failed", shutdown=False)
         self.assertEqual(receipt["task"]["state"], "cancelling")
         self.assertEqual(receipt["attempt"]["executionState"], "finalizing")
@@ -89,7 +89,7 @@ class WrapUpStopTests(WorkflowTestCase):
         run = self.submit(board)
         claim = self.claim(board)
         self.assertIsNone(self.attempt(board, claim)["graceDeadline"])
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         stopped = self.attempt(board, claim)
         self.assertEqual(stopped["stopInitiator"], "host")
         self.assertTrue(stopped["cancelRequested"])
@@ -99,7 +99,7 @@ class WrapUpStopTests(WorkflowTestCase):
         )
         self.assertEqual(board.call("task_get", {"runId": run["runId"]})["task"]["graceDeadline"],
                          stopped["graceDeadline"])
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         self.assertEqual(self.attempt(board, claim)["graceDeadline"], stopped["graceDeadline"])
         self.assertEqual(self.attempt(board, claim)["cancelRequestedAt"], stopped["cancelRequestedAt"])
 
@@ -109,9 +109,9 @@ class WrapUpStopTests(WorkflowTestCase):
         self.register(board, "w2")
         first = self.submit(board, kind="worktree")
         first_claim = self.claim(board)
-        board.call("workflow_cancel", {"runId": first["runId"]})
+        board.call("workflow_interrupt", {"runId": first["runId"]})
         self.assertIsNotNone(self.attempt(board, first_claim)["graceDeadline"])
-        board.store.workflow.cancel({"runId": first["runId"]}, console_authority={"sessionId": "browser"})
+        board.store.workflow.interrupt({"runId": first["runId"]}, console_authority={"sessionId": "browser"})
         upgraded = self.attempt(board, first_claim)
         self.assertEqual(upgraded["stopInitiator"], "console")
         self.assertIsNotNone(upgraded["graceDeadline"])
@@ -126,7 +126,7 @@ class WrapUpStopTests(WorkflowTestCase):
             connection.execute("UPDATE attempts SET execution_state='uncertain',"
                                " connection_reason='execution-connection-unknown' WHERE attempt_id=?",
                                (claim["claim"]["attempt"]["attemptId"],))
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         uncertain = self.attempt(board, claim)
         self.assertEqual(uncertain["stopInitiator"], "host")
         self.assertIsNone(uncertain["graceDeadline"])
@@ -149,7 +149,7 @@ class WrapUpStopTests(WorkflowTestCase):
                 "UPDATE attempts SET cancel_requested_at=?,stop_initiator='unknown' WHERE attempt_id=?",
                 ("2026-01-01T00:00:00Z", attempt_id),
             )
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         stopped = self.attempt(board, claim)
         self.assertEqual(stopped["stopInitiator"], "unknown")
         self.assertIsNone(stopped["graceDeadline"])
@@ -157,7 +157,7 @@ class WrapUpStopTests(WorkflowTestCase):
     def test_stop_reasons_require_confirmed_shutdown_and_durable_matching_facts(self):
         self.assertEqual(set(TERMINATION_REASONS), {
             "completed", "pause", "wrap-up", "grace-expired", "forced-stop", "console-stop",
-            "service-stop", "unknown-stop", "deadline", "harness-error", "transport-error", "interrupted",
+            "service-stop", "node-owner-stop", "unknown-stop", "deadline", "harness-error", "transport-error", "interrupted",
             "workspace-error",
         })
         board = self.board()
@@ -181,7 +181,7 @@ class WrapUpStopTests(WorkflowTestCase):
         with self.assertRaises(BoardError) as forbidden:
             board.call('execution_result', {**self.result_params(claim, reason=None), "stopInitiator": "host"})
         self.assertEqual(forbidden.exception.code, "INVALID_ARGUMENT")
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         rejected = self.result(board, claim, reason="console-stop")
         self.assertEqual(rejected["attempt"]["result"]["result"]["microTaskError"]["code"], "INVALID_ARGUMENT")
         self.assertNotIn("stopInitiator", rejected["attempt"]["result"])
@@ -198,7 +198,7 @@ class WrapUpStopTests(WorkflowTestCase):
                 claim = self.claim(board, worker_id=worker_id, claim_request_id=f'capability-claim-{index}',
                                    run_id=run['runId'])
                 self.assertIsNotNone(claim['claim'])
-                board.call("workflow_cancel", {"runId": run["runId"]})
+                board.call("workflow_interrupt", {"runId": run["runId"]})
                 self.assertEqual(self.attempt(board, claim)["graceDeadline"] is not None, supported)
 
     def test_expired_wrap_up_receipt_does_not_import_late_turn(self):
@@ -206,7 +206,7 @@ class WrapUpStopTests(WorkflowTestCase):
         self.register(board)
         run = self.submit(board)
         claim = self.claim(board)
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         settled = self.result(board, claim, reason="grace-expired")
         self.assertEqual(settled["attempt"]["result"]["terminationReason"], "grace-expired")
         view = board.call("workflow_get", {"runId": run["runId"]})
@@ -217,7 +217,7 @@ class WrapUpStopTests(WorkflowTestCase):
         self.register(board)
         run = self.submit(board)
         claim = self.claim(board)
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         view = board.call("workflow_get", {"runId": run["runId"]})
         self.assertEqual(view["task"]["stopInitiator"], "host")
         self.assertIsNotNone(view["task"]["graceDeadline"])
@@ -237,7 +237,7 @@ class WrapUpStopTests(WorkflowTestCase):
                 run = self.submit(board, request_id=origin, kind="worktree", cwd=str(self.workdir(origin)))
                 claim = self.claim(board, claim_request_id=origin + "-claim", run_id=run["runId"])
                 if origin == "console":
-                    board.store.workflow.cancel({"runId": run["runId"]},
+                    board.store.workflow.interrupt({"runId": run["runId"]},
                                                 console_authority={"sessionId": "browser"})
                 else:
                     board.store.workflow.cancel_for_service_stop("service is shutting down")
@@ -268,14 +268,14 @@ class WrapUpStopTests(WorkflowTestCase):
         for initiator, requested_at in ((first, first_at), (second, second_at)):
             with patch.object(board.store.workflow, "now", return_value=requested_at):
                 if initiator == "console":
-                    board.store.workflow.cancel({"runId": run["runId"]},
+                    board.store.workflow.interrupt({"runId": run["runId"]},
                                                 console_authority={"sessionId": "browser"})
                 elif initiator == "service":
                     with board.store.db.write() as connection:
                         board.store.workflow._request_attempt_stop(
                             connection, run["runId"], requested_at, initiator="service", wrap_up=False)
                 else:
-                    board.call("workflow_cancel", {"runId": run["runId"]})
+                    board.call("workflow_interrupt", {"runId": run["runId"]})
             if initiator == first:
                 first_stop = self.attempt(board, claim)
 
@@ -305,7 +305,7 @@ class WrapUpStopTests(WorkflowTestCase):
         self.register(board)
         run = self.submit(board)
         claim = self.claim(board)
-        board.store.workflow.cancel({"runId": run["runId"]},
+        board.store.workflow.interrupt({"runId": run["runId"]},
                                     console_authority={"sessionId": "browser"})
         with board.store.db.write() as connection:
             connection.execute("UPDATE attempts SET stop_initiator='service' WHERE attempt_id=?",

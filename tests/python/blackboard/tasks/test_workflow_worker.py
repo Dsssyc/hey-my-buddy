@@ -84,7 +84,7 @@ class MicroTaskWorkerTestCase(BoardTestCase):
     def env(self) -> dict:
         return harness_environment(self.directory, self.harness_cli)
 
-    def submit(self, request_id: str = "worker-req-1") -> tuple[int, dict]:
+    def submit(self, request_id: str = "worker-req-1", *, checkout: str = "existing") -> tuple[int, dict]:
         return self.cli(
             "submit",
             json.dumps(
@@ -94,7 +94,7 @@ class MicroTaskWorkerTestCase(BoardTestCase):
                     "buddy": "local / " + " / ".join(BUDDY.values()),
                     "task": "run the mock turn",
                     "cwd": str(self.repo),
-                    "checkout": "existing", "access": "write", "inputs": [],
+                    "checkout": checkout, "access": "write", "inputs": [],
                     "writeScope": ["."], "expectedSeconds": 1800,
                 }
             ),

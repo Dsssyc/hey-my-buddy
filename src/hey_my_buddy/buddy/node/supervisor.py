@@ -9,6 +9,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tarfile
 import uuid
@@ -46,17 +47,20 @@ def read_marker(directory: Path, key: Attempt):
 
 
 class Supervisor:
-    def __init__(self, root, ledger, archives, draining, *, board_state=None, fetch_input=None, wake=lambda: None):
+    def __init__(self, root, ledger, archives, draining, *, board_state=None, local_board_id=None, fetch_input=None, wake=lambda: None, managed=None):
         self.root = root
         self.ledger = ledger
         self.archives = archives
         self.draining = draining
         self.board_state = board_state
+        self.local_board_id = local_board_id
         self.fetch_input = fetch_input
+        self.managed = managed
         self.wake = wake
         self._files = ThreadPoolExecutor(max_workers=min(4, ledger.capacity), thread_name_prefix="node-files")
         self._file_jobs = {}
         self._retry_at = {}
+        self._input_cancels = {}
         self.handles = {}
         self.members = {}
         self.source = identities._SystemSource()
@@ -69,6 +73,8 @@ class Supervisor:
             if job[0] not in working and future.done():
                 del self._file_jobs[job]
                 self._retry_at.pop(job, None)
+                if job[1] == "input":
+                    self._input_cancels.pop(job[0], None)
         for row in rows:
             key = Attempt.from_row(row)
             if row["status"] == "sealing":
@@ -78,6 +84,8 @@ class Supervisor:
             self._advance(key, row)
 
     def close(self):
+        for cancel in self._input_cancels.values():
+            cancel.set()
         self._files.shutdown(cancel_futures=True)
 
     def _file_job(self, key, operation, fn, *args):
@@ -106,11 +114,15 @@ class Supervisor:
         intent = directory / "spawn.intent"
         if not native_path(intent).exists():
             if row["cancel_requested"]:
+                cancel = self._input_cancels.get(key)
+                if cancel is not None:
+                    cancel.set()
                 future = self._file_jobs.get((key, "input"))
                 if future is not None and not (future.cancel() or future.done()):
                     return
                 self._file_jobs.pop((key, "input"), None)
                 self._retry_at.pop((key, "input"), None)
+                self._input_cancels.pop(key, None)
                 self.archives.observe_stop(key, "spawn-not-started", None)
             elif not self.draining.is_set():
                 self._spawn(key, self.ledger.get(key))
@@ -150,8 +162,14 @@ class Supervisor:
             # same handle to confirm the complete ownership boundary again.
             if identity["jobName"] is not None:
                 identities.kill_verified_process_session(identity, source=self.source)
-            else:
+            elif observed == "alive":
+                handle = self.handles.get(key)
+                members = handle._members if handle is not None else self.members.get(key)
+                identities.kill_verified_process_session(identity, source=self.source, members=members)
                 self._native_stopped(key, identity, "identity-absent", self.ledger.get(key))
+            else:
+                self.ledger.set_probe(key, True)
+                return
             exit_code, observed = self._observe(key, identity)
         if observed in _STOPPED:
             # Confirmation may have arrived during the scan. Use its latest
@@ -173,6 +191,8 @@ class Supervisor:
             observed = "unknown"
 
         self.ledger.set_probe(key, observed == "unknown")
+        if exit_code is not None and identity["jobName"] is None and observed == "unknown":
+            return
         if not row["cancel_requested"]:
             launch = json.loads(read_bytes(intent))
             now = time.monotonic()
@@ -305,9 +325,11 @@ class Supervisor:
                     # Fetch, prepare and publish run as one background file job:
                     # a slow bundle unbundle must never keep this tick from
                     # observing stops or cancelling other attempts.
+                    cancel = self._input_cancels.setdefault(key, threading.Event())
                     if not self._file_job(key, "input", self._prepare_launch_input, key,
-                                          launch["executionInput"], download, startup_path):
+                                          launch["executionInput"], download, startup_path, cancel):
                         return
+                    self._input_cancels.pop(key, None)
                     if self.ledger.get(key)["stopped"]:
                         return
                 launch["command"] = [sys.executable, "-m", ENTRY_MODULES['hey_my_buddy']['execution'],
@@ -320,6 +342,8 @@ class Supervisor:
                         or not isinstance(value, str) or "\0" in value for name, value in extras.items()):
                     raise ValueError("invalid envFile environment")
                 environment.update(extras)
+            if production:
+                environment["HMB_STATE_DIR"] = str(self.attempt_state(key))
         except (OSError, ValueError, KeyError, BoardError, tarfile.TarError) as error:
             _LOG.warning("Launch material for %s was refused: %s", key.attempt_id, error)
             self.archives.observe_stop(key, "launch-material-invalid", None)
@@ -405,30 +429,40 @@ class Supervisor:
                     self.ledger.set_probe(key, True)
                     raise
 
-    def _prepare_launch_input(self, key, reference, download, startup_path):
+    def _prepare_launch_input(self, key, reference, download, startup_path, cancel):
         """Fetch, materialize and publish one launch input on a background thread.
 
         Transport failures on the fetch itself stay transient and are retried by
         the file job; unusable launch material settles the attempt for good.
         """
-        self.fetch_input(key, reference, download)
+        self.fetch_input(key, reference, download, cancelled=cancel.is_set)
         try:
             material = self._prepare_input(key, download)
+            spec = material["claim"]["task"]["spec"]
+            harness = spec.get("adapter")
+            model = spec.get("model")
+            self.ledger.record_display(
+                key, harness if isinstance(harness, str) and len(harness) <= 128 else None,
+                model if isinstance(model, str) and len(model) <= 256 else None,
+            )
             publish_bytes(startup_path, canonical_json(material).encode(), immutable=True)
             native_path(download).unlink(missing_ok=True)
         except (OSError, ValueError, KeyError, BoardError, tarfile.TarError) as error:
             _LOG.warning("Launch material for %s was refused: %s", key.attempt_id, error)
             self.archives.observe_stop(key, "launch-material-invalid", None)
 
+    def is_local_board(self, board_id):
+        return self.local_board_id is not None and board_id == self.local_board_id
+
     def attempt_state(self, key):
-        return self.board_state or self.root / "boards" / key.board_id
+        return self.board_state if self.is_local_board(key.board_id) else self.root / "boards" / key.board_id
 
     def _prepare_input(self, key, download):
         state = self.attempt_state(key)
-        if self.board_state is None:
+        if not self.is_local_board(key.board_id):
             from .workspace import prepare_input
 
-            return prepare_input(key, state, download)
+            return prepare_input(key, state, download, self.managed, self.ledger.get(key)["workspace_id"])
         with native_path(download).open("rb") as stream:
             raw = stream.read(8 * MAX_CONTROL_BYTES + 1)
         if len(raw) > 8 * MAX_CONTROL_BYTES:

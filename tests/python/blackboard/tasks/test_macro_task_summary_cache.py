@@ -338,20 +338,20 @@ class MacroTaskSummaryCacheTests(unittest.TestCase):
     def test_host_conclusion_execution_status_invalidates_failed_count(self):
         group = self.fixture.macros[0]
         root = self.root_for(group)
-        self.sql("UPDATE workflow_runs SET state='concluded',workspace_id=NULL,workspace_manifest_sha256=NULL WHERE run_id=?", (root,))
+        self.sql("UPDATE workflow_runs SET state='cancelled',workspace_id=NULL,workspace_manifest_sha256=NULL WHERE run_id=?", (root,))
         self.sql(
-            "INSERT INTO workflow_host_conclusions("
-            "conclusion_id,run_id,execution_status,note,"
+            "INSERT INTO workflow_cancellations("
+            "cancellation_id,run_id,execution_status,note,"
             "actor_role,actor_id,created_at) VALUES(?,?,'failed','reviewed',"
             "'host',NULL,'2026-01-01T00:00:00Z')",
             ('fictional-conclusion', root),
         )
         self.assertEqual(self.rows()[group]['counts']['failed'], 1)
         with patch.object(macro_tasks, '_summary', wraps=macro_tasks._summary) as counter:
-            self.sql("UPDATE workflow_host_conclusions SET execution_status='delivered' WHERE run_id=?", (root,))
+            self.sql("UPDATE workflow_cancellations SET execution_status='delivered' WHERE run_id=?", (root,))
             self.assertEqual(self.rows()[group]['counts']['failed'], 0)
             self.assert_recomputed(counter, [group])
-            self.sql("UPDATE workflow_host_conclusions SET execution_status='failed' WHERE run_id=?", (root,))
+            self.sql("UPDATE workflow_cancellations SET execution_status='failed' WHERE run_id=?", (root,))
             self.assertEqual(self.rows()[group]['counts']['failed'], 1)
             self.assert_recomputed(counter, [group])
 

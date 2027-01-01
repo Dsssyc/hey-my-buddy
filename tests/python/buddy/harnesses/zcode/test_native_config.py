@@ -7,7 +7,7 @@ import sys
 import unittest
 from pathlib import Path
 from unittest import mock
-from buddy.harnesses.fixture_selection import select_fixture
+from buddy.harnesses.fixture_selection import select_fixture, correct_once
 
 from buddy.harnesses.zcode.test_native_run import NativeRunCase
 from buddy.harnesses.zcode.test_zcode_tool_evidence import FAKE
@@ -15,7 +15,7 @@ from hey_my_buddy.buddy.harnesses.zcode import native_run
 from hey_my_buddy.buddy.harnesses.zcode.adapter import ZcodeAdapter
 from hey_my_buddy.buddy.harnesses.zcode.config import load_runtime_preferences, provider_access_types
 from hey_my_buddy.errors import BoardError
-from hey_my_buddy.buddy.roles.run_observers import FastCorrection, worker_observer
+from hey_my_buddy.buddy.roles.run_observers import NoToolObserver, worker_observer
 from hey_my_buddy.protocol.billing import zcode_access
 from hey_my_buddy.paths import native_path
 
@@ -255,13 +255,13 @@ class RuntimePreferenceTests(NativeConfigCase):
         self.assertEqual(values, {"memoryEnabled": {"value": True, "source": "user-settings"},
             "nativeSearchEnhancementsEnabled": {"value": True, "source": "fallback"}})
 
-    def test_preferences_are_read_once_for_all_correction_sessions(self):
+    def test_preferences_are_read_once_for_all_correction_rounds(self):
         self.write_settings({"memoryEnabled": True, "nativeSearchEnhancementsEnabled": True})
         os.environ["HMB_ZCODE_TEST_CASE"] = "preference-correct"
         request = self.fast_request("Return only one JSON value matching this schema: {}")
-        correction = FastCorrection(request.output_schema.value, request.input_text)
+        observer = correct_once()
         with mock.patch.object(native_run, "load_runtime_preferences", wraps=load_runtime_preferences) as read:
-            result = native_run.run(request, observer=correction.observer, services=None, cancelled=lambda: False)
+            result = native_run.run(request, observer=observer, services=None, cancelled=lambda: False)
         self.assertEqual(read.call_count, 1)
         self.assertEqual(result.value.correction_count, 1)
         # The mock rewrote the file after the first materialization request.
@@ -274,8 +274,8 @@ class FinalMessageUsageTests(NativeRunCase):
     def execute_rounds(self, case):
         os.environ["HMB_ZCODE_TEST_CASE"] = case
         request = self.fast_request("Choose a buddy. Return only one JSON value matching this schema: {}")
-        correction = FastCorrection(request.output_schema.value, request.input_text)
-        return native_run.run(request, observer=correction.observer, services=None, cancelled=lambda: False)
+        observer = correct_once() if case != "usage-ok" else NoToolObserver().observer
+        return native_run.run(request, observer=observer, services=None, cancelled=lambda: False)
 
     def test_success_and_format_correction_keep_all_native_usage(self):
         for case, rounds in (("usage-ok", 1), ("usage-correct", 2)):
@@ -288,6 +288,14 @@ class FinalMessageUsageTests(NativeRunCase):
                 self.assertEqual(result.usage.value["cacheReadTokens"], 2 * rounds)
                 self.assertEqual(result.usage.value["cacheWriteTokens"], rounds)
                 self.assertEqual(result.usage.value["completeness"], "complete")
+
+    def test_unresolved_correction_cursor_cannot_repeat_earlier_usage(self):
+        result = self.execute_rounds("usage-correct-lost-cursor")
+        self.assertEqual(result.end.status, "ok", result.end.message)
+        self.assertEqual(result.value.correction_count, 1)
+        self.assertEqual(result.usage.value["nativeRecords"], 1)
+        self.assertEqual(result.usage.value["inputTokens"], 12)
+        self.assertEqual(result.usage.value["completeness"], "partial")
 
     def test_canonical_provider_refusal_keeps_failure_quota_and_usage(self):
         for case, rounds in (("usage-quota", 1), ("usage-projection-quota", 1), ("usage-correct-quota", 2)):

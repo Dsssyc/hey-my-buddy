@@ -150,14 +150,22 @@ class ReceivedReceiptTests(BoardTestCase):
 
     def test_received_attempt_has_no_new_or_pending_reminders(self):
         board, _claim, reference = self.claimed()
-        self.clock.advance(10)
-        reminders.collect(board.store)
+        # Seed an unclaimed silence reminder for the attempt before receiving its result.
+        with board.store.db.write() as connection:
+            attempt = board.store._attempt_row(connection, self.attempt_id)
+            reminder_id = connection.execute(
+                "INSERT INTO attempt_reminders(attempt_id,silence_started_at,tool_in_progress,created_at)"
+                " VALUES(?,?,0,?)", (self.attempt_id, attempt["started_at"], self.clock())
+            ).lastrowid
+            board.store._append_event(connection, "attempt.reminder", task_id=self.run_id,
+                                      attempt_id=self.attempt_id, payload={"reminderId": reminder_id})
+        self.assertTrue(board.client().get(runId=self.run_id)["selectedAttempt"]["reminders"]["possiblyStuck"])
         board.call("execution_result", reference)
         self.clock.advance(100)
         with patch.object(board.store.db, "write", side_effect=AssertionError("new reminder during finalization")):
             self.assertIsNone(reminders.collect(board.store))
         self.assertNotIn('reminder', messages.consume(board.store, {"runId": self.run_id, "reminderWaitId": "wait"}))
-        self.assertFalse(board.client().get(runId=self.run_id)["selectedAttempt"]["reminders"]["overdue"])
+        self.assertFalse(board.client().get(runId=self.run_id)["selectedAttempt"]["reminders"]["possiblyStuck"])
 
     def test_stop_source_preserves_unknown_and_allows_immediate_wrap_up_escalation(self):
         board, _claim, _reference = self.claimed()

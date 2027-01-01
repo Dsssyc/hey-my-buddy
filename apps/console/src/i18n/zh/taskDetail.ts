@@ -19,7 +19,7 @@ export default {
     "workflow-routing-fenced": "路由所有权已失效",
     "workflow-ancestor": "上级微任务已结束",
     "workflow-accepted": "微任务已验收，等待队列同步",
-    "workflow-concluded": "微任务已作结论，等待队列同步",
+    "workflow-interrupted": "微任务已打断，等待队列同步",
     "workflow-cancelled": "微任务已取消，等待队列同步",
     "workflow-failed": "微任务已失败，等待队列同步",
     "capability-mismatch": "所需能力与所选 buddy 不符",
@@ -39,7 +39,7 @@ export default {
   refresh: { label: "重新读取" },
   header: { elapsed: "历时" },
   issues: { name: "执行问题", stages: { "shutdown": "停止核实", "connection": "连接", "recovery": "恢复", "endpoint-cleanup": "端点清理", "credential-cleanup": "凭据清理" } },
-  state: { confirmingStop: "正在确认停止", stopping: "正在停止", running: "进行中", unknown: "结束未确认", queued: "排队", paused: "已暂停", host: "等待 Host", lead: "等待 Lead", failedHost: "失败，等待 Host", cancelledHost: "已取消，等待 Host", failedLead: "失败，等待 Lead", cancelledLead: "已取消，等待 Lead", review: "等待验收", accepted: "已验收", done: "已完成", ended: "已结束", failed: "失败" },
+  state: { confirmingStop: "正在确认停止", stopping: "正在停止", running: "进行中", unknown: "结束未确认", queued: "排队", paused: "已暂停", host: "等待 Host", lead: "等待 Lead", failedHost: "失败，等待 Host", interruptedHost: "已打断，等待 Host", failedLead: "失败，等待 Lead", interruptedLead: "已打断，等待 Lead", cancelled: "已取消", review: "等待验收", accepted: "已验收", done: "已完成", ended: "已结束", failed: "失败" },
   wait: { since: "起", queue: "排队", host: "等待 Host", lead: "等待 Lead", acceptance: "等待验收" },
   strip: { show: "展开时间轴", hide: "收起时间轴", empty: "暂无时间片", label: "微任务步骤", position: "步骤 {{current}} / {{total}}", previous: "上一步", next: "下一步", focusItem: "在步骤条中选中{{item}} · {{time}}", truncated: "读取不完整，缺少此微任务的记录行；仅列出委派。" },
   step: {
@@ -48,7 +48,7 @@ export default {
   },
   fold: { more: "展开", less: "收起" },
   result: { name: "结果" },
-  turn: { requestNext: "已向 Host 提交请求，见下一步。", expected: "预期 {{time}}", rejected: "模型开始前被拒绝", rerouted: "已改派" },
+  turn: { expected: "预期 {{time}}", rejected: "模型开始前被拒绝", rerouted: "已改派" },
   origin: { host: "Host 指定", single: "唯一候选", unrecorded: "未记录路由" },
   usage: {
     name: "用量",
@@ -105,7 +105,7 @@ export default {
   termination: {
     pause: "用户在控制台暂停，回合已中断。",
     "wrap-up": "Host 有序收尾完成", "grace-expired": "有序收尾的宽限期到期后停止", "forced-stop": "强制停止",
-    "service-stop": "服务停止", "unknown-stop": "停止（发起者未知）", deadline: "Router 的模型未能及时开始作答", "harness-error": "harness 错误",
+    "service-stop": "服务停止", "node-owner-stop": "远端节点所有者停止", "unknown-stop": "停止（发起者未知）", deadline: "Router 的模型未能及时开始作答", "harness-error": "harness 错误",
     "transport-error": "传输故障", "workspace-error": "工作区错误", completed: "正常完成", wrapUpLead: "Lead 有序收尾完成",
   },
   inputFailure: {
@@ -125,6 +125,10 @@ export default {
     paths: "改动路径",
   },
   delivery: {
+    historicalRemote: "历史远端微任务",
+    scratchWorkspace: "改动位于远端临时工作区，微任务验收或取消后自动回收。",
+    scratchSave: "黑板不另存目录副本。若有唯一产物，请在验收或取消微任务前带回或保存。",
+    macroWorkspace: "改动位于该节点上的宏任务共享工作区，随宏任务保留至主动清空或宏任务删除。",
     reviewNote: "核对说明",
     sealedEvidence: "封存证据", integrationSource: "整合来源", fixedResult: "固定结果",
     workerCommits: "Worker 提交区间", fixedPatch: "固定补丁", snapshotSha: "快照摘要", tree: "树",
@@ -167,7 +171,6 @@ export default {
     kind: {
       attention: "需要决定", routing: "路由边界", workspace: "工作区冲突",
     },
-    attempted: "已尝试", needed: "需要完成", acceptance: "验收条件", expected: "期望的产物",
     more: "另有 {{n}} 项待决定",
     state: { resolved: "已记录处置", superseded: "已被取代", cancelled: "已取消" },
     resolution: {
@@ -177,15 +180,15 @@ export default {
       blocked: "工作区冲突阻止了续接。",
     },
   },
-  event: { value: {"accepted": "验收通过", "rejected": "验收问题", "concluded": "已作结论", "completed": "已完成", "failed": "失败", "cancelled": "已取消", "queued": "排队", "running": "执行中", "executing": "执行中", "delivered": "待验收", "awaiting-host": "等待 Host", "superseded": "已被取代", "merge": "合并", "cherry-pick": "摘取提交", "patch": "应用补丁", "not-required": "无需整合", "verified": "已核实"}, facts: "记录", from: "原 buddy", to: "新 buddy", stoppedBy: "停止发起", details: "详情" },
+  event: { value: {"accepted": "验收通过", "rejected": "验收问题", "interrupted": "已打断", "completed": "已完成", "failed": "失败", "cancelled": "已取消", "queued": "排队", "running": "执行中", "executing": "执行中", "delivered": "待验收", "awaiting-host": "等待 Host", "superseded": "已被取代", "merge": "合并", "cherry-pick": "摘取提交", "patch": "应用补丁", "not-required": "无需整合", "verified": "已核实"}, facts: "记录", from: "原 buddy", to: "新 buddy", interruptedBy: "打断发起", details: "详情" },
   acceptance: {
     recordedAt: "记录于",
     integration: "整合", verified: "已核实", notRequired: "无需整合",
     strategy: "方式", target: "目标", noIntegration: "整合证明未记录",
     rejection: "打回", rejected: "已打回", note: "说明",
-    conclusion: "Host 的结论", outcome: "微任务结果", notCounted: "不计入验收", attempt: "被审查的执行",
+    cancellation: "取消决定", outcome: "微任务结果", notCounted: "不计入验收", attempt: "被审查的执行",
     artifactRef: "关联的产物",
-    status: { failed: "失败", cancelled: "已取消" },
+    status: { failed: "失败", interrupted: "已打断", "awaiting-host": "等待 Host", delivered: "待验收" },
     exception: "例外", unconfirmed: "停止未确认 · 待核实执行 {{n}} 项",
   },
   error: { incomplete: "读取的内容不完整（{{what}}）；请检查服务版本。" },

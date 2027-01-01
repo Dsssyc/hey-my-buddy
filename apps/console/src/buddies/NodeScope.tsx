@@ -19,7 +19,7 @@ export function NodeScope({ nodes, value, onChange, enabledCountByNode, active =
   enabledCountByNode?: ReadonlyMap<string, number>;
   active?: boolean;
 }) {
-  const { t } = useTranslation(["buddies", "settings"]);
+  const { t } = useTranslation(["buddies", "nodes"]);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const listboxId = useId();
@@ -110,7 +110,7 @@ export function NodeScope({ nodes, value, onChange, enabledCountByNode, active =
                   {t("nodeScope.enabledCount", { n: formatNumber(enabledCount) })}
                 </span>}{" "}
                 <span className={cn("shrink-0 text-xs", !trusted ? "text-ink3" : node.isLocal ? "text-ink3" : "text-live")}>
-                  {t(!trusted ? "settings:nodes.trust.revoked" : node.isLocal ? "settings:nodes.local" : "settings:nodes.remote")}
+                  {t(!trusted ? "nodes:revoked" : node.isLocal ? "nodes:local" : "nodes:remote")}
                 </span>
                 {current && <Check size={13} aria-hidden="true" className="shrink-0 text-foreground" />}
               </span>{" "}

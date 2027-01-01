@@ -102,7 +102,7 @@ describe("opening the detail of a micro task", () => {
     cleanup();
     const fromWait = open({ origin: "span:h1" });
     await ready();
-    expect(pane().textContent).toContain("需要读取样例目录");
+    expect(pane().textContent).toContain("核对样例目录后继续");
     cleanup();
     open({ origin: "settle:m1" });
     await ready();
@@ -203,7 +203,7 @@ describe("the head of the detail", () => {
 
   it("writes a wait for a Lead's decision as a wait for the Lead, in the head and on the rail", async () => {
     const awaiting = workflow({ state: "awaiting-host", activeRequest: { requestId: "req-2", state: "open", createdAt: at("11:00"), decidedAt: null, decisionId: null,
-      routing: false, summary: "要不要改范围", reason: null, attempted: null, neededWork: [], expectedArtifacts: [], acceptance: null, preparationError: null },
+      routing: false, summary: "要不要改范围", reason: null, preparationError: null },
     counts: { turns: 2, openRequests: 1 } });
     const leadTimeline = timeline();
     leadTimeline.rows = [row({ state: "awaiting-host", rootLeadRunId: "lead-1" })];
@@ -219,7 +219,7 @@ describe("the head of the detail", () => {
   });
 
   it("marks a micro task that waits for acceptance, one that is running and one that failed with their own words", async () => {
-    for (const [state, status, word] of [["accepted", "completed", "已验收"], ["failed", "failed", "失败"], ["executing", "running", "进行中"], ["concluded", "completed", "已结束"]] as const) {
+    for (const [state, status, word] of [["accepted", "completed", "已验收"], ["failed", "failed", "失败"], ["executing", "running", "进行中"], ["interrupted", "interrupted", "已打断，等待 Host"], ["cancelled", "cancelled", "已取消"]] as const) {
       cleanup();
       open({ replies: { workflow: workflow({ state }), task: task({ status, workflow: { ...task().workflow, state }, activeAttemptId: null }) } });
       await ready();
@@ -227,17 +227,17 @@ describe("the head of the detail", () => {
     }
   });
 
-  it("tells that a turn is past its expected time or silent only while it is the one running", async () => {
-    const reminders = { overdue: true, possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false };
+  it("shows a silence warning only on the running turn", async () => {
+    const reminders = { possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false };
     const running = task({ state: "running", activeAttemptId: "att-2", selectedAttempt: { attemptId: "att-2", reminders } });
     const live = timeline();
     Object.assign(live.spans.find(item => item.spanId === "e2")!, { endAt: null, state: "executing", shutdownConfirmed: false });
     open({ timeline: live, replies: { task: running, workflow: workflow({ state: "executing" }) } });
     await ready();
     const head = document.querySelector("[data-slot=detail-header]") as HTMLElement;
-    expect(head.textContent).toContain("已超过预期");
+    expect(head.textContent).not.toContain("已超过预期");
     expect(head.textContent).toContain("疑似停滞");
-    expect(pane().textContent).toContain("已超过预期");
+    expect(pane().textContent).not.toContain("已超过预期");
     cleanup();
     // The same record on a micro task whose attempt is no longer running warns of nothing.
     open({ replies: { task: task({ state: "completed", activeAttemptId: null, selectedAttempt: { attemptId: "att-2", reminders } }) } });
@@ -548,7 +548,7 @@ describe("a turn", () => {
 });
 
 describe("a turn that is running", () => {
-  function live(reminders = { overdue: true, possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false }, activity: unknown = { phase: "tool-running", observedAt: at("11:11"), toolName: "Bash", lastToolActivityAt: at("11:11"), counts: { modelTurns: 7, toolCalls: 23 } }) {
+  function live(reminders = { possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false }, activity: unknown = { phase: "tool-running", observedAt: at("11:11"), toolName: "Bash", lastToolActivityAt: at("11:11"), counts: { modelTurns: 7, toolCalls: 23 } }) {
     const running = timeline();
     Object.assign(running.spans.find(item => item.spanId === "e2")!, { endAt: null, state: "executing", shutdownConfirmed: false });
     const record = task({ state: "running", activeAttemptId: "att-2", selectedAttempt: { attemptId: "att-2", reminders }, activity });
@@ -571,7 +571,7 @@ describe("a turn that is running", () => {
   });
 
   it("calls a report of the phase alone unknown progress, and never an estimate of what is done", async () => {
-    live({ overdue: false, possiblyStuck: false, lastNativeEventAt: null, toolInProgress: false }, { phase: "waiting-model", observedAt: at("11:29") });
+    live({ possiblyStuck: false, lastNativeEventAt: null, toolInProgress: false }, { phase: "waiting-model", observedAt: at("11:29") });
     await ready();
     expect(pane().querySelector("[data-slot=detail-live]")!.textContent).toContain("进展未知");
     expect(pane().textContent).not.toMatch(/\d+\s*%/);
@@ -584,10 +584,7 @@ describe("a Host's decision", () => {
     await ready();
     expect(within(pane()).getByRole("heading", { name: "决定" })).toBeTruthy();
     const text = pane().textContent!;
-    expect(text).toContain("需要读取样例目录");
-    expect(text).toContain("已读完工作树");
-    expect(text).toContain("核对样例目录");
-    expect(text).toContain("读取后继续");
+    expect(text).toContain("核对样例目录后继续");
     expect(text).toContain("已记录处置");
     expect(text).toContain("Host");
     expect(text).toContain("已恢复授权范围");
@@ -597,7 +594,7 @@ describe("a Host's decision", () => {
 
   it("names a request still open, with another count when several wait, and offers no way to decide", async () => {
     const open2 = { requestId: "req-2", state: "open", createdAt: at("11:00"), decidedAt: null, routing: false,
-      summary: "要不要扩大范围", reason: null, attempted: "已试过窄范围", neededWork: ["选一个范围"], expectedArtifacts: ["docs/x.md"], acceptance: "范围确定", preparationError: { code: "WORKSPACE_INVALID", message: "检出准备失败" } };
+      summary: "请决定是否扩大到 `docs/x.md`", reason: null, preparationError: { code: "WORKSPACE_INVALID", message: "检出准备失败" } };
     const live = timeline();
     live.spans = live.spans.filter(item => !["e2", "q2"].includes(item.spanId));
     live.spans.push(span("h2", "host", at("11:00"), null, { state: "open", requestId: "req-2" }));
@@ -606,7 +603,7 @@ describe("a Host's decision", () => {
     open({ timeline: live, replies: { workflow: workflow({ state: "awaiting-host", activeRequest: open2 as never, counts: { turns: 2, openRequests: 3 } }) } });
     await ready();
     const text = pane().textContent!;
-    expect(text).toContain("要不要扩大范围");
+    expect(text).toContain("请决定是否扩大到 docs/x.md");
     expect(text).toContain("另有 2 项待决定");
     expect(text).toContain("WORKSPACE_INVALID");
     expect(text).toContain("检出准备失败");
@@ -617,7 +614,7 @@ describe("a Host's decision", () => {
 
   it("is a routing boundary for a request about routing: read, and nothing to fill in or to try again", async () => {
     const boundary = { requestId: "req-3", state: "open", createdAt: at("11:00"), decidedAt: null, routing: true,
-      summary: "路由需要 Host 指定 buddy", reason: null, attempted: null, neededWork: [], expectedArtifacts: [], acceptance: null, preparationError: null };
+      summary: "路由需要 Host 指定 buddy", reason: null, preparationError: null };
     const live = timeline();
     live.spans = live.spans.filter(item => !["e2", "q2"].includes(item.spanId));
     live.spans.push(span("h3", "host", at("11:00"), null, { state: "open", requestId: "req-3" }));
@@ -638,12 +635,12 @@ describe("a Host's decision", () => {
     expect(pane().textContent).toContain("Host");
   });
 
-  it("is told apart from a handoff, a takeover and a cancellation, which each have their own step", async () => {
+  it("is told apart from a handoff, a takeover and an interrupt, which each have their own step", async () => {
     const changed = timeline();
-    changed.events.push(event(4, "takeover", at("10:50")), event(5, "cancel", at("10:55"), { actor: HOST, note: "不再需要" }));
-    const f = open({ timeline: changed, replies: { task: task({ state: "cancelled", cancellation: { actor: HOST, note: "不再需要" }, selectedAttempt: { result: { terminationReason: "forced-stop" } } }) } });
+    changed.events.push(event(4, "takeover", at("10:50")), event(5, "interrupt", at("10:55"), { actor: HOST, note: "暂时停下" }));
+    const f = open({ timeline: changed, replies: { task: task({ state: "interrupted", workflow: { ...task().workflow, state: "interrupted" }, selectedAttempt: { result: { terminationReason: "forced-stop" } } }), workflow: workflow({ state: "interrupted", interruption: { eventId: 5, actor: HOST, note: "暂时停下" } }) } });
     await ready();
-    // A change of buddy is the boundary between two turns; the takeover and the cancellation are their own marks.
+    // A change of buddy is the boundary between two turns; the takeover and the interrupt are their own marks.
     f.atStep(6);
     expect(pane().textContent).toContain("gpt-6.1-sol");
     expect(pane().textContent).toContain("claude-opus-5-5");
@@ -651,9 +648,9 @@ describe("a Host's decision", () => {
     fireEvent.click(stripSlice("event:4")!);
     await waitFor(() => expect(within(pane()).getByRole("heading", { level: 3, name: "接管" })).toBeTruthy());
     fireEvent.click(stripSlice("event:5")!);
-    await waitFor(() => expect(within(pane()).getByRole("heading", { level: 3, name: "由 Host 停止" })).toBeTruthy());
-    expect(within(pane()).getByText("停止发起", { selector: "dt" }).nextElementSibling?.textContent).toBe("由 Host 停止");
-    expect(pane().textContent).toContain("不再需要");
+    await waitFor(() => expect(within(pane()).getByRole("heading", { level: 3, name: "由 Host 打断" })).toBeTruthy());
+    expect(within(pane()).getByText("打断发起", { selector: "dt" }).nextElementSibling?.textContent).toBe("由 Host 打断");
+    expect(pane().textContent).toContain("暂时停下");
   });
 });
 
@@ -723,16 +720,16 @@ describe("the acceptance", () => {
     expect(pane().textContent).not.toContain("已验收");
   });
 
-  it("is, for a failed micro task, the Host's conclusion as its own record, which does not count as acceptance", async () => {
+  it("is, for a terminally cancelled micro task, the recorded cancellation as its own record, which does not count as acceptance", async () => {
     const failed = timeline();
-    failed.events.push(event(4, "conclude", at("11:07")));
-    failed.rows = [row({ state: "failed", status: "failed" })];
-    const conclusion = { conclusionId: "c1", reason: null, executionStatus: "failed", note: "额度耗尽前把改动提取为部分成果",
-      artifactId: "art-partial", attemptId: "att-2", actor: { role: "host" as const, id: "host-a" }, createdAt: at("11:07") };
-    open({ timeline: failed, step: 8, replies: { workflow: workflow({ state: "failed", hostConclusion: conclusion }), task: task({ state: "failed", workflow: { ...task().workflow, state: "failed" } }) } });
+    failed.events.push(event(4, "cancel", at("11:07")));
+    failed.rows = [row({ state: "cancelled", status: "cancelled", conclusionStatus: "failed" })];
+    const cancellation = { cancellationId: "c1", reason: null, executionStatus: "failed", note: "额度耗尽前把改动提取为部分成果",
+      artifactId: "art-partial", attemptId: "att-2", actor: { role: "host" as const }, createdAt: at("11:07") };
+    open({ timeline: failed, step: 8, replies: { workflow: workflow({ state: "cancelled", cancellation }), task: task({ state: "cancelled", workflow: { ...task().workflow, state: "cancelled" } }) } });
     await ready();
     const text = pane().textContent!;
-    expect(text).toContain("Host 的结论");
+    expect(text).toContain("取消决定");
     expect(text).toContain("失败 · 不计入验收");
     expect(text).toContain("Host");
     expect(text).toContain("att-2");
@@ -740,9 +737,9 @@ describe("the acceptance", () => {
     expect(text).toContain("额度耗尽前把改动提取为部分成果");
     expect(text).not.toContain("已验收");
     cleanup();
-    open({ timeline: failed, step: 8, replies: { workflow: workflow({ state: "cancelled", hostConclusion: { ...conclusion, executionStatus: "cancelled" } }) } });
+    open({ timeline: failed, step: 8, replies: { workflow: workflow({ state: "cancelled", cancellation: { ...cancellation, executionStatus: "interrupted" } }) } });
     await ready();
-    expect(pane().textContent).toContain("已取消 · 不计入验收");
+    expect(pane().textContent).toContain("已打断 · 不计入验收");
   });
 
   it("writes only exceptions: a stop that is not confirmed, an ending that was not the normal one", async () => {

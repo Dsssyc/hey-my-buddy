@@ -52,7 +52,7 @@ type Removal = { row: ModelRow; chip: BuddyChip | null; commandId?: string };
  */
 export function CatalogView({
   snapshot, editor, api, refresh, active, mutationsAvailable, location, onNavigate, hidden, actions,
-  nodeId: controlledNodeId, onNodeChange, enabledCountByNode,
+  nodeId: controlledNodeId, onNodeChange, enabledCountByNode, offlineNodes,
 }: {
   snapshot: Snapshot; editor: Editor; api: ConsoleApi; refresh: () => Promise<Snapshot | null>;
   /** The page is in front and this is the view it shows. */
@@ -60,7 +60,7 @@ export function CatalogView({
   location: BuddyLocation; onNavigate: (next: BuddyLocation) => void;
   hidden: boolean; actions: ReturnType<typeof useHarnessActions>;
   nodeId?: string; onNodeChange?: (nodeId: string) => void;
-  enabledCountByNode?: ReadonlyMap<string, number>;
+  enabledCountByNode?: ReadonlyMap<string, number>; offlineNodes?: ReadonlySet<string>;
 }) {
   const { t } = useTranslation("buddies");
   const [selected, setSelected] = useState<string | null>(null);
@@ -93,6 +93,8 @@ export function CatalogView({
       ?? snapshot.executionNodes[0])
     : undefined;
   const nodeId = scopedNode?.nodeId;
+  const enableLock = scopedNode?.trustState === "revoked" ? t("nodeScope.revoked")
+    : nodeId && offlineNodes?.has(nodeId) ? t("pane.locked.remoteOffline") : undefined;
   const derivedEnabledCounts = useMemo(() => {
     if (enabledCountByNode) return enabledCountByNode;
     const counts = new Map<string, number>();
@@ -212,6 +214,10 @@ export function CatalogView({
   // Retained rows that were read join the view and, while editing, the draft. The
   // Content changes clear an older page before it could seed a baseline.
   useEffect(() => { editor.adoptHistory(history.page, sourceKey); }, [history.page, sourceKey]);
+
+  useEffect(() => {
+    if (active && location.nodeId) { setQuery(""); setSelected(null); }
+  }, [active, location.nodeId]);
 
   // Deep selections cut through local filters without changing the saved preferences.
   useEffect(() => {
@@ -443,7 +449,7 @@ export function CatalogView({
                       {active && <ModelDrawer row={row} coolingUntil={rowCoolingUntil}
                         data={data} recorded={recorded} editor={editor} api={api} refresh={refresh}
                         canWrite={mutationsAvailable && editor.sessionWritable && scopedNode?.trustState !== "revoked"}
-                        onNavigate={onNavigate}
+                        onNavigate={onNavigate} enableLock={enableLock}
                         harnessState={block.state ? `${block.name} ${harnessStateText(block.state, t)}` : undefined}
                         selectedBuddyId={(row.chips.find(chip => chip.buddy.buddyId === chosen[row.key]) ?? row.chips[0]).buddy.buddyId}
                         onSelectBuddy={buddyId => selectBuddy(row.key, buddyId)} removalLock={removalLock}

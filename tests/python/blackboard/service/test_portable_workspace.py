@@ -17,12 +17,12 @@ from protocol.test_c4_relay import bridge, test_binary, until
 from support import BoardTestCase
 
 from hey_my_buddy import workspace
-from hey_my_buddy.buddy.node.cli import node_init
+from buddy.node.fixture_daemon import configure_peer
 from hey_my_buddy.paths import native_path
 from hey_my_buddy.private_dirs import remove_tree
 from hey_my_buddy.protocol.c4_relay import read_private_json
 from hey_my_buddy.protocol.transport import call_service
-from hey_my_buddy.protocol.node_client import attempt_directory, dispatch_input_path
+from hey_my_buddy.protocol.node_client import NodeClient, NodeEndpoint, NodeTarget, attempt_directory, dispatch_input_path
 
 
 class PortableWorkspaceTests(BoardTestCase):
@@ -83,7 +83,7 @@ class PortableWorkspaceTests(BoardTestCase):
         (root / "ignored.log").write_bytes(b"not copied\n")
         return root, base
 
-    def test_two_git_turns_and_remote_folder_over_c4(self):
+    def test_two_git_turns_over_c4(self):
         binary = test_binary(self)
         codex = Path(__file__).parents[2] / "buddy" / "harnesses" / "codex" / "fixtures" / "mock_codex.py"
         fixture_env = {"HMB_CODEX_FIXTURE_CASE": "portable-workspace",
@@ -99,13 +99,13 @@ class PortableWorkspaceTests(BoardTestCase):
         options = {"HMB_CODEX_CLI": executable}
         with bridge(self.directory, binary) as mesh, self.daemon(env=options):
             node = None
-            network = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
+            network = self.call("mesh-configure", action="add", network=mesh)
             remote = self.directory / "portable-node"
-            init = node_init({"stateDir": str(remote), "nodeName": "portable", "boardId": network["boardId"],
-                              "network": mesh | {"relayId": "portable", "seeds": [network["seedUrl"]]}})
+            init = configure_peer({"stateDir": str(remote), "nodeName": "portable", "boardId": network["boardId"],
+                              "network": mesh | {"relayId": "portable", "seeds": [network["bridges"][0]["seedUrl"]]}})
             with (self.directory / "portable-node.log").open("wb") as log:
-                child = subprocess.Popen([sys.executable, "-m", "hey_my_buddy.cli.main", "node-run",
-                                          json.dumps({"stateDir": str(remote)})], stdin=subprocess.DEVNULL,
+                child = subprocess.Popen([sys.executable, "-m", "buddy.node.fixture_daemon",
+                                          str(remote), "--remote"], stdin=subprocess.DEVNULL,
                                          stdout=log, stderr=subprocess.STDOUT, env=self.child_environment(options | {"PATH": str(Path(executable).parent) + os.pathsep + os.environ["PATH"]}))
             try:
                 until(lambda: read_private_json(remote / "network" / "relay.json"))
@@ -114,8 +114,28 @@ class PortableWorkspaceTests(BoardTestCase):
                 health = next(row for row in self.call("capabilities", nodeId=node, harness="codex", refresh=True)["harnesses"]
                               if row["harness"] == "codex")
                 self.assertEqual(health["status"], "ready", health)
-                with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db, db:
-                    db.execute("UPDATE buddies SET enabled=1 WHERE node_id=?", (node,))
+                def remote_endpoint():
+                    relay = read_private_json(remote / "network" / "relay.json")
+                    return NodeEndpoint(node, relay["url"], relay["ipcRoot"], init["relayRoute"])
+                remote_client = NodeClient(network["boardId"], {
+                    node: NodeTarget(init["token"], remote_endpoint)})
+                try:
+                    snapshot = remote_client.get_catalog_snapshot(
+                        {"boardId": network["boardId"], "nodeId": node})
+                    changes = [{"harness": item["harness"], "provider": item["provider"],
+                                "model": item["model"], "effort": item["effort"], "enabled": True}
+                               for item in snapshot["buddies"] if item["harness"] == "codex"]
+                    self.assertTrue(changes)
+                    remote_client.set_local_buddy_enabled({
+                        "boardId": network["boardId"], "nodeId": node, "changes": changes})
+                finally:
+                    remote_client.close()
+                def mirrored_enabled():
+                    with closing(sqlite3.connect(self.directory / "board.sqlite3")) as db:
+                        return db.execute(
+                            "SELECT COUNT(*) FROM buddies WHERE node_id=? AND harness='codex' AND enabled=1",
+                            (node,)).fetchone()[0] > 0
+                until(mirrored_enabled)
                 buddy = "portable / codex / openai / fixture-model / low"
                 source, _base = self.repository()
                 run = self.call("submit", cwd=str(source), title="Portable Git", task="PORTABLE_TURN_ONE",
@@ -160,24 +180,9 @@ class PortableWorkspaceTests(BoardTestCase):
                 self.assertEqual(workspace._git(source, "show", initial + ":tracked.txt"), b"unstaged\n")
                 self.assertIn("100755 blob", workspace._line(source, "ls-tree", output, "script"))
                 self.assertEqual(workspace._git(source, "show", output + ":文字"), b"unicode\n")
-                folder = self.workdir("node-folder")
-                (folder / "folder-input").write_text("folder evidence")
-                folder_run = self.call("submit", cwd=str(folder), title="Portable folder", task="PORTABLE_FOLDER",
-                                       macroTaskId="standalone", checkout="none", access="read", expectedSeconds=30,
-                                       executionTarget=node, buddy=buddy)["runId"]
-                self.delivery(folder_run)
                 # Archive acknowledgement removes the transferred attempt copy at the node.
                 evidence = remote / "boards" / network["boardId"] / "attempts"
-                for delivered in (run, folder_run):
-                    with self.subTest(run=delivered):
-                        until(lambda: not native_path(evidence / delivered).exists())
-                missing = self.call("submit", cwd=str(folder / "absent"), title="Missing remote folder",
-                                    task="PORTABLE_FOLDER", macroTaskId="standalone", checkout="none", access="read",
-                                    expectedSeconds=30, executionTarget=node, buddy=buddy)["runId"]
-                until(lambda: self.row(missing).get("shutdown_confirmed"))
-                self.assertEqual(self.view(missing)["state"], "failed")
-                self.assertEqual(json.loads(self.row(missing)["result_json"])["result"]["code"],
-                                 "WORKSPACE_UNAVAILABLE")
+                until(lambda: not native_path(evidence / run).exists())
                 interrupted = self.call(
                     "submit", cwd=str(source), title="Interrupted remote Git", task="PORTABLE_HOLD",
                     macroTaskId="standalone", checkout="worktree", access="write", writeScope=["."],
@@ -201,7 +206,7 @@ class PortableWorkspaceTests(BoardTestCase):
                 until(lambda: self.row(scoped).get("shutdown_confirmed"))
                 conflict = self.view(scoped)
                 self.assertEqual(conflict["workspaceConflicts"][0]["blockingPaths"], ["output.txt"])
-                self.assertTrue(self.call("node-stop", nodeId=node, requireIdle=True)["accepted"])
+                (remote / "close-fixture").touch()
                 self.assertEqual(child.wait(timeout=15), 0)
                 remove_tree(remote)
                 self.assertFalse(native_path(remote).exists())
@@ -210,9 +215,11 @@ class PortableWorkspaceTests(BoardTestCase):
                                      observedFingerprint=conflict["workspaceConflicts"][0]["observedFingerprint"])
                 self.assertEqual(resolved["resolutionState"], "restored")
                 self.call("continue", runId=interrupted, artifactId=partial, input="Resume when the node returns")
-                self.call("cancel", runId=interrupted, note="End without a second execution")
-                closed = self.call("conclude", runId=interrupted, note="Reviewed partial output offline")
-                self.assertEqual(closed["state"], "concluded")
+                self.call("interrupt", runId=interrupted, note="End without a second execution")
+                until(lambda: self.row(interrupted).get("shutdown_confirmed")
+                      and self.view(interrupted)["state"] == "interrupted", timeout=70)
+                closed = self.call("cancel", runId=interrupted, note="Reviewed partial output offline")
+                self.assertEqual(closed["state"], "cancelled")
                 # Create an independent Host edit and integrate both Git histories
                 # offline before asking the Board to verify the three-way result.
                 target = self.directory / "integration-target"
@@ -231,10 +238,12 @@ class PortableWorkspaceTests(BoardTestCase):
             finally:
                 # A failure must never leave the remote node, its execution or
                 # the Windows c4 relay behind.
-                if node is not None and child.poll() is None:
+                if child.poll() is None:
+                    (self.directory / "portable-release").touch()
+                    (remote / "close-fixture").touch()
                     try:
-                        self.call("node-stop", nodeId=node, requireIdle=False)
-                    except Exception:
+                        child.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
                         pass
                 if child.poll() is None:
                     try:

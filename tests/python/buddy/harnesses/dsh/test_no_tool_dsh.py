@@ -140,12 +140,6 @@ class FastRegisteredSeamTests(DshNoToolTests):
             ["tool-agent-team", "tool-bash", "tool-registry-ptc", "tool-web", "mcp-resources", "plan-mode"],
         )
 
-    def test_one_correction_runs_a_second_session_on_the_same_process(self):
-        self.select("not json", '{"choice":"a"}')
-        _, _, outcome = self.invoke()
-        self.assertEqual(outcome.status, "ok", outcome.to_report())
-        self.assertEqual(outcome.result["correctionCount"], 1)
-        self.assertEqual(outcome.result["rawAnswer"], '{"choice":"a"}')
 
     def test_an_enum_violation_is_answered_not_corrected(self):
         self.select('{"choice":"b"}')
@@ -202,7 +196,7 @@ class RouterStartWaitTests(DshNoToolTests):
         # The agent holds every session/update and the prompt answer until past
         # the configured wait, exactly the shape a long first reasoning step
         # produces on the real channel.
-        self.select(json.dumps(answer), delay=("session/prompt", 2.5))
+        self.select(delay=("session/prompt", 2.5), extra=("--submit-decision", json.dumps(answer), "--no-answer-chunk"))
         spec = {"adapter": "decision", "cwd": str(self.cwd), "modelResponseWaitSeconds": 1}
         document = fast_document(self.root / "state", "pick-1", {"harness": "dsh", **SPEC},
                                  [candidate(buddy_id) for buddy_id in candidates], task="fix the parser", wait=1)
@@ -224,9 +218,10 @@ class RouterStartWaitTests(DshNoToolTests):
         report = receipt["report"]
         self.assertGreater(time.monotonic() - started, 2.5,
                            "the silent stretch never exceeded the configured wait")
-        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["status"], "ok", report.get("terminationReason"))
         self.assertEqual(report["terminationReason"], "completed")
-        self.assertEqual(report["result"]["decision"]["buddyId"], candidates[1])
+        self.assertEqual(report["result"]["decision"], answer)
+        self.assertEqual(report["result"]["decisionCallId"], "submitted-0")
         self.assertFalse((execution.directory / BUDGET).exists(),
                          "a declared harness never publishes the start-wait budget")
 

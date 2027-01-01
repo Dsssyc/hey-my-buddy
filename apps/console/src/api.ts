@@ -1,13 +1,14 @@
 import i18n from "i18next";
 import { z } from "zod";
 import { locale } from "./i18n";
-import type { PublishedVersionInfo, RuntimeVersionInfo, Configuration, ConsoleAccess, ConsoleSession, ReminderSettings, RoutingHealth, Snapshot, Preference } from "./types";
+import { nodesLiveSchema } from "./nodes/types";
+import type { AutostartStatus, PublishedVersionInfo, RuntimeVersionInfo, Configuration, ConsoleAccess, ConsoleSession, ReminderSettings, RoutingHealth, Snapshot, Preference } from "./types";
 import type {
   MacroTaskFilter, MacroTaskPage, MacroTaskQuery, MacroTaskTimeline,
 } from "./macro-task-types";
 import { macroTaskPageSchema, macroTaskTimelineSchema, macroTaskGoalsSchema } from "./macro-task-types";
 import {
-  configurationSchema, consoleAccessSchema, consoleSessionSchema, harnessHealthSchema, permissionLevelsSchema,
+  autostartStatusSchema, configurationSchema, consoleAccessSchema, consoleSessionSchema, harnessHealthSchema, permissionLevelsSchema,
   preferencesSchema, providerCoolingSchema, reminderSettingsSchema, routingHealthSchema, publishedVersionSchema, runtimeVersionSchema, safeCount, dateString, snapshotReadSchema,
 } from "./types";
 
@@ -64,6 +65,11 @@ export function parseReminderSettings(value: unknown): ReminderSettings {
   return value as ReminderSettings;
 }
 
+export function parseAutostartStatus(value: unknown): AutostartStatus {
+  const parsed = autostartStatusSchema.safeParse(value);
+  if (!parsed.success) throw new ApiError("INVALID_RESPONSE", () => i18n.t("common:error.autostart"));
+  return parsed.data;
+}
 
 /** Current L4 list settings; retired single/dual Router slots are refused. */
 export function validRoutingConfiguration(value: unknown): value is Configuration {
@@ -100,15 +106,27 @@ export function readVerificationText(verifiedAtMs: number | null | undefined): s
     : i18n.t("common:snapshot.unverified");
 }
 
-/* ---- 0.16.0 storage wire shapes (docs/reference/operations.md) ---- */
+/* ---- Storage plans and receipts (docs/reference/operations.md) ---- */
 
 const storageCategorySchema = z.looseObject({
   id: z.string().min(1), bytes: safeCount, reclaimableBytes: safeCount, count: safeCount, eligibleCount: safeCount, reasons: z.array(z.string()),
 });
 export type StorageCategory = z.infer<typeof storageCategorySchema>;
+const storageIdentity = {
+  id: z.string().min(1), path: z.string().nullish(),
+  workspaceId: z.string().optional(), nodeId: z.string().optional(), macroTaskId: z.string().optional(),
+  missingAtPath: z.boolean().optional(),
+};
 const storageCandidateSchema = z.looseObject({
-  id: z.string().min(1), category: z.string().min(1), path: z.string(), bytes: safeCount, eligible: z.boolean(), reasons: z.array(z.string()),
+  ...storageIdentity, category: z.string().min(1), bytes: safeCount.nullable(),
+  eligible: z.boolean(), reasons: z.array(z.string()),
+  nodeAlias: z.string().optional(), nodeLedgerId: z.string().nullish(), macroTitle: z.string().optional(),
+  state: z.string().optional(), fingerprint: z.string().nullish(), measuredAt: dateString.nullish(),
+  remoteState: z.string().optional(), warning: z.string().optional(), neverDispatched: z.boolean().optional(),
+  ledgerId: z.string().optional(), boardId: z.string().optional(), cacheId: z.string().optional(),
+  authorizationEpoch: safeCount.optional(),
 });
+export type StorageCandidate = z.infer<typeof storageCandidateSchema>;
 const storageOrphanProcessSchema = z.looseObject({ pid: z.int().positive(), kind: z.string(), stateDir: z.string().nullable(), runtimeDir: z.string().nullable() });
 export type StorageOrphanProcess = z.infer<typeof storageOrphanProcessSchema>;
 const storagePlanSchema = z.looseObject({
@@ -119,8 +137,8 @@ const storagePlanSchema = z.looseObject({
 export type StoragePlan = z.infer<typeof storagePlanSchema>;
 const storageApplyResultSchema = z.looseObject({
   planId: z.string().min(1), removedBytes: safeCount, complete: z.literal(true),
-  removed: z.array(z.looseObject({ id: z.string().min(1), path: z.string(), bytes: safeCount })),
-  skipped: z.array(z.looseObject({ id: z.string().min(1), path: z.string(), reasons: z.array(z.string()) })),
+  removed: z.array(z.looseObject({ ...storageIdentity, bytes: safeCount })),
+  skipped: z.array(z.looseObject({ ...storageIdentity, reasons: z.array(z.string()) })),
 });
 export type StorageApplyResult = z.infer<typeof storageApplyResultSchema>;
 
@@ -483,6 +501,14 @@ export function createApi(prefix: string, fetcher: typeof fetch = fetch) {
       if (!parsed.success) throw new ApiError("INVALID_RESPONSE", () => i18n.t("macroHeader:goalInvalid"));
       return parsed.data;
     },
+    async nodesLive(signal?: AbortSignal) {
+      const parsed = nodesLiveSchema.safeParse(await request("/nodes/live", { signal }));
+      if (!parsed.success) throw new ApiError("INVALID_RESPONSE", () => i18n.t("nodes:invalidRead"));
+      return parsed.data;
+    },
+    async autostart(signal?: AbortSignal): Promise<AutostartStatus> {
+      return parseAutostartStatus(await request("/autostart", { signal }));
+    },
     /** Version facts are read once by visible settings, independent of snapshots. */
     async runtimeVersion(signal?: AbortSignal): Promise<RuntimeVersionInfo> {
       return parseRuntimeVersion(await request("/runtime-version", { signal }));
@@ -496,12 +522,10 @@ export function createApi(prefix: string, fetcher: typeof fetch = fetch) {
       }
     },
     /**
-     * `storage_plan` (0.16.0): a private, expiring reclamation plan. It scans
-     * disk, so the panel only ever calls it on an explicit 检查占用 click —
-     * never on page entry and never from the 3-second refresh.
+     * An explicit storage check. Including a macro task requests remote measurement.
      */
-    async storagePlan(csrfToken: string): Promise<StoragePlan> {
-      return parseStoragePlan(await command("storage_plan", {}, csrfToken));
+    async storagePlan(csrfToken: string, params: { macroTaskId?: string; nodeId?: string } = {}): Promise<StoragePlan> {
+      return parseStoragePlan(await command("storage_plan", params, csrfToken));
     },
     /**
      * `storage_apply` (0.16.0): applies one exact confirmed plan. The command

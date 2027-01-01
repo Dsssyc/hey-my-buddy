@@ -1,0 +1,142 @@
+import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import type { BridgeView } from "../types";
+import { CopyableIdentifier } from "../components/CopyableIdentifier";
+import { Button } from "../components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger, Disclosure } from "../components/ui/collapsible";
+import { Input } from "../components/ui/input";
+import { Facts, InlineAlias, InspectorSection } from "./InspectorParts";
+import { parsePairingLinkPreview } from "./pairing-link";
+import { pairReply } from "./types";
+import type { NodeActions } from "./use-node-actions";
+
+const BRIDGE_LINK = /^hmb-bridge:\/\/[\w-]+$/;
+
+export function BridgeInspector({ bridge, join, actions }: {
+  bridge: BridgeView | null; join: boolean; actions: NodeActions;
+}) {
+  const { t } = useTranslation("nodes");
+  const id = useId();
+  const [link, setLink] = useState("");
+  const [notice, setNotice] = useState<"joined" | "configured" | "updated" | null>(null);
+  const [invalidLink, setInvalidLink] = useState(false);
+  const [addLink, setAddLink] = useState("");
+  const [invalidAddLink, setInvalidAddLink] = useState(false);
+  const [invalidBridgeLink, setInvalidBridgeLink] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const preview = bridge ? null : parsePairingLinkPreview(link);
+
+  async function pair(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const target = link.trim();
+    if (!preview) { setInvalidLink(true); return; }
+    const result = await actions.run(
+      "mesh_pair",
+      { target },
+      { schema: pairReply, snapshot: true, signaling: true },
+    );
+    if (result) {
+      setLink("");
+      setNotice("joined");
+    }
+  }
+
+  async function addByLink(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const target = addLink.trim();
+    if (!BRIDGE_LINK.test(target)) { setInvalidAddLink(true); return; }
+    if (await actions.run("mesh_configure", { action: "add", bridgeLink: target }, { snapshot: true, signaling: true })) {
+      setAddLink("");
+      setNotice("configured");
+    }
+  }
+
+  async function update(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const target = link.trim();
+    if (!BRIDGE_LINK.test(target)) { setInvalidBridgeLink(true); return; }
+    if (!bridge) return;
+    if (await actions.run("mesh_configure", { action: "update", bridgeId: bridge.bridgeId, bridgeLink: target }, { snapshot: true, signaling: true })) {
+      setLink("");
+      setNotice("updated");
+    }
+  }
+
+  const joinSection = <InspectorSection title={t("join")}>
+    <form className="node-form" onSubmit={event => void pair(event)}>
+      <label htmlFor={`${id}-join`}>{t("pairingLink")}</label>
+      <Input id={`${id}-join`} value={link} onChange={event => { setLink(event.target.value); setInvalidLink(false); setNotice(null); }}
+        className="font-mono" placeholder="hmb-pair://…" autoComplete="off" spellCheck={false} autoFocus={join}
+        aria-invalid={invalidLink || undefined} aria-describedby={invalidLink ? `${id}-link-error` : undefined} required disabled={!actions.canWrite} />
+      {invalidLink && <p id={`${id}-link-error`} role="alert" className="node-note text-fail">{t("invalidLink")}</p>}
+      {preview && <dl className="node-pairing-preview" aria-label={t("pairingPreview")}>
+        <div><dt>{t("pairingSource")}</dt><dd>{preview.nodeName}</dd></div>
+        <div><dt>{t("direction")}</dt><dd>{t(`receiveDirection.${preview.direction}`)}</dd></div>
+      </dl>}
+      <Button type="submit" size="sm" className="self-start" disabled={!actions.canWrite || !link.trim()}>
+        {t("joinAction")}
+      </Button>
+      {notice === "joined" && <p role="status" className="node-note">{t("joined")}</p>}
+    </form>
+  </InspectorSection>;
+
+  const addSection = <InspectorSection title={t("addBridge")}>
+    <form className="node-form" onSubmit={event => void addByLink(event)}>
+      <label htmlFor={`${id}-add-link`}>{t("bridgeLink")}</label>
+      <Input id={`${id}-add-link`} value={addLink} onChange={event => { setAddLink(event.target.value); setInvalidAddLink(false); setNotice(null); }}
+        className="font-mono" placeholder="hmb-bridge://…" autoComplete="off" spellCheck={false} autoFocus={!join}
+        aria-invalid={invalidAddLink || undefined} aria-describedby={invalidAddLink ? `${id}-add-error` : undefined} required disabled={!actions.canWrite} />
+      {invalidAddLink && <p id={`${id}-add-error`} role="alert" className="node-note text-fail">{t("invalidBridgeLink")}</p>}
+      <p className="node-note">{t("bridgeLinkNote")}</p>
+      <Button type="submit" size="sm" className="self-start" disabled={!actions.canWrite || actions.busy || !addLink.trim()}>
+        {t("addByLink")}
+      </Button>
+      {notice === "configured" && <p role="status" className="node-note">{t("configured")}</p>}
+    </form>
+  </InspectorSection>;
+
+  if (!bridge) return <>
+    {join ? <>{joinSection}{addSection}</> : <>{addSection}{joinSection}</>}
+  </>;
+
+  const bridgePlaceholder = bridge.bridgeUrl?.replace(/^https?:\/\//, "") || t("bridge");
+  const detailsSection = <InspectorSection title={t("bridgeDetails")}>
+    <Facts rows={[
+      [t("bridgeUrl"), <code>{bridge.bridgeUrl ?? "—"}</code>],
+      [t("alias"), <InlineAlias key={bridge.bridgeId} value={bridge.label} placeholder={bridgePlaceholder}
+        disabled={!actions.canWrite}
+        onSave={async label => Boolean(await actions.run("mesh_configure", { action: "rename", bridgeId: bridge.bridgeId, label }))} />],
+      ...(bridge.lastError ? [[t("error"), <code key="lastError" className="text-fail">{bridge.lastError}</code>] as [string, ReactNode]] : []),
+    ]} />
+    <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
+      <CollapsibleTrigger className="group -ml-2.5 inline-flex h-7 items-center gap-2 rounded-md px-2.5 text-xs text-ink2">
+        <Disclosure open={detailsOpen} />{t("technicalDetails")}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-2">
+        <Facts rows={[
+          [t("id"), <CopyableIdentifier value={bridge.bridgeId} />],
+          [t("relayId"), <code>{bridge.relayId ?? "—"}</code>],
+        ]} />
+      </CollapsibleContent>
+    </Collapsible>
+  </InspectorSection>;
+
+  const updateSection = <InspectorSection title={t("updateBridge")}>
+    <form className="node-form" onSubmit={event => void update(event)}>
+      <label htmlFor={`${id}-update-link`}>{t("bridgeLink")}</label>
+      <Input id={`${id}-update-link`} value={link} onChange={event => { setLink(event.target.value); setInvalidBridgeLink(false); setNotice(null); }}
+        className="font-mono" placeholder="hmb-bridge://…" autoComplete="off" spellCheck={false}
+        aria-invalid={invalidBridgeLink || undefined} aria-describedby={invalidBridgeLink ? `${id}-update-error` : undefined} required disabled={!actions.canWrite} />
+      {invalidBridgeLink && <p id={`${id}-update-error`} role="alert" className="node-note text-fail">{t("invalidBridgeLink")}</p>}
+      <Button type="submit" size="sm" variant="outline" className="self-start" disabled={!actions.canWrite || actions.busy || !link.trim()}>
+        {t("updateBridgeAction")}
+      </Button>
+      {notice === "updated" && <p role="status" className="node-note">{t("updated")}</p>}
+    </form>
+  </InspectorSection>;
+
+  return <>
+    {detailsSection}
+    {updateSection}
+  </>;
+}

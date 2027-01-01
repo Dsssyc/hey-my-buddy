@@ -13,6 +13,7 @@ from hey_my_buddy.buddy.roles import worker_services
 from hey_my_buddy.buddy.roles.structured_call import structured_prompt
 from hey_my_buddy.install.runtime import resource_path
 from hey_my_buddy.json_codec import canonical_json
+from hey_my_buddy.private_files import publish_snapshot
 from hey_my_buddy.protocol.capabilities import InputLimit
 from hey_my_buddy.protocol.input_failure import INPUT_REJECTED
 from hey_my_buddy.protocol.input_limit import measure_prompt
@@ -32,9 +33,12 @@ class PartitionTests(unittest.TestCase):
             continuation={"kind": "host", "input": host, "note": "备注😀", "trigger": None})
         prompt = prompts.worker_prompt(host, turn, delivery=(host, ""), credential_file='/private/证据".json')
         expected = (resource_path("roles.worker").read_text(encoding="utf-8") + "\n"
-                    + resource_path("roles.lead").read_text(encoding="utf-8") + "\n\n"
+                    + resource_path("roles.lead").read_text(encoding="utf-8") + "\n"
                     + "Credential file path: " + canonical_json('/private/证据".json')
-                    + "\n\n" + host + "\n\n" + "" + "\n\n" + host
+                    + "\n\n" + host
+                    + "\n\nDo not use git stash or create, switch, move or delete branches or tags. "
+                    "Leave changes in the worktree or commit on the current detached HEAD."
+                    + "\n\n" + host
                     + "\n\n" + canonical_json(prompt_input(turn)))
         self.assertEqual(prompt, expected)
         self.assertEqual(prompt.parts.task, "\n\n" + host)
@@ -51,12 +55,15 @@ class PartitionTests(unittest.TestCase):
 
     def test_router_role_and_schema_have_their_own_sources(self):
         schema = {"type": "object", "description": '中文😀\\"\n'}
-        prompt = structured_prompt(prompts.router_prompt("Choose 中文😀"), schema)
-        self.assertEqual(prompt.parts.role, resource_path("roles.router").read_text(encoding="utf-8") + "\n")
+        prompt = structured_prompt(prompts.router_prompt(
+            "Choose 中文😀", resources=("roles.router_selection", "roles.router_explore")), schema)
+        for name in ("roles.router", "roles.router_selection", "roles.router_explore"):
+            self.assertIn(resource_path(name).read_text(encoding="utf-8"), prompt.parts.role)
         self.assertEqual(prompt.parts.task, "Choose 中文😀")
         self.assertEqual(prompt.parts.format,
-                         "\n\nReturn only one JSON value matching this schema: " + canonical_json(schema))
+                         "\n\nReturn only one raw JSON value matching this schema, with no Markdown code fences or surrounding text: " + canonical_json(schema))
         self.assertEqual(measure_prompt(prompt.parts).total.unicode_scalars, len(prompt))
+        self.assertEqual(measure_prompt(prompt.parts).total.utf8_bytes, len(prompt.encode()))
 
     def test_an_inquiry_answer_uses_its_existing_bound_without_initial_prompt_preflight(self):
         with tempfile.TemporaryDirectory(prefix="inquiry-input-") as directory:
@@ -186,31 +193,31 @@ class InitialCheckTests(unittest.TestCase):
         self.assertEqual(facts["limit"]["state"], "unknown")
         self.assertEqual(facts["measurement"]["total"], len(request.input_text))
 
-    def test_fresh_session_correction_is_not_preflighted_again_despite_the_initial_limit(self):
-        self.control.update(operation="fast", harness="claude", taskId="task", attemptId="attempt", generation=1,
-            noToolRequest={"prompt": prompts.router_prompt("Choose"), "outputSchema": {"type": "object"}})
-        initial_size = len(self.request().input_text)
-        sent = []
-        def native(_module, request, *, observer, **_kwargs):
-            sent.append(request.input_text)
-            feedback = observer({"settled": True, "rawAnswer": "{"})
-            self.assertEqual(feedback.action, "correct")
-            sent.append(feedback.input_text)
-            return rc.RunResult(identity=request.identity, harness=request.harness,
-                end=rc.RunEnd(status="error", reason_code="fixture-end"),
-                native_request_sent=True, model_responded=True,
-                stop_evidence=rc.StopEvidence(native=rc.StopLayer(group_state="gone")))
-        with mock.patch.object(inline_run, "check_prompt_input", wraps=inline_run.check_prompt_input) as check:
-            result, *_ = self.execute(known(initial_size), native_call=native)
-        self.assertEqual(result.end.reason_code, "fixture-end")
-        self.assertEqual(check.call_count, 1)
-        self.assertGreater(len(sent[1]), initial_size)
+
+    def test_only_mounted_review_uses_the_snapshot_tool_guard(self):
+        values = {"prompt": "Choose", "outputSchema": {"type": "object"}}
+        control = {**self.control, "operation": "review", "taskId": "task", "attemptId": "attempt",
+                   "generation": 1, "readOnlyRequest": values}
+        request, _, observe, observer, _ = run_execution.review_request(control, self.module)
+        self.assertIsNone(request.snapshot_query)
+        self.assertEqual(observe({"toolMarkerFrames": 1}).action, "continue")
+        self.assertIsNone(observer.stop_reason)
+
+        reference, _ = publish_snapshot(self.root, "routing", "fixture", {
+            "routingMode": "review", "domainNodes": [], "buddies": [], "preferences": [], "task": "Choose",
+        }, round=1)
+        control.update(snapshot={"namespace": "routing", "owner": "fixture", "reference": reference, "round": 1},
+                       readOnlyRequest={**values, "outputSchema": None})
+        request, _, observe, observer, _ = run_execution.review_request(control, self.module)
+        self.assertTrue(request.submits_decision)
+        self.assertEqual(observe({"toolMarkerFrames": 1}).action, "stop")
+        self.assertEqual(observer.stop_reason, "router-tools-forbidden")
 
     def test_router_fast_review_and_maintenance_keep_their_failure_result_paths(self):
         for operation, maintenance in (("fast", False), ("review", False), ("fast", True)):
             with self.subTest(operation=operation, maintenance=maintenance):
                 self.control.update(operation=operation, maintenance=maintenance,
-                    taskId="task", attemptId="attempt", generation=1, canCorrect=False,
+                    taskId="task", attemptId="attempt", generation=1,
                     noToolRequest={"prompt": prompts.router_prompt("Choose"), "outputSchema": {"type": "object"}},
                     readOnlyRequest={"prompt": prompts.router_prompt("Choose"), "outputSchema": {"type": "object"}})
                 result, request, verdict, code, calls, _live = self.execute(known(1))
@@ -219,10 +226,7 @@ class InitialCheckTests(unittest.TestCase):
                 payload = project(result, request, verdict)
                 self.assertEqual(payload["code"], INPUT_REJECTED)
                 self.assertNotIn("turn", payload)
-                if operation == "review":
-                    self.assertNotIn("stopReason", verdict)
-                else:
-                    self.assertIsNone(verdict["stopReason"])
+                self.assertIsNone(verdict.get("stopReason"))
 
 
 if __name__ == "__main__":

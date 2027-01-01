@@ -7,9 +7,8 @@ import sqlite3
 import sys
 import unittest
 
-from support import BoardTestCase, wait_for
+from support import BoardTestCase, NodeEvidence, wait_for
 from hey_my_buddy.protocol.client import BoardClient
-from hey_my_buddy.protocol.local_node import attach_local_node, stop_local_node
 from hey_my_buddy.protocol.node_client import attempt_directory
 from hey_my_buddy.protocol.process_identity import inspect_process_identity
 
@@ -19,11 +18,14 @@ class NodeCutoverIntegrationTests(BoardTestCase):
         super().setUp()
         self.client = BoardClient(self.directory, autostart=False)
 
-    def start_board(self, *, capacity=2, cutpoints=False):
+    def start_board(self, *, capacity=2, cutpoints=False, node_capacity=None):
         command = None
         if cutpoints:
             command = "blackboard/service/fixtures/node_cutover.py"
-        return self.daemon(env={"HMB_MAX_CONCURRENT": str(capacity)}, fixture=command)
+        environment = {"HMB_MAX_CONCURRENT": str(capacity)}
+        if node_capacity is not None:
+            environment["HMB_TEST_NODE_CAPACITY"] = str(node_capacity)
+        return self.daemon(env=environment, fixture=command)
 
     def submit(self, name, *, hold=True):
         release = self.directory / (name + ".release")
@@ -68,9 +70,7 @@ class NodeCutoverIntegrationTests(BoardTestCase):
         self.assertEqual(process.wait(timeout=20), 0)
 
     def node(self):
-        node = attach_local_node(self.directory)
-        self.addCleanup(node.client.close)
-        return node
+        return NodeEvidence(self.directory)
 
     @staticmethod
     def binding(node, row):
@@ -97,12 +97,12 @@ class NodeCutoverIntegrationTests(BoardTestCase):
             self.assertEqual(completed["request_sha256"], admitted["request_sha256"])
             self.assertEqual(len(starts.read_text().splitlines()), 1)
 
-    def test_capacity_refusal_retries_reserved_attempt_after_both_daemons_restart(self):
+    def test_capacity_refusal_retries_reserved_attempt_after_unified_restart(self):
         with self.start_board(capacity=1) as process:
             first, starts, release = self.submit("fill-node")
             self.until(starts.exists, first)
             self.restart(process)
-        with self.start_board(capacity=3) as process:
+        with self.start_board(capacity=3, cutpoints=True, node_capacity=1) as process:
             second, second_starts, _ = self.submit("backoff", hold=False)
             refused = self.until(lambda: row if (row := self.row(second)).get("dispatch_state") == "busy-backoff" else None,
                                  second)
@@ -113,12 +113,14 @@ class NodeCutoverIntegrationTests(BoardTestCase):
             self.client.cancel(runId=third, note='cancel during node capacity backoff')
             cancelled = self.finished(third)
             node = self.node()
-            self.assertEqual(node.client.query_attempt(self.binding(node, cancelled))['status'], 'tombstoned')
+            tombstone = node.query_attempt(self.binding(node, cancelled))
+            self.assertEqual(tombstone['status'], 'cleaned')
+            self.assertTrue(tombstone['stopped'])
+            self.assertIn(tombstone['stopReason'], ('tombstoned', 'spawn-not-started'))
             self.assertFalse(third_starts.exists())
             self.restart(process)
-        stop_local_node(self.directory, require_idle=False)
         with self.start_board():
-            self.assertEqual(self.node().call("node_info")["capacity"], 2)
+            self.assertEqual(self.client.health()["localNode"]["capacity"], 2)
             release.touch()
             self.finished(first)
             completed = self.finished(second)
@@ -127,22 +129,24 @@ class NodeCutoverIntegrationTests(BoardTestCase):
             self.assertNotEqual(completed["current_call_id"], refused["current_call_id"])
             self.assertEqual(len(second_starts.read_text().splitlines()), 1)
 
-    def test_cancel_pending_admission_installs_a_tombstone(self):
+    def test_cancel_pending_admission_releases_board_input(self):
         hold = self.directory / "hold-dispatch"
         hold.touch()
         with self.start_board(cutpoints=True):
             try:
                 run_id, starts, _ = self.submit("cancel-pending")
                 self.until((self.directory / "admitted-before-dispatch").exists)
+                self.assertEqual(self.row(run_id)["dispatch_state"], "pending-unstarted")
                 self.client.cancel(runId=run_id, note="cancel before dispatch")
             finally:
                 hold.unlink(missing_ok=True)
             done = self.finished(run_id)
             node = self.node()
-            observation = node.client.query_attempt(self.binding(node, done))
-            self.assertTrue(observation["stopped"])
-            self.assertEqual(observation["status"], "tombstoned")
-            self.assertEqual(json.loads(done["result_json"])["status"], "cancelled")
+            observation = node.query_attempt(self.binding(node, done))
+            self.assertEqual(observation["status"], "unknown")
+            self.assertEqual(done["dispatch_state"], "pending-unstarted")
+            self.assertIsNone(done["current_call_id"])
+            self.assertEqual(self.client.get(runId=run_id)["state"], "cancelled")
             self.assertFalse(starts.exists())
 
     def test_cleanup_receipt_loss_retries_after_blackboard_restart(self):
@@ -153,26 +157,20 @@ class NodeCutoverIntegrationTests(BoardTestCase):
             row = self.finished(run_id, cleaned=False)
             self.assertEqual(row["cleanup_pending"], 1)
             node = self.node()
-            self.assertEqual(node.client.query_attempt(self.binding(node, row))["status"], "cleaned")
+            self.assertEqual(node.query_attempt(self.binding(node, row))["status"], "cleaned")
             self.restart(process)
         with self.start_board():
             self.assertEqual(self.finished(run_id)["attempt_id"], row["attempt_id"])
 
     def test_valid_old_generation_archive_cannot_settle_its_successor(self):
         replay = self.directory / 'replay-old-archive.json'
-        with self.start_board() as process:
+        with self.start_board(cutpoints=True):
             run_id, starts, release = self.submit('old-generation')
             self.until(starts.exists, run_id)
             first = self.row(run_id)
-            node = self.node()
-            binding = self.binding(node, first)
-            self.restart(process)
-        release.touch()
-        archived = self.until(lambda: view if (view := node.client.query_attempt(binding))['stopped'] else None)
-        sha256 = archived['archiveSha256']
-        node.client.pull_archive(binding | {'archiveSha256': sha256}, self.directory / 'old-archive.tar')
-        replay.write_text(json.dumps({'archiveSha256': sha256, 'receiptSha256': archived['receiptSha256']}))
-        with self.start_board(cutpoints=True):
+            (self.directory / "copy-old-archive").touch()
+            release.touch()
+            self.until(replay.exists, run_id)
             self.finished(run_id)
             # A command is the suite's model-free execution. Queue the same
             # command again so the real admission path assigns generation two.
@@ -191,47 +189,40 @@ class NodeCutoverIntegrationTests(BoardTestCase):
             self.assertEqual(self.finished(run_id)['generation'], 2)
             self.assertEqual(len(starts.read_text().splitlines()), 2)
 
-    def test_offline_blackboard_does_not_hold_the_execution_open(self):
+    def test_execution_result_is_delivered_after_unified_restart(self):
         with self.start_board() as process:
             run_id, starts, release = self.submit("offline-result")
             self.until(starts.exists, run_id)
             row = self.row(run_id)
             node = self.node()
             binding = self.binding(node, row)
-            epoch = node.call("node_info")["runtimeIdentity"]
+            epoch = self.client.health()["localNode"]["runtimeIdentity"]
             self.restart(process)
         release.touch()
-        archived = self.until(lambda: view if (view := node.client.query_attempt(binding))["stopped"] else None, run_id)
-        self.assertEqual(archived["status"], "archived")
         self.assertIsNone(self.row(run_id)["result_json"])
         with self.start_board():
-            self.assertEqual(node.call("node_info")["runtimeIdentity"], epoch)
+            self.assertNotEqual(self.client.health()["localNode"]["runtimeIdentity"], epoch)
             done = self.finished(run_id)
-            self.assertEqual(done["archive_sha256"], archived["archiveSha256"])
             evidence = self.directory / "attempts" / run_id / done["attempt_id"] / "node-result"
             self.assertTrue((evidence / "result-receipt.json").is_file())
-            self.assertEqual(node.client.query_attempt(binding)["status"], "cleaned")
+            self.assertEqual(node.query_attempt(binding)["status"], "cleaned")
             self.assertFalse((attempt_directory(node.root, binding) / "files").exists())
 
     @unittest.skipIf(os.name == "nt", "POSIX process kill cutpoint")
-    def test_killing_the_node_leaves_the_execution_alive_for_reattachment(self):
-        with self.start_board():
+    def test_killing_the_daemon_leaves_the_execution_alive_for_reattachment(self):
+        with self.start_board() as process:
             run_id, starts, release = self.submit("node-crash")
             self.until(starts.exists, run_id)
             row = self.row(run_id)
             node = self.node()
-            old = node.call("node_info")
+            old = self.client.health()["localNode"]
             marker = attempt_directory(node.root, self.binding(node, row)) / "spawn.marker"
             identity = json.loads(marker.read_text())["processIdentity"]
-            os.kill(old["pid"], signal.SIGKILL)
+            process.kill()
+            process.wait(timeout=15)
             self.assertEqual(inspect_process_identity(identity), "alive")
-            def replaced():
-                try:
-                    candidate = node.call("node_info")
-                except Exception:
-                    return None
-                return candidate if candidate["runtimeIdentity"] != old["runtimeIdentity"] else None
-            newer = self.until(replaced, run_id)
+        with self.start_board():
+            newer = self.client.health()["localNode"]
             self.assertNotEqual(old["pid"], newer["pid"])
             self.assertEqual(json.loads(marker.read_text())["processIdentity"], identity)
             release.touch()

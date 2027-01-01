@@ -1,6 +1,6 @@
 """Blackboard-side connections to execution nodes, independent of Board state."""
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 import hashlib
 import os
@@ -20,8 +20,8 @@ from ..paths import native_path
 from ..private_dirs import ensure_private_dir, linked
 from ..private_files import open_read, read_bytes, sync_directory
 from .node_control import (
-    BOARD_ID_METADATA, INPUT_BINDING_METADATA, MAX_DISCOVERY_BYTES, NODE_ID_METADATA,
-    BoardInput, NodeControl, decode_chunk, decode_discovery, decode_hint, decode_response, encode_envelope,
+    BOARD_ID_METADATA, INPUT_BINDING_METADATA, MAX_SNAPSHOT_BYTES, NODE_ID_METADATA,
+    BoardInput, NodeControl, decode_catalog_snapshot, decode_chunk, decode_hint, decode_response, encode_envelope,
     node_transport_failed, validate_call_id, validate_node_identity,
 )
 
@@ -42,22 +42,35 @@ def dispatch_input_path(root, fact, *, portable=False):
     return attempt_directory(root, fact) / ("input.tar" if portable else "execution-input.json")
 
 
-def pull_board_input(endpoint, token, fact, destination):
+STREAM_TIMEOUT_BASE_SECONDS = 30.0
+STREAM_MIN_BYTES_PER_SECOND = 128 * 1024
+
+
+def stream_transfer_timeout(size_bytes: int | None, *, base_seconds: float = STREAM_TIMEOUT_BASE_SECONDS) -> float:
+    """Derive a finite total stream deadline from the bound payload size."""
+    if isinstance(size_bytes, int) and not isinstance(size_bytes, bool) and size_bytes > 0:
+        return base_seconds + size_bytes / STREAM_MIN_BYTES_PER_SECOND
+    return base_seconds
+
+
+def pull_board_input(endpoint, token, fact, destination, *, timeout=None, cancelled=None):
     """Retain only a complete, verified input on the receiving node."""
+    effective_timeout = stream_transfer_timeout(fact.get("sizeBytes")) if timeout is None else timeout
     runtime = cc.Runtime(inherit_env=False)
     with ExitStack() as resources:
         resources.callback(runtime.shutdown, timeout=2)
-        runtime.set_local_endpoint(root=endpoint["ipcRoot"])
+        if endpoint["ipcRoot"] is not None:
+            runtime.set_local_endpoint(root=endpoint["ipcRoot"])
         proxy = runtime.connect(BoardInput, address=endpoint["address"],
                                 name=endpoint.get("name", BoardInput.__name__), timeout=5)
         resources.callback(cc.close, proxy)
         metadata = {BOARD_ID_METADATA: fact["boardId"], NODE_ID_METADATA: fact["nodeId"], "token": token,
                     INPUT_BINDING_METADATA: canonical_json(fact)}
-        with cc.with_call_options(proxy, metadata=metadata, timeout=30) as client, encode_envelope(fact) as request:
+        with cc.with_call_options(proxy, metadata=metadata, timeout=effective_timeout) as client, encode_envelope(fact) as request:
             stream = client.pull_input(request)
             try:
                 return _download_chunks(stream, destination, fact["sha256"], size=fact["sizeBytes"],
-                                        error_prefix="NODE_INPUT")
+                                        error_prefix="NODE_INPUT", cancelled=cancelled)
             finally:
                 stream.close(timeout=2)
 
@@ -79,7 +92,7 @@ def private_node_path(root: Path, path: str) -> Path:
     return root / relative
 
 
-def _download_chunks(stream, destination, sha256, *, size=None, error_prefix):
+def _download_chunks(stream, destination, sha256, *, size=None, error_prefix, cancelled=None):
     digest = hashlib.sha256()
     count = 0
     output = native_path(Path(destination).absolute())
@@ -89,6 +102,8 @@ def _download_chunks(stream, destination, sha256, *, size=None, error_prefix):
             staging = native_path(Path(file.name))
             for expected, chunk in enumerate(stream):
                 with chunk:
+                    if cancelled is not None and cancelled():
+                        raise BoardError(f"{error_prefix}_CANCELLED", "Node stream was cancelled")
                     seq, data = decode_chunk(chunk)
                 count += len(data)
                 if seq != expected or not data:
@@ -376,7 +391,8 @@ class _Target:
             if endpoint.node_id != self.node_id:
                 raise BoardError("NODE_IDENTITY_MISMATCH", "Endpoint belongs to a different execution node")
             if not self.configured:
-                self.runtime.set_local_endpoint(root=endpoint.ipc_root)
+                if endpoint.ipc_root is not None:
+                    self.runtime.set_local_endpoint(root=endpoint.ipc_root)
                 self.endpoint_root = endpoint.ipc_root
                 self.configured = True
             elif self.endpoint_root != endpoint.ipc_root:
@@ -446,13 +462,14 @@ class _Target:
             drained = not self.transition and self._slots() == 0
         return drained and self.runtime.shutdown(timeout=self.close_timeout)["completed"]
 
-    def unary(self, raw, method, fact, *, timeout, call_id=None):
+    def unary(self, raw, method, fact, *, timeout, call_id=None, request=None):
         with cc.with_call_options(raw, timeout=timeout, metadata=self.metadata) as client:
             operation = getattr(client, method)
             if call_id is not None:
                 operation = cc.with_call_id(operation, call_id)
-            with encode_envelope(fact) as request, operation(request) as response:
-                result = decode_response(method, response)
+            with (encode_envelope(fact) if request is None else nullcontext(request)) as payload:
+                with operation(payload) as response:
+                    result = decode_response(method, response)
         for key in _ATTEMPT_FIELDS:
             if key in result and result[key] != fact[key]:
                 raise BoardError("NODE_RESPONSE_BINDING", f"Execution node changed response {key}")
@@ -490,7 +507,8 @@ class NodeClient:
         return self.targets[fact["nodeId"]]
 
     def call(self, method: str, fact: dict, *, timeout=None):
-        if method in {"dispatch_attempt", "pull_archive", "discover_harnesses", "node_changed"}:
+        if method in {"dispatch_attempt", "pull_archive", "get_catalog_snapshot", "refresh_harnesses",
+                      "node_changed"}:
             raise ValueError(f"use the dedicated client method for {method}")
         target = self._target(fact)
         with target.lease() as lease:
@@ -502,13 +520,16 @@ class NodeClient:
                 target.observations.pop(key, None)
         return result
 
-    def dispatch_attempt(self, fact: dict, *, suffix=None):
+    def dispatch_attempt(self, fact: dict, *, suffix=None, on_sending=None):
         target = self._target(fact)
         call_id = f"{self.board_id}_{uuid.uuid4().hex if suffix is None else suffix}"
         validate_call_id(call_id, board_id=self.board_id)
-        target.track(fact)
-        with target.lease() as lease:
-            return target.unary(lease.raw, "dispatch_attempt", fact, timeout=target.timeout, call_id=call_id)
+        with encode_envelope(fact) as request, target.lease() as lease:
+            if on_sending is not None and on_sending() is False:
+                return None
+            target.track(fact)
+            return target.unary(lease.raw, "dispatch_attempt", fact, timeout=target.timeout,
+                                call_id=call_id, request=request)
 
     def query_attempt(self, fact: dict):
         target = self._target(fact)
@@ -568,27 +589,37 @@ class NodeClient:
     def archive_stream(self, fact: dict, *, timeout=None):
         return self._stream("pull_archive", fact, timeout=timeout)
 
-    def discover_harnesses(self, fact: dict, *, timeout=60):
+    def _snapshot_stream(self, method: str, fact: dict, *, timeout: float):
         raw = bytearray()
         try:
-            with self._stream("discover_harnesses", fact, timeout=timeout) as stream:
+            with self._stream(method, fact, timeout=timeout) as stream:
                 for expected, chunk in enumerate(stream):
                     with chunk:
                         seq, data = decode_chunk(chunk)
                     if expected != seq or not data:
-                        raise BoardError("NODE_DISCOVERY_SEQUENCE", "Invalid harness discovery chunk sequence")
-                    if len(raw) + len(data) > MAX_DISCOVERY_BYTES:
-                        raise BoardError("NODE_DISCOVERY_TOO_LARGE", "Harness discovery exceeds its byte limit")
+                        raise BoardError("NODE_CATALOG_SEQUENCE", "Invalid catalog snapshot chunk sequence")
+                    if len(raw) + len(data) > MAX_SNAPSHOT_BYTES:
+                        raise BoardError("NODE_CATALOG_TOO_LARGE", "Catalog snapshot exceeds its byte limit")
                     raw.extend(data)
-            return decode_discovery(bytes(raw))
+            return decode_catalog_snapshot(bytes(raw))
         except rpc_error.CCBaseError as error:
-            code = getattr(error, "details", {}).get("error_code", "NODE_DISCOVERY_STREAM")
-            raise BoardError(code, "Harness discovery stream did not complete") from error
+            code = getattr(error, "details", {}).get("error_code", "NODE_CATALOG_STREAM")
+            raise BoardError(code, "Catalog snapshot stream did not complete") from error
         except (ValueError, RecursionError) as error:
-            raise BoardError("NODE_DISCOVERY_STREAM", "Harness discovery stream is incomplete or invalid") from error
+            raise BoardError("NODE_CATALOG_STREAM", "Catalog snapshot stream is incomplete or invalid") from error
+
+    def get_catalog_snapshot(self, fact: dict, *, timeout=60):
+        return self._snapshot_stream("get_catalog_snapshot", fact, timeout=timeout)
+
+    def refresh_harnesses(self, fact: dict, *, timeout=120):
+        return self._snapshot_stream("refresh_harnesses", fact, timeout=timeout)
+
+    def set_local_buddy_enabled(self, fact: dict, *, timeout=30):
+        return self.call("set_local_buddy_enabled", fact, timeout=timeout)
 
     def pull_archive(self, fact: dict, destination: Path, *, timeout=None) -> Path:
-        with self.archive_stream(fact, timeout=timeout) as stream:
+        effective_timeout = stream_transfer_timeout(fact.get("archiveBytes"), base_seconds=60.0) if timeout is None else timeout
+        with self.archive_stream(fact, timeout=effective_timeout) as stream:
             return _download_chunks(stream, destination, fact["archiveSha256"], error_prefix="NODE_ARCHIVE")
 
     def close(self) -> bool:

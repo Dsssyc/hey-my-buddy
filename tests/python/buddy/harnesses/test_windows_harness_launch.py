@@ -21,7 +21,7 @@ from hey_my_buddy.buddy.harnesses.base import ProcessHandle
 from hey_my_buddy.harness_selection import bound
 from hey_my_buddy.buddy.harnesses.runtime_selection import launch_for
 from hey_my_buddy.buddy.harnesses.run_contract import FEEDBACK_CONTINUE
-from hey_my_buddy.buddy.roles.run_observers import FastCorrection
+from hey_my_buddy.buddy.roles.run_observers import NoToolObserver
 from hey_my_buddy.buddy.roles.structured_call import structured_prompt
 from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.protocol.owned_process import owned_popen
@@ -170,7 +170,7 @@ class HarnessLaunchChainTests(unittest.TestCase):
         record = self._select("codex", case.base, codex_cases.FIXTURE, path=True)
         request = case.request(permission="none", output_schema=codex_cases.FAST_SCHEMA,
                                prompt="Pick a buddy")
-        correction = FastCorrection(codex_cases.FAST_SCHEMA, "Pick a buddy")
+        correction = NoToolObserver()
         with bound([record]):
             self.assertEqual(launch_for("codex")[0], record["command"])
             result = codex_cases.run(request, observer=correction.observer,
@@ -189,7 +189,7 @@ class HarnessLaunchChainTests(unittest.TestCase):
             self.assertEqual(launch_for("zcode")[0], record["command"])
             prompt = structured_prompt("Pick a buddy", zcode_cases.SCHEMA)
             result = zcode_cases.run(case.fast_request(prompt),
-                                     observer=FastCorrection(zcode_cases.SCHEMA, prompt).observer,
+                                     observer=NoToolObserver().observer,
                                      services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", repr(result) + "\n" + "\n".join(
             native_path(Path(ref.location)).read_text(encoding="utf-8") for ref in result.evidence_refs if ref.kind == "native-stderr"))
@@ -206,7 +206,7 @@ class HarnessLaunchChainTests(unittest.TestCase):
         with bound([record]), mock.patch.object(dsh_cases.native_run, "launch_for", launch_for):
             self.assertEqual(launch_for("dsh")[0], record["command"])
             result = dsh_cases.run(request,
-                                   observer=FastCorrection(dsh_cases.SCHEMA, "Pick a buddy").observer,
+                                   observer=NoToolObserver().observer,
                                    services=None, cancelled=lambda: False)
         self.assertEqual(result.end.status, "ok", repr(result))
         self.assertTrue(result.completion_evidence.stream_end)

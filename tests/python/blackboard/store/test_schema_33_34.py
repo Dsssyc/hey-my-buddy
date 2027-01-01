@@ -326,8 +326,8 @@ class WorkspaceReferenceUpgradeTests(unittest.TestCase):
                 self.assertIsNotNone(row['standalone_project_id'])
             else:
                 self.assertIsNone(row['standalone_project_id'])
-            self.assertEqual(row['workspace_id'] is None, row['state'] in ('accepted','concluded'))
-            self.assertEqual(row['workspace_manifest_sha256'] is None, row['state'] in ('accepted','concluded'))
+            self.assertEqual(row['workspace_id'] is None, row['state'] in ('accepted','cancelled'))
+            self.assertEqual(row['workspace_manifest_sha256'] is None, row['state'] in ('accepted','cancelled'))
 
     def test_missing_or_changed_current_file_refuses_and_names_its_run(self):
         for mutation, category in (('missing', 'manifest-missing'), ('content', 'manifest-digest-mismatch'),
@@ -580,7 +580,7 @@ class WorkspaceReferenceUpgradeTests(unittest.TestCase):
         upgrade.upgrade_state(fixture['state'])
         statements = [
             "UPDATE workflow_runs SET workspace_id=NULL WHERE state='failed'",
-            "UPDATE workflow_runs SET workspace_manifest_sha256=NULL WHERE state='cancelled'",
+            "UPDATE workflow_runs SET workspace_manifest_sha256=NULL WHERE state='interrupted'",
             "UPDATE workflow_runs SET workspace_id='ws-invalid' WHERE state='accepted'",
             "UPDATE workflow_runs SET standalone_project_id='duplicate' WHERE macro_task_id IS NOT NULL",
             "UPDATE workflow_turns SET workspace_id=NULL",

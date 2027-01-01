@@ -14,6 +14,7 @@ from hey_my_buddy.buddy.harnesses.session_receipts import (
     ReceiptError,
     refusal_shaped,
     sign_receipt,
+    snapshot_result_failed,
     verify_inquiry_receipt,
     verify_receipt,
     verify_tool_refusal,
@@ -27,6 +28,20 @@ from hey_my_buddy.json_codec import decode_strict_json
 MOUNTED_TOOLS = ("hey_my_buddy_checkpoint", "hey_my_buddy_answer_inquiry", "hey_my_buddy_finish_turn")
 
 
+class SnapshotResultTests(unittest.TestCase):
+    def test_malformed_wrappers_have_no_failure_status(self):
+        for wrapper in (
+            {"contentItems": [{"type": "inputText", "text": "{}"}]},
+            {"success": True, "contentItems": []},
+            {"success": True, "contentItems": [{"text": "{}"}]},
+            {"success": True, "contentItems": [{"type": "inputText"}]},
+            {"success": True, "contentItems": [None]},
+            {"success": True, "contentItems": ["{}"]},
+            {"success": True, "content": [{}]},
+        ):
+            with self.subTest(wrapper=wrapper):
+                self.assertIsNone(snapshot_result_failed(wrapper))
+
 
 class ReceiptTests(unittest.TestCase):
     def setUp(self):
@@ -36,7 +51,7 @@ class ReceiptTests(unittest.TestCase):
                        "inputSha256": "a" * 64, "key": "b" * 64,
                        "attentionPath": str(Path(temporary.name) / "absent-attention.json"),
                        "finishAcceptedPath": str(Path(temporary.name) / "finish-accepted.json")}
-        self.outcome = {"disposition": "completed", "summary": "done", "remaining": [], "decisions": [], "artifacts": [], "request": None}
+        self.outcome = {"disposition": "completed", "summary": "done", "needed": None}
 
     def receipt(self):
         result = respond({"id": 1, "method": "tools/call", "params": {"name": "hey_my_buddy_finish_turn", "arguments": self.outcome}}, self.bridge)
@@ -290,8 +305,7 @@ class ToolRefusalEnvelopeTests(unittest.TestCase):
             verify_tool_refusal("x" * 70001, self.bridge, self.names["hey_my_buddy_finish_turn"], MOUNTED_TOOLS)
 
     def test_dispatch_never_treats_a_receipt_or_prose_as_a_refusal(self):
-        outcome = {"disposition": "completed", "summary": "done", "remaining": [], "decisions": [],
-                   "artifacts": [], "request": None}
+        outcome = {"disposition": "completed", "summary": "done", "needed": None}
         result = respond({"id": 1, "method": "tools/call", "params": {"name": "hey_my_buddy_finish_turn",
                                                                       "arguments": outcome}}, self.bridge)["result"]
         self.assertFalse(refusal_shaped(result["content"][0]["text"]))
@@ -411,7 +425,7 @@ class SnapshotReceiptTests(unittest.TestCase):
                         {"is_error": True, "content": items},
                         {"success": False, "contentItems": [{"type": "inputText", "text": raw}]}):
             with self.subTest(wrapper=type(wrapper).__name__):
-                self.assertEqual(verify_snapshot_reply(wrapper, configuration, "query_task", ok=False)["receiptSeq"], 2)
+                self.assertEqual(verify_snapshot_reply(wrapper, configuration, "query_task", ok=False)[0]["receiptSeq"], 2)
                 with self.assertRaises(ReceiptError):
                     verify_snapshot_reply(wrapper, configuration, "query_task", ok=True)
         for wrapper in ({"success": True, "content": raw},

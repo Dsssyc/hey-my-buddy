@@ -4,6 +4,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from hey_my_buddy.blackboard.service.daemon import Daemon
+from hey_my_buddy.cli.daemon import start_node
 from hey_my_buddy.blackboard.store import backup
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.install import upgrade
@@ -13,7 +14,7 @@ from support import request_private_service_stop
 
 class MicroTaskServiceStopTests(WorkflowTestCase):
     def stop_daemon(self, note="test stop"):
-        daemon = Daemon(self.directory)
+        daemon = Daemon(self.directory, start_node=start_node)
         self.addCleanup(daemon.store.db.close)
         with patch.object(daemon.store, "task_cancel", wraps=daemon.store.task_cancel) as cancel:
             reply = daemon.on_stop({"note": note, "drainSeconds": 0})
@@ -73,7 +74,7 @@ class MicroTaskServiceStopTests(WorkflowTestCase):
         self.assertEqual({task["runId"] for task in caught.exception.details["active"]},
                          {runs["recorded"], runs["queued"], runs["executing"], ordinary})
 
-        daemon = Daemon(self.directory)
+        daemon = Daemon(self.directory, start_node=start_node)
         self.addCleanup(daemon.store.db.close)
         with patch.object(daemon.store, "task_cancel", wraps=daemon.store.task_cancel) as cancel:
             reply = daemon.on_stop({"note": "test stop", "drainSeconds": 0})
@@ -83,7 +84,7 @@ class MicroTaskServiceStopTests(WorkflowTestCase):
         self.assertEqual(board.call("task_get", {"runId": ordinary})["task"]["state"], "cancelled")
         for state, run_id in runs.items():
             self.assertEqual(board.call("workflow_get", {"runId": run_id})["state"],
-                             "awaiting-host" if state == "passive" else "cancelled")
+                             "awaiting-host" if state == "passive" else "interrupted")
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute(
                 "SELECT COUNT(*) FROM workflow_continuations WHERE state IN ('recorded','queued')").fetchone()[0], 0)
@@ -102,16 +103,16 @@ class MicroTaskServiceStopTests(WorkflowTestCase):
 
         reply = self.stop_daemon()
         self.assertEqual(reply["cancelledQueued"], 1)
-        self.assertEqual(board.call("workflow_get", {"runId": queued["runId"]})["state"], "cancelled")
+        self.assertEqual(board.call("workflow_get", {"runId": queued["runId"]})["state"], "interrupted")
         self.assertEqual(board.call("workflow_get", {"runId": passive["runId"]})["state"], "awaiting-host")
         self.assertEqual(board.call("workflow_get", {"runId": delivered["runId"]})["state"], "delivered")
         events = board.call("events_read", {"runId": queued["runId"]})["events"]
-        self.assertEqual([event["payload"]["actor"] for event in events if event["kind"] == "workflow.cancelled"],
+        self.assertEqual([event["payload"]["actor"] for event in events if event["kind"] == "workflow.interrupted"],
                          [{"role": "service", "id": "stop"}])
         repeated = self.stop_daemon()
         self.assertEqual(repeated["cancelledQueued"], 0)
         events = board.call("events_read", {"runId": queued["runId"]})["events"]
-        self.assertEqual(sum(event["kind"] == "workflow.cancelled" for event in events), 1)
+        self.assertEqual(sum(event["kind"] == "workflow.interrupted" for event in events), 1)
 
     def test_internal_task_cancel_cannot_bypass_micro_task_authority(self):
         board = self.board()

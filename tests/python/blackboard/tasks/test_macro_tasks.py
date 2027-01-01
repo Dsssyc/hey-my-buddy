@@ -1,5 +1,6 @@
 """Work-macro-task grouping is atomic display metadata, never Worker input."""
 import json
+import uuid
 from unittest.mock import patch
 
 from hey_my_buddy.protocol import schemas
@@ -278,7 +279,7 @@ class PendingRootCountTests(WorkflowTestCase):
         for owned in (False, True):
             if owned:
                 self.assign_lead_ownership(board, root['runId'], lead['runId'])
-            for run_state in ('failed', 'cancelled', 'awaiting-host'):
+            for run_state in ('failed', 'interrupted', 'awaiting-host'):
                 for task_state in (*micro_task.ACTIVE_TASK_STATES, 'failed', 'cancelled'):
                     with self.subTest(owned=owned, run_state=run_state, task_state=task_state):
                         with board.store.db.write() as connection:
@@ -300,6 +301,37 @@ class PendingRootCountTests(WorkflowTestCase):
 
 class MacroTaskReadTests(WorkflowTestCase):
     """macro_task_list / macro_task_timeline are bounded, read-only derivations."""
+
+    def test_remote_storage_clear_changes_only_the_workspace_projection(self):
+        board, first, _second, loose = self.grouped_board()
+        macro_id = first["macroTaskId"]
+        created = board.store.now()
+        workspaces = []
+        for name in ("Zebra fixture", "Alpha fixture"):
+            node_id = str(uuid.uuid4())
+            board.store.pair_node(
+                {"nodeId": node_id, "nodeName": name, "relayRoute": f"hmb-node-{node_id}", "token": "a" * 64,
+                 "bridgeId": "00000000-0000-4000-8000-0000000000bb"},
+                {"nodeName": name, "platform": "linux", "arch": "arm64", "ledgerId": str(uuid.uuid4())},
+            )
+            workspace_id = "ws-" + uuid.uuid4().hex
+            with board.store.db.write() as connection:
+                connection.execute("INSERT INTO remote_managed_workspaces(workspace_id,node_id,macro_task_id,state,created_at)"
+                                   " VALUES(?,?,?,'active',?)", (workspace_id, node_id, macro_id, created))
+            workspaces.append(dict(workspaceId=workspace_id, nodeId=node_id, nodeAlias=name, state="active", createdAt=created))
+        with patch.object(board.store, "node_pool") as node_pool:
+            before = board.call("macro_task_timeline", {"macroTaskId": macro_id})
+            self.assertEqual(before["remoteWorkspaces"], workspaces[::-1])
+            standalone = board.call("macro_task_timeline", {"macroTaskId": f"run:{loose['runId']}"})
+            self.assertEqual(standalone["remoteWorkspaces"], [])
+            node_pool.get.assert_not_called()
+        plan = board.call("storage_plan", {"macroTaskId": macro_id, "nodeId": workspaces[0]["nodeId"]})
+        receipt = board.call("storage_apply", {"planId": plan["planId"], "commandId": "clear-fixture", "confirm": True})
+        self.assertEqual([row["workspaceId"] for row in receipt["removed"]], [workspaces[0]["workspaceId"]])
+        after = board.call("macro_task_timeline", {"macroTaskId": macro_id})
+        self.assertEqual(after["remoteWorkspaces"], workspaces[1:])
+        for key in ("macroTask", "rows", "spans", "events"):
+            self.assertEqual(before[key], after[key], key)
 
     def grouped_board(self):
         board = self.board()
@@ -379,10 +411,9 @@ class MacroTaskReadTests(WorkflowTestCase):
         submitted = self.submit(board, kind="worktree")
         claimed = self.claim(board, run_id=submitted["runId"])
         summary = "  " + "报告" * 1500 + "\n最后一段  "
-        request_summary = "请求" * 400 + "\n最后的条件"
+        needed = "请求" * 400 + "\n最后的条件"
         outcome = self.turn_record(claimed, disposition="attention")["outcome"]
-        outcome.update(summary=summary)
-        outcome["request"]["summary"] = request_summary
+        outcome.update(summary=summary, needed=needed)
         self.finish_turn(board, claimed, outcome=outcome)
         group = macro_summaries(self.list_(board))[0]
         self.assertNotIn("summary", group)
@@ -393,7 +424,8 @@ class MacroTaskReadTests(WorkflowTestCase):
         self.assertNotIn("summary", host_span)
         detail = board.call("workflow_get", {"runId": submitted["runId"]})
         self.assertEqual(detail["currentTurn"]["summary"], summary)
-        self.assertEqual(detail["activeRequest"]["summary"], request_summary)
+        self.assertEqual(detail["currentTurn"]["needed"], needed)
+        self.assertEqual(detail["activeRequest"]["summary"], needed)
         self.assertNotIn("resultSummary", detail["task"]["workflow"])
         listed = board.call("task_list", {"limit": 10})["runs"]
         self.assertTrue(all("resultSummary" not in row["workflow"] for row in listed))
@@ -406,7 +438,7 @@ class MacroTaskReadTests(WorkflowTestCase):
                 submitted = self.submit(board, request_id=f'receipt-{status}', kind='worktree')
                 claimed = self.claim(board, claim_request_id=f'claim-{status}', run_id=submitted['runId'])
                 if status == 'cancelled':
-                    board.call('workflow_cancel', {'runId': submitted['runId']})
+                    board.call('workflow_interrupt', {'runId': submitted['runId']})
                 self.finish_turn(board, claimed, runner_status=status)
                 timeline = board.call('macro_task_timeline', {'macroTaskId': f"run:{submitted['runId']}"})
                 execution = next(span for span in timeline['spans'] if span['kind'] == 'execution')
@@ -517,23 +549,23 @@ class MacroTaskReadTests(WorkflowTestCase):
         assert_host_wait(first['runId'])
         failed = board.call('workflow_get', {'runId': first['runId']})
         self.assertEqual(failed['state'], 'failed')
-        concluded = board.call('workflow_conclude', {
+        concluded = board.call('workflow_cancel', {
             'runId': first['runId'], 'note': 'Failure reviewed',
         })
-        self.assertEqual(concluded['state'], 'concluded')
-        self.assertEqual(board.call('workflow_get', {'runId': first['runId']})['hostConclusion']['executionStatus'], 'failed')
+        self.assertEqual(concluded['state'], 'cancelled')
+        self.assertEqual(board.call('workflow_get', {'runId': first['runId']})['cancellation']['executionStatus'], 'failed')
         self.assertEqual(counts()['failed'], 1)
         self.assertEqual(counts()['host'], 0)
         self.assertEqual(counts()['ended'], 1)
         self.assertEqual(macro_summaries(self.list_(board, filter='host')), [])
 
         claim = self.claim(board, claim_request_id='cancelled-root-claim', run_id=second['runId'])
-        board.call('workflow_cancel', {'runId': second['runId']})
+        board.call('workflow_interrupt', {'runId': second['runId']})
         self.finish_turn(board, claim, runner_status='cancelled')
         assert_host_wait(second['runId'])
         self.assertEqual(counts()['ended'], 1)
         cancelled = board.call('workflow_get', {'runId': second['runId']})
-        board.call('workflow_conclude', {
+        board.call('workflow_cancel', {
             'runId': second['runId'], 'note': 'Cancellation reviewed',
         })
         self.assertEqual(counts()['failed'], 1)
@@ -639,21 +671,15 @@ class MacroTaskReadTests(WorkflowTestCase):
                 'lastNativeActivityAt': now, 'observedAt': now,
             })
             connection.execute(
-                'INSERT INTO attempt_reminders(task_id,attempt_id,kind,expected_multiple,'
-                ' tool_in_progress,created_at) VALUES(?,?,?,?,?,?)',
-                (run_id, attempt_id, 'expected-duration', 1, 0, now),
-            )
-            connection.execute(
-                'INSERT INTO attempt_reminders(task_id,attempt_id,kind,silence_started_at,'
-                ' last_native_event_at,tool_in_progress,created_at)'
-                ' VALUES(?,?,?,?,?,?,?)',
-                (run_id, attempt_id, 'native-silence', now, now, 1, now),
+                'INSERT INTO attempt_reminders(attempt_id,silence_started_at,last_native_event_at,'
+                ' tool_in_progress,created_at) VALUES(?,?,?,?,?)',
+                (attempt_id, now, now, 1, now),
             )
         timeline = board.call('macro_task_timeline', {'macroTaskId': f'run:{run_id}'})
         execution = next(span for span in timeline['spans'] if span['kind'] == 'execution')
         self.assertEqual(execution['expectedSeconds'], 37)
         self.assertEqual(execution['reminders'], {
-            'overdue': True, 'possiblyStuck': True, 'lastNativeEventAt': now, 'toolInProgress': True,
+            'possiblyStuck': True, 'lastNativeEventAt': now, 'toolInProgress': True,
         })
         self.assertEqual(execution['reminders'],
                          board.call('task_get', {'runId': run_id})['task']['selectedAttempt']['reminders'])
@@ -699,9 +725,9 @@ class MacroTaskReadTests(WorkflowTestCase):
                                                          'verdict': 'accepted', 'state': 'recorded', 'strategy': 'merge'})
             submitted = board.store._append_event(connection, 'task.submitted', task_id=run_id,
                                                   payload={'actor': {'role': 'host'}})
-            legacy = board.store._append_event(connection, 'workflow.cancelled', task_id=run_id,
+            legacy = board.store._append_event(connection, 'workflow.interrupted', task_id=run_id,
                                                payload={'actor': {'role': 'host', 'id': 'old-name'}})
-            unknown = board.store._append_event(connection, 'workflow.cancelled', task_id=run_id)
+            unknown = board.store._append_event(connection, 'workflow.interrupted', task_id=run_id)
         timeline = board.call('macro_task_timeline', {'macroTaskId': f'run:{run_id}'})
         actors = {event['seq']: event['actor'] for event in timeline['events']}
         events = {event['seq']: event for event in timeline['events']}
@@ -777,7 +803,7 @@ class MacroTaskReadTests(WorkflowTestCase):
         self.assertEqual(rows[root['runId']]['leadOwnership']['leadRunId'], lead['runId'])
         self.assertEqual(rows[root['runId']]['rootLeadRunId'], lead['runId'])
 
-        for state in ('failed', 'cancelled'):
+        for state in ('failed', 'interrupted'):
             with self.subTest(state=state):
                 with board.store.db.write() as connection:
                     connection.execute("UPDATE workflow_runs SET state=? WHERE run_id=?",
@@ -851,7 +877,7 @@ class MacroTaskReadTests(WorkflowTestCase):
         system = next(span for span in spans if span['runId'] == second['runId'] and span['kind'] == 'host')
         self.assertNotIn('summary', content)
         detail = board.call('workflow_get', {'runId': first['runId']})
-        self.assertEqual(detail['activeRequest']['summary'], 'please review the approach')
+        self.assertEqual(detail['activeRequest']['summary'], 'Decide the schema.')
         self.assertNotIn('reason', content)
         self.assertNotIn('summary', system)
         self.assertEqual(system['reason'], {'code': 'SHUTDOWN_UNCONFIRMED', 'params': {}})
@@ -871,8 +897,9 @@ class MacroTaskReadTests(WorkflowTestCase):
         self.assertIsNotNone(wait['endAt'])
         self.assertGreaterEqual(wait['endAt'], wait['startAt'])
         events = board.call('macro_task_timeline', {'macroTaskId': first['macroTaskId']})['events']
-        cancelled = next(event for event in events if event['eventKind'] == 'workflow.cancelled')
-        self.assertEqual(cancelled['stopInitiator'], 'host')
+        cancelled = next(event for event in events if event['eventKind'] == 'workflow.host_cancelled')
+        self.assertEqual(cancelled['actor'], {'role': 'host'})
+        self.assertIsNone(cancelled['stopInitiator'])
 
     def test_a_host_continuation_closes_the_superseded_wait(self):
         board, first, _second, _loose = self.grouped_board()

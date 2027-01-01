@@ -12,10 +12,10 @@ class HostNoteContractTests(BoardTestCase):
         board = self.board()
         requests = {
             "workflow_continue": {"runId": "missing", "requestId": "request", "input": "Proceed with the work"},
-            "workflow_cancel": {"runId": "missing"},
+            "workflow_interrupt": {"runId": "missing"},
             "workflow_accept": {"runId": "missing", "artifactId": "missing-artifact",
                                 "notRequired": "no integration target"},
-            "workflow_conclude": {"runId": "missing"},
+            "workflow_cancel": {"runId": "missing"},
             "macro_task_pause": {"macroTaskId": "macro-missing", "commandId": "stop"},
             "task_cancel": {"runId": "missing"},
         }
@@ -33,8 +33,8 @@ class HostNoteContractTests(BoardTestCase):
         self.assertEqual(schemas.MAX_NOTE_BYTES, 10000)
         board = self.board()
         for operation, params in (
+            ("workflow_interrupt", {"runId": "missing"}),
             ("workflow_cancel", {"runId": "missing"}),
-            ("workflow_conclude", {"runId": "missing"}),
             ("workflow_accept", {"runId": "missing", "artifactId": "missing-artifact",
                                  "notRequired": "no integration target"}),
             ("service_control", {"action": "restart", "drainSeconds": 0}),
@@ -75,16 +75,14 @@ class CancellationNoteTests(WorkflowTestCase):
     def test_cancellation_preserves_verbatim_utf8_note_on_replay(self):
         board = self.board()
         run = self.submit(board)
-        params = {"runId": run["runId"], "note": "  因用户要求停止  "}
+        board.call("workflow_interrupt", {"runId": run["runId"]})
+        params = {"runId": run["runId"], "note": "  原样保留  "}
         fresh = board.call("workflow_cancel", params)
-        self.assertNotIn("note", fresh)
         replay = board.call("workflow_cancel", params)
-        self.assertNotIn("note", replay)
-        self.assertTrue(replay["alreadyRequested"])
-        self.assertEqual(replay["stopEventId"], fresh["stopEventId"])
-        events = [event for event in board.call("events_read", {"after": 0})["events"]
-                  if event["kind"] == "workflow.cancelled"]
-        self.assertEqual(events[-1]["payload"]["note"], params["note"])
+        self.assertEqual(fresh["cancellationId"], replay["cancellationId"])
+        self.assertTrue(replay["alreadyResponded"])
+        view = board.call("workflow_get", {"runId": run["runId"]})
+        self.assertEqual(view["cancellation"]["note"], params["note"])
 
     def test_cancellation_note_limit_counts_utf8_bytes(self):
         board = self.board()

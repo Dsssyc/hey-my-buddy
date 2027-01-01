@@ -16,30 +16,20 @@ from .prompts import worker_prompt
 
 
 def outcome_schema(*, summary_description: str | None = None) -> dict:
-    request = {
-        "type": "object", "additionalProperties": False,
-        "required": ["summary", "attempted", "neededWork", "expectedArtifacts", "acceptance"],
-        "properties": {"summary": {"type": "string"}, "attempted": {"type": "string"},
-                       "neededWork": {"type": "string"},
-                       "expectedArtifacts": {"type": "array", "items": {"type": "string"}},
-                       "acceptance": {"type": "string"}},
-    }
     summary = {"type": "string"}
     if summary_description is not None:
         summary["description"] = summary_description
 
-    def branch(dispositions, request_schema):
+    def branch(dispositions, needed_schema):
         return {
             "type": "object", "additionalProperties": False,
-            "required": ["disposition", "summary", "remaining", "decisions", "artifacts", "request"],
+            "required": ["disposition", "summary", "needed"],
             "properties": {"disposition": {"type": "string", "enum": dispositions}, "summary": summary,
-                           **{key: {"type": "array", "items": {"type": "string"}}
-                              for key in ("remaining", "decisions", "artifacts")},
-                           "request": request_schema},
+                           "needed": needed_schema},
         }
     return {"type": "object", "additionalProperties": False, "required": ["outcome"],
             "properties": {"outcome": {"anyOf": [branch(["completed"], {"type": "null"}),
-                                                 branch(["attention"], request)]}}}
+                                                 branch(["attention"], {"type": "string", "minLength": 1})]}}}
 
 
 @dataclass(frozen=True)
@@ -59,6 +49,7 @@ class NativeSchemaWorker:
     native_identity_keys: tuple[str, ...] = ()
     reject_previous_on_initial: bool = False
     delegation_authority: bool = False
+    previous_message_guidance: str = ""
 
     def for_turn(self, turn_input: dict) -> NativeSchemaWorker:
         if turn_input.get("context", {}).get("delegationAuthority") is not True:
@@ -69,10 +60,8 @@ class NativeSchemaWorker:
 
     def prompt(self, task_text: str, turn_input: dict, *, credential_file: str | None = None,
                wrap_up: bool = False) -> str:
-        delivery = self.prefixes + ((
-            "When you have handed off work to micro tasks you own and need their results, conclude this Lead turn with disposition waiting, request: null and a clear summary. The blackboard will start a later turn when an owned task needs your attention.",
-        ) if self.delegation_authority else ())
-        return worker_prompt(task_text, turn_input, delivery=delivery, credential_file=credential_file, wrap_up=wrap_up)
+        return worker_prompt(task_text, turn_input, delivery=self.prefixes, credential_file=credential_file,
+                             wrap_up=wrap_up, previous_message_guidance=self.previous_message_guidance)
 
     def parse_value(self, result) -> tuple[dict | None, str | None]:
         """Use the same outcome validator for the decision and its diagnostic."""
@@ -123,13 +112,10 @@ class NativeSchemaWorker:
 
     def attention_outcome(self, facts: dict) -> dict:
         if facts.get("unansweredDeliveredInquiries"):
-            summary = f"{self.display_name} ended its turn with delivered Host inquiries still unanswered"
-            return {"disposition": "attention", "summary": summary, "remaining": [], "decisions": [],
-                    "artifacts": [], "request": {"summary": summary,
-                        "attempted": "The native turn received the questions but supplied no verified answer tool receipt",
-                        "neededWork": "Host must review the unanswered questions and choose a continuation",
-                        "expectedArtifacts": [],
-                        "acceptance": "The Host resolves the unanswered inquiries"}}
+            summary = (f"{self.display_name} ended its turn with delivered Host inquiries still unanswered. "
+                       "The native turn received the questions but supplied no verified answer tool receipt.")
+            return {"disposition": "attention", "summary": summary,
+                    "needed": "Host must review the unanswered questions and choose a continuation."}
         if self.interaction_kind == "request":
             summary = f"{self.display_name} requested Host interaction through {facts['nativeRequestMethod']}"
             attempted = "The owned controller declined the correlated native request without granting access"
@@ -143,8 +129,5 @@ class NativeSchemaWorker:
             attempted = "The owned controller denied the correlated native permission request without granting access"
             if facts.get("deniedOperationSummary"):
                 attempted += ": " + facts["deniedOperationSummary"]
-        return {"disposition": "attention", "summary": summary, "remaining": [], "decisions": [],
-                "artifacts": [], "request": {"summary": summary, "attempted": attempted,
-                    "neededWork": "Host must review the requested action and choose a permitted continuation",
-                    "expectedArtifacts": [],
-                    "acceptance": "The Host resolves this boundary and starts an authorized continuation"}}
+        return {"disposition": "attention", "summary": f"{summary}. {attempted}.",
+                "needed": "Host must review the requested action and choose a permitted continuation."}

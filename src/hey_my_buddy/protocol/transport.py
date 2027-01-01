@@ -28,7 +28,6 @@ from .service_process import independent_service_popen
 from .contracts import CONTROL_NAME, CONTRACT_VERSION, BuddyControl
 from ..errors import BoardError
 from ..state_root import check_state_root, get_state_dir
-from ..install.entrypoints import ENTRY_MODULES
 
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 PROTOCOL_VERSION = 2
@@ -56,8 +55,12 @@ METHOD_MAP: dict[str, str] = {
     "storage-apply": "storage_apply",
     "relocate": "project_relocate",
     "worker-sessions": "worker_sessions",
-    "node-network": "node_network", "node-pair": "node_pair", "node-revoke": "node_revoke",
-    "node-stop": "node_stop", "node-list": "node_list", "node-rename": "node_rename",
+    "node-pair": "node_pair", "node-revoke": "node_revoke",
+    "node-list": "node_list", "node-rename": "node_rename", "node-account-scope": "node_account_scope",
+    **{name: name.replace("-", "_") for name in (
+        "mesh-configure", "mesh-invite", "mesh-invite-revoke", "mesh-pair",
+        "inbound-list", "inbound-stop", "inbound-revoke", "node-workspace-root",
+    )},
     # -- Host lifecycle -------------------------------------------------
     "create": "workflow_create",
     "amend": "workflow_amend",
@@ -66,7 +69,7 @@ METHOD_MAP: dict[str, str] = {
     "continue": "workflow_continue",
     "cancel": "workflow_cancel",
     "accept": "workflow_accept",
-    "conclude": "workflow_conclude",
+    "interrupt": "workflow_interrupt",
     "inquire": "inquiry_observe",
     "console": "console",
     # -- User operations ------------------------------------------------
@@ -714,7 +717,8 @@ def _ensure_service(directory: Path) -> dict:
         # explicit HMB_DEV_SOURCE=1 development/test run executes from the checkout,
         # and that reports stable=false.
         target = runtime.launch_target(log_path=directory / "runtime-install.log")
-        from ..install.launcher import launch_defaults, service_environment, write_active_runtime
+        from ..install.launcher import entry_modules, launch_defaults, service_environment, write_active_runtime
+        from ..install.entrypoints import ENTRY_MODULES
         # The daemon is a service process: it is built from the explicit allowlist,
         # not from the Host session that happened to start it.
         env = {**launch_defaults(directory), **service_environment()}
@@ -731,10 +735,12 @@ def _ensure_service(directory: Path) -> dict:
         # The start lock is held: a record cleared here makes every startup error
         # that appears afterwards attributable to this spawn alone.
         (directory / "startup-error.json").unlink(missing_ok=True)
+        daemon_module = (entry_modules(Path(target["runtime"]["runtimeDir"]))["daemon"]
+                         if target["stable"] else ENTRY_MODULES["hey_my_buddy"]["daemon"])
         log_fd = private_dirs.open_regular_fd(directory / "control.log", os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
         try:
             child = independent_service_popen(
-                [target["python"], "-m", ENTRY_MODULES['hey_my_buddy']['daemon']],
+                [target["python"], "-m", daemon_module],
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=log_fd,

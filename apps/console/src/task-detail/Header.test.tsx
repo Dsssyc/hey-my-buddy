@@ -12,20 +12,20 @@ const cases = [
   { state: "awaiting-host", taskState: "completed", lead: false, zh: "等待 Host", en: "Waiting for Host", mark: "hand" },
   { state: "delivered", taskState: "completed", lead: false, zh: "等待验收", en: "Awaiting acceptance", mark: "review" },
   { state: "failed", lead: false, zh: "失败，等待 Host", en: "Failed, waiting for Host", mark: "hand" },
-  { state: "cancelled", lead: false, zh: "已取消，等待 Host", en: "Cancelled, waiting for Host", mark: "hand" },
+  { state: "interrupted", lead: false, zh: "已打断，等待 Host", en: "Interrupted, waiting for Host", mark: "hand" },
   { state: "failed", lead: true, zh: "失败，等待 Lead", en: "Failed, waiting for Lead", mark: "hand" },
-  { state: "cancelled", lead: true, zh: "已取消，等待 Lead", en: "Cancelled, waiting for Lead", mark: "hand" },
-  { state: "concluded", conclusion: "failed", lead: false, zh: "失败", en: "Failed", mark: "fail" },
-  { state: "concluded", conclusion: "cancelled", lead: false, zh: "已结束", en: "Ended", mark: "idle" },
+  { state: "interrupted", lead: true, zh: "已打断，等待 Lead", en: "Interrupted, waiting for Lead", mark: "hand" },
+  { state: "cancelled", cancellation: "failed", lead: false, zh: "失败", en: "Failed", mark: "fail" },
+  { state: "cancelled", cancellation: "interrupted", lead: false, zh: "已取消", en: "Cancelled", mark: "idle" },
 ] as const;
-const activeCases = (["failed", "cancelled"] as const).flatMap(state => [
+const activeCases = (["failed", "interrupted", "cancelled"] as const).flatMap(state => [
   { state, taskState: "queued", lead: false, zh: "排队", en: "Queued", mark: "idle" },
   { state, taskState: "running", lead: false, zh: "进行中", en: "Running", mark: "live" },
   { state, taskState: "cancelling", lead: false, zh: "正在停止", en: "Stopping", mark: "live" },
   { state, taskState: "reconciliation-needed", lead: false, zh: "结束未确认", en: "Stop not confirmed", mark: "live" },
 ]);
 const allCases = [...cases, ...activeCases];
-const taskReadOnly = allCases.filter(entry => entry.state !== "concluded" && !entry.lead);
+const taskReadOnly = allCases.filter(entry => !entry.lead && !(entry.state === "cancelled" && "cancellation" in entry && entry.cancellation === "failed"));
 
 for (const language of ["zh", "en"] as const) describe(`micro task state in ${language}`, () => {
   it.each([...allCases.map(entry => ({ ...entry, loaded: true })), ...taskReadOnly.map(entry => ({ ...entry, loaded: false }))])("$state, task=$taskState, Lead-owned=$lead, workflow loaded=$loaded", async entry => {
@@ -33,12 +33,12 @@ for (const language of ["zh", "en"] as const) describe(`micro task state in ${la
     const record = task({ task: " ", state: "taskState" in entry ? entry.taskState : entry.state, workflow: { ...task().workflow, state: entry.state, title: null },
       lineage: { ...task().lineage, kind: "micro-task", parentRunId: null,
         rootLeadRunId: entry.lead ? "lead-1" : null } });
-    const conclusion = "conclusion" in entry ? {
-      conclusionId: "conclusion-1", executionStatus: entry.conclusion, note: null, reason: null,
+    const cancellation = "cancellation" in entry ? {
+      cancellationId: "cancellation-1", executionStatus: entry.cancellation, note: null, reason: null,
       artifactId: null, attemptId: "att-2", actor: HOST, createdAt: at("11:05"),
     } : null;
     const view = render(<TooltipProvider><Header view={parseTask(record, "m1")}
-      workflow={entry.loaded ? workflow({ state: entry.state, hostConclusion: conclusion }) : null}
+      workflow={entry.loaded ? workflow({ state: entry.state, cancellation }) : null}
       endMs={Date.parse(at("11:05"))}
       error="" busy={false} onRefresh={() => {}} onOpenRun={vi.fn()} onBack={() => {}}/></TooltipProvider>);
     const status = view.container.querySelector("[data-slot=detail-status]")!;
@@ -52,7 +52,7 @@ for (const language of ["zh", "en"] as const) describe(`micro task state in ${la
     }
     expect(status.classList.contains("text-fail")).toBe(entry.mark === "fail");
     expect(status.classList.contains("text-hand")).toBe(entry.mark === "hand" || entry.mark === "review");
-    expect(screen.queryByRole("button", { name: /续做|结束|continue|conclude/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /继续|打断|取消|continue|interrupt|cancel/i })).toBeNull();
   });
 
   it("explains the recorded queue blocker and names the full model service when it is full", async () => {

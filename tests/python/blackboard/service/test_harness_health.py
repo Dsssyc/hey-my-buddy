@@ -63,34 +63,48 @@ class HarnessHealthTests(BoardTestCase):
         self.assertEqual(len(self.refreshed), 1)
 
     def test_remote_health_refuses_path_configuration_and_redacts_ingested_records(self):
+        from hey_my_buddy.protocol.node_control import catalog_snapshot_digest
+
         remote_id = "00000000-0000-4000-8000-000000000046"
         with self.board.db.write() as db:
             db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
                        " VALUES(?,'remote','test','test','now','now')", (remote_id,))
         candidate = {"path": "/native/codex", "source": "path", "status": "ready", "reason": None}
-        discovery = {**self.discovered, "candidates": [candidate], "lastProbe": {"candidates": [candidate]},
-                     "fingerprint": {"path": candidate["path"]}, "locationFingerprint": "opaque",
-                     "nodeCandidates": [candidate], "manualPath": candidate["path"]}
+        redacted = {"source": "path", "status": "ready", "reason": None}
+
+        def snapshot(health):
+            facts = {"harnesses": [health], "catalogCurrent": [], "modelServices": [], "buddies": []}
+            return {**facts, "catalogDigest": catalog_snapshot_digest(facts)}
+
+        ready_snapshot = snapshot({
+            "harness": "codex", "status": "ready", "version": "1.0", "source": "common", "reason": None,
+            "candidates": [candidate],
+            "lastProbe": {"status": "complete", "reason": None, "candidates": [candidate]},
+        })
+        retained_snapshot = snapshot({
+            "harness": "codex", "status": "ready", "version": "1.0", "source": "common", "reason": None,
+            "candidates": [candidate],
+            "lastProbe": {"status": "unknown", "reason": probe_reason("probe-failed"), "candidates": []},
+        })
         remote = Mock()
-        remote.discover.side_effect = [{"discovery": discovery},
-                                       {"discovery": discovery | {"status": "unknown"}}]
+        remote.refresh_harnesses.side_effect = [ready_snapshot, retained_snapshot]
         remote_health = HarnessHealth(self.board, nodes=Mock(get=Mock(return_value=remote)))
         for path in (candidate["path"], None):
             with self.assertRaises(BoardError) as refused:
                 remote_health.set_path("codex", path, node_id=remote_id)
             self.assertEqual(refused.exception.code, "REMOTE_HARNESS_PATH_FORBIDDEN")
-        remote.discover.assert_not_called()
+        remote.refresh_harnesses.assert_not_called()
 
         ready = remote_health.refresh("codex", node_id=remote_id, force=True)
-        remote.discover.assert_called_once_with("codex", refresh=True, include_catalog=False)
+        remote.refresh_harnesses.assert_called_once_with(["codex"])
         retained = remote_health.refresh("codex", node_id=remote_id, force=True)
-        redacted = {"source": "path", "status": "ready", "reason": None}
         for record in (ready, retained):
             self.assertEqual((record["nodeId"], record["status"], record["candidates"]),
                              (remote_id, "ready", [redacted]))
             self.assertTrue({"executable", "command", "manualPath", "fingerprint",
                              "locationFingerprint", "nodeCandidates"}.isdisjoint(record))
-        self.assertEqual(retained["lastProbe"]["candidates"], [redacted])
+        self.assertEqual(retained["lastProbe"]["status"], "unknown")
+        self.assertEqual(ready["lastProbe"]["candidates"], [redacted])
         with self.board.db.read() as db:
             manual, content = db.execute(
                 "SELECT manual_path,record_json FROM harness_health WHERE node_id=?", (remote_id,)

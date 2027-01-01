@@ -22,8 +22,9 @@ class LeadOwnedTests(WorkflowTestCase):
         second_scope=board.store.workflow.resolve_credential(second["agentCredential"])
         with board.store.db.read() as connection:
             task=connection.execute("SELECT * FROM tasks WHERE task_id=?",(child["runId"],)).fetchone()
-            key, node_id=connection.execute("SELECT creation_key,target_node_id FROM workflow_runs WHERE run_id=?",(child["runId"],)).fetchone()
-        admission={"spec":json.loads(task["spec_json"]),"creationKey":key,"targetNodeId":node_id,"lead":first_scope}
+            key, node_id, execution_workspace=connection.execute("SELECT creation_key,target_node_id,execution_workspace_json FROM workflow_runs WHERE run_id=?",(child["runId"],)).fetchone()
+        admission={"spec":json.loads(task["spec_json"]),"creationKey":key,"targetNodeId":node_id,"lead":first_scope,
+                   "executionWorkspace":json.loads(execution_workspace)}
         replay=board.store.task_submit({"requestId":task["request_id"]},micro_task=admission)
         self.assertTrue(replay["duplicate"])
         head=board.store.head()
@@ -126,7 +127,7 @@ class LeadOwnedTests(WorkflowTestCase):
         second_page = board.call("task_list", {"credential": second_claim["agentCredential"]})
         self.assertEqual([row["runId"] for row in second_page["runs"]], [foreign["runId"]])
         for operation, params in (("workflow_get", {"runId": foreign["runId"]}),
-                                  ("workflow_cancel", {"runId": foreign["runId"]}),
+                                  ("workflow_interrupt", {"runId": foreign["runId"]}),
                                   ("workflow_continue", {"runId": foreign["runId"], "input": "foreign"})):
             with self.subTest(operation=operation), self.assertRaises(BoardError) as raised:
                 board.call(operation, {**params, **credential})
@@ -167,7 +168,7 @@ class LeadOwnedTests(WorkflowTestCase):
         for operation, packet in (("workflow_get", {"runId": foreign["runId"]}),
                                   ("task_get", {"runId": foreign["runId"]}),
                                   ("task_get", {"taskId": foreign["runId"]}),
-                                  ("workflow_cancel", {"runId": foreign["runId"]})):
+                                  ("workflow_interrupt", {"runId": foreign["runId"]})):
             with self.subTest(operation=operation, packet=packet), self.assertRaises(BoardError) as raised:
                 board.call(operation, {**packet, "credential": claim["agentCredential"]})
             self.assertEqual(raised.exception.code, "FORBIDDEN")
@@ -184,7 +185,7 @@ class LeadOwnedTests(WorkflowTestCase):
             self.assertEqual(caught.exception.code, "FORBIDDEN")
         for credential in ("invalid-credential", ""):
             with self.subTest(credential=credential), self.assertRaises(BoardError) as caught:
-                board.call("workflow_cancel", {"runId": ordinary["runId"], "credential": credential})
+                board.call("workflow_interrupt", {"runId": ordinary["runId"], "credential": credential})
             self.assertEqual(caught.exception.code, "UNAUTHORIZED")
         self.assertEqual(board.call("workflow_get", {"runId": ordinary["runId"]})["state"], "executing")
 
@@ -231,18 +232,18 @@ class LeadOwnedTests(WorkflowTestCase):
         delivered = board.call("workflow_get", {"runId": child["runId"], **credential})
         self.assertEqual(self.accept_run(board, delivered, **credential)["state"], "accepted")
 
-        ended = self.owned(board, claim, "concluded")
+        ended = self.owned(board, claim, "cancelled")
         ended, _ = self.finish_owned(board, ended)
-        concluded = board.call("workflow_conclude", {"runId": ended["runId"],
+        concluded = board.call("workflow_cancel", {"runId": ended["runId"],
                                                       "artifactId": ended["finalArtifactId"],
                                                       "note": "Observed outcome", **credential})
-        self.assertEqual(concluded["state"], "concluded")
+        self.assertEqual(concluded["state"], "cancelled")
 
-        cancelled = self.owned(board, claim, "cancelled")
+        cancelled = self.owned(board, claim, "interruptible")
         self.claim(board, "w2", claim_request_id="cancel-running", run_id=cancelled["runId"])
-        stopped = board.call("workflow_cancel", {"runId": cancelled["runId"],
+        stopped = board.call("workflow_interrupt", {"runId": cancelled["runId"],
                                                  "note": "Lead stopped owned work", **credential})
-        self.assertEqual(stopped["state"], "cancelled")
+        self.assertEqual(stopped["state"], "executing")
         attempt = board.call("task_get", {"runId": cancelled["runId"]})["task"]["selectedAttempt"]
         self.assertEqual(attempt["stopInitiator"], "lead")
         self.assertTrue(attempt["cancelRequested"])
@@ -267,14 +268,15 @@ class LeadOwnedTests(WorkflowTestCase):
         lead, claim = self.lead(board)
         child = self.owned(board, claim)
         original = child["leadOwnership"]
-        self.finish_turn(board, {"claim": claim})
+        self.finish_turn(board, {"claim": claim}, outcome={"disposition":"waiting", "summary":"Wait for child",
+                        "needed": None})
         with self.assertRaises(BoardError) as caught:
             board.call("workflow_get", {"runId": child["runId"], "credential": claim["agentCredential"]})
         self.assertEqual(caught.exception.code, "UNAUTHORIZED")
-        self.continue_run(board, board.call("workflow_get", {"runId": lead["runId"]}))
+        self.finish_owned(board, child, disposition="attention")
         replacement = self.claim(board, claim_request_id="lead-next", run_id=lead["runId"])["claim"]
         self.assertNotEqual(replacement["turn"]["turnId"], original["leadTurnId"])
-        stopped = board.call("workflow_cancel", {"runId": child["runId"],
+        stopped = board.call("workflow_cancel", {"runId": child["runId"], "note": "Close older work",
                                                  "credential": replacement["agentCredential"]})
         self.assertEqual(stopped["state"], "cancelled")
         self.assertEqual(board.call("workflow_get", {"runId": child["runId"]})["leadOwnership"], original)

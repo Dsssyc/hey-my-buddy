@@ -46,19 +46,32 @@ const turn = { turnId: "t1", turnIndex: 1, attemptId: "a1", expectedSeconds: 180
 const reply = (overrides: Record<string, unknown> = {}) => ({
   executionTarget: LOCAL_TARGET, runId: "m1", state: "executing", checkout: "worktree", project: { kind: "git" }, buddy: null, delegationAuthority: false, routing: null,
   turns: [], currentTurn: null, activeRequest: null, requests: [], counts: { turns: 0, openRequests: 0 }, ownedMicroTasks: [], workspaceConflicts: [], artifacts: [], integrations: [],
-  finalArtifactId: null, hostConclusion: null, shutdown: null, workspace: null, task: { revision: 3 }, ...overrides,
+  finalArtifactId: null, cancellation: null, interruption: null, shutdown: null, workspace: null, task: { revision: 3 }, ...overrides,
 });
 
 describe("the compact collaboration record", () => {
-  it("reads a system request and an automatic conclusion with null authored text", () => {
+  it.each(["existing", "worktree", "none", "scratch", "macro"])("reads checkout %s on the micro task and its turn", checkout => {
+    const parsed = parseWorkflow(reply({ checkout, turns: [{ ...turn, checkout }] }), "m1");
+    expect(parsed.checkout).toBe(checkout);
+    expect(parsed.turns[0].checkout).toBe(checkout);
+  });
+
+  it("refuses an unknown checkout on the micro task and its turn", () => {
+    expect(() => parseWorkflow(reply({ checkout: "remote" }), "m1")).toThrow(ApiError);
+    expect(() => parseWorkflow(reply({ turns: [{ ...turn, checkout: "remote" }] }), "m1")).toThrow(ApiError);
+  });
+
+  it("reads a system request, a cancellation and an interrupt request with null authored text", () => {
     const reason = { code: "lead.result-refused", params: { disposition: "completed", unfinished: [{ runId: "child", state: "executing" }], total: 1 } };
-    const conclusion = { conclusionId: "c", executionStatus: "failed", note: null, reason: { code: "lead.owned-concluded", params: { leadRunId: "lead" } },
+    const cancellation = { cancellationId: "c", executionStatus: "failed", note: null, reason: { code: "lead.owned-cancelled", params: { leadRunId: "lead" } },
       artifactId: null, attemptId: null, actor: HOST, createdAt: "t" };
+    const interruption = { eventId: 4, actor: null, note: null };
     const parsed = parseWorkflow(reply({ activeRequest: { requestId: "r", kind: "attention", state: "open", createdAt: "t", decidedAt: null,
-      routing: false, summary: null, reason, attempted: null, neededWork: [], expectedArtifacts: [], acceptance: null, preparationError: null },
-      hostConclusion: conclusion }), "m1");
+      routing: false, summary: null, reason, preparationError: null },
+      cancellation, interruption }), "m1");
     expect(parsed.activeRequest).toMatchObject({ summary: null, reason });
-    expect(parsed.hostConclusion).toEqual({ ...conclusion, actor: { role: "host" } });
+    expect(parsed.cancellation).toEqual({ ...cancellation, actor: { role: "host" } });
+    expect(parsed.interruption).toEqual(interruption);
   });
   it("belongs to the run asked for, with a revision", () => {
     expect(parseWorkflow(reply(), "m1")).toMatchObject({ runId: "m1", taskRevision: 3, delegationAuthority: false, counts: { turns: 0, openRequests: 0 } });
@@ -101,18 +114,28 @@ describe("the compact collaboration record", () => {
   it("reads a current turn that has returned nothing yet, and the routing bounds of the current route", () => {
     const parsed = parseWorkflow(reply({ currentTurn: turn, routing: { status: "completed", decisionId: "d1", source: "single-candidate",
       constraints: { harness: "dsh" }, requiredCapabilities: ["execution:dsh"], routingBasis: { candidateCount: 1, excludedBuddies: [{ harness: "dsh", provider: "p", model: "m", effort: "off", note: "排除低强度" }], overloadedModelServices: [], coolingBuddies: [] } } }), "m1");
-    expect(parsed.currentTurn).toMatchObject({ summary: null, remaining: [] });
+    expect(parsed.currentTurn).toMatchObject({ summary: null, needed: null });
     expect(parsed.routing?.basis).toEqual({ constraints: { harness: "dsh" }, requiredCapabilities: ["execution:dsh"], candidateCount: 1,
       excluded: [{ buddy: { harness: "dsh", provider: "p", model: "m", effort: "off" }, note: "排除低强度" }], overloadedModelServices: [], cooling: [], preferences: [] });
   });
 
-  it("refuses a Host conclusion without its actor, and an actor that is not one", () => {
-    const conclusion = { conclusionId: "c", attemptId: null, executionStatus: "failed", note: "n", artifactId: null,
+  it("reads an attention report and the separate Host action from the current turn", () => {
+    const report = { ...turn, disposition: "attention", summary: "## 检查\n\n已核对范围。", needed: "请决定是否扩大范围" };
+    const parsed = parseWorkflow(reply({ currentTurn: report, activeRequest: { requestId: "r", state: "open", createdAt: "t",
+      decidedAt: null, routing: false, summary: report.needed, reason: null, preparationError: null } }), "m1");
+    expect(parsed.currentTurn).toMatchObject({ disposition: "attention", summary: report.summary, needed: report.needed });
+    expect(parsed.activeRequest?.summary).toBe(report.needed);
+    expect(parsed.activeRequest).not.toHaveProperty("neededWork");
+  });
+
+  it("refuses a cancellation without its actor, and an actor that is not one", () => {
+    const cancellation = { cancellationId: "c", attemptId: null, executionStatus: "failed", note: "n", artifactId: null,
       actor: { role: "host" }, createdAt: "t" };
-    expect(parseWorkflow(reply({ hostConclusion: conclusion }), "m1").hostConclusion?.actor).toEqual({ role: "host" });
+    expect(parseWorkflow(reply({ cancellation }), "m1").cancellation?.actor).toEqual({ role: "host" });
     for (const actor of [null, { role: "robot", id: "x" }, { role: "lead" }]) {
-      expect(() => parseWorkflow(reply({ hostConclusion: { ...conclusion, actor } }), "m1")).toThrow(ApiError);
+      expect(() => parseWorkflow(reply({ cancellation: { ...cancellation, actor } }), "m1")).toThrow(ApiError);
     }
+    expect(() => parseWorkflow(reply({ interruption: { eventId: "4", actor: null, note: null } }), "m1")).toThrow(ApiError);
   });
 
   it("reads an integration that needed none, with no target, and one that was verified", () => {
@@ -127,14 +150,14 @@ describe("the compact collaboration record", () => {
 });
 
 describe("the audit", () => {
-  const result = { ...turn, summary: "结果", remaining: ["还差一项"] };
+  const result = { ...turn, summary: "结果\n\n还差一项", needed: null };
   const entry = { decisionId: "d1", status: "completed", source: "single-candidate", selectedBuddy: { nodeId: "node-local", nodeAlias: "local", harness: "dsh", provider: "p", model: "m", effort: "off", alias: "研究员" },
     routerBuddy: null, routerIndex: null, exploration: { quota: false, reselected: false, preferredBuddyId: null }, routingMode: "review", reason: null, note: null };
-  const audit = { runId: "m1", audit: { turns: [result], continuations: [], requests: [], hostConclusions: [] }, routingHistory: { entries: [entry], nextCursor: 12, total: 40 } };
+  const audit = { runId: "m1", audit: { turns: [result], continuations: [], requests: [], cancellations: [], cancellationsTruncated: false }, routingHistory: { entries: [entry], nextCursor: 12, total: 40 } };
 
   it("carries every turn with its result, the Host's inputs, the requests and the first page of the routes", () => {
     const parsed = parseAudit(audit, "m1");
-    expect(parsed.audit.turns[0]).toMatchObject({ turnId: "t1", attemptId: "a1", summary: "结果", remaining: ["还差一项"] });
+    expect(parsed.audit.turns[0]).toMatchObject({ turnId: "t1", attemptId: "a1", summary: "结果\n\n还差一项", needed: null });
     expect(parsed.routing.entries).toEqual([{ decisionId: "d1", status: "completed", source: "single-candidate", routerBuddy: null, routerIndex: null, exploration: { quota: false, reselected: false, preferredBuddyId: null }, routingMode: "review", reason: null, note: null,
       selectedBuddy: { nodeId: "node-local", nodeAlias: "local", harness: "dsh", provider: "p", model: "m", effort: "off", alias: "研究员" } }]);
     expect(parsed.routing.nextCursor).toBe(12);
@@ -150,8 +173,8 @@ describe("the audit", () => {
   });
 
   it("reads a turn that has returned nothing as one with no result yet", () => {
-    const { summary: _summary, remaining: _remaining, ...bare } = result;
-    expect(parseAudit({ ...audit, audit: { ...audit.audit, turns: [bare] } }, "m1").audit.turns[0]).toMatchObject({ summary: null, remaining: [] });
+    const { summary: _summary, needed: _needed, ...bare } = result;
+    expect(parseAudit({ ...audit, audit: { ...audit.audit, turns: [bare] } }, "m1").audit.turns[0]).toMatchObject({ summary: null, needed: null });
   });
 
   it("reads legacy, standalone and combined workspace resolutions", () => {
@@ -288,7 +311,7 @@ describe("the task view", () => {
     const view = parseTask(task(), "m1");
     expect(view.task.task).toContain("实现微任务详情");
     expect(view).toMatchObject({ updatedAt: "2026-09-26T11:00:00Z", lead: false });
-    expect(view.attempt).toMatchObject({ attemptId: "att-2", active: false, overdue: false, possiblyStuck: false, activity: null, ending: null });
+    expect(view.attempt).toMatchObject({ attemptId: "att-2", active: false, possiblyStuck: false, activity: null, ending: null });
     expect(() => parseTask(task({ runId: "other" }), "m1")).toThrow(ApiError);
     for (const key of ["task", "state", "cwd", "createdAt", "updatedAt", "lineage"]) {
       expect(() => parseTask({ ...task(), [key]: undefined }, "m1"), key).toThrow(ApiError);
@@ -311,13 +334,13 @@ describe("the task view", () => {
   });
 
   it("reads the reminders and the activity of the attempt that runs now, and of no other", () => {
-    const reminders = { overdue: true, possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false };
+    const reminders = { possiblyStuck: true, lastNativeEventAt: null, toolInProgress: false };
     const activity = { phase: "tool-running", observedAt: "t", toolName: "bash", counts: { modelTurns: 4, toolCalls: 9 }, lastToolActivityAt: "t", lastNativeActivityAt: "t", eventSeq: 7 };
     const running = parseTask(task({ state: "running", activeAttemptId: "att-2", activity, selectedAttempt: attempt({ reminders }) }), "m1").attempt!;
-    expect(running).toMatchObject({ active: true, overdue: true, possiblyStuck: true });
+    expect(running).toMatchObject({ active: true, possiblyStuck: true });
     expect(running.activity).toEqual({ phase: "tool-running", observedAt: "t", toolName: "bash", modelTurns: 4, toolCalls: 9, basis: "tool" });
     const idle = parseTask(task({ state: "completed", activeAttemptId: null, activity, selectedAttempt: attempt({ reminders }) }), "m1").attempt!;
-    expect(idle).toMatchObject({ active: false, overdue: false, possiblyStuck: false, activity: null });
+    expect(idle).toMatchObject({ active: false, possiblyStuck: false, activity: null });
   });
 
   it("keeps only the activity's own keys: no prompt, no tool arguments", () => {
@@ -352,6 +375,9 @@ describe("the task view", () => {
     expect(overloaded).toMatchObject({ cause: "harness-error", rejectionCode: "overloaded" });
     // A stop with no recorded initiator is unknown, never a person.
     expect(parseTask(task({ state: "cancelled", selectedAttempt: attempt({ result: { terminationReason: "unknown-stop" } }) }), "m1").attempt!.ending).toMatchObject({ stoppedBy: "unknown" });
+    const remoteStopped = parseTask(task({ state: "cancelled",
+      selectedAttempt: attempt({ stopInitiator: "node-owner", result: { terminationReason: "node-owner-stop" } }) }), "m1").attempt!.ending;
+    expect(remoteStopped).toEqual({ cause: "node-owner-stop", stoppedBy: "node-owner", actor: null, note: null, rejectionCode: null });
     expect(() => parseTask(task({ state: "failed", providerRejection: { code: "blocked" } }), "m1")).toThrow(ApiError);
   });
 

@@ -32,6 +32,10 @@ def linked(path: Path) -> bool:
         metadata = native_path(path).lstat()
     except FileNotFoundError:
         return False
+    return _linked(metadata)
+
+
+def _linked(metadata: os.stat_result) -> bool:
     return (stat.S_ISLNK(metadata.st_mode)
             or bool(getattr(metadata, 'st_file_attributes', 0) & _REPARSE_POINT))
 
@@ -45,6 +49,19 @@ def _absolute(path: Path) -> Path:
     if '..' in path.parts:
         raise BoardError('PRIVATE_PATH_UNSAFE', 'Private path contains a parent traversal', path=str(path))
     return path
+
+
+def directory_chain(path: Path) -> bool:
+    """Check every component without stepping through a link or reparse point."""
+    path = _absolute(path)
+    for component in (*reversed(path.parents), path):
+        try:
+            metadata = native_path(component).lstat()
+        except FileNotFoundError:
+            return False
+        if _linked(metadata) or not stat.S_ISDIR(metadata.st_mode):
+            raise BoardError("PRIVATE_PATH_UNSAFE", "Directory chain is unsafe", path=str(component))
+    return True
 
 
 def open_regular_fd(path: Path, flags: int, mode: int = 0o600) -> int:
@@ -157,16 +174,84 @@ def make_temporary_dir(*, prefix: str, directory: Path) -> Path:
     return path
 
 
+def _open_tree_directory(name: Path | str, parent_fd: int | None) -> int:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        return os.open(name, flags, dir_fd=parent_fd)
+    except PermissionError:
+        mode = os.lstat(name, dir_fd=parent_fd).st_mode
+        if not stat.S_ISDIR(mode) or mode & 0o700 == 0o700:
+            raise
+        if hasattr(os, 'O_PATH'):
+            # Linux can pin an inaccessible directory without opening it for read.
+            # Python 3.12 can chmod that handle through procfs.
+            handle = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+            try:
+                mode = os.fstat(handle).st_mode
+                os.chmod(f'/proc/self/fd/{handle}', stat.S_IMODE(mode) | 0o700)
+            finally:
+                os.close(handle)
+        else:
+            os.chmod(name, stat.S_IMODE(mode) | 0o700, dir_fd=parent_fd, follow_symlinks=False)
+        return os.open(name, flags, dir_fd=parent_fd)
+
+
+def _prune_posix_tree(directory: Path, keep: frozenset[Path], parent_fd: int | None = None) -> bool:
+    name = directory if parent_fd is None else directory.name
+    fd = _open_tree_directory(name, parent_fd)
+    try:
+        def in_directory(operation, *args, **kwargs):
+            try:
+                return operation(*args, **kwargs)
+            except PermissionError:
+                mode = os.fstat(fd).st_mode
+                if mode & 0o700 == 0o700:
+                    raise
+                os.fchmod(fd, stat.S_IMODE(mode) | 0o700)
+                return operation(*args, **kwargs)
+
+        def child_names():
+            with os.scandir(fd) as entries:
+                return [entry.name for entry in entries]
+
+        retained = False
+        for name in in_directory(child_names):
+            child = directory / name
+            mode = in_directory(os.lstat, name, dir_fd=fd).st_mode
+            if not stat.S_ISLNK(mode) and child in keep:
+                retained = True
+            elif stat.S_ISDIR(mode):
+                if _prune_posix_tree(child, keep, fd):
+                    in_directory(os.rmdir, name, dir_fd=fd)
+                else:
+                    retained = True
+            else:
+                in_directory(os.unlink, name, dir_fd=fd)
+        return not retained
+    finally:
+        os.close(fd)
+
+
 def remove_tree(path: Path, *, keep: frozenset[Path] = frozenset()) -> bool:
     """Remove one real tree, retaining exact files or subtrees and their parents."""
     path = _absolute(path)
     keep = frozenset(_absolute(item) for item in keep)
-    if not native_path(path).exists() and not linked(path):
+    try:
+        metadata = native_path(path).lstat()
+    except FileNotFoundError:
         return False
-    if linked(path):
+    if _linked(metadata):
         raise BoardError('PRIVATE_PATH_UNSAFE', 'Refusing to remove a linked private root', path=str(path))
-    if not native_path(path).is_dir():
+    if not stat.S_ISDIR(metadata.st_mode):
         raise BoardError('PRIVATE_PATH_UNSAFE', 'Private removal target is not a directory', path=str(path))
+    if os.name != 'nt':
+        if not _prune_posix_tree(path, keep):
+            return False
+        path.rmdir()
+        return True
+
+    from .windows_files import remove_directory, unlink_regular_file
+
     def descend(directory: Path) -> bool:
         with os.scandir(native_path(directory)) as entries:
             children = [directory / entry.name for entry in entries]
@@ -182,17 +267,9 @@ def remove_tree(path: Path, *, keep: frozenset[Path] = frozenset()) -> bool:
             elif native_path(child).is_dir():
                 retained = not descend(child) or retained
             else:
-                if os.name == 'nt':
-                    from .windows_files import unlink_regular_file
-                    unlink_regular_file(child)
-                else:
-                    native_path(child).unlink()
+                unlink_regular_file(child)
         if not retained:
-            if os.name == 'nt':
-                from .windows_files import remove_directory
-                remove_directory(directory)
-            else:
-                native_path(directory).rmdir()
+            remove_directory(directory)
         return not retained
 
     return descend(path)

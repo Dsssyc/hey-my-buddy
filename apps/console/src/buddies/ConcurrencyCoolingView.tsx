@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes } from "react";
 import { cn } from "cn";
-import { ArrowDownToLine, CircleHelp, Layers, Plus } from "lucide-react";
+import { ArrowDownToLine, CircleHelp, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
+import { ScrollingTitle } from "../components/ScrollingTitle";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -26,17 +27,17 @@ import { useViewPreference } from "../view-preferences";
 import { useCooling } from "./cooling";
 import { ConcurrencyDetailPane, type ConcurrencyDrag } from "./ConcurrencyDetailPane";
 import { CoolingDetailPane } from "./CoolingDetailPane";
+import { HarnessSlot } from "./HarnessSlot";
 import { HarnessLogo } from "./HarnessLogo";
 import {
   ConcurrencyGroupForm,
   ConcurrencyMoveDialog,
   CoolingGroupCreateDialog,
   CoolingGroupDissolveDialog,
-  CoolingGroupRenameDialog,
   DEFAULT_CONCURRENCY_LIMIT,
   type ConcurrencyFields,
 } from "./LimitDialogs";
-import { CoolingTime } from "./LimitUsage";
+import { ConcurrencyUsage, CoolingTime } from "./LimitUsage";
 import { MemberPickerDialog, type PickerCandidate } from "./MemberPickerDialog";
 import {
   allModelServices,
@@ -62,11 +63,9 @@ const createReply = z.object({ groupId: nonblankString });
 
 type DialogState =
   | { kind: "concurrency-create"; members?: GroupMember[] }
-  | { kind: "concurrency-edit"; group: ConcurrencyGroup }
   | { kind: "concurrency-move"; sourceGroupId: string; members: GroupMember[] }
   | { kind: "concurrency-add"; group: ConcurrencyGroup }
   | { kind: "cooling-create"; seed?: StandaloneCooling }
-  | { kind: "cooling-rename"; group: CoolingGroup }
   | { kind: "cooling-add"; group: CoolingGroup }
   | { kind: "cooling-dissolve"; group: CoolingGroup };
 
@@ -117,6 +116,7 @@ export function ConcurrencyCoolingView({
   const target = location.target ?? null;
   const [concurrencyQuery, setConcurrencyQuery] = useState("");
   const [coolingQuery, setCoolingQuery] = useState("");
+  const [showDefaults, setShowDefaults] = useState(false);
   const [showDisabled, setShowDisabled, setShowDisabledForView] = useViewPreference("limits.showDisabled");
   const [selectedConcurrencyId, setSelectedConcurrencyId] = useState<string | null>(
     (location.limitSection ?? "concurrency") === "concurrency" ? target : null,
@@ -189,7 +189,7 @@ export function ConcurrencyCoolingView({
   // Re-resolve dialog subjects against live snapshot.
   const liveDialog = useMemo<DialogState | null>(() => {
     if (!dialog) return null;
-    if (dialog.kind === "concurrency-edit" || dialog.kind === "concurrency-add") {
+    if (dialog.kind === "concurrency-add") {
       const group = concurrencyGroups.find(item => item.groupId === dialog.group.groupId);
       return group ? { kind: dialog.kind, group } : null;
     }
@@ -205,7 +205,7 @@ export function ConcurrencyCoolingView({
       const liveMembers = dialog.members.map(item => allByKey.get(modelServiceKey(item))).filter((item): item is GroupMember => !!item);
       return liveMembers.length ? { kind: "concurrency-create", members: liveMembers } : null;
     }
-    if (dialog.kind === "cooling-rename" || dialog.kind === "cooling-add" || dialog.kind === "cooling-dissolve") {
+    if (dialog.kind === "cooling-add" || dialog.kind === "cooling-dissolve") {
       const group = coolingGroups.find(item => item.groupId === dialog.group.groupId);
       return group ? { kind: dialog.kind, group } : null;
     }
@@ -222,18 +222,24 @@ export function ConcurrencyCoolingView({
   const hasHiddenDisabled = concurrencySummaries.some(summary => !summary.isVisibleWhenEnabledOnly || summary.disabledMemberCount > 0);
   const effectiveShowDisabled = showDisabled || !hasEnabledOrActive;
 
-  const visibleConcurrencyPool = useMemo(
-    () => effectiveShowDisabled ? concurrencySummaries : concurrencySummaries.filter(summary => summary.isVisibleWhenEnabledOnly),
-    [concurrencySummaries, effectiveShowDisabled],
+  const enabledScopedConcurrency = useMemo(
+    () => effectiveShowDisabled
+      ? concurrencySummaries
+      : concurrencySummaries.filter(summary => summary.isVisibleWhenEnabledOnly || summary.group.groupId === target),
+    [concurrencySummaries, effectiveShowDisabled, target],
   );
-  const filteredConcurrency = useMemo(
-    () => concurrencyNeedle ? visibleConcurrencyPool.filter(summary => matchesGroup(summary.group, concurrencyNeedle, nodesById)) : visibleConcurrencyPool,
-    [concurrencyNeedle, nodesById, visibleConcurrencyPool],
+  const defaultGroupCount = useMemo(
+    () => enabledScopedConcurrency.filter(({ group }) => group.members.length === 1 && group.limit === null && group.active === 0).length,
+    [enabledScopedConcurrency],
   );
-  const hiddenConcurrencyMatchCount = useMemo(() => {
-    if (!concurrencyNeedle || effectiveShowDisabled) return 0;
-    return concurrencySummaries.filter(summary => !summary.isVisibleWhenEnabledOnly && matchesGroup(summary.group, concurrencyNeedle, nodesById)).length;
-  }, [concurrencyNeedle, concurrencySummaries, effectiveShowDisabled, nodesById]);
+  const filteredConcurrency = useMemo(() => {
+    if (concurrencyNeedle) return concurrencySummaries.filter(({ group }) => matchesGroup(group, concurrencyNeedle, nodesById));
+    return enabledScopedConcurrency.filter(summary => {
+      const { group } = summary;
+      return group.groupId === target || summary.isEmpty || group.members.length > 1 || group.limit !== null || group.active > 0
+        || (showDefaults && group.members.length === 1);
+    });
+  }, [concurrencyNeedle, concurrencySummaries, enabledScopedConcurrency, nodesById, showDefaults, target]);
 
   const visibleConcurrencyProviders = useMemo(() => visibleDefaultProviders(filteredConcurrency), [filteredConcurrency]);
   const featuredConcurrency = useMemo(() => filteredConcurrency.filter(summary => summary.isFeatured), [filteredConcurrency]);
@@ -330,7 +336,7 @@ export function ConcurrencyCoolingView({
       if (!reply.success) throw new ApiError("INVALID_RESPONSE", t("limits.createReply"));
       if (!activeRef.current) return;
       setConcurrencyQuery("");
-      if (fields.members?.every(member => member.enabledEffortCount === 0)) setShowDisabledForView(true);
+      if (fields.members?.length && fields.members.every(member => member.enabledEffortCount === 0)) setShowDisabledForView(true);
       setSelectedConcurrencyId(reply.data.groupId);
       if (targetRef.current) onNavigate({ view: "limits", limitSection: "concurrency" });
     };
@@ -403,12 +409,15 @@ export function ConcurrencyCoolingView({
     <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => void run(failure.retry)}>{t("limits.retry")}</Button>
   </div>;
 
-  function renderBadge(badge: ConcurrencyBadge | null) {
-    if (!badge) return null;
-    if (badge.kind === "empty") return <span className="shrink-0 text-xs text-ink3">{t("limits.concurrency.badges.empty")}</span>;
-    if (badge.kind === "crossHarness") return <span className="shrink-0 text-xs font-medium text-live tabular-nums">{t("limits.concurrency.badges.crossHarness", { n: formatNumber(badge.count) })}</span>;
-    if (badge.kind === "multiNode") return <span className="shrink-0 text-xs text-live tabular-nums">{t("limits.concurrency.badges.multiNode", { n: formatNumber(badge.count) })}</span>;
-    return <span className="shrink-0 text-xs text-live tabular-nums">{t("limits.concurrency.badges.shared", { n: formatNumber(badge.count) })}</span>;
+  function badgeText(badge: ConcurrencyBadge | null) {
+    switch (badge?.kind) {
+      case "empty": return t("limits.concurrency.badges.empty");
+      case "multiNode": return t("limits.concurrency.badges.multiNode", { n: formatNumber(badge.nodes) });
+      case "multiNodeShared": return t("limits.concurrency.badges.multiNodeShared", {
+        nodes: formatNumber(badge.nodes), count: formatNumber(badge.count),
+      });
+      case "shared": return t("limits.concurrency.badges.shared", { n: formatNumber(badge.count) });
+    }
   }
 
   function renderConcurrencyNavItem(summary: ConcurrencyGroupSummary) {
@@ -417,8 +426,6 @@ export function ConcurrencyCoolingView({
     const isSelected = selectedConcurrencySummary?.group.groupId === group.groupId;
     const isDropTarget = over === group.groupId;
     const isValidDrop = drag !== null && drag.group.groupId !== group.groupId;
-    const ratio = Math.min(group.active / Math.max(group.effectiveLimit, 1), 1) * 100;
-    const barTone = group.active >= group.effectiveLimit ? "bg-hand-mark" : "bg-live";
 
     return <button key={group.groupId} type="button" {...dropEvents(group)}
       data-slot="concurrency-group-nav" data-group-id={group.groupId} data-drop-active={isDropTarget || undefined}
@@ -428,34 +435,21 @@ export function ConcurrencyCoolingView({
         if (target && target !== group.groupId) onNavigate({ view: "limits", limitSection: "concurrency" });
       }}
       className={cn(
-        "block w-full border-l-2 border-transparent px-4 text-left outline-none transition-colors duration-150 hover:bg-sunk focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none",
-        isFeatured ? "py-2.5" : "py-2",
+        "block h-12 w-full border-l-2 border-transparent px-4 text-left outline-none transition-colors duration-150 hover:bg-sunk focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none",
         isSelected && "border-l-foreground bg-selected-row",
         isValidDrop && !isDropTarget && "hover:border-l-live/60",
         isDropTarget && "border-l-live bg-live/12 text-foreground",
         !hasEnabled && !isActive && !summary.isEmpty && "opacity-70",
       )}>
-      <span className="flex min-w-0 items-center gap-2 text-xs">
-        {harnesses.length > 0
-          ? <span className="inline-flex shrink-0 items-center gap-0.5">
-              {harnesses.slice(0, 3).map(harness => <HarnessLogo key={harness} harness={harness} className="size-4" />)}
-            </span>
-          : <Layers size={14} aria-hidden="true" className="shrink-0 text-ink3" />}
-        <span className={cn("min-w-0 flex-1 truncate", isSelected || isFeatured ? "font-medium text-foreground" : "text-foreground")}>
-          {title}
-        </span>{" "}
-        {renderBadge(badge)}
-        <span className={cn("shrink-0 text-xs tabular-nums",
-          group.active >= group.effectiveLimit ? "font-medium text-hand" : isActive ? "font-medium text-live" : "text-ink3")}>
-          {formatNumber(group.active)}/{formatNumber(group.effectiveLimit)}
+      <span className="grid min-w-0 grid-cols-[2.25rem_minmax(0,1fr)_5.25rem_3.75rem] items-center gap-x-2 text-xs">
+        <HarnessSlot harnesses={harnesses} />
+        <span className="min-w-0">
+          <ScrollingTitle text={title} trigger="row" compact className={cn("text-foreground", (isSelected || isFeatured) && "font-medium")} />
+          {subtitle && <ScrollingTitle text={subtitle} trigger="row" compact className="text-ink3" />}
         </span>
+        <span data-slot="concurrency-scope" className={cn("min-w-0 text-right leading-tight tabular-nums", badge?.kind === "empty" ? "text-ink3" : "text-live")}>{badgeText(badge)}</span>
+        <ConcurrencyUsage group={group} tight />
       </span>
-      {(subtitle || isActive) && <span className="mt-1 flex items-center gap-2 pl-6">
-        {subtitle && <span className="min-w-0 truncate text-xs text-ink3">{subtitle}</span>}
-        {isActive && <span className="h-1 min-w-0 flex-1 bg-line" aria-hidden="true">
-          <span className={cn("block h-full", barTone)} style={{ width: `${ratio}%` }} />
-        </span>}
-      </span>}
     </button>;
   }
 
@@ -530,6 +524,10 @@ export function ConcurrencyCoolingView({
           <Input type="search" value={concurrencyQuery} onChange={event => setConcurrencyQuery(event.target.value)}
             aria-label={t("limits.concurrency.search")} placeholder={t("limits.concurrency.search")}
             className="h-8 text-xs shadow-none" />
+          {defaultGroupCount > 0 && <label className="flex items-center gap-2 text-xs text-ink2">
+            <Checkbox checked={showDefaults} onCheckedChange={checked => setShowDefaults(checked === true)} />
+            {t("limits.concurrency.showDefaults", { n: formatNumber(defaultGroupCount) })}
+          </label>}
           {hasEnabledOrActive && hasHiddenDisabled && <div className="flex items-center justify-between gap-2 text-xs text-ink2">
             <label className="flex items-center gap-2">
               <Checkbox checked={showDisabled} onCheckedChange={checked => setShowDisabled(checked === true)} />
@@ -552,10 +550,8 @@ export function ConcurrencyCoolingView({
               {singleConcurrency.map(renderConcurrencyNavItem)}
             </div>}
             {!filteredConcurrency.length && <div className="space-y-2 px-4 py-6 text-center text-xs text-ink3">
-              <p>{t(hiddenConcurrencyMatchCount > 0 ? "limits.concurrency.noMatchesHidden" : concurrencyGroups.length ? "limits.concurrency.noMatches" : "limits.concurrency.empty")}</p>
-              {hiddenConcurrencyMatchCount > 0 && <Button type="button" variant="outline" size="sm" onClick={() => setShowDisabled(true)}>
-                {t("limits.concurrency.showHiddenMatches", { n: formatNumber(hiddenConcurrencyMatchCount) })}
-              </Button>}
+              <p>{t(concurrencyNeedle ? "limits.concurrency.noMatches" :
+                defaultGroupCount > 0 && !showDefaults ? "limits.concurrency.defaultsCollapsed" : "limits.concurrency.empty")}</p>
             </div>}
           </nav>
         </ScrollArea>
@@ -581,7 +577,10 @@ export function ConcurrencyCoolingView({
                 disabled={disabled}
                 showProvider={showProvider}
                 onShowDisabled={() => setShowDisabled(true)}
-                onEdit={button => open({ kind: "concurrency-edit", group: selectedConcurrencySummary.group }, button)}
+                onRename={name => void run(command("concurrency_group_update", { groupId: selectedConcurrencySummary.group.groupId, name }))}
+                onLimitChange={concurrencyLimit => void run(command("concurrency_group_update", {
+                  groupId: selectedConcurrencySummary.group.groupId, concurrencyLimit,
+                }))}
                 onDelete={() => {
                   const deletingId = selectedConcurrencySummary.group.groupId;
                   const send = command("concurrency_group_delete", { groupId: deletingId });
@@ -698,23 +697,22 @@ export function ConcurrencyCoolingView({
                     if (target && target !== group.groupId) onNavigate({ view: "limits", limitSection: "cooling" });
                   }}
                   className={cn(
-                    "block w-full border-l-2 border-transparent px-4 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-sunk focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none",
+                    "block h-12 w-full border-l-2 border-transparent px-4 text-left outline-none transition-colors duration-150 hover:bg-sunk focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none",
                     isSelected && "border-l-foreground bg-selected-row",
                   )}>
-                  <span className="flex min-w-0 items-center gap-2 text-xs">
-                    {isCooling ? <StateMark kind="hand" /> : harnesses.length > 0
-                      ? <span className="inline-flex shrink-0 items-center gap-0.5">
-                          {harnesses.slice(0, 3).map(harness => <HarnessLogo key={harness} harness={harness} className="size-4" />)}
-                        </span>
-                      : <Layers size={14} aria-hidden="true" className="shrink-0 text-ink3" />}
-                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">{group.name}</span>
-                    <span className="shrink-0 text-xs text-ink3 tabular-nums">
+                  <span className="grid min-w-0 grid-cols-[2.25rem_minmax(0,1fr)_4rem] items-center gap-x-2 text-xs">
+                    <span className="relative">
+                      <HarnessSlot harnesses={harnesses} />
+                      {isCooling && <span className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-hand-mark ring-1 ring-card" aria-hidden="true" />}
+                    </span>
+                    <span className="min-w-0">
+                      <ScrollingTitle text={group.name} trigger="row" compact className="font-medium text-foreground" />
+                      {isCooling && <CoolingTime until={group.coolingUntil!} />}
+                    </span>
+                    <span data-slot="cooling-member-count" className="text-right leading-tight text-ink3 tabular-nums">
                       {t("limits.grouping.bucketCount", { n: formatNumber(group.members.length) })}
                     </span>
                   </span>
-                  {isCooling && <span className="mt-1 block pl-6 text-xs">
-                    <CoolingTime until={group.coolingUntil!} />
-                  </span>}
                 </button>;
               })}
               {!filteredCooling.length && <p className="px-4 py-6 text-center text-xs text-ink3">{t("limits.cooling.noMatches")}</p>}
@@ -730,7 +728,7 @@ export function ConcurrencyCoolingView({
                   hasAddableMembers={totalServices > selectedCoolingSummary.group.members.length}
                   disabled={disabled}
                   showProvider={showProvider}
-                  onRename={button => open({ kind: "cooling-rename", group: selectedCoolingSummary.group }, button)}
+                  onRename={name => void run(command("cooling_group_update", { groupId: selectedCoolingSummary.group.groupId, name }))}
                   onClearCooling={() => void run(command("cooling_clear", { groupId: selectedCoolingSummary.group.groupId }))}
                   onDissolve={button => {
                     const group = selectedCoolingSummary.group;
@@ -758,7 +756,7 @@ export function ConcurrencyCoolingView({
 
     <Dialog open={active && liveDialog !== null} onOpenChange={value => { if (!value) close(); }}>
       {liveDialog && <DialogContent
-        {...(liveDialog.kind === "concurrency-edit" || liveDialog.kind === "cooling-rename" || (liveDialog.kind === "concurrency-create" && !liveDialog.members?.length) ? { "aria-describedby": undefined } : {})}
+        {...(liveDialog.kind === "concurrency-create" && !liveDialog.members?.length ? { "aria-describedby": undefined } : {})}
         className={cn(
           "max-h-[calc(100dvh-2rem)] overflow-y-auto",
           (liveDialog.kind === "concurrency-add" || liveDialog.kind === "cooling-add" || liveDialog.kind === "cooling-create") && "sm:max-w-2xl",
@@ -791,22 +789,12 @@ export function ConcurrencyCoolingView({
             members: members.map(memberPayload),
           }))} />}
 
-        {(liveDialog.kind === "concurrency-create" || liveDialog.kind === "concurrency-edit") && <ConcurrencyGroupForm
-          key={liveDialog.kind === "concurrency-edit"
-            ? `c-edit:${liveDialog.group.groupId}`
-            : `c-create:${liveDialog.members?.map(modelServiceKey).join(",") ?? "new"}`}
-          group={liveDialog.kind === "concurrency-edit" ? liveDialog.group : undefined}
-          members={liveDialog.kind === "concurrency-create" ? liveDialog.members : undefined}
-          defaultName={liveDialog.kind === "concurrency-create" && liveDialog.members?.length === 1
-            ? splitName(liveDialog.members[0], concurrencyGroups) : ""}
+        {liveDialog.kind === "concurrency-create" && <ConcurrencyGroupForm
+          key={`c-create:${liveDialog.members?.map(modelServiceKey).join(",") ?? "new"}`}
+          members={liveDialog.members}
+          defaultName={liveDialog.members?.length === 1 ? splitName(liveDialog.members[0], concurrencyGroups) : ""}
           disabled={disabled} feedback={feedback} onClose={close}
-          onSave={fields => void run(liveDialog.kind === "concurrency-edit"
-            ? command("concurrency_group_update", {
-                groupId: liveDialog.group.groupId,
-                ...(fields.name !== liveDialog.group.name ? { name: fields.name } : {}),
-                ...(fields.concurrencyLimit !== liveDialog.group.effectiveLimit ? { concurrencyLimit: fields.concurrencyLimit } : {}),
-              })
-            : createConcurrencyGroup(fields))} />}
+          onSave={fields => void run(createConcurrencyGroup(fields))} />}
 
         {liveDialog.kind === "cooling-create" && <CoolingGroupCreateDialog
           key={`k-create:${liveDialog.seed ? modelServiceKey(liveDialog.seed) : "new"}`}
@@ -816,11 +804,6 @@ export function ConcurrencyCoolingView({
           localNodeId={localNodeId} nodesById={nodesById} showProvider={showProvider}
           disabled={disabled} feedback={feedback} onClose={close}
           onSave={(name, members) => void run(createCoolingGroup(name, members))} />}
-
-        {liveDialog.kind === "cooling-rename" && <CoolingGroupRenameDialog
-          key={`k-rename:${liveDialog.group.groupId}`}
-          group={liveDialog.group} disabled={disabled} feedback={feedback} onClose={close}
-          onSave={name => void run(command("cooling_group_update", { groupId: liveDialog.group.groupId, name }))} />}
 
         {liveDialog.kind === "cooling-add" && <MemberPickerDialog
           key={`k-add:${liveDialog.group.groupId}`}

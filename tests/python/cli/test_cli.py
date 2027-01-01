@@ -25,30 +25,78 @@ class SurfaceTests(unittest.TestCase):
     def test_public_registry_has_one_canonical_host_loop(self):
         self.assertEqual(set(HOST_REQUESTS), {
             "create", "amend", "submit", "await", "get", "inquire", "continue",
-            "accept", "conclude", "cancel", "console",
+            "accept", "interrupt", "cancel", "console",
         })
         self.assertEqual(set(cli.METHODS), set(HOST_REQUESTS) | set(OPERATIONS_REQUESTS) | set(ROLE_REQUESTS))
-        self.assertEqual(set(transport.METHOD_MAP), set(cli.METHODS) - {"await", "install", "paths", "node-init", "node-run", "node-rotate-key"})
-        for retired in ("decide", "takeover", "reclaim", "goal-amend", "scope-amend",
+        self.assertEqual(set(transport.METHOD_MAP),
+                         set(cli.METHODS) - {"await", "install", "paths", "c4-install", "bridge", "autostart"})
+        for retired in ("conclude", "decide", "takeover", "reclaim", "goal-amend", "scope-amend",
                         "workspace-resolve", "status", "result", "events", "wait", "watch",
                         "execution-retry", "execution-acknowledge", "wait-capacity"):
             with self.subTest(retired=retired):
                 self.assertNotIn(retired, cli.METHODS)
                 self.assertNotIn(retired, transport.METHOD_MAP)
 
-    def test_node_initialization_and_rotation_do_not_start_the_board(self):
-        from uuid import uuid4
-        with tempfile.TemporaryDirectory() as root, mock.patch.object(cli, "_call_service") as call:
-            board_id = str(uuid4())
-            params = {"stateDir": str(Path(root).resolve() / "node"), "boardId": board_id}
-            status, first = invoke("node-init", params | {"nodeName": "laptop"})
-            self.assertEqual(status, 0, first)
-            status, rotated = invoke("node-rotate-key", params)
-            self.assertEqual(status, 0, rotated)
-            self.assertEqual(first["nodeId"], rotated["nodeId"])
-            self.assertRegex(rotated["token"], r"^[0-9a-f]{64}$")
-            self.assertNotEqual(first["token"], rotated["token"])
-            call.assert_not_called()
+    def test_independent_node_commands_are_absent(self):
+        for command in ("node-init", "node-run", "node-rotate-key", "node-stop"):
+            self.assertNotIn(command, cli.METHODS)
+
+    def test_c4_status_is_local_and_does_not_contact_the_service(self):
+        with mock.patch("hey_my_buddy.install.c4_install.status", return_value={"available": False}) as status, \
+                mock.patch.object(cli, "_call_service", side_effect=AssertionError("must not call")):
+            code, result = invoke("c4-install", {"action": "status"})
+        self.assertEqual(code, 0)
+        self.assertFalse(result["available"])
+        status.assert_called_once_with()
+
+    def test_bridge_status_is_local_and_never_creates_a_board(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(cli, 'get_state_dir', return_value=Path(directory)), \
+                mock.patch.object(cli, '_call_service', side_effect=AssertionError('must not call')):
+            code, result = invoke('bridge', {'action': 'status'})
+            self.assertEqual(code, 0)
+            self.assertEqual(result['state'], 'stopped')
+            self.assertFalse((Path(directory) / 'board.sqlite3').exists())
+
+    def test_autostart_validates_local_requests_and_refuses_execution_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "absent-state"
+            with mock.patch.object(cli, "get_state_dir", return_value=state), \
+                    mock.patch.object(cli, "_call_service", side_effect=AssertionError("must not call")), \
+                    mock.patch("hey_my_buddy.install.autostart.status", return_value={"supported": False}) as status, \
+                    mock.patch("hey_my_buddy.install.autostart.enable", return_value={"enabled": True}) as enable, \
+                    mock.patch("hey_my_buddy.install.autostart.disable", return_value={"enabled": False}) as disable:
+                self.assertEqual(invoke("autostart", {})[0], 0)
+                status.assert_called_once_with(state_dir=state, backend=None)
+                for action, call, expected in (("enable", enable, True), ("disable", disable, False)):
+                    code, result = invoke("autostart", {"action": action})
+                    self.assertEqual((code, result["enabled"]), (0, expected))
+                    call.assert_called_once_with(state_dir=state, backend=None)
+                for params in ({"action": "restart"}, {"action": 1}, {"enabled": True}):
+                    code, result = invoke("autostart", params)
+                    self.assertEqual((code, result["error"]["code"]), (1, "INVALID_ARGUMENT"))
+                document = {"token": "private", "stateDir": str(state), "taskId": "worker"}
+                code, result = invoke("autostart", {}, document=document)
+                self.assertEqual((code, result["error"]["code"]), (1, "FORBIDDEN"))
+                status.assert_called_once()
+                self.assertFalse(state.exists())
+
+    def test_mesh_operations_are_owner_commands(self):
+        operations = {"mesh-configure", "mesh-invite", "mesh-invite-revoke", "mesh-pair",
+                      "inbound-list", "inbound-stop", "inbound-revoke"}
+        self.assertLessEqual(operations, set(OPERATIONS_REQUESTS))
+        for retired in ("mesh-link", "mesh-join", "mesh-complete", "mesh-requests",
+                        "mesh-approve", "mesh-reject", "mesh-discover"):
+            self.assertNotIn(retired, OPERATIONS_REQUESTS)
+            self.assertNotIn(retired, cli.METHODS)
+            self.assertNotIn(retired, transport.METHOD_MAP)
+        document = {"token": "private", "stateDir": "/private/board", "taskId": "worker"}
+        with mock.patch.object(cli, "_call_service", side_effect=AssertionError("must not call")):
+            for operation in operations:
+                with self.subTest(operation=operation):
+                    status, result = invoke(operation, {}, document=document)
+                    self.assertEqual(status, 1)
+                    self.assertEqual(result["error"]["code"], "FORBIDDEN")
 
     def test_private_observation_routes_do_not_become_cli_methods(self):
         self.assertEqual(transport.INTERNAL_METHOD_MAP["task_observe"], "task_observe")
@@ -96,6 +144,32 @@ class CreationRequestTests(unittest.TestCase):
         self.assertEqual(status, 0, result)
         self.assertEqual(calls, [("create", {"cwd": str(self.root), "title": "Analysis", "goal": "Compare outputs"})])
         self.assertEqual(result["actions"], ["amend", "submit", "get"])
+
+    def test_mesh_pair_sends_link_and_rejects_direction_override(self):
+        request = {"target": "hmb-pair://invitation"}
+        with mock.patch.object(cli, "_call_service", return_value={"status": "complete"}) as service:
+            status, result = invoke("mesh-pair", request)
+        self.assertEqual(status, 0, result)
+        service.assert_called_once_with("mesh-pair", request, self.root / "private-state")
+        with mock.patch.object(cli, "_call_service", side_effect=AssertionError("must not call")):
+            status, result = invoke("mesh-pair", request | {"bidirectional": True})
+        self.assertEqual((status, result["error"]["code"]), (1, "INVALID_ARGUMENT"))
+
+    def test_mesh_invite_rejects_a_mesh_toggle(self):
+        with mock.patch.object(cli, "_call_service", side_effect=AssertionError("must not call")):
+            status, result = invoke("mesh-invite", {"includeMesh": True})
+        self.assertEqual(status, 1)
+        self.assertEqual(result["error"]["code"], "INVALID_ARGUMENT")
+
+    def test_mesh_invite_direction_and_revoke_reach_service(self):
+        invite_id = '00000000-0000-4000-8000-000000000001'
+        with mock.patch.object(cli, "_call_service", return_value={"ok": True}) as service:
+            status, _ = invoke("mesh-invite", {"direction": "bidirectional"})
+            self.assertEqual(status, 0)
+            service.assert_called_with("mesh-invite", {"direction": "bidirectional"}, self.root / "private-state")
+            status, _ = invoke("mesh-invite-revoke", {"inviteId": invite_id})
+            self.assertEqual(status, 0)
+            service.assert_called_with("mesh-invite-revoke", {"inviteId": invite_id}, self.root / "private-state")
 
     def test_cooling_clear_cli_accepts_exact_service_and_group_selectors(self):
         group = {"requestId": "clear-group", "groupId": "group-id"}

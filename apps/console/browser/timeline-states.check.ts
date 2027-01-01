@@ -81,7 +81,7 @@ for (const locale of ["zh-CN", "en-US"] as const) for (const theme of ["light", 
     test("shows Lead stop actors and retains a stopping Lead until owned shutdown is confirmed", async ({ page }) => {
       const data = await timeline(page, MACRO_B);
       const zh = locale === "zh-CN";
-      const stop = zh ? "由 Lead 停止" : "Stopped by Lead";
+      const stop = zh ? "由 Lead 打断" : "Interrupted by Lead";
       const stopping = zh ? "正在停止" : "Stopping";
       expect(data.macroTask.state).toBe("host");
       expect(data.macroTask.counts.host).toBe(1);
@@ -93,11 +93,11 @@ for (const locale of ["zh-CN", "en-US"] as const) for (const theme of ["light", 
         await expect(row(page, id).locator("[data-slot=state-mark] circle")).toHaveCSS("fill", live);
       }
       for (const [id, lead] of [["preview-run-b6", "preview-run-b3"], ["preview-run-b8", "preview-run-b7"]]) {
-        const stops = data.events.filter(event => event.runId === id && event.kind === "cancel");
+        const stops = data.events.filter(event => event.runId === id && event.kind === "interrupt");
         expect(stops).toHaveLength(1);
         const event = stops[0]!;
         expect(event.actor).toEqual({ role: "lead", id: lead });
-        expect(event.eventKind).toBe("workflow.cancelled");
+        expect(event.eventKind).toBe("workflow.interrupted");
         const marker = page.locator(`[data-key="event:${event.seq}"]`);
         await expect(marker).toHaveAccessibleName(new RegExp(stop));
         await marker.focus();
@@ -115,7 +115,7 @@ for (const locale of ["zh-CN", "en-US"] as const) for (const theme of ["light", 
         await expect(pane).toContainText(stop);
         await expect(pane).toContainText(lead!);
         await expectTextUncut(pane.locator("h3, dt, dd, p"));
-        await expect(page.locator("[data-slot=detail-status]")).toHaveText(id === "preview-run-b8" ? stopping : zh ? "已取消，等待 Lead" : "Cancelled, waiting for Lead");
+        await expect(page.locator("[data-slot=detail-status]")).toHaveText(id === "preview-run-b8" ? stopping : zh ? "已打断，等待 Lead" : "Interrupted, waiting for Lead");
         await expect(page.locator("[data-slot=detail-status] [data-slot=state-mark]")).toHaveAttribute("data-kind", id === "preview-run-b8" ? "live" : "hand");
         if (id === "preview-run-b8") await expect(page.locator("[data-slot=detail-status]")).toHaveCSS("color", live);
         await expectNoSidewaysScroll(page);
@@ -130,7 +130,7 @@ for (const locale of ["zh-CN", "en-US"] as const) for (const theme of ["light", 
       await expect(page.locator("[data-slot=detail-status]")).toHaveCSS("color", live);
       await expect(page.locator("[data-slot=detail-status]")).toHaveAttribute("aria-description",
         zh ? "停止未确认 · 待核实执行 1 项" : "Stop unconfirmed · executions to verify: 1");
-      const hostStop = zh ? "由 Host 停止" : "Stopped by Host";
+      const hostStop = zh ? "由 Host 打断" : "Interrupted by Host";
       await expandDetailTimeline(page);
       await page.locator("[data-slot=detail-strip]").getByRole("button", { name: new RegExp(hostStop) }).click();
       await expect(page.locator("[data-slot=detail-pane]").getByRole("heading", { level: 3, name: hostStop, exact: true })).toBeVisible();

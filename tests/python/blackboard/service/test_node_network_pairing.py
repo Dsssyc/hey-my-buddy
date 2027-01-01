@@ -1,5 +1,6 @@
 """Board and standalone execution node management through a private c4 bridge."""
 from hashlib import sha256
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 import uuid
@@ -18,20 +20,22 @@ from c_two.error import AdmissionDenied
 
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
 from hey_my_buddy.blackboard.service.node_pool import NodePool
+from hey_my_buddy.blackboard.service.mesh_pairing import MeshPairing
 from hey_my_buddy.blackboard.store.store import BoardStore
 from hey_my_buddy.blackboard.tasks import macro_task_deletion
 from hey_my_buddy.blackboard.tasks.inquiry import NodeInquiryChannel
-from hey_my_buddy.buddy.node.cli import node_init, node_rotate_key
+from buddy.node.fixture_daemon import configure_peer
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.private_dirs import ensure_private_dir
 from hey_my_buddy.private_files import publish_bytes
-from hey_my_buddy.protocol.c4_relay import network_config_path, node_credential_path, read_private_json
+from hey_my_buddy.protocol.c4_relay import (C4RelaySupervisor, node_credential_path,
+                                            read_private_json, write_private_json)
+from hey_my_buddy.protocol.mesh_link import decode_link
 from hey_my_buddy.protocol.node_client import (
     NodeClient, NodeEndpoint, NodeTarget, attempt_binding, attempt_directory, dispatch_input_path, pull_board_input,
 )
 from hey_my_buddy.protocol.node_control import dispatch_request_digest
 from hey_my_buddy.protocol.live import InquiryPayload, LiveRequest
-from hey_my_buddy.protocol.local_node import attach_local_node
 from hey_my_buddy.protocol.transport import call_service
 from protocol.test_c4_relay import bridge, test_binary, until
 from support import BoardTestCase
@@ -48,19 +52,78 @@ class NodeNetworkPairingTests(BoardTestCase):
             result = self.call("node-list")
             self.assertEqual(len(result["nodes"]), 1)
             self.assertTrue(result["nodes"][0]["isLocal"])
-            self.assertFalse(result["network"]["configured"])
-            self.assertFalse((self.directory / "network").exists())
+            self.assertEqual(result["bridges"], [])
+            self.assertFalse((self.directory / "network/bridges.json").exists())
+
+    def test_unified_stop_preserves_an_inbound_dispatch_until_its_board_cancels(self):
+        binary = test_binary(self)
+        with bridge(self.directory, binary) as mesh, self.daemon() as process:
+            network = self.call("mesh-configure", action="add", network=mesh)
+            health = self.call("health")
+            info = health["localNode"]
+            self.assertEqual(health["pid"], info["pid"])
+            root = self.directory / "local-node"
+            for path in (root / "board-ipc", root / "node-owner.lock", self.directory / "board-input.json"):
+                self.assertFalse(path.exists(), path)
+            inbound_board = str(uuid.uuid4())
+            config_path = root / "node-config.json"
+            config = read_private_json(config_path)
+            token = "b" * 64
+            config["boards"].update({inbound_board: {"token": token, "peerNodeId": str(uuid.uuid4()),
+                "peerNodeName": "fixture", "pairedAt": "now", "state": "active", "bridgeId": network["bridgeId"]},
+                network["boardId"]: "a" * 64})
+            from hey_my_buddy.protocol.c4_relay import write_private_json
+            write_private_json(config_path, config)
+
+            def client(board, auth):
+                def endpoint():
+                    relay = read_private_json(self.directory / "network" / "bridges" / network["bridgeId"] / "relay.json")
+                    return NodeEndpoint(info["nodeId"], relay["url"], relay["ipcRoot"],
+                                        f"hmb-node-{info['nodeId']}")
+                result = NodeClient(board, {info["nodeId"]: NodeTarget(auth, endpoint)})
+                self.addCleanup(result.close)
+                return result
+
+            spoof = client(network["boardId"], "a" * 64)
+            with self.assertRaises(AdmissionDenied) as denied:
+                spoof.call("node_info", {"boardId": network["boardId"], "nodeId": info["nodeId"]})
+            self.assertEqual(denied.exception.code, 724)
+
+            inbound = client(inbound_board, token)
+            binding = {"boardId": inbound_board, "nodeId": info["nodeId"], "taskId": str(uuid.uuid4()),
+                       "attemptId": str(uuid.uuid4()), "generation": 1}
+            launch = binding | {"executionInput": {"sha256": "b" * 64, "sizeBytes": 12}, "allocationId": "ws-" + "1" * 32}
+            self.assertEqual(inbound.dispatch_attempt(launch | {
+                "ledgerId": info["ledgerId"], "requestSha256": dispatch_request_digest(launch),
+            })["status"], "accepted")
+            try:
+                stop = self.call("stop", drainSeconds=0)
+                self.assertFalse(stop["stopped"])
+                self.assertEqual(stop["unresolvedAttempts"], [])
+                self.assertEqual([row["attemptId"] for row in stop["unresolvedInboundAttempts"]],
+                                 [binding["attemptId"]])
+                self.assertIsNone(process.poll())
+                self.assertEqual(self.call("health")["pid"], health["pid"])
+                self.assertTrue(self.call("console", action="status")["running"])
+                self.assertFalse(inbound.query_attempt(binding)["cancelRequested"])
+                new_work = launch | {"attemptId": str(uuid.uuid4())}
+                self.assertEqual(inbound.dispatch_attempt(new_work | {
+                    "ledgerId": info["ledgerId"], "requestSha256": dispatch_request_digest(new_work),
+                })["status"], "busy")
+            finally:
+                inbound.call("cancel_attempt", binding | {"ledgerId": info["ledgerId"], "force": True})
+                until(lambda: inbound.query_attempt(binding)["stopped"])
+            self.assertTrue(self.call("stop", drainSeconds=1)["stopped"])
+            self.assertEqual(process.wait(timeout=15), 0)
 
     def test_node_operations_without_a_daemon_report_offline_status(self):
         board = self.board()
-        status = board.call("node_list", {})["network"]
-        self.assertFalse(status["configured"])
-        self.assertFalse(status["running"])
-        self.assertIsNone(status["url"])
+        status = board.call("node_list", {})
+        self.assertEqual(status["bridges"], [])
         node_id = str(uuid.uuid4())
         pairing = {"nodeId": node_id, "nodeName": "Remote", "relayRoute": f"hmb-node-{node_id}",
                    "nodeToken": "a" * 64, "boardId": status["boardId"]}
-        for operation, request in (("node_network", {}), ("node_pair", pairing)):
+        for operation, request in (("mesh_configure", {}), ("node_pair", pairing)):
             with self.subTest(operation=operation), self.assertRaises(BoardError) as failure:
                 board.call(operation, request)
             self.assertEqual(failure.exception.code, "C4_UNAVAILABLE")
@@ -69,7 +132,7 @@ class NodeNetworkPairingTests(BoardTestCase):
         store = self.board().store
         node_id = str(uuid.uuid4())
         route = f"hmb-node-{node_id}"
-        pairing = {"nodeId": node_id, "nodeName": "Remote", "relayRoute": route, "token": "a" * 64}
+        pairing = {"nodeId": node_id, "nodeName": "Remote", "relayRoute": route, "token": "a" * 64, "bridgeId": str(uuid.uuid4())}
         info = {"nodeName": "Remote", "platform": "test", "arch": "test", "ledgerId": str(uuid.uuid4())}
         seen = []
         cursor = store.events_read({})["head"]
@@ -89,27 +152,32 @@ class NodeNetworkPairingTests(BoardTestCase):
         self.assertEqual(seen, [
             ("node.paired", node | {"nodeAlias": "Remote", "trustState": "active"}),
             ("node.renamed", node | {"nodeAlias": "Laptop", "trustState": "active"}),
-            ("node.revoked", node | {"nodeAlias": "Laptop", "trustState": "revoked"}),
+            ("node.revoked", {"nodeId": node_id, "nodeAlias": "Remote", "trustState": "revoked",
+                              "relayRoute": None}),
         ])
+        with store.db.read() as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone())
 
     def test_pair_rotate_revoke_and_stop_over_c4(self):
         binary = test_binary(self)
         native = Path(__file__).parent / "fixtures" / "node_catalog_codex.py"
         executable = str(make_fake_executable(self.directory / "node-fixture-bin", "codex", source=native))
-        with bridge(self.directory, binary) as mesh, self.daemon(env={"HMB_CODEX_CLI": executable}):
-            network = self.call("node-network", action="configure", network=mesh | {"relayId": "board"})
+        with bridge(self.directory, binary) as mesh, self.daemon(
+                env={"HMB_CODEX_CLI": executable},
+                fixture="blackboard/service/fixtures/daemon_for_network_pairing.py"):
+            network = self.call("mesh-configure", action="add", network=mesh)
             board_id = network["boardId"]
             remote_state = self.directory / "remote"
-            init = node_init({"stateDir": str(remote_state), "nodeName": "remote", "boardId": board_id,
-                              "network": mesh | {"relayId": "remote", "seeds": [network["seedUrl"]]}})
+            init = configure_peer({"stateDir": str(remote_state), "nodeName": "remote", "boardId": board_id,
+                              "network": mesh | {"relayId": "remote", "seeds": [network["bridges"][0]["seedUrl"]]}})
             node_id = init["nodeId"]
             node_publication = remote_state / "network" / "relay.json"
-            board_publication = self.directory / "network" / "relay.json"
+            board_publication = self.directory / "network" / "bridges" / network["bridgeId"] / "relay.json"
             def start_remote():
                 fixture = Path(__file__).parent / "fixtures" / "node_with_live_boundary.py"
                 with (self.directory / "remote.log").open("ab") as log:
-                    return subprocess.Popen([sys.executable, str(fixture), "node-run",
-                                             json.dumps({"stateDir": str(remote_state)})], stdin=subprocess.DEVNULL,
+                    return subprocess.Popen([sys.executable, str(fixture), str(remote_state)], stdin=subprocess.DEVNULL,
                                             stdout=log, stderr=subprocess.STDOUT,
                                             env=self.child_environment({"HMB_CODEX_CLI": executable,
                                                                         "PATH": str(Path(executable).parent) + os.pathsep
@@ -160,13 +228,13 @@ class NodeNetworkPairingTests(BoardTestCase):
 
                 def discovered_peer():
                     reply = self.call("node-list")
-                    return reply if reply["network"]["peers"] else None
+                    return reply if reply["bridges"][0]["peers"] else None
 
                 listing = until(discovered_peer)
                 self.assertIn(renamed, listing["nodes"])
-                self.assertTrue(listing["network"]["running"])
+                self.assertEqual(listing["bridges"][0]["state"], "online")
                 credential = node_credential_path(self.directory, node_id)
-                private = [credential, network_config_path(self.directory), remote_state / "node-config.json",
+                private = [credential, self.directory / "network/bridges.json", remote_state / "node-config.json",
                            board_publication, node_publication]
                 if os.name != "nt":
                     for path in private:
@@ -185,17 +253,18 @@ class NodeNetworkPairingTests(BoardTestCase):
                 self.assertEqual(denied.exception.code, "REMOTE_HARNESS_PATH_FORBIDDEN")
 
                 node = node_client(init["token"])
-                discovery_request = {"boardId": board_id, "nodeId": node_id, "harness": "codex", "refresh": True}
+                refresh_request = {"boardId": board_id, "nodeId": node_id, "harnesses": ["codex"]}
                 with self.assertRaises(BoardError) as invalid_discovery:
-                    node.discover_harnesses(discovery_request | {"manualPath": executable})
-                self.assertIn("remote harness discovery cannot supply manualPath",
-                              str(invalid_discovery.exception.__cause__))
-                discovery = node.discover_harnesses(discovery_request)["details"]["codex"]["discovery"]
+                    node.refresh_harnesses(refresh_request | {"manualPath": executable})
+                self.assertEqual(invalid_discovery.exception.code, "NODE_CATALOG_STREAM")
+                snapshot = node.refresh_harnesses(refresh_request)
+                discovery = next(entry for entry in snapshot["harnesses"] if entry["harness"] == "codex")
                 self.assertEqual(discovery["status"], "ready")
                 self.assertTrue(discovery["candidates"])
                 self.assertNotIn(executable, json.dumps(discovery))
                 self.assertNotIn("command", discovery)
                 self.assertTrue(all("path" not in row for row in discovery["candidates"]))
+                self.assertEqual(snapshot, node.get_catalog_snapshot({"boardId": board_id, "nodeId": node_id}))
 
                 reply = self.call("capabilities", nodeId=node_id, harness="codex", refresh=True)
                 health = next(row for row in reply["harnesses"] if row["harness"] == "codex")
@@ -210,9 +279,6 @@ class NodeNetworkPairingTests(BoardTestCase):
                 self.assertEqual({row[0] for row in catalog_before}, {local["nodeId"], node_id})
                 self.assertEqual(len({row[1] for row in catalog_before}), 1)
                 self.assertTrue(buddies_before)
-                # Keep the local scheduler from picking up the synthetic attempt.
-                local_stop = self.call("node-stop", nodeId=local["nodeId"], requireIdle=True)
-                self.assertTrue(local_stop["accepted"])
                 fact, content = self.frozen_input(store, board_id, node_id)
                 try:
                     self.exercise_pairing(store, init, fact, content, input_endpoint, node_client,
@@ -221,11 +287,10 @@ class NodeNetworkPairingTests(BoardTestCase):
                     # The test input cannot launch an execution. Release the synthetic Board claim after the assertion.
                     store.release_execution(fact["attemptId"], reason="fixture-input-cannot-launch")
                 target = self.settled_macro_with_session(store, node_id)
-                store.local_node = attach_local_node(self.directory)
-                store.node_pool = NodePool(store, store.local_node, relay=lambda: SimpleNamespace(
-                    endpoint=lambda: read_private_json(board_publication)))
-                # An explicit request can still drain and stop a node after it is paired again.
-                self.assertTrue(self.call("node-stop", nodeId=node_id, requireIdle=True)["accepted"])
+                store.local_node = SimpleNamespace(board_id=board_id, node_id=local["nodeId"])
+                store.node_pool = NodePool(store, store.local_node, bridges=SimpleNamespace(
+                    config=lambda _: {}, endpoint=lambda _: read_private_json(board_publication)))
+                (remote_state / "close-fixture").touch()
                 self.assertEqual(child.wait(timeout=15), 0)
                 self.assertFalse(node_publication.exists())
                 def remote_probe_unknown():
@@ -256,30 +321,22 @@ class NodeNetworkPairingTests(BoardTestCase):
                     return last if last["state"] == "deleted" else None
 
                 try:
-                    done = until(retry_deletion)
+                    done = until(retry_deletion, timeout=60)
                 except AssertionError as error:
                     raise AssertionError(last) from error
                 self.assertEqual(done["deletionId"], pending["deletionId"])
-                self.assertTrue(self.call("node-stop", nodeId=node_id, requireIdle=True)["accepted"])
+                (remote_state / "close-fixture").touch()
                 self.assertEqual(child.wait(timeout=15), 0)
-                disabled = self.call("node-network", action="disable")
-                self.assertFalse(disabled["configured"])
-                self.assertFalse(network_config_path(self.directory).exists())
+                self.call("node-revoke", nodeId=node_id)
+                disabled = self.call("mesh-configure", action="remove", bridgeId=network["bridgeId"])
+                self.assertEqual(disabled["bridges"], [])
                 self.assertFalse(board_publication.exists())
             finally:
                 if store.node_pool is not None:
                     store.node_pool.close()
                 store.db.close()
                 if child.poll() is None:
-                    # Prefer the normal stop path so the owner can reap its relay.
-                    if os.name != "nt":
-                        child.send_signal(signal.SIGTERM)
-                    else:
-                        config = read_private_json(remote_state / "node-config.json")
-                        try:
-                            node_client(config["boards"][board_id]).call("node_stop", {"boardId": board_id, "nodeId": node_id})
-                        except (BoardError, cc.error.CCBaseError, OSError):
-                            child.terminate()
+                    (remote_state / "close-fixture").touch()
                     child.wait(timeout=15)
 
     def settled_macro_with_session(self, store, node_id):
@@ -287,8 +344,7 @@ class NodeNetworkPairingTests(BoardTestCase):
         target = self.call("create", cwd=cwd, title="Remote session", goal="Delete the session")["macroTaskId"]
         run = self.call("submit", cwd=cwd, title="Remote session", task="fixture", macroTaskId=target,
                         checkout="none", access="read", buddy="route", expectedSeconds=30)["runId"]
-        self.call("cancel", runId=run)
-        self.call("conclude", runId=run, note="Synthetic closed workflow with a remote session")
+        self.call("cancel", runId=run, note="Synthetic closed workflow with a remote session")
         attempt_id = "remote-session-fixture"
         session_id = "owned-session"
         receipt = {"result": {"nativeSession": {"harness": "codex", "sessionId": session_id, "captured": True,
@@ -347,7 +403,7 @@ class NodeNetworkPairingTests(BoardTestCase):
         sessions = [{"harness": "codex", "sessionId": identifier}
                     for identifier in ("owned-session", "another-boards-session")]
         response = client.call("delete_sessions", {"boardId": binding["boardId"], "nodeId": binding["nodeId"],
-                                                   "sessions": sessions})
+                                                   "sessions": sessions}, timeout=30)
         self.assertEqual(response["deleted"], sessions[:1])
 
     def frozen_input(self, store, board_id, node_id):
@@ -402,7 +458,8 @@ class NodeNetworkPairingTests(BoardTestCase):
         # The deliberately invalid launch input proves fetch_input used the remote route.
         # The node retains the downloaded bytes and proves it started no process.
         key = attempt_binding(fact)
-        launch = key | {"executionInput": {field: fact[field] for field in ("sha256", "sizeBytes")}}
+        launch = key | {"executionInput": {field: fact[field] for field in ("sha256", "sizeBytes")},
+                        "allocationId": "ws-" + "1" * 32}
         dispatch = launch | {"requestSha256": dispatch_request_digest(launch), "ledgerId": init["ledgerId"]}
         self.assertEqual(old.dispatch_attempt(dispatch)["status"], "accepted")
 
@@ -414,7 +471,8 @@ class NodeNetworkPairingTests(BoardTestCase):
         download = attempt_directory(self.directory / "remote", key) / "input.download"
         self.assertEqual(download.read_bytes(), content)
         self.exercise_inquiry_and_cleanup(old, key, self.directory / "remote")
-        rotated = node_rotate_key({"stateDir": str(self.directory / "remote"), "boardId": board_id})["token"]
+        rotated = configure_peer({"stateDir": str(self.directory / "remote"), "nodeName": "remote",
+                                  "boardId": board_id})["token"]
         denied(lambda: old.call("node_info", binding))
         denied(lambda: pull(rotated))
         self.call("node-pair", **(init | {"token": rotated, "nodeAlias": "laptop"}))
@@ -428,10 +486,15 @@ class NodeNetworkPairingTests(BoardTestCase):
         self.assertEqual(self.call("node-revoke", nodeId=node_id)["trustState"], "revoked")
         self.assertFalse(credential.exists())
         denied(lambda: pull(rotated))
+        with self.assertRaises(BoardError) as freed:
+            self.call("submit", title="freed alias", task="fixture", macroTaskId="standalone",
+                      cwd=str(self.workdir()), checkout="none", access="read", buddy="route",
+                      expectedSeconds=30, executionTarget="laptop")
+        self.assertEqual(freed.exception.code, "INVALID_ARGUMENT")
         with self.assertRaises(BoardError) as revoked:
             self.call("submit", title="revoked node", task="fixture", macroTaskId="standalone",
                       cwd=str(self.workdir()), checkout="none", access="read", buddy="route",
-                      expectedSeconds=30, executionTarget="laptop")
+                      expectedSeconds=30, executionTarget=node_id)
         self.assertEqual(revoked.exception.code, "NODE_REVOKED")
         with store.db.read() as db:
             self.assertEqual(store._admission_blocker(db, {"adapter": "command", "cwd": str(self.workdir())},
@@ -453,3 +516,154 @@ class NodeNetworkPairingTests(BoardTestCase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class ThreeNodeMeshPairingTests(BoardTestCase):
+    def test_ticket_pairing_replay_and_same_mesh_reuse_without_relay_restart(self):
+        binary = test_binary(self)
+        ids = [str(uuid.uuid4()) for _ in range(3)]
+        boards = [str(uuid.uuid4()) for _ in range(3)]
+        ledgers = [str(uuid.uuid4()) for _ in range(3)]
+        roots = [self.directory / f"mesh-node-{index}" for index in range(3)]
+        grants = [{} for _ in range(3)]
+        commits = [{} for _ in range(3)]
+        relays = []
+        bridge_ids = [str(uuid.uuid4()) for _ in range(3)]
+        configs = [None, None, None]
+        infos = [{"nodeId": ids[i], "nodeBoardId": boards[i], "nodeName": f"node-{i}",
+                  "ledgerId": ledgers[i], "platform": sys.platform, "arch": "test"} for i in range(3)]
+        index_by_id = {node_id: index for index, node_id in enumerate(ids)}
+
+        def make_pairing(index):
+            def grant(record):
+                previous = grants[index].get(record["boardId"])
+                if previous is not None and previous != record:
+                    raise BoardError("NODE_INBOUND_CONFLICT", "Inbound grant changed")
+                grants[index][record["boardId"]] = record.copy()
+                return record
+
+            def verify(node_id, token, expected_board_id, bridge_id):
+                self.assertEqual(bridge_id, bridge_ids[index])
+                peer = index_by_id[node_id]
+                if (boards[peer] != expected_board_id or
+                        grants[peer].get(boards[index], {}).get("token") != token):
+                    raise BoardError("NODE_AUTH_FAILED", "NodeControl.node_info rejected pairing token")
+                return infos[peer].copy()
+
+            def commit(params, info):
+                previous = commits[index].get(params["nodeId"])
+                if previous is not None and previous["token"] != params["token"]:
+                    raise BoardError("PAIRING_CONFLICT", "Credential rotated on retry")
+                commits[index][params["nodeId"]] = params.copy()
+                return params
+
+            class Bridges:
+                def pin(self, _bridge_id):
+                    return nullcontext()
+
+                def select(self, bridge_id=None):
+                    return bridge_id or bridge_ids[index]
+
+                def config(self, _bridge_id):
+                    return configs[index]
+
+                def configs(self):
+                    return [configs[index]]
+
+                def endpoint(self, _bridge_id):
+                    return relays[index].endpoint()
+
+                def status(self):
+                    status = relays[index].status()
+                    return [status | {'bridgeId': bridge_ids[index],
+                                      'state': 'online' if status['running'] else 'offline'}]
+
+                def merge_seeds(self, _bridge_id, seeds):
+                    configs[index]['seeds'] = list(dict.fromkeys([*configs[index].get('seeds', []), *seeds]))
+
+                def add(self, _network):
+                    raise AssertionError('A same-mesh ticket must reuse the running relay')
+
+            return MeshPairing(roots[index], node_id=ids[index], board_id=boards[index],
+                               node_name=lambda: infos[index]["nodeName"],
+                               bridges=Bridges(), conflict=lambda *_: None,
+                               grant_inbound=grant, revoke_inbound=lambda board: grants[index].pop(board, None),
+                               list_inbound=lambda: list(grants[index].values()), verify_node=verify, commit_outbound=commit,
+                               upgrading=lambda: False, local_info=lambda: infos[index].copy())
+
+        meshes = [make_pairing(index) for index in range(3)]
+        with bridge(self.directory, binary) as network:
+            try:
+                seed = None
+                for index in range(3):
+                    config = network | {"relayId": f"hmb-node-{ids[index]}", 'bridgeId': bridge_ids[index]}
+                    if seed is not None:
+                        config["seeds"] = [seed]
+                    configs[index] = config
+                    relay = C4RelaySupervisor(roots[index] / "network", config,
+                                              lambda url, root, i=index: meshes[i].register_relay(bridge_ids[i], url, root),
+                                              routes=(f"hmb-pair-{ids[index]}",))
+                    relay.start()
+                    relays.append(relay)
+                    if seed is None:
+                        seed = relay.endpoint()["seedUrl"]
+
+                def reachable(index):
+                    try:
+                        return meshes[index]._rpc(bridge_ids[index], f"hmb-pair-{ids[1]}", "preview", {})
+                    except Exception:
+                        return None
+
+                for index in (0, 2):
+                    until(lambda: reachable(index), timeout=30)
+                relay_pid = read_private_json(roots[0] / "network" / "relay.json")["pid"]
+                ticket = meshes[1].invite()["link"]
+                ticket_fact = decode_link(ticket, "hmb-pair")
+                self.assertEqual(ticket_fact["mesh"]["bridge"], network["bridge"])
+                self.assertEqual(ticket_fact["mesh"]["clusterSecret"], network["clusterSecret"])
+                joined = meshes[0].pair(ticket)
+                self.assertEqual(joined["status"], "complete")
+                self.assertEqual(commits[1][ids[0]]["token"], grants[0][boards[1]]["token"])
+                self.assertEqual(read_private_json(roots[0] / "network" / "relay.json")["pid"], relay_pid)
+
+                sent = meshes[0]._state["claims"][ticket_fact["inviteId"]]
+                replay = {"inviteId": ticket_fact["inviteId"], "inviteSecret": ticket_fact["inviteSecret"],
+                          "initiatorNodeId": ids[0], "initiatorBoardId": boards[0],
+                          "initiatorNodeName": sent["initiatorNodeName"],
+                          "initiatorPlatform": sent["initiatorPlatform"], "initiatorArch": sent["initiatorArch"],
+                          "direction": "one-way", "reverseToken": sent["initiatorToken"],
+                          "reverseRelayRoute": f"hmb-node-{ids[0]}", "reverseInputRoute": f"hmb-board-input-{boards[0]}",
+                          "contractVersion": sent["peer"]["contractVersion"]}
+                original = meshes[0]._rpc(bridge_ids[0], ticket_fact["pairRoute"], "claim_invite", replay)
+                self.assertNotIn("token", original)
+                with meshes[1]._lock:
+                    meshes[1]._state["invites"][ticket_fact["inviteId"]]["expiresAt"] = int(time.time()) - 1
+                    meshes[1]._save()
+                self.assertEqual(meshes[0]._rpc(bridge_ids[0], ticket_fact["pairRoute"], "claim_invite", replay), original)
+                with self.assertRaises(BoardError) as rival:
+                    meshes[2]._rpc(bridge_ids[2], ticket_fact["pairRoute"], "claim_invite", replay | {
+                        "initiatorNodeId": ids[2], "initiatorBoardId": boards[2],
+                        "reverseRelayRoute": f"hmb-node-{ids[2]}", "reverseInputRoute": f"hmb-board-input-{boards[2]}",
+                        "initiatorNodeName": infos[2]["nodeName"]})
+                self.assertEqual(rival.exception.code, "PAIRING_INVITE_CLAIMED")
+                with meshes[1]._lock:
+                    meshes[1]._state["invites"][ticket_fact["inviteId"]]["claimAt"] -= 61
+                    meshes[1]._save()
+                with self.assertRaises(BoardError) as too_late:
+                    meshes[0]._rpc(bridge_ids[0], ticket_fact["pairRoute"], "claim_invite", replay)
+                self.assertEqual(too_late.exception.code, "PAIRING_INVITE_EXPIRED")
+
+                reciprocal_ticket = meshes[1].invite(direction="bidirectional")["link"]
+                reciprocal = meshes[2].pair(reciprocal_ticket)
+                self.assertEqual(reciprocal["status"], "complete")
+                self.assertEqual(commits[2][ids[1]]["token"],
+                                 grants[1][boards[2]]["token"])
+                self.assertEqual(commits[1][ids[2]]["token"],
+                                 grants[2][boards[1]]["token"])
+                try:
+                    meshes[2]._rpc(bridge_ids[2], f"hmb-pair-{ids[0]}", "preview", {})
+                except BoardError as error:
+                    self.fail(f"Pairing route became unreachable: {error}")
+            finally:
+                for relay in reversed(relays):
+                    relay.stop()

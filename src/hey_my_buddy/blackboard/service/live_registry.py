@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 
 LIVE_ATTEMPT_STATES = frozenset({"starting", "executing", "finalizing"})
-TERMINAL_TASK_STATES = frozenset({"completed", "concluded", "failed", "cancelled"})
+TERMINAL_TASK_STATES = frozenset({"completed", "interrupted", "failed", "cancelled"})
 
 
 class LiveRegistry:

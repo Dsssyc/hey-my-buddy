@@ -26,7 +26,9 @@ def _unprefixed(value):
 
 
 def _variants(value):
-    value = _unprefixed(str(value)).rstrip("/\\")
+    original = _unprefixed(str(value))
+    value = original.rstrip("/\\")
+    drive_root = _DRIVE.fullmatch(value) and len(original) > len(value)
     windows = _windows_root(value)
     if not (windows or value.startswith("/")):
         return
@@ -38,6 +40,8 @@ def _variants(value):
         slashes = path.replace("\\", "/")
         backslashes = slashes.replace("/", "\\")
         spellings = {slashes, backslashes}
+        if drive_root:
+            spellings.update((slashes + "/", backslashes + "\\", _EXTENDED + backslashes + "\\"))
         if windows:
             suffix = "UNC\\" + backslashes[2:] if backslashes.startswith("\\\\") else backslashes
             spellings.add(_EXTENDED + suffix)
@@ -49,11 +53,12 @@ def _variants(value):
 
 class RemotePathRedactor:
     def __init__(self, *, checkout_root=None, repository_path=None, state_dir=None,
-                 node_root=None, harness_paths=(), preserve_cwd=None):
+                 node_root=None, harness_paths=(), workspace_root=None, bare_cache=None):
         self._roots = {}
-        self._preserved = dict(_variants(preserve_cwd)) if preserve_cwd else {}
         self._pattern = None
         self.add_workspace(checkout_root, repository_path)
+        self.add_workspace_root(workspace_root)
+        self.add_bare_cache(bare_cache)
         self.add_state_dir(state_dir)
         self.add_node_root(node_root)
         for path in harness_paths:
@@ -71,9 +76,21 @@ class RemotePathRedactor:
     def add_state_dir(self, path):
         self._add(path, "<remote-state>")
 
-    def add_workspace(self, checkout_root, repository_path):
+    def add_workspace_root(self, path):
+        self._add(path, "<remote-workspace-root>")
+
+    def add_bare_cache(self, path):
+        self._add(path, "<remote-repo>")
+
+    def add_workspace(self, checkout_root, repository_path=None):
         self._add(checkout_root, ".")
-        self._add(repository_path, "<remote-repo>")
+        self.add_bare_cache(repository_path)
+
+    def add_managed_paths(self, paths):
+        for root in paths["roots"]:
+            self.add_workspace_root(root)
+        for cache in paths["caches"]:
+            self.add_bare_cache(cache)
 
     def add_discovery(self, record):
         for path in discovery_paths(record):
@@ -81,8 +98,7 @@ class RemotePathRedactor:
 
     def redact_text(self, text: str) -> str:
         if self._pattern is None:
-            entries = [(path, windows, None) for path, windows in self._preserved.items()]
-            entries.extend((path, windows, replacement) for (path, windows), replacement in self._roots.items())
+            entries = [(path, windows, replacement) for (path, windows), replacement in self._roots.items()]
             entries.sort(key=lambda entry: len(entry[0]), reverse=True)
             if not entries:
                 return text
@@ -91,11 +107,13 @@ class RemotePathRedactor:
             for index, (path, windows, replacement) in enumerate(entries):
                 name = f"path{index}"
                 literal = re.escape(path)
+                if windows and path.endswith(("/", "\\")):
+                    literal += r"(?![\\/])"
                 options.append(f"(?P<{name}>(?i:{literal}))" if windows else f"(?P<{name}>{literal})")
                 replacements[name] = replacement
             self._pattern = re.compile(_LEFT + "(?:" + "|".join(options) + ")" + _RIGHT), replacements
         pattern, replacements = self._pattern
-        return pattern.sub(lambda match: replacements[match.lastgroup] or match[0], text)
+        return pattern.sub(lambda match: replacements[match.lastgroup], text)
 
     def redact_value(self, value):
         if isinstance(value, dict):
@@ -117,27 +135,23 @@ def discovery_paths(record):
             and (path.startswith("/") or _windows_root(path))]
 
 
-def redact_remote_reason(reason_obj, *, redactor=None, preserve_cwd=None):
+def redact_remote_reason(reason_obj, *, redactor=None):
     if not isinstance(reason_obj, dict):
         return redactor.redact_value(reason_obj) if redactor else reason_obj
     params = dict(reason_obj.get("params") or {})
     if reason_obj["code"] == "harness.working-directory-rejected":
         system_reason = params.get("systemReason")
         cwd = params.get("cwd")
-        keep_cwd = preserve_cwd is not None and cwd == preserve_cwd
         if isinstance(system_reason, str):
-            if not keep_cwd and isinstance(cwd, str):
+            if isinstance(cwd, str):
                 system_reason = RemotePathRedactor(checkout_root=cwd).redact_text(system_reason)
             if redactor:
                 system_reason = redactor.redact_text(system_reason)
-        if keep_cwd:
-            return reason("harness.working-directory-rejected", cwd=preserve_cwd, systemReason=system_reason)
         return reason("harness.remote-working-directory-rejected", systemReason=system_reason)
     if redactor:
         params = redactor.redact_value(params)
     if "cause" in params:
-        params["cause"] = redact_remote_reason(reason_obj["params"]["cause"], redactor=redactor,
-                                               preserve_cwd=preserve_cwd)
+        params["cause"] = redact_remote_reason(reason_obj["params"]["cause"], redactor=redactor)
     return {**reason_obj, "params": params}
 
 
@@ -202,9 +216,9 @@ def _seal_error(error, redactor):
     return view
 
 
-def historical_result_redactor(result, preserve_cwd):
+def historical_result_redactor(result, *, checkout_root=None):
     """Recover roots only from structured facts written by the old executor."""
-    redactor = RemotePathRedactor(preserve_cwd=preserve_cwd)
+    redactor = RemotePathRedactor(checkout_root=checkout_root)
     record = result.get("harness")
     if isinstance(record, dict):
         redactor.add_discovery(record)
@@ -224,18 +238,17 @@ def historical_result_redactor(result, preserve_cwd):
     failure = result.get("reason")
     if isinstance(failure, dict) and failure.get("code") == "harness.working-directory-rejected":
         cwd = (failure.get("params") or {}).get("cwd")
-        if cwd != preserve_cwd:
-            redactor.add_workspace(cwd, None)
+        redactor.add_workspace(cwd)
     return redactor
 
 
-def redact_remote_result_payload(result, *, redactor=None, preserve_cwd=None):
+def redact_remote_result_payload(result, *, redactor=None):
     from .node_control import remote_discovery_view
 
     if not isinstance(result, dict):
         return result
     if redactor is None:
-        redactor = historical_result_redactor(result, preserve_cwd)
+        redactor = historical_result_redactor(result)
     view = dict(result)
     view.pop("turnResultPath", None)
     if isinstance(view.get("harness"), dict):
@@ -247,11 +260,11 @@ def redact_remote_result_payload(result, *, redactor=None, preserve_cwd=None):
             if isinstance(item.get("harness"), dict):
                 attempt["harness"] = remote_discovery_view(item["harness"], redactor=redactor)
             if "reason" in item:
-                attempt["reason"] = redact_remote_reason(item["reason"], redactor=redactor, preserve_cwd=preserve_cwd)
+                attempt["reason"] = redact_remote_reason(item["reason"], redactor=redactor)
             history.append(attempt)
         view["harnessAttempts"] = history
     if "reason" in view:
-        view["reason"] = redact_remote_reason(view["reason"], redactor=redactor, preserve_cwd=preserve_cwd)
+        view["reason"] = redact_remote_reason(view["reason"], redactor=redactor)
     for key in _SEAL_ERRORS:
         if view.get(key) is not None:
             view[key] = _seal_error(view[key], redactor)
@@ -272,17 +285,19 @@ def redact_remote_result_payload(result, *, redactor=None, preserve_cwd=None):
     if isinstance(checkpoint := view.get("nativeCheckpoint"), dict) and "lastAssistantMessage" in checkpoint:
         view["nativeCheckpoint"] = {**checkpoint, "lastAssistantMessage":
                                     redact_remote_message(checkpoint["lastAssistantMessage"], redactor)}
-    return view
+    return redactor.redact_value(view)
 
 
-def redact_remote_report(report, *, redactor=None, preserve_cwd=None):
+def redact_remote_report(report, *, redactor=None, checkout_root=None):
     view = dict(report)
     paths = redactor
     result = view.get("result")
     if isinstance(result, dict):
         if paths is None:
-            paths = historical_result_redactor(result, preserve_cwd)
-        view["result"] = redact_remote_result_payload(result, redactor=paths, preserve_cwd=preserve_cwd)
+            paths = historical_result_redactor(result, checkout_root=checkout_root)
+        view["result"] = redact_remote_result_payload(result, redactor=paths)
+    if paths is None and checkout_root is not None:
+        paths = RemotePathRedactor(checkout_root=checkout_root)
     if isinstance(error := view.get("error"), str):
         # Old receipts embed exception reprs. Their filenames need not belong
         # to a known root. The current executor emits a type or code and message.
@@ -292,4 +307,4 @@ def redact_remote_report(report, *, redactor=None, preserve_cwd=None):
             if opening and exception_type.isidentifier():
                 error = "execution failure"
         view["error"] = paths.redact_text(error) if paths else error
-    return view
+    return paths.redact_value(view) if paths else view

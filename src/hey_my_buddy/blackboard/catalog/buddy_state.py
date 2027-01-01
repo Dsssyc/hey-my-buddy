@@ -54,7 +54,7 @@ SELECT b.*, COALESCE(n.alias, n.node_name) AS node_alias, n.is_local, m.descript
        m.input_modalities_json, m.unavailable_code, m.unavailable_params_json,
        m.unavailable_content, m.pending_since, m.confirmed_absent_at, m.source_sequence,
        c.status AS catalog_state, c.reason AS catalog_reason
-FROM buddies b JOIN execution_nodes n ON n.node_id=b.node_id
+FROM buddies b JOIN execution_nodes n ON n.node_id=b.node_id AND n.trust_state='active'
 JOIN model_services m USING(node_id,harness,provider,model)
 LEFT JOIN catalog_current c USING(node_id,harness)
 """

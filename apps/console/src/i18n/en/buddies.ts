@@ -130,7 +130,7 @@ export default {
     unavailable: "Unavailable",
     pending: "Pending",
     note: "Reason",
-    locked: {
+    locked: { remoteOffline: "This node is offline. Enablement is saved on the remote node.",
       session: "Browser authorization has expired; authorize this browser again to change this",
       saving: "A save is in progress or awaits checking; changes are paused",
       retired: "No longer available, so it cannot be enabled",

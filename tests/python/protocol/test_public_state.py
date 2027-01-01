@@ -154,7 +154,7 @@ def run_case(name: str, work: Path, *, substitutes_only: bool = False) -> None:
         # Reuse the catalog daemon; actual service operations and local RPC run
         # unchanged. Keep explicit offline pins
         # after the production cold-start environment allowlist is applied.
-        if "-m" in command and command[-1] == "hey_my_buddy.blackboard.service.daemon":
+        if "-m" in command and command[-1] == "hey_my_buddy.cli.daemon":
             command = prepare_daemon_spawn(command, kwargs, state)
         process = spawn(command, **kwargs)
         handles.append(process)
@@ -261,7 +261,7 @@ def run_case(name: str, work: Path, *, substitutes_only: bool = False) -> None:
                 source_only = service_environment()
             source_only["PYTHONPATH"] = str(ROOT / "src")
             kwargs = {"env": source_only}
-            command = prepare_daemon_spawn([sys.executable, "-m", "hey_my_buddy.blackboard.service.daemon"], kwargs, state)
+            command = prepare_daemon_spawn([sys.executable, "-m", "hey_my_buddy.cli.daemon"], kwargs, state)
             command[-1] = "--import-check"
             process = collect_spawn(command, env=source_only, text=True, encoding="utf-8",
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)

@@ -6,14 +6,16 @@ transport credentials before parsing a request, then derives creation identity.
 from __future__ import annotations
 
 import os
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import PurePosixPath
 import re
 from typing import Annotated, ClassVar, Literal
+import unicodedata
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..errors import BoardError
 from ..paths import is_absolute_path
+from .checkout import uses_git_checkout
 from .harness_names import HARNESS_NAMES
 
 MAX_TEXT_BYTES = 1024 * 1024
@@ -85,9 +87,11 @@ def _execution_target(value: str) -> str:
     return target
 
 
-BUDDY_NAME_DESCRIPTION = ("'route', a buddy's alias (case-insensitive), or its complete name"
-                          " 'nodeAlias / harness / provider / model / effort', optionally followed by ' [alias]';"
-                          " both parts must identify the same buddy; `get` with buddies reads enabled names")
+NAMED_BUDDY_DESCRIPTION = ("a buddy's alias (case-insensitive) or complete name"
+                           " 'nodeAlias / harness / provider / model / effort', optionally followed by ' [alias]';"
+                           " both parts must identify the same buddy")
+ROLE_CONTINUE_BUDDY_DESCRIPTION = f"'route' or {NAMED_BUDDY_DESCRIPTION}"
+BUDDY_NAME_DESCRIPTION = f"{ROLE_CONTINUE_BUDDY_DESCRIPTION}; `get` with buddies reads enabled names"
 
 Title = Annotated[str, Field(min_length=1, max_length=200, description="Nonempty title, at most 200 characters"), AfterValidator(_title)]
 Text = Annotated[str, Field(json_schema_extra={"x-maxUtf8Bytes": MAX_TEXT_BYTES}),
@@ -102,7 +106,7 @@ AbsolutePath = Annotated[str, AfterValidator(_absolute_path)]
 RelativePath = Annotated[str, AfterValidator(_relative_path)]
 BuddyName = Annotated[str, AfterValidator(_buddy)]
 Access = Literal["read", "write", "full"]
-Checkout = Literal["worktree", "existing", "none"]
+Checkout = Literal["existing", "worktree", "none", "scratch", "macro"]
 Harness = Literal[*HARNESS_NAMES]
 ExpectedSeconds = Annotated[int, Field(strict=True, ge=1, le=86400)]
 Paths = Annotated[list[RelativePath], Field(max_length=256)]
@@ -127,6 +131,49 @@ class EmptyRequest(Request):
     """No parameters."""
 
 
+class AutostartRequest(Request):
+    """Inspect or change this installation's login registration."""
+    action: Literal["status", "enable", "disable"] = "status"
+
+
+class C4InstallRequest(Request):
+    """Inspect or install the compatible c4 binary on this machine."""
+    action: Literal["status", "install"] = "install"
+    baseUrl: str | None = None
+    fromFile: str | None = None
+    force: bool = False
+
+    @model_validator(mode="after")
+    def _options(self):
+        if self.action == "status" and self.model_fields_set - {"action"}:
+            raise ValueError("status takes no install options")
+        if self.baseUrl is not None and self.fromFile is not None:
+            raise ValueError("baseUrl and fromFile cannot be combined")
+        for value in (self.baseUrl, self.fromFile):
+            if value is not None:
+                _nonempty(value)
+        return self
+
+
+class BridgeRequest(Request):
+    """Manage the local c4 bridge without a running board."""
+    action: Literal["start", "status", "stop", "rotate-token"] = "status"
+    publicHost: str | None = None
+    bind: str = "0.0.0.0:9443"
+    quicBind: str = "0.0.0.0:9444"
+    label: str | None = None
+    c4Path: str | None = None
+    foreground: bool = False
+
+    @model_validator(mode="after")
+    def _options(self):
+        if self.action == "start" and self.publicHost is None:
+            raise ValueError("publicHost is required for start")
+        if self.action != "start" and self.model_fields_set - {"action"}:
+            raise ValueError("bridge options apply only to start")
+        return self
+
+
 class OutputRequest(Request):
     """CLI-only output projection."""
     output: Literal["brief", "full"] = "brief"
@@ -146,10 +193,10 @@ class AmendRequest(Request):
 
 
 class _Submission(Request):
-    cwd: str = Field(description="Absolute work directory on the execution node for checkout none")
+    cwd: Cwd = Field(description="Absolute project directory on the Blackboard")
     title: Title
     task: Text = Field(description="Nonempty task, at most 1 MiB UTF-8")
-    buddy: BuddyName = Field(description=BUDDY_NAME_DESCRIPTION)
+    buddy: BuddyName
     executionTarget: Annotated[str, AfterValidator(_execution_target)] = "local"
     checkout: Checkout
     access: Access
@@ -159,7 +206,7 @@ class _Submission(Request):
     accessNote: Note | None = Field(default=None, description="Required single-line reason for full access")
     fixes: RunId | None = None
     rules: ClassVar[tuple[str, ...]] = (
-        "checkout worktree/existing requires inputs, including an explicit [] when none; checkout none forbids inputs and writeScope",
+        "checkout worktree/existing requires inputs, including an explicit [] when none; checkout none forbids inputs and writeScope, as do scratch and macro",
         "access read forbids writeScope; write/full on a Git checkout requires a nonempty writeScope",
         "access full requires a single-line accessNote; read/write forbid accessNote",
     )
@@ -167,16 +214,11 @@ class _Submission(Request):
     @model_validator(mode="after")
     def _combinations(self):
         supplied = self.model_fields_set
-        git = self.checkout != "none"
-        if git or self.executionTarget.casefold() == "local":
-            _cwd(self.cwd)
-        elif "\0" in self.cwd or not (PurePosixPath(self.cwd).is_absolute()
-                                          or PureWindowsPath(self.cwd).is_absolute()):
-            raise ValueError("must be an absolute directory path")
+        git = uses_git_checkout(self.checkout)
         if git and ("inputs" not in supplied or self.inputs is None):
             raise ValueError("inputs is required for worktree/existing, and may be []")
         if not git and ("inputs" in supplied or "writeScope" in supplied):
-            raise ValueError("inputs and writeScope are inapplicable with checkout none")
+            raise ValueError("inputs and writeScope are inapplicable without a Git checkout")
         if self.access == "read" and "writeScope" in supplied:
             raise ValueError("writeScope is inapplicable with access read")
         if git and self.access in ("write", "full") and not self.writeScope:
@@ -192,6 +234,7 @@ class _Submission(Request):
 class SubmitRequest(_Submission):
     """Submit a Host micro task under one macro task or as standalone."""
     macroTaskId: RunId | Literal["standalone"] = Field(description="Existing macro task id or explicit 'standalone'")
+    buddy: BuddyName = Field(description=BUDDY_NAME_DESCRIPTION)
     delegationAuthority: Literal[True] | None = Field(default=None, description="Only when explicitly authorized; requires full access and a named buddy")
     rules: ClassVar[tuple[str, ...]] = _Submission.rules + (
         "delegationAuthority=true requires access full and a complete named buddy",
@@ -207,6 +250,8 @@ class SubmitRequest(_Submission):
 
 class LeadSubmitRequest(_Submission):
     """Lead-owned submission; macro task and owner come from the credential."""
+
+    buddy: BuddyName = Field(description=NAMED_BUDDY_DESCRIPTION)
 
     @model_validator(mode="after")
     def _explicit_buddy(self):
@@ -252,6 +297,17 @@ class GetRequest(Request):
             raise ValueError("limit and before apply only to a collection")
         if "runId" not in supplied and any(name in supplied for name in ("includeAudit", "routingHistory")):
             raise ValueError("includeAudit and routingHistory apply only to runId")
+        return self
+
+
+class GetWireRequest(GetRequest):
+    """Service read with an optional reminder for the blocking await boundary."""
+    includeUnsettled: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def _unsettled_run(self):
+        if "includeUnsettled" in self.model_fields_set and self.runId is None:
+            raise ValueError("includeUnsettled applies only to runId")
         return self
 
 
@@ -338,6 +394,12 @@ class IntegrationTarget(Request):
     ref: Annotated[str, Field(min_length=1, max_length=512), AfterValidator(_nonempty)]
 
 
+class RoleContinueRequest(ContinueRequest):
+    """Lead-owned continuation; buddy directory queries belong to Hosts."""
+
+    buddy: BuddyName | None = Field(default=None, description=ROLE_CONTINUE_BUDDY_DESCRIPTION)
+
+
 class AcceptRequest(Request):
     """Accept an exact delivered artifact against one explicit integration decision."""
     runId: RunId
@@ -365,34 +427,22 @@ class AcceptRequest(Request):
         return self
 
 
-class _ConcludeRequest(Request):
-    """End a micro task, cancelling active work and waiting for confirmed shutdown first."""
+class InterruptRequest(Request):
+    """Request a stop for active work and its owned work without waiting."""
+    rules: ClassVar[tuple[str, ...]] = ("interrupt applies while work is active or shutdown remains unconfirmed",)
+    runId: RunId
+    note: Note | None = None
+
+
+class CancelRequest(Request):
+    """Close a stopped micro task and preserve its partial output."""
     rules: ClassVar[tuple[str, ...]] = (
-        "artifactId answers the delivered or current stopped turn's fixed result; runId alone concludes when no result is being answered",
-        "active work and owned descendants are cancelled first; confirmation precedes conclusion",
-        "if shutdown remains unconfirmed, cancellation is recorded but no conclusion is recorded; call conclude again to retry",
+        "the micro task and its owned work must already be stopped",
+        "artifactId is required for a delivered result and otherwise may identify the current stopped turn's fixed result",
     )
     runId: RunId
     artifactId: RunId | None = None
     note: Note
-
-
-class ConcludeRequest(_ConcludeRequest):
-    """End a micro task, cancelling active work and waiting for confirmed shutdown first."""
-    rules: ClassVar[tuple[str, ...]] = _ConcludeRequest.rules + (
-        "the CLI waits up to waitSeconds for confirmed shutdown after cancelling active work",
-    )
-    waitSeconds: Annotated[int, Field(strict=True, ge=1, le=86400)] = 86400
-
-
-class ConcludeWireRequest(_ConcludeRequest):
-    """Service conclude has no local wait parameter."""
-
-
-class CancelRequest(Request):
-    """Stop a micro task and its owned children for another buddy to take over."""
-    runId: RunId
-    note: Note | None = None
 
 
 class SuggestRequest(Request):
@@ -528,6 +578,26 @@ class RuntimeRequest(Request):
     destination: AbsolutePath | None = None
 
 
+class NodeWorkspaceRootRequest(Request):
+    """Read, set, or restore the local execution node's workspace root."""
+    path: AbsolutePath | None = Field(
+        default=None, description="Set an absolute root, pass null to restore the default, or omit to inspect."
+    )
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"path"})
+
+
+class StoragePlanRequest(Request):
+    """Preview storage reclamation, optionally for a macro task and node."""
+    macroTaskId: RunId | None = None
+    nodeId: NodeId | None = None
+
+    @model_validator(mode="after")
+    def require_macro_for_node(self):
+        if self.nodeId is not None and self.macroTaskId is None:
+            raise ValueError("nodeId requires macroTaskId")
+        return self
+
+
 class StorageApplyRequest(Request):
     """Apply the named storage plan after explicit confirmation."""
     planId: Annotated[str, Field(pattern=r"^stg-[0-9a-f]{32}$")]
@@ -589,13 +659,14 @@ NetworkText = Annotated[str, AfterValidator(lambda value: _bounded(value, 4096))
 
 class RelayNetwork(Request):
     """Configuration for the private local c4 relay."""
+    nullable_fields = frozenset({"clusterSecret"})
+    label: Annotated[str, AfterValidator(lambda value: _bounded(value, 128))] | None = None
     c4Path: NetworkText | None = None
     bindPort: Annotated[int, Field(ge=1, le=65535)] | None = None
     bridge: NetworkText | None = None
     bridgeToken: NetworkText | None = None
     clusterSecret: NetworkText | None = None
     seeds: Annotated[list[NetworkText], Field(max_length=64)] = Field(default_factory=list)
-    relayId: RelayId | None = None
     advertiseUrl: NetworkText | None = None
     edgeBind: NetworkText | None = None
     memoryBudgetBytes: Annotated[int, Field(ge=0)] | None = None
@@ -603,42 +674,17 @@ class RelayNetwork(Request):
 
     @model_validator(mode="after")
     def _mesh(self):
-        if self.bridge is not None and self.clusterSecret is None:
-            raise ValueError("bridge requires clusterSecret")
-        if self.bridge in (None, "") and self.bridgeToken is not None:
+        if self.bridge is None and self.bridgeToken is not None:
             raise ValueError("bridgeToken requires bridge")
-        return self
-
-
-class NodeRunRequest(Request):
-    """Run the standalone execution node in the foreground."""
-    stateDir: Cwd
-
-
-class NodeRotateRequest(NodeRunRequest):
-    """Rotate one Board's authentication token at the execution node."""
-    boardId: NodeId
-
-
-class NodeInitRequest(NodeRotateRequest):
-    """Initialize a standalone node and generate pairing credentials."""
-    nodeName: NetworkText
-    capacity: Annotated[int, Field(ge=1, le=256)] | None = None
-    network: RelayNetwork | None = None
-
-
-class NodeNetworkRequest(Request):
-    """Configure, inspect or disable networking, or retire a peer relay."""
-    action: Literal["configure", "status", "disable", "force-leave"] = "status"
-    network: RelayNetwork | None = None
-    relayId: RelayId | None = None
-
-    @model_validator(mode="after")
-    def _action(self):
-        if (self.network is not None) != (self.action == "configure"):
-            raise ValueError("network is required for configure and only applies to configure")
-        if (self.relayId is not None) != (self.action == "force-leave"):
-            raise ValueError("relayId is required for force-leave and only applies to force-leave")
+        if self.bridge is not None or self.label is not None:
+            from .mesh_link import validate_bridge
+            validate_bridge({'v': 1, 'bridge': self.bridge or 'https://example.invalid',
+                             'bridgeToken': self.bridgeToken or 'unconfigured',
+                             **({'label': self.label} if self.label is not None else {})})
+        if self.clusterSecret is not None and re.fullmatch(r'[0-9a-f]{64}', self.clusterSecret) is None:
+            raise ValueError('clusterSecret must be 32 bytes encoded as lowercase hex')
+        if any(re.fullmatch(r'iroh://[0-9a-f]{32,128}', seed) is None for seed in self.seeds):
+            raise ValueError('seeds must be iroh endpoint URLs')
         return self
 
 
@@ -656,6 +702,9 @@ class NodePairRequest(NodeSelectionRequest):
     token: NodeToken
     ledgerId: NodeId | None = None
     boardId: NodeId | None = None
+    peerBoardId: NodeId | None = None
+    bridgeId: NodeId | None = None
+    accountScope: Literal["shared", "separate"] = "shared"
 
     @model_validator(mode="after")
     def _route(self):
@@ -668,41 +717,122 @@ class NodePairWireRequest(NodePairRequest):
     token: NodeToken = Field(validation_alias="nodeToken")
 
 
-class NodeStopRequest(NodeSelectionRequest):
-    """Ask an execution node to drain and stop."""
-    requireIdle: bool = False
-    drainSeconds: Annotated[int, Field(ge=0, le=3600)] = 0
-
-
 class NodeRenameRequest(NodeSelectionRequest):
     """Set or clear an execution node's alias in the Board's directory."""
     nullable_fields = frozenset({"nodeAlias"})
     nodeAlias: str | None
 
 
+class NodeAccountScopeRequest(NodeSelectionRequest):
+    """Preview or switch one execution node's account scope and split groups."""
+    accountScope: Literal["shared", "separate"]
+    preview: bool = False
+    splitExisting: bool = False
+
+
+MeshLink = Annotated[str, AfterValidator(lambda value: _bounded(value, 32768))]
+
+
+class MeshConfigureRequest(Request):
+    """Configure one of the local personal-mesh bridges."""
+    nullable_fields = frozenset({"label"})
+    action: Literal['add', 'update', 'rename', 'remove', 'status', 'force-leave'] = 'status'
+    bridgeId: NodeId | None = None
+    network: RelayNetwork | None = None
+    bridgeLink: MeshLink | None = None
+    relayId: RelayId | None = None
+    label: str | None = None
+
+    @model_validator(mode='after')
+    def _action(self):
+        if self.action in ('add', 'update'):
+            if (self.network is None) == (self.bridgeLink is None):
+                raise ValueError('add and update require either network or bridgeLink')
+        elif self.network is not None or self.bridgeLink is not None:
+            raise ValueError('network and bridgeLink apply only to add or update')
+        if self.action in ('update', 'rename', 'remove') and self.bridgeId is None:
+            raise ValueError('bridgeId is required for update, rename and remove')
+        if self.action == 'add' and self.bridgeId is not None:
+            raise ValueError('add creates its own bridgeId')
+        if (self.relayId is not None) != (self.action == 'force-leave'):
+            raise ValueError('relayId is required only for force-leave')
+        if self.action == 'rename':
+            if 'label' not in self.model_fields_set:
+                raise ValueError('label is required for rename')
+            if self.label is not None:
+                if any(unicodedata.category(char) == 'Cc' for char in self.label):
+                    raise ValueError('invalid bridge label')
+                trimmed = self.label.strip()
+                if not trimmed:
+                    self.label = None
+                else:
+                    from .mesh_link import validate_bridge
+                    validate_bridge({'v': 1, 'bridge': 'https://example.invalid',
+                                     'bridgeToken': 'unconfigured', 'label': trimmed})
+                    self.label = trimmed
+        elif 'label' in self.model_fields_set:
+            raise ValueError('label applies only to rename')
+        return self
+
+
+class MeshInviteRequest(Request):
+    """Create a single-use pairing invitation."""
+    bridgeId: NodeId | None = None
+    direction: Literal["one-way", "bidirectional"] = "one-way"
+
+
+class MeshInviteRevokeRequest(Request):
+    """Revoke an unclaimed pairing invitation."""
+    inviteId: NodeId
+
+
+class MeshPairRequest(Request):
+    """Redeem a single-use hmb-pair:// invitation."""
+    target: MeshLink
+
+
+class InboundRevokeRequest(Request):
+    """Revoke a remote board's inbound authorization."""
+    boardId: NodeId
+
+
+class InboundStopRequest(InboundRevokeRequest):
+    """Stop a specific inbound attempt, bound to its dispatch ledger."""
+    nodeId: NodeId
+    taskId: NodeId
+    attemptId: NodeId
+    generation: Annotated[int, Field(ge=1)]
+    ledgerId: NodeId
+
+
 HOST_REQUESTS: dict[str, type[Request]] = {
     "create": CreateRequest, "amend": AmendRequest, "submit": SubmitRequest,
     "await": AwaitRequest, "get": GetRequest, "inquire": InquireRequest,
     "continue": ContinueRequest, "accept": AcceptRequest,
-    "conclude": ConcludeRequest, "cancel": CancelRequest,
+    "interrupt": InterruptRequest, "cancel": CancelRequest,
     "console": ConsoleRequest,
 }
 OPERATIONS_REQUESTS: dict[str, type[Request]] = {
     "health": EmptyRequest, "harnesses": HarnessesRequest,
     "harness-set": HarnessSetRequest, "cooling-clear": CoolingClearRequest,
-    "runtime": RuntimeRequest, "install": EmptyRequest, "paths": EmptyRequest,
-    "storage-plan": EmptyRequest, "storage-apply": StorageApplyRequest,
+    "runtime": RuntimeRequest, "install": EmptyRequest, "paths": EmptyRequest, "c4-install": C4InstallRequest,
+    "autostart": AutostartRequest,
+    "bridge": BridgeRequest,
+    "storage-plan": StoragePlanRequest, "storage-apply": StorageApplyRequest,
     "worker-sessions": EmptyRequest,
     "restart": ServiceControlRequest, "stop": ServiceControlRequest,
     "relocate": RelocateRequest,
-    "node-init": NodeInitRequest, "node-run": NodeRunRequest, "node-rotate-key": NodeRotateRequest,
-    "node-network": NodeNetworkRequest, "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
-    "node-stop": NodeStopRequest, "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
+    "node-pair": NodePairRequest, "node-revoke": NodeSelectionRequest,
+    "node-list": EmptyRequest, "node-rename": NodeRenameRequest,
+    "node-account-scope": NodeAccountScopeRequest, "node-workspace-root": NodeWorkspaceRootRequest,
+    "mesh-configure": MeshConfigureRequest, "mesh-invite": MeshInviteRequest,
+    "mesh-invite-revoke": MeshInviteRevokeRequest, "mesh-pair": MeshPairRequest,
+    "inbound-list": EmptyRequest, "inbound-stop": InboundStopRequest, "inbound-revoke": InboundRevokeRequest,
 }
 ROLE_REQUESTS: dict[str, type[Request]] = {
     "submit": LeadSubmitRequest, "get": RoleGetRequest, "await": AwaitRequest,
-    "inquire": InquireRequest, "continue": ContinueRequest, "accept": AcceptRequest,
-    "conclude": ConcludeRequest, "cancel": CancelRequest,
+    "inquire": InquireRequest, "continue": RoleContinueRequest, "accept": AcceptRequest,
+    "interrupt": InterruptRequest, "cancel": CancelRequest,
     "suggest": SuggestRequest, "list": LeadListRequest,
 }
 
@@ -736,14 +866,15 @@ class HelpRequest(Request):
 OPERATION_TO_METHOD = {
     "workflow_create": "create", "workflow_amend": "amend", "workflow_submit": "submit",
     "workflow_get": "get", "workflow_continue": "continue", "workflow_accept": "accept",
-    "workflow_conclude": "conclude", "workflow_cancel": "cancel",
+    "workflow_interrupt": "interrupt", "workflow_cancel": "cancel",
     "inquiry_observe": "inquire", "workflow_suggest": "suggest", "task_list": "list",
     "capabilities": "harnesses", "harness_set": "harness-set", "cooling_clear": "cooling-clear",
     "runtime_info": "runtime", "storage_plan": "storage-plan", "storage_apply": "storage-apply",
     "worker_sessions": "worker-sessions",
     "project_relocate": "relocate",
     "service_control": "stop",
-    **{method.replace("-", "_"): method for method in OPERATIONS_REQUESTS if method.startswith("node-")},
+    **{method.replace("-", "_"): method for method in OPERATIONS_REQUESTS
+       if method.startswith(("node-", "mesh-", "inbound-"))},
 }
 
 
@@ -756,10 +887,10 @@ def request_model(name: str, *, audience: Literal["host", "operations", "role", 
     normalized_name = name.replace(".", "_")
     method = OPERATION_TO_METHOD.get(normalized_name, normalized_name)
     if audience == "service":
+        if method == "get":
+            return GetWireRequest
         if method in GROUP_WIRE_REQUESTS:
             return GROUP_WIRE_REQUESTS[method]
-        if method == "conclude":
-            return ConcludeWireRequest
         if method == "node-pair":
             return NodePairWireRequest
         if method == "console":

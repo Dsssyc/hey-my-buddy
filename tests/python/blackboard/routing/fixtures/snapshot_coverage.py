@@ -50,6 +50,7 @@ def read_sections(claim, state, queries, *, mount=None, forbidden=False, stream_
                 "nativeIdentity": native, "callId": "foreign", "toolName": "read", "phase": phase,
                 "outcome": "unknown",
             }))
-    keys, coverage = service.verify_calls(calls, [native])
+    verified = service.verify_calls(calls, [native])
+    keys, coverage = verified.keys, verified.coverage
     evidence = recorder.finish([native], stream_complete, verified_session_calls=keys)
     return native, evidence, snapshot_coverage_refs(root, coverage)

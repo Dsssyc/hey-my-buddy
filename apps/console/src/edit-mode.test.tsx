@@ -1,3 +1,4 @@
+import { autostartFromSource } from "./autostart-fixtures";
 import { nodeSnapshotFields } from "./node-fixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -79,7 +80,7 @@ function fixture(script: Script = {}, options: { discoveryNote?: string } = {}) 
     throw new Error(`Unexpected command: ${operation}`);
   });
   const api = {
-    publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: null, contractVersion: null, schemaVersion: null, sourceCommit: null, installedAt: null }, installed: null })),
+    autostart: vi.fn(async () => autostartFromSource), publishedVersion: vi.fn(async () => null), runtimeVersion: vi.fn(async () => ({ running: { mode: "source", softwareVersion: null, contractVersion: null, schemaVersion: null, sourceCommit: null, installedAt: null }, installed: null })),
     snapshot: vi.fn(async () => structuredClone(state)),
     command,
     task: vi.fn(),
@@ -299,7 +300,7 @@ describe("direct editing and the save bar", () => {
     await openBuddy(f.api, user);
     expect(levelSwitch("off").getAttribute("aria-checked")).toBe("true");
     expect(effortCell("high").getAttribute("aria-pressed")).toBe("false");
-    expect(chip(FLASH, "off").textContent).toBe("off优先");
+    expect(chip(FLASH, "off").querySelector("[data-preference=prefer]")).toBeTruthy();
     await user.click(levelSwitch("off"));
     expect(levelSwitch("off").getAttribute("aria-checked")).toBe("false");
     expect(within(effortCell("off")).getByRole("img", { name: "未保存" })).toBeTruthy();
@@ -317,7 +318,7 @@ describe("direct editing and the save bar", () => {
     expect(f.published.at(-1)).not.toHaveProperty("cards");
   });
 
-  it("uses the three-page navigation without any global edit switch", async () => {
+  it("uses the default single-node navigation without any global edit switch", async () => {
     const f = fixture();
     const user = userEvent.setup();
     await openBuddy(f.api, user);

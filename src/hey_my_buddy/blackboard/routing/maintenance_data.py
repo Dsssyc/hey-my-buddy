@@ -4,12 +4,15 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 import json
 from ...json_codec import canonical_json, decode_strict_json
+from ..tasks.workspace_bindings import historical_remote_cwd
+from ...protocol.remote_redaction import RemotePathRedactor
 
 from ...protocol.structured_schema import schema_issues
 from ...protocol.task_types import TASK_TYPES
 from ...protocol.snapshot_query import MAINTENANCE_SECTIONS, MaintenanceCoverage, kind_id
 from ...errors import BoardError
 from ...protocol.turn_input import turn_buddy
+from ...protocol.turn_output import checkpoint_summary
 from .evidence import kind_domain_statistics
 from ..evaluation.models import model_view
 from .statistics import NEITHER, NON_ABILITY_PROVIDER_REJECTIONS, accumulate_cell, round_classification
@@ -36,7 +39,16 @@ ABILITY_WHERE = f"""w.state IN ({_sql_values(_ENDED_TURNS)})
     AND COALESCE(json_extract(a.result_json,'$.result.providerRejection.code'),'')
         NOT IN ({_sql_values(NON_ABILITY_PROVIDER_REJECTIONS)})"""
 
-PENDING_WHERE = """r.state IN ('accepted','concluded') AND (
+PENDING_WHERE = """r.state IN ('accepted','cancelled')
+    AND (NOT EXISTS (
+        SELECT 1 FROM workflow_cancellations cancellation WHERE cancellation.run_id=r.run_id
+        AND cancellation.execution_status IN ('interrupted','awaiting-host')
+    ) OR EXISTS (
+        SELECT 1 FROM workflow_turns w JOIN attempts a ON a.attempt_id=w.attempt_id
+        WHERE w.run_id=r.run_id AND w.state='returned'
+        AND json_extract(a.result_json,'$.result.turn.outcome.disposition')='completed'
+    ))
+    AND (
     NOT EXISTS (SELECT 1 FROM micro_task_classifications c WHERE c.run_id=r.run_id)
     OR EXISTS (
         SELECT 1 FROM workflow_turns w JOIN attempts a ON a.attempt_id=w.attempt_id
@@ -106,15 +118,16 @@ def _comparison_statistics(statistics, summary_kinds, comparison_kinds):
 def build_packet(connection) -> dict | None:
     """Take an ordered prefix of pending tasks without truncating any task."""
     runs = list(connection.execute(
-        "SELECT r.run_id,r.title,r.state,r.created_at,r.updated_at,r.continuation_count,r.buddy_revision,"
-        " t.spec_json,t.accepted_at,t.acceptance_note,r.macro_task_id,c.note AS conclusion_note,"
-        " c.reason_code AS conclusion_reason,c.execution_status,c.created_at AS concluded_at,"
+        "SELECT r.run_id,r.title,r.state,r.created_at,r.updated_at,r.buddy_revision,"
+        " (SELECT COUNT(*) FROM workflow_continuations wc WHERE wc.run_id=r.run_id AND wc.turn_id IS NOT NULL) AS continuation_count,"
+        " t.spec_json,t.accepted_at,t.acceptance_note,r.macro_task_id,r.standalone_project_id,c.note AS conclusion_note,"
+        " c.reason_code AS cancellation_reason,c.execution_status,c.created_at AS cancelled_at,"
         " x.domain_node_id,x.task_type,"
         " (SELECT i.verification_json FROM workflow_integrations i"
         " WHERE i.run_id=r.run_id AND i.artifact_id=r.final_artifact_id"
         " ORDER BY i.created_at DESC,i.integration_id DESC LIMIT 1) AS integration_json"
         " FROM workflow_runs r JOIN tasks t ON t.task_id=r.run_id"
-        " LEFT JOIN workflow_host_conclusions c ON c.run_id=r.run_id"
+        " LEFT JOIN workflow_cancellations c ON c.run_id=r.run_id"
         " LEFT JOIN micro_task_classifications x ON x.run_id=r.run_id"
         " WHERE " + PENDING_WHERE +
         " ORDER BY COALESCE(t.accepted_at,c.created_at),r.run_id LIMIT ?", (MAX_MICRO_TASKS,)))
@@ -136,9 +149,14 @@ def build_packet(connection) -> dict | None:
         receipt = json.loads(row["result_json"]) if row["result_json"] else None
         category = round_classification(receipt) if row["state"] in _ENDED_TURNS else None
         result = (receipt or {}).get("result") or {}
+        turn = None if result.get("microTaskError") or result.get("receiptRejection") else result.get("turn")
+        outcome = turn["outcome"] if turn else None
         turns[row["run_id"]].append({
             "turnIndex": row["turn_index"], "state": row["state"], "kind": kind,
-            "outcome": (result.get("turn") or {}).get("outcome"),
+            "outcome": {
+                "disposition": outcome["disposition"],
+                "summary": checkpoint_summary(turn["version"], outcome),
+            } if outcome is not None else None,
             "failureCategory": category,
             "terminationReason": (receipt or {}).get("terminationReason"),
             "failureReason": result.get("code"),
@@ -152,7 +170,9 @@ def build_packet(connection) -> dict | None:
         " ORDER BY created_at,request_id", run_ids):
         boundaries[row["run_id"]].append({
             "requestId": row["request_id"], "state": row["state"],
-            "reasonCode": row["reason_code"], "summary": row["summary"],
+            "reasonCode": row["reason_code"],
+            # Worker requests carry the action for the Host. The turn section carries the report.
+            "summary": row["summary"],
             "createdAt": row["created_at"], "decidedAt": row["decided_at"],
         })
     continuations = defaultdict(list)
@@ -173,8 +193,10 @@ def build_packet(connection) -> dict | None:
     micro_task_bytes = 2  # JSON array brackets
     for row in runs:
         spec = json.loads(row["spec_json"])
+        cwd = historical_remote_cwd(connection, row["run_id"])
         project = (projects[row["macro_task_id"]] if row["macro_task_id"] is not None
-                   else {"id": None, "path": spec["cwd"]})
+                   else {"id": row["standalone_project_id"] if cwd is not None else None,
+                         "path": spec["cwd"] if cwd is None else None})
         task = {
             "runId": row["run_id"], "title": row["title"], "task": spec.get("task"),
             "project": {"id": project["id"], "path": project["path"]},
@@ -182,7 +204,7 @@ def build_packet(connection) -> dict | None:
                                if row["domain_node_id"] is not None else None),
             "result": {"state": row["state"], "conclusion": row["conclusion_note"],
                        "acceptanceNote": row["acceptance_note"],
-                       "conclusionReason": row["conclusion_reason"],
+                       "conclusionReason": row["cancellation_reason"],
                        "executionStatus": row["execution_status"],
                        "continuationRounds": row["continuation_count"],
                        "continuations": continuations[row["run_id"]],
@@ -191,9 +213,11 @@ def build_packet(connection) -> dict | None:
                        "reassigned": row["buddy_revision"] > 1,
                        "integration": json.loads(row["integration_json"]) if row["integration_json"] else None,
                        "createdAt": row["created_at"],
-                       "finishedAt": row["accepted_at"] or row["concluded_at"],
+                       "finishedAt": row["accepted_at"] or row["cancelled_at"],
                        "turns": turns[row["run_id"]]},
         }
+        if cwd is not None:
+            task = RemotePathRedactor(checkout_root=cwd).redact_value(task)
         comma_bytes = 1 if micro_tasks else 0
         next_size = micro_task_bytes + comma_bytes + len(canonical_json(task).encode("utf-8"))
         if micro_tasks and next_size > MICRO_TASKS_MAX_BYTES:

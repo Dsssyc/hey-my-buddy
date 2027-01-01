@@ -595,7 +595,7 @@ class ColdStartTests(unittest.TestCase):
                 with self.subTest(path=path):
                     assert_inherited_private_acl(self, path)
             self.assertFalse((self.directory / 'ipc').exists())
-        self.assertEqual(Path(self.spawn.call_args.args[0][2]).name, "hey_my_buddy.blackboard.service.daemon")
+        self.assertEqual(Path(self.spawn.call_args.args[0][2]).name, "hey_my_buddy.cli.daemon")
 
     def test_windows_cold_start_uses_independent_service_flags(self):
         with patch.object(service_process, "os", SimpleNamespace(name="nt")), \
@@ -725,7 +725,7 @@ class ColdStartTests(unittest.TestCase):
     def test_native_startup_timeout_reaches_the_launcher_through_the_daemon_record(self):
         import io
         from c_two.error import CoreError
-        from hey_my_buddy.blackboard.service import daemon
+        from hey_my_buddy.cli import daemon
 
         error = CoreError("lifecycle", "fixture native lifecycle failure")
         error.lifecycle_kind = "startup_timeout"
@@ -750,7 +750,7 @@ class ColdStartTests(unittest.TestCase):
         import errno
         import io
         from c_two.error import CoreError
-        from hey_my_buddy.blackboard.service import daemon
+        from hey_my_buddy.cli import daemon
 
         for kind, raw_error, code in (("permission_denied", errno.EACCES, "LAUNCH_ACCESS_DENIED"),
                                       ("address_in_use", errno.EADDRINUSE, "C_TWO_TRANSPORT")):

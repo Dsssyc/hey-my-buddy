@@ -1,7 +1,7 @@
 import type { Reason } from "../reason";
 import type { InputFailure } from "./input-failure";
 import type { MacroTaskTimeline, TimelineRow } from "../macro-task-types";
-import type { Actor, ActivityPhase, BlockingTask, ExecutionTarget, ProviderRejection, RoutingMode, Task, TokenUsage } from "../types";
+import type { Actor, ActivityPhase, BlockingTask, Checkout, ExecutionTarget, ProviderRejection, RoutingMode, Task, TokenUsage } from "../types";
 
 /** One buddy as the board records it, including any projected node and buddy aliases. */
 export type Buddy = { nodeId?: string; nodeAlias?: string; alias?: string | null; harness: string; provider: string; model: string; effort: string };
@@ -21,7 +21,7 @@ export type Turn = {
   buddy: Buddy | null;
   /** The frozen route of this turn; null when it was not recorded. */
   routing: { decisionId: string | null; buddyRevision: number } | null;
-  checkout: "none" | "worktree" | "existing";
+  checkout: Checkout;
   projectKind: "git" | "folder";
   access: "read" | "write" | "full";
   tokenUsage: TokenUsage | null;
@@ -30,7 +30,7 @@ export type Turn = {
 };
 
 /** A turn with its result; `summary` is null while the turn has returned nothing. */
-export type ResultTurn = Turn & { summary: string | null; remaining: string[] };
+export type ResultTurn = Turn & { summary: string | null; needed: string | null };
 
 export type CompactRequest = {
   reason?: Reason | null;
@@ -46,10 +46,6 @@ export type CompactRequest = {
 export type OpenRequest = CompactRequest & {
   summary: string | null;
   reason: Reason | null;
-  attempted: string | null;
-  neededWork: string[];
-  expectedArtifacts: string[];
-  acceptance: string | null;
   preparationError: { code: string; message: string } | null;
 };
 
@@ -101,8 +97,9 @@ export type Integration = {
   createdAt: string;
 };
 
-export type HostConclusion = {
-  conclusionId: string;
+/** A Host or Lead terminal cancellation of a stopped micro task (`workflow_cancellations`). */
+export type Cancellation = {
+  cancellationId: string;
   executionStatus: string;
   note: string | null;
   reason: Reason | null;
@@ -110,6 +107,13 @@ export type HostConclusion = {
   attemptId: string | null;
   actor: Actor;
   createdAt: string;
+};
+
+/** A recorded non-terminal interrupt request (`workflow.interrupted` or its helpers). */
+export type Interruption = {
+  eventId: number;
+  actor: Actor | null;
+  note: string | null;
 };
 
 export type Routing = {
@@ -128,7 +132,7 @@ export type Workflow = {
   blockingTask?: BlockingTask;
   state: string;
   buddy: Buddy | null;
-  checkout: "none" | "worktree" | "existing";
+  checkout: Checkout;
   projectKind: "git" | "folder";
   unsealedChanges: boolean;
   delegationAuthority: boolean;
@@ -144,7 +148,8 @@ export type Workflow = {
   artifacts: Artifact[];
   integrations: Integration[];
   finalArtifactId: string | null;
-  hostConclusion: HostConclusion | null;
+  cancellation: Cancellation | null;
+  interruption: Interruption | null;
   cwd: string | null;
   shutdown: { selfConfirmed: boolean; descendantsConfirmed: boolean; unconfirmedCount: number } | null;
 };
@@ -181,7 +186,8 @@ export type Audit = {
   turns: ResultTurn[];
   continuations: Continuation[];
   requests: AuditRequest[];
-  hostConclusions: HostConclusion[];
+  cancellations: Cancellation[];
+  cancellationsTruncated: boolean;
 };
 
 /** One recorded routing decision of a micro task (`workflow_get`'s `routingHistory`). */
@@ -253,7 +259,7 @@ export type Ending = {
   /** Why the execution stopped, as recorded; null when the cause is not recorded. */
   cause: string | null;
   /** Who stopped it, when it was stopped. */
-  stoppedBy: "host" | "lead" | "console" | "service" | "unknown" | null;
+  stoppedBy: "host" | "lead" | "console" | "service" | "node-owner" | "unknown" | null;
   actor: Actor | null;
   note: string | null;
   rejectionCode: ProviderRejection["code"] | null;
@@ -270,7 +276,6 @@ export type Attempt = {
   finishedAt: string | null;
   error: string | null;
   releaseReason: Reason | null;
-  overdue: boolean;
   possiblyStuck: boolean;
   activity: Activity | null;
   /** Null when it ended as it should. */

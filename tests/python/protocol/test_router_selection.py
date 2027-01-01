@@ -28,7 +28,7 @@ class SelectionContractTests(unittest.TestCase):
             router_selection.validate_answer(answer, self.document)
         self.assertEqual(caught.exception.code, code)
         details = caught.exception.details.copy()
-        if code in router_selection.FORMAT_ERROR_CODES and not with_errors:
+        if "errors" in details and not with_errors:
             errors = details.pop("errors")
             self.assertTrue(errors[0]["reason"])
         return details
@@ -39,7 +39,7 @@ class SelectionContractTests(unittest.TestCase):
             self.assertNotIn("enum", schema["properties"][field])
         self.assertNotIn("reselected", schema["properties"])
         self.assertEqual(schema_errors(self.answer, schema), [])
-        self.assertEqual(router_selection.validate_answer(json.dumps(self.answer), self.document), self.answer)
+        self.assertEqual(router_selection.validate_answer(self.answer, self.document), self.answer)
         self.assertEqual(self.failure({**self.answer, "reselected": True}, "answer-shape"),
                          {"field": '$["reselected"]'})
 
@@ -71,7 +71,7 @@ class SelectionContractTests(unittest.TestCase):
                 {**self.answer, "buddyId": "same-kind", "evidence": "incorrect"}):
             with self.subTest(answer=answer):
                 self.assertEqual(self.failure(answer, "router-exploration-out-of-bounds"),
-                                 {"bound": "not-less-sampled"})
+                                 {"field": "$.buddyId", "bound": "not-less-sampled"})
 
     def test_quota_abstention_requires_a_preferred_candidate(self):
         abstention = {**self.answer, "buddyId": None, "domainNodeId": None}
@@ -98,21 +98,73 @@ class SelectionContractTests(unittest.TestCase):
         errors = self.failure(answer, "answer-shape", with_errors=True)["errors"]
         self.assertEqual([(item["field"], item["reason"]) for item in errors], [
             ('$["extra"]', "additionalProperties"), ('$["spare"]', "additionalProperties"),
-            ("$.note", "minLength"), ("$.evidence[1].ref", "required"), ("$.evidence[0].ref", "relative-path"),
+            ("$.note", "length"), ("$.evidence[0].ref", "relative-path"), ("$.evidence[1].ref", "required"),
         ])
         large = {**self.answer, **{f"extra{index}": True for index in range(100)}}
         errors = self.failure(large, "answer-shape", with_errors=True)["errors"]
-        self.assertEqual(len(errors), router_selection.MAX_FORMAT_ERRORS)
+        self.assertEqual(len(errors), router_selection.MAX_ERRORS)
 
-    def test_no_answer_is_distinct_from_received_empty_invalid_or_non_object_text(self):
+    def test_only_objects_are_accepted(self):
         self.assertEqual(self.failure(None, "router-no-answer"), {})
-        self.assertEqual(self.failure("  ", "answer-empty"), {"field": "$"})
-        self.assertEqual(self.failure('{\n  "buddyId":}', "answer-invalid-json"), {"line": 2, "column": 13})
-        self.assertEqual(self.failure("null", "answer-shape"), {"field": "$"})
-        self.assertEqual(self.failure('{"buddyId":"chosen","buddyId":"preferred"}', "answer-invalid-json"),
-                         {"field": "$"})
-        self.assertEqual(self.failure(json.dumps({**self.answer, "note": "\ud800"}), "answer-shape"),
-                         {"field": "$.note"})
+        for value in ("", "null", json.dumps(self.answer), [], 9):
+            with self.subTest(value=value):
+                self.assertEqual(self.failure(value, "answer-shape"), {"field": "$"})
+        self.assertEqual(self.failure({**self.answer, "note": "\ud800"}, "answer-shape"), {"field": "$.note"})
+
+    def test_hard_bound_is_found_after_eight_shape_errors(self):
+        answer = {**self.answer, **{f"extra{i}": True for i in range(20)}, "domainNodeId": "unknown",
+                  "buddyId": [], "preferredBuddyId": {}}
+        details = self.failure(answer, "router-out-of-bounds", with_errors=True)
+        self.assertEqual(details["bound"], "not-an-active-domain")
+        self.assertEqual(len(details["errors"]), 8)
+
+    def test_malformed_exploration_ids_are_all_reported(self):
+        details = self.failure({**self.answer, "buddyId": {}, "preferredBuddyId": [],
+                                "domainNodeId": "missing"}, "router-out-of-bounds", with_errors=True)
+        self.assertEqual({item["field"] for item in details["errors"]},
+                         {"$.buddyId", "$.preferredBuddyId", "$.domainNodeId"})
+
+    def test_model_profile_and_unicode_budgets(self):
+        for mode in ("review", "fast"):
+            self.document["routingMode"] = mode
+            legal = {**self.answer, "note": "😀" * 4000,
+                     "evidence": [{"kind": "modelProfile", "ref": "😀" * 1024}] * 32}
+            self.assertEqual(router_selection.validate_answer(legal, self.document), legal)
+            tool = router_selection.submit_decision_schema(mode, exploration=True)
+            self.assertEqual(tool["type"], "object")
+            self.assertTrue(tool["additionalProperties"])
+            self.assertNotIn("required", tool)
+            self.assertEqual(
+                set(tool["properties"]),
+                {"buddyId", "domainNodeId", "taskType", "note", "evidence", "preferredBuddyId"},
+            )
+            self.assertEqual(tool["properties"]["buddyId"], {"type": ["string", "null"]})
+            self.assertEqual(tool["properties"]["domainNodeId"], {"type": ["string", "null"]})
+            self.assertEqual(tool["properties"]["evidence"]["type"], "array")
+            self.assertTrue(tool["properties"]["evidence"]["items"]["additionalProperties"])
+            self.assertNotIn("required", tool["properties"]["evidence"]["items"])
+            self.assertNotIn("preferredBuddyId", router_selection.submit_decision_schema(mode, exploration=False)["properties"])
+            for field_schema in tool["properties"].values():
+                for strict_key in ("enum", "minLength", "maxLength", "maxItems"):
+                    self.assertNotIn(strict_key, field_schema)
+            description = router_selection.submit_decision_description(mode, exploration=True)
+            for token in ("buddyId", "domainNodeId", "taskType", "note", "evidence", "preferredBuddyId", "modelProfile"):
+                self.assertIn(token, description)
+            self.assertEqual("|file" in description, mode == "review")
+            self.assertIn("maxLength", router_selection.answer_schema(mode)["properties"]["note"])
+            oversized = {**legal, "note": "😀" * 4097,
+                         "evidence": [{"kind": "modelProfile", "ref": "😀" * 1025}] * 33}
+            messages = [item["message"] for item in self.failure(
+                oversized, "answer-shape", with_errors=True)["errors"]]
+            for size in ("4097", "16388", "33", "1025", "4100"):
+                self.assertTrue(any(size in message for message in messages), messages)
+
+    def test_fast_file_violation_reports_kind_once_and_still_checks_ref(self):
+        self.document["routingMode"] = "fast"
+        errors = self.failure({**self.answer, "evidence": [{"kind": "file", "ref": False, "extra": None}]},
+                              "router-evidence-out-of-bounds", with_errors=True)["errors"]
+        self.assertEqual([item["field"] for item in errors],
+                         ["$.evidence[0].kind", '$.evidence[0]["extra"]', "$.evidence[0].ref"])
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ const shared = concurrencyGroup("shared", {
   ],
 });
 const other = concurrencyGroup("other", {
-  name: "Independent", members: [
+  name: "Independent", limit: 2, members: [
     { ...miniModel, nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 1 },
   ],
 });
@@ -73,7 +73,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it("strips redundant default prefixes, highlights cross-harness pools, and hides disabled concurrency groups by default", async () => {
+it("strips default prefixes, shows harnesses alongside service scope, and collapses disabled members", async () => {
   const defaultEnabled = concurrencyGroup("g-default", {
     name: "codex / openai / gpt-5-codex",
     members: [
@@ -99,7 +99,8 @@ it("strips redundant default prefixes, highlights cross-harness pools, and hides
   const user = userEvent.setup();
 
   const nav = screen.getByRole("navigation", { name: "并发组列表" });
-  expect(within(nav).getByRole("button", { name: /BYOK Shared Pool.*跨 Harness · 2/ })).toBeTruthy();
+  const byok = within(nav).getByRole("button", { name: /BYOK Shared Pool.*2 项/ });
+  expect(byok.querySelector("[data-slot=harness-slot]")?.getAttribute("aria-description")).toBe("2 个 Harness：DSH · Codex");
   const defaultBtn = within(nav).getByRole("button", { name: /gpt-5-codex.*2 节点/ });
   expect(defaultBtn.textContent).not.toContain("codex / openai /");
   expect(within(nav).queryByRole("button", { name: /unused-model/ })).toBeNull();
@@ -111,11 +112,13 @@ it("strips redundant default prefixes, highlights cross-harness pools, and hides
 
   const search = screen.getByRole("searchbox", { name: "搜索模型、节点或并发组" });
   await user.type(search, "unused");
-  await user.click(screen.getByRole("button", { name: "显示未启用（1 个匹配）" }));
   expect(within(nav).getByRole("button", { name: /unused-model/ })).toBeTruthy();
   await user.clear(search);
+  expect(within(nav).queryByRole("button", { name: /unused-model/ })).toBeNull();
 
   await user.click(within(nav).getByRole("button", { name: /gpt-5-codex/ }));
+  await user.click(screen.getByRole("checkbox", { name: "显示未启用" }));
+  expect(within(nav).getByRole("button", { name: /unused-model/ })).toBeTruthy();
   expect(within(screen.getByRole("region", { name: "gpt-5-codex" })).getAllByRole("listitem")).toHaveLength(2);
 });
 
@@ -269,7 +272,7 @@ it("supports clearing, removing members, and confirmed dissolution on existing c
 
 it("shows a provider subtitle in concurrency sidebar only when two visible default groups share the same harness and model", async () => {
   const glmActive = concurrencyGroup("glm-active", {
-    name: "zcode / bigmodel-api-2 / GLM-5.4",
+    name: "zcode / bigmodel-api-2 / GLM-5.4", active: 1,
     members: [{ harness: "zcode", provider: "bigmodel-api-2", model: "GLM-5.4", nodeId: localNode.nodeId, nodeAlias: localNode.alias, enabledEffortCount: 1 }],
   });
   const glmDisabled = concurrencyGroup("glm-disabled", {
@@ -282,12 +285,40 @@ it("shows a provider subtitle in concurrency sidebar only when two visible defau
   const nav = screen.getByRole("navigation", { name: "并发组列表" });
   const activeBtn = within(nav).getByRole("button", { name: /GLM-5\.4/ });
   expect(activeBtn.textContent).not.toContain("bigmodel-api-2");
+  expect(screen.queryByRole("checkbox", { name: /显示单模型默认组/ })).toBeNull();
 
   await user.click(screen.getByRole("checkbox", { name: "显示未启用" }));
+  await user.click(screen.getByRole("checkbox", { name: "显示单模型默认组（1）" }));
   const both = within(nav).getAllByRole("button", { name: /GLM-5\.4/ });
   expect(both).toHaveLength(2);
   expect(both.map(button => button.textContent).join(" ")).toContain("bigmodel-api-2");
   expect(both.map(button => button.textContent).join(" ")).toContain("bigmodel-standard-api");
+});
+
+it("collapses untouched single defaults and surfaces matching services through search, the toggle and deep links", async () => {
+  const idle = concurrencyGroup("idle", { name: "Untouched default", members: other.members });
+  const occupied = concurrencyGroup("busy", { name: "Occupied default", active: 1, members: other.members });
+  open({ concurrencyGroups: [idle, shared, other, occupied] });
+  const nav = within(screen.getByRole("navigation", { name: "并发组列表" }));
+  expect(nav.getAllByRole("button")).toHaveLength(3);
+  expect(nav.queryByRole("button", { name: /Untouched default/ })).toBeNull();
+  const user = userEvent.setup();
+  const search = screen.getByRole("searchbox", { name: "搜索模型、节点或并发组" });
+  await user.type(search, "Untouched");
+  expect(nav.getAllByRole("button")).toHaveLength(1);
+  expect(nav.getByRole("button", { name: /Untouched default/ })).toBeTruthy();
+  await user.clear(search);
+  const toggle = screen.getByRole("checkbox", { name: "显示单模型默认组（1）" });
+  await user.click(toggle);
+  expect(nav.getByRole("button", { name: /Untouched default/ })).toBeTruthy();
+  await user.click(toggle);
+  expect(nav.queryByRole("button", { name: /Untouched default/ })).toBeNull();
+  cleanup();
+
+  open({ concurrencyGroups: [shared, idle], limitSection: "concurrency", target: "idle" });
+  expect(screen.getByRole("button", { name: /Untouched default/ }).getAttribute("aria-current")).toBe("true");
+  expect(screen.getByRole("region", { name: "Untouched default" })).toBe(document.activeElement);
+  expect(screen.getByRole("checkbox", { name: "显示单模型默认组（1）" }).getAttribute("aria-checked")).toBe("false");
 });
 
 it("explains concurrency groups and cooling groups via the toolbar help popover", async () => {
@@ -299,4 +330,59 @@ it("explains concurrency groups and cooling groups via the toolbar help popover"
   expect(help.textContent).toContain("同时运行的任务总数");
   expect(help.textContent).toContain("只冷却自身");
   expect(help.textContent).toContain("互不绑定");
+});
+
+it("edits the short default name in place and sends the name and limit as separate updates", async () => {
+  const group = { ...shared, name: "codex / openai / gpt-5-codex" };
+  const { command, refresh } = open({ concurrencyGroups: [group], target: group.groupId });
+  const user = userEvent.setup();
+  const detail = screen.getByRole("region", { name: "gpt-5-codex" });
+  const name = within(detail).getByRole<HTMLInputElement>("textbox", { name: "并发组名称" });
+  const limit = within(detail).getByRole<HTMLInputElement>("spinbutton", { name: "并发上限" });
+  expect(name.value).toBe("gpt-5-codex");
+
+  await user.type(name, "{Enter}");
+  await user.clear(name);
+  expect(within(detail).getByRole("alert").textContent).toBe("请输入并发组名称。");
+  await user.type(name, "{Escape}");
+  expect(name.value).toBe("gpt-5-codex");
+  await user.clear(limit);
+  await user.type(limit, "1.5{Enter}");
+  expect(within(detail).getByRole("alert").textContent).toBe("请输入正整数。");
+  await user.type(limit, "{Escape}");
+  await user.click(within(detail).getByRole("button", { name: "提高并发上限" }));
+  expect(limit.value).toBe("3");
+  expect(within(detail).getByText(/服务条款和速率限制/)).toBeTruthy();
+  expect(command).not.toHaveBeenCalled();
+  await user.type(limit, "{Enter}");
+  expect(command).toHaveBeenCalledExactlyOnceWith("concurrency_group_update", {
+    groupId: group.groupId, concurrencyLimit: 3, requestId: expect.any(String),
+  }, "csrf");
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+
+  await user.clear(name);
+  await user.type(name, "  Research account  {Enter}");
+  expect(command).toHaveBeenLastCalledWith("concurrency_group_update", {
+    groupId: group.groupId, name: "Research account", requestId: expect.any(String),
+  }, "csrf");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("renames a cooling group through its inline name field", async () => {
+  const group = coolingGroup("pool", { name: "Shared quota" });
+  const { command } = open({ coolingGroups: [group], limitSection: "cooling" });
+  const user = userEvent.setup();
+  const detail = within(screen.getByRole("region", { name: group.name }));
+  const name = detail.getByRole<HTMLInputElement>("textbox", { name: "冷却组名称" });
+  await user.clear(name);
+  await user.type(name, "Cancelled name");
+  await user.click(detail.getByRole("button", { name: "取消" }));
+  expect(name.value).toBe(group.name);
+  expect(command).not.toHaveBeenCalled();
+  await user.clear(name);
+  await user.type(name, "Team quota");
+  await user.click(detail.getByRole("button", { name: "保存" }));
+  expect(command).toHaveBeenCalledExactlyOnceWith("cooling_group_update", {
+    groupId: group.groupId, name: "Team quota", requestId: expect.any(String),
+  }, "csrf");
 });

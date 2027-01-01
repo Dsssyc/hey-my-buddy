@@ -21,12 +21,13 @@ import { modelServiceKey } from "../console-data";
 import { buddyHash } from "./navigation";
 import type { BuddyLocation } from "./navigation";
 import { ModelGroupControls } from "./ModelGroupPopover";
+import { PreferenceGlyph, PreferenceIcon } from "./PreferenceIcon";
 import { setPreference } from "../draft";
 import { modelIdentity, reasonTexts, pendingHint } from "./models";
 import type { BuddyChip, ModelRow } from "./models";
 
 const MODES = ["prefer", "pin", "exclude"] as const satisfies readonly PreferenceMode[];
-const choice = "h-8 px-2 text-xs";
+const choice = "h-8 gap-1 px-2 text-xs";
 
 /** The addressable panel for the selected buddy, beside its reasoning-effort list. */
 export function buddyRowId(buddyId: string): string {
@@ -89,7 +90,7 @@ function BuddySettings({ chip, data, recorded, editor, modelAvailable, onNavigat
           className="w-fit flex-wrap bg-card">
           <Hint text={editingLock}><SegmentedItem value="" aria-disabled={!editing || undefined} className={choice}>{t("preference.unset")}</SegmentedItem></Hint>
           {MODES.map(mode => <Hint key={mode} text={editingLock ?? (mode === "pin" && pinLocked ? t("pane.locked.pinBuddy") : undefined)}>
-            <SegmentedItem value={mode} aria-disabled={!editing || mode === "pin" && pinLocked || undefined} className={choice}>{t(`preference.${mode}`)}</SegmentedItem>
+            <SegmentedItem value={mode} aria-disabled={!editing || mode === "pin" && pinLocked || undefined} className={choice}><PreferenceGlyph mode={mode} size={13} />{t(`preference.${mode}`)}</SegmentedItem>
           </Hint>)}
         </Segmented>
       </div>
@@ -124,8 +125,8 @@ function BuddySettings({ chip, data, recorded, editor, modelAvailable, onNavigat
   </div>;
 }
 
-function EffortRow({ chip, selected, onSelect, editor }: {
-  chip: BuddyChip; selected: boolean; onSelect: () => void; editor: Editor;
+function EffortRow({ chip, selected, onSelect, editor, enableLock }: {
+  chip: BuddyChip; selected: boolean; onSelect: () => void; editor: Editor; enableLock?: string;
 }) {
   const { t } = useTranslation("buddies");
   const { buddy, effort } = chip;
@@ -133,19 +134,20 @@ function EffortRow({ chip, selected, onSelect, editor }: {
   const editing = editor.editing;
   const editingLock = !editor.sessionWritable ? t("pane.locked.session") : !editing ? t("pane.locked.saving") : undefined;
   // A retired buddy can be switched off, but cannot be switched on again.
-  const canToggle = editing && (buddy.available || buddy.enabled);
-  const enableLock = editingLock ?? (!canToggle ? t("pane.locked.retired") : undefined);
+  const canToggle = editing && !enableLock && (buddy.available || buddy.enabled);
+  const hint = editingLock ?? enableLock ?? (!canToggle ? t("pane.locked.retired") : undefined);
   return <div data-slot="buddy-choice" data-selected={selected}
     className={cn("relative transition-colors duration-150 motion-reduce:transition-none", selected ? "bg-past-wash" : "hover:bg-foreground/5")}>
-    <Hint text={enableLock}><Switch checked={buddy.enabled} aria-label={t("pane.enable", { effort })}
+    <Hint text={hint}><Switch checked={buddy.enabled} aria-label={t("pane.enable", { effort })}
       className="absolute top-1.5 left-2 z-10"
       aria-disabled={!canToggle || undefined} onCheckedChange={enabled => {
         if (canToggle) editor.update(draft => ({ ...draft, buddies: draft.buddies.map(entry => entry.buddyId === buddy.buddyId ? { ...entry, enabled } : entry) }));
       }} /></Hint>
     <button type="button" aria-pressed={selected} data-slot="buddy-stop" aria-label={effort} onClick={onSelect}
-      className="flex h-10 w-full items-center gap-2 pr-8 pl-12 text-left text-sm whitespace-nowrap outline-none transition-[color,background-color,box-shadow] duration-150 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset motion-reduce:transition-none">
-      <span className={cn("inline-flex min-w-0 items-center [&_[data-slot=alias-tag]]:min-w-0", buddy.enabled ? "text-foreground" : "text-ink3", selected && "font-medium")}><span className="shrink-0">{effort}</span><AliasTag alias={named?.alias} /></span>
-      {chip.preference && <span className="shrink-0 text-xs text-ink2">{t(`preference.${chip.preference}`)}</span>}
+      className="grid h-10 w-full grid-cols-[3.5rem_1rem_minmax(0,1fr)_max-content] items-center gap-2 pr-5 pl-12 text-left text-sm whitespace-nowrap outline-none transition-[color,background-color,box-shadow] duration-150 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset motion-reduce:transition-none">
+      <span className={cn(buddy.enabled ? "text-foreground" : "text-ink3", selected && "font-medium")}>{effort}</span>
+      <PreferenceIcon mode={chip.preference} note={chip.preferenceNote} />
+      <span className="flex min-w-0"><AliasTag alias={named?.alias} flush /></span>
       {chip.unsaved && <UnsavedMark label={t("unsaved")} />}
     </button>
   </div>;
@@ -154,10 +156,10 @@ function EffortRow({ chip, selected, onSelect, editor }: {
 /** A model's shared settings and one selected buddy, unfolded below its row. */
 export function ModelDrawer({
   row, coolingUntil, harnessState, data, recorded, editor, api, refresh, canWrite,
-  selectedBuddyId, onSelectBuddy, onNavigate, removalLock, onRemove,
+  selectedBuddyId, onSelectBuddy, onNavigate, removalLock, onRemove, enableLock,
 }: {
   row: ModelRow; coolingUntil: string | null; harnessState?: string; data: ConsoleView; recorded: Snapshot; editor: Editor;
-  api: ConsoleApi; refresh: () => Promise<Snapshot | null>; canWrite: boolean;
+  api: ConsoleApi; refresh: () => Promise<Snapshot | null>; canWrite: boolean; enableLock?: string;
   selectedBuddyId: string; onSelectBuddy: (id: string) => void;
   onNavigate: (location: BuddyLocation) => void;
   removalLock: string; onRemove: (chip: BuddyChip | null, trigger: HTMLButtonElement) => void;
@@ -168,7 +170,6 @@ export function ModelDrawer({
   if (panel.buddyId !== selectedBuddyId) setPanel({ buddyId: selectedBuddyId, switched: true });
   useLayoutEffect(() => {
     const viewport = listViewport.current!;
-    if (getComputedStyle(viewport).overflowY === "visible") return;
     const selected = viewport.querySelector<HTMLElement>('[data-slot="buddy-stop"][aria-pressed="true"]')!;
     const item = selected.getBoundingClientRect(), frame = viewport.getBoundingClientRect();
     if (item.top < frame.top) viewport.scrollTop -= frame.top - item.top;
@@ -224,16 +225,16 @@ export function ModelDrawer({
       </div>
     </div>
     <div data-slot="buddy-columns" className="grid grid-cols-[minmax(0,1fr)] gap-y-4 pt-3 min-[900px]:grid-cols-[18rem_minmax(0,1fr)]">
-      <div data-slot="buddy-list" className="flex min-h-0 min-w-0 flex-col min-[900px]:h-0 min-[900px]:min-h-full">
+      <div data-slot="buddy-list" className="flex min-w-0 flex-col">
         <div className="mb-3 flex h-5 shrink-0 items-center gap-3 pr-10 text-xs whitespace-nowrap">
           <h3 className="text-xs font-medium text-ink2">{t("models.columns.buddy")}</h3>
           <span className="text-ink3 tabular-nums">{row.chips.length} · {t("models.enabled")} {row.chips.filter(chip => chip.buddy.enabled).length}</span>
         </div>
-        <ScrollArea type="always" className="min-[900px]:min-h-0 min-[900px]:flex-1 [&>[data-slot=scroll-area-scrollbar]]:pointer-events-auto [&>[data-slot=scroll-area-scrollbar]]:opacity-100 max-[900px]:overflow-visible! max-[900px]:[&>[data-slot=scroll-area-scrollbar]]:hidden"
-          viewportProps={{ ref: listViewport, "data-slot": "buddy-list-viewport", className: "[&>div]:block! max-[900px]:h-auto max-[900px]:overflow-visible!" }}>
+        <ScrollArea type="auto" className="[&>[data-slot=scroll-area-scrollbar]]:pointer-events-auto [&>[data-slot=scroll-area-scrollbar]]:opacity-100"
+          viewportProps={{ ref: listViewport, "data-slot": "buddy-list-viewport", className: "h-auto max-h-60 [&>div]:block!" }}>
           <div role="group" aria-label={t("models.columns.effort")}>
             {row.chips.map(chip => <EffortRow key={chip.buddy.buddyId} chip={chip} selected={chip.buddy.buddyId === selectedBuddyId}
-              editor={editor} onSelect={() => onSelectBuddy(chip.buddy.buddyId)} />)}
+              editor={editor} enableLock={enableLock} onSelect={() => onSelectBuddy(chip.buddy.buddyId)} />)}
           </div>
         </ScrollArea>
       </div>

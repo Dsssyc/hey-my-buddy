@@ -9,9 +9,7 @@ from hey_my_buddy.errors import BoardError
 from blackboard.routing.fixtures.router_tool_receipt import claim_tool_receipt
 from blackboard.routing.fixtures.selection import assert_frozen_dispatch, frozen_input
 from admission import run_next
-from hey_my_buddy.buddy.roles.prompts import router_prompt
-from hey_my_buddy.buddy.roles.router import render_selection_prompt
-from hey_my_buddy.buddy.roles.structured_call import structured_prompt
+from hey_my_buddy.buddy.roles.router import render_selection_prompt, selection_prompt
 from hey_my_buddy.protocol import router_selection
 from hey_my_buddy.protocol.snapshot_query import SnapshotQuery
 from blackboard.routing.test_decision import (DecisionTestCase, CATALOG_BUDDY, BUDDY_ID, SECOND_BUDDY,
@@ -48,7 +46,7 @@ class TestWorkflowRouting(WorkflowTestCase):
 
     def select(self, board, claim, *, buddy_id=BUDDY_ID, shutdown=True, status="ok"):
         owned = claim["claim"]
-        return board.call('execution_result', {'attemptId': owned['attempt']['attemptId'], 'generation': owned['attempt']['generation'], 'nonce': NONCE, 'status': status, 'shutdownConfirmed': shutdown, 'result': {**claim_tool_receipt(owned, state_dir=board.directory), 'status': 'ok', 'operation': 'select', 'stopEvidence': {'shutdownConfirmed': shutdown, 'native': {'shutdownConfirmed': shutdown}}, 'usage': {'elapsedMs': 100, 'toolCalls': 0}, 'inputVerification': {'unchanged': True, 'snapshotSha256': 'fixture-digest', 'manifestSha256': owned['decisionInput']['executionWorkspace']['manifestSha256']}, 'decision': self.valid_decision(owned['decisionInput'], buddy_id)}})
+        return board.call('execution_result', {'attemptId': owned['attempt']['attemptId'], 'generation': owned['attempt']['generation'], 'nonce': NONCE, 'status': status, 'shutdownConfirmed': shutdown, 'result': {**claim_tool_receipt(owned, state_dir=board.directory), 'status': 'ok', 'operation': 'select', 'stopEvidence': {'shutdownConfirmed': shutdown, 'native': {'shutdownConfirmed': shutdown}}, 'usage': {'elapsedMs': 100, 'toolCalls': 1}, 'inputVerification': {'unchanged': True, 'snapshotSha256': 'fixture-digest', 'manifestSha256': owned['decisionInput']['executionWorkspace']['manifestSha256']}, 'decision': self.valid_decision(owned['decisionInput'], buddy_id)}})
 
     def test_current_router_request_snapshot_and_dispatch_hold_manifest_reference(self):
         board = self.board()
@@ -277,15 +275,15 @@ class TestWorkflowRouting(WorkflowTestCase):
         self.seed(board)
         submitted = self.routed(board)
         claim = self.router_claim(board, submitted)
-        cancelled = board.call("workflow_cancel", {"runId": submitted["runId"]})
-        self.assertEqual(cancelled["state"], "cancelled")
+        cancelled = board.call("workflow_interrupt", {"runId": submitted["runId"]})
+        self.assertEqual(cancelled["state"], "interrupted")
         self.assertEqual(board.call("workflow_get", {"runId": submitted["runId"]})["shutdown"]["unconfirmedRunIds"], [submitted["routing"]["taskId"]])
         owned = board.call("task_get", {"runId": submitted["routing"]["taskId"]})["task"]
         self.assertTrue(owned["cancelRequested"])
         self.select(board, claim)
         view = board.call("workflow_get", {"runId": submitted["runId"]})
         self.assertIsNone(view["buddy"])
-        self.assertEqual(view["state"], "cancelled")
+        self.assertEqual(view["state"], "interrupted")
         self.assertEqual(view["shutdown"]["unconfirmedCount"], 0)
 
 
@@ -430,20 +428,20 @@ class TestWorkflowRouting(WorkflowTestCase):
         harness, context, fixture_request = self.readonly_start.call_args.args
         self.assertEqual(harness, audit["input"]["buddy"]["harness"])
         head = context.decision_input
-        self.assertEqual(head["protocolVersion"], 20)
+        self.assertEqual(head["protocolVersion"], router_selection.VERSION)
         self.assertEqual(head["snapshot"]["owner"], decision_id)
         self.assertEqual(head["snapshot"]["round"], 1)
         assert_frozen_dispatch(self, board, head, audit["input"])
         self.assertEqual(control["snapshot"], head["snapshot"])
         self.assertEqual(control["inputSha256"], head["inputSha256"])
         self.assertIn("query_task", held[0].request.snapshot_query.tool_names)
-        schema = router_selection.answer_schema("review")
-        self.assertEqual(head["outputSchema"], schema)
-        self.assertEqual(fixture_request.output_schema, schema)
+        self.assertIn(router_selection.SUBMIT_DECISION, held[0].request.snapshot_query.tool_names)
+        self.assertNotIn("outputSchema", head)
+        self.assertIsNone(fixture_request.output_schema)
         self.assertNotIn("outputSchema", audit["input"])
-        expected_prompt = router_prompt(render_selection_prompt(head))
+        expected_prompt = selection_prompt(head)
         self.assertEqual(fixture_request.prompt, expected_prompt)
-        self.assertEqual(held[0].request.input_text, structured_prompt(expected_prompt, schema))
+        self.assertEqual(held[0].request.input_text, expected_prompt)
         self.assertEqual(context.spec["modelResponseWaitSeconds"], audit["input"]["modelResponseWaitSeconds"])
         self.assertTrue(audit["inputVerification"]["unchanged"])
         self.assertIs(audit["stopEvidence"]["shutdownConfirmed"], True)

@@ -129,14 +129,14 @@ def configure(p: ModuleType, language: str) -> None:
     accept(tokenizer, p.instant(9, 27), lead_actor)
 
     ranking = task("readme-ranking", "Benchmark fuzzy ranking", "评测容错排序", p.instant(8, 12),
-                   buddy=glm, state="concluded", status="concluded", category="ended", result=True)
+                   buddy=glm, state="cancelled", status="cancelled", category="ended", result=True)
     dispatch(ranking)
     failure = text("The sample corpus could not be decoded.", "样例语料解码失败。")
     aid = execution(ranking, p.instant(8, 13), p.instant(8, 24), glm, error=failure)
-    ranking["hostConclusion"] = p.host_conclusion("readme-ranking-conclusion", attempt_id=aid,
+    ranking["cancellation"] = p.cancellation_record("readme-ranking-cancellation", attempt_id=aid,
         execution_status="failed", note=failure, artifact_id=None, actor=host, created_at=p.instant(8, 26))
     ranking["updatedAt"] = p.instant(8, 26)
-    ranking["markers"].append(p.marker(p.instant(8, 26), "conclude", actor=host, attempt_id=aid))
+    ranking["markers"].append(p.marker(p.instant(8, 26), "cancel", actor=host, attempt_id=aid))
 
     samples = task("readme-samples", "Validate the sample corpus", "核对样例语料", p.instant(8, 17),
                    buddy=codex, result=True, continuation_count=1)
@@ -165,8 +165,7 @@ def configure(p: ModuleType, language: str) -> None:
     execution(docs, p.instant(9, 21), p.instant(9, 33), claude, disposition="attention")
     question = text("Confirm the default index location.", "确认默认的索引位置。")
     docs["activeRequest"] = {**p.ACTIVE_REQUEST, "requestId": "readme-guide-location", "createdAt": p.instant(9, 33),
-        "summary": question, "attempted": text("Checked the configuration examples.", "已核对配置示例。"),
-        "neededWork": [question], "acceptance": text("Record the default location.", "记录默认位置。")}
+        "summary": question}
     docs["spans"].append(p.span("host:readme-guide-location", "host", p.instant(9, 33), None, "open",
         request_id="readme-guide-location", summary=question))
 
@@ -225,9 +224,6 @@ def configure(p: ModuleType, language: str) -> None:
             turn_order = {item["attemptId"]: item["turnIndex"] for item in entry["attempts"]}
             entry["artifacts"].sort(key=lambda artifact: turn_order[artifact["attemptId"]])
         entry["cwd"] = f"~/checkouts/{entry['runId']}"
-        entry["requestAttempted"] = text("Checked the public sample licence.", "已核对公开样例的许可。")
-        entry["requestNeededWork"] = [text("Confirm the CC0 corpus.", "确认 CC0 语料。")]
-        entry["requestAcceptance"] = text("Use the public CC0 corpus in the regression.", "在回归中使用公开的 CC0 语料。")
         entry["timelineSummary"] = text("Evidence ready for review.", "证据已交回，等待核对。")
         for artifact in entry["artifacts"]:
             artifact["createdAt"] = next(item["finishedAt"] for item in entry["attempts"]

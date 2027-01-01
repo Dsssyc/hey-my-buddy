@@ -55,8 +55,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         if macro_task_id:
             extra["macroTaskId"] = macro_task_id
         run = self.submit(board, request_id=request_id, cwd=str(self.workdir(project)), **extra)
-        cancelled = board.call("workflow_cancel", {"runId": run["runId"]})
-        board.call("workflow_conclude", {
+        cancelled = board.call("workflow_interrupt", {"runId": run["runId"]})
+        board.call("workflow_cancel", {
             "runId": run["runId"], "note": "Private deletion fixture is settled",
         })
         return run
@@ -237,7 +237,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
     def test_run_group_counts_failed_without_conclusion_and_accepts_it(self):
         board = self.board()
         run = self.submit(board, request_id="unconcluded", cwd=str(self.workdir("unconcluded")))
-        board.call("workflow_cancel", {"runId": run["runId"]})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
         target = "run:" + run["runId"]
         preview = macro_task_deletion.preview(board.store, target)
         self.assertEqual(preview["microTaskCount"], 1)
@@ -525,9 +525,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                 db.execute("INSERT INTO attempt_activity(attempt_id,task_id,activity_json,"
                            "updated_at) VALUES(?,?,?,?)",
                            (attempt_id, task_id, "{}", now))
-                db.execute("INSERT INTO attempt_reminders(task_id,attempt_id,kind,expected_multiple,"
-                           "tool_in_progress,created_at) VALUES(?,?,?,?,?,?)",
-                           (task_id, attempt_id, "expected-duration", 2, 0, now))
+                db.execute("INSERT INTO attempt_reminders(attempt_id,silence_started_at,tool_in_progress,created_at)"
+                           " VALUES(?,?,?,?)", (attempt_id, now, 0, now))
                 db.execute("INSERT INTO messages(message_id,task_id,attempt_id,inquiry_id,direction,"
                            "body,payload_hash,state,created_at,updated_at)"
                            " VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -553,12 +552,11 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                     self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table} WHERE " +
                                                 ("run_id=?" if table == "workflow_turns" else
                                                  "task_id=?" if table in ("attempts", "attempt_activity",
-                                                                           "attempt_reminders", "messages",
-                                                                           "artifacts", "resource_claims") else
+                                                                           "messages", "artifacts", "resource_claims") else
                                                  "attempt_id IN (?,?)"),
                                                 (task_id,) if table in ("attempts", "workflow_turns",
-                                                                        "attempt_activity", "attempt_reminders",
-                                                                        "messages", "artifacts", "resource_claims")
+                                                                        "attempt_activity", "messages",
+                                                                        "artifacts", "resource_claims")
                                                 else attempt_ids).fetchone()[0], 0)
             self.assertIsNotNone(db.execute("SELECT 1 FROM workflow_runs WHERE run_id=?", (other["runId"],)).fetchone())
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
@@ -587,7 +585,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             with self.subTest(task_state=task_state, run_state=run_state):
                 with board.store.db.write() as db:
                     db.execute("UPDATE tasks SET state=? WHERE task_id=?", (task_state, run["runId"]))
-                    pair = (None, None) if run_state in ('accepted', 'concluded') else (
+                    pair = (None, None) if run_state in ('accepted', 'cancelled') else (
                         initial['workspace_id'], initial['input_manifest_sha256'])
                     db.execute("UPDATE workflow_runs SET state=?,workspace_id=?,workspace_manifest_sha256=?"
                                " WHERE run_id=?", (run_state, *pair, run["runId"]))
@@ -812,8 +810,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         board = self.board()
         run = self.submit(board, request_id="remote-owner", kind="none", access="read",
                           create_macro={"title": "Remote owner", "goal": "Settle the session"})
-        board.call("workflow_cancel", {"runId": run["runId"]})
-        board.call("workflow_conclude", {"runId": run["runId"], "note": "Ready for deletion"})
+        board.call("workflow_interrupt", {"runId": run["runId"]})
+        board.call("workflow_cancel", {"runId": run["runId"], "note": "Ready for deletion"})
         remote = "00000000-0000-4000-8000-000000000045"
         session = {"harness": "codex", "sessionId": "remote-session"}
         now = board.store.now()
@@ -858,7 +856,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         self.assertEqual(final["state"], "deleted", final)
         self.assertEqual(final["deletionId"], first["deletionId"])
 
-    def test_remote_deletion_reclaims_material_for_folder_and_worktree_attempts(self):
+    def test_remote_deletion_reclaims_material_for_historical_none_and_worktree_attempts(self):
         board = self.board()
         self.enterContext(patch.object(workflow, "_workspace_module", workspace))
         source = self.workdir("remote-source")
@@ -869,7 +867,8 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         root = self.workdir("remote-material")
         ledger = Ledger(root / "node.sqlite3", remote, capacity=1)
         self.addCleanup(ledger.close)
-        control = _BoardControl(SimpleNamespace(root=root, ledger=ledger, board_state=None))
+        control = _BoardControl(SimpleNamespace(root=root, ledger=ledger, is_local_board=lambda board: False,
+                                            attempt_state=lambda board: root / "boards" / board))
         now = board.store.now()
         with board.store.db.write() as db:
             owner = board_id(db)
@@ -891,15 +890,19 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         for kind in ("none", "worktree"):
             with self.subTest(kind=kind):
                 macro = {"title": kind, "goal": "Settle the material"} if kind == "worktree" else None
+                selection = ({"executionTarget": remote, "buddy": "remote / codex / openai / fixture-model / low"}
+                             if kind == "worktree" else {})
                 run = self.submit(board, request_id="remote-" + kind, kind=kind, access="read", cwd=str(source),
-                                  executionTarget=remote, buddy="remote / codex / openai / fixture-model / low",
-                                  create_macro=macro)
+                                  create_macro=macro, **selection)
                 run_id = run["runId"]
                 group = run["macroTaskId"] or "run:" + run_id
-                board.call("workflow_cancel", {"runId": run_id})
-                board.call("workflow_conclude", {"runId": run_id, "note": "Ready for deletion"})
+                board.call("workflow_interrupt", {"runId": run_id})
+                board.call("workflow_cancel", {"runId": run_id, "note": "Ready for deletion"})
                 attempt = Attempt(owner, remote, run_id, str(uuid4()), 1)
                 with board.store.db.write() as db:
+                    if kind == "none":
+                        # Schema 53 retains remote none only as historical evidence.
+                        db.execute("UPDATE workflow_runs SET target_node_id=? WHERE run_id=?", (remote, run_id))
                     db.execute("INSERT INTO attempts(node_id,attempt_id,task_id,generation,nonce_verifier,execution_state,"
                                "adapter,shutdown_confirmed,session_group_id,created_at,updated_at)"
                                " VALUES(?,?,?,1,'fixture','finished','codex',1,?,?,?)",
@@ -966,30 +969,41 @@ class MacroTaskDeletionTests(WorkflowTestCase):
         attempt_id = claim["claim"]["attempt"]["attemptId"]
         with patch.object(board.store.workflow, "_reclaim_checkout", return_value={"removed": False}):
             view = board.call("workflow_get", {"runId": run_id})
-            board.call("workflow_conclude", {"runId": run_id, "artifactId": view["finalArtifactId"],
+            board.call("workflow_cancel", {"runId": run_id, "artifactId": view["finalArtifactId"],
                                               "note": "Ready for cleanup"})
         remote = "00000000-0000-4000-8000-000000000045"
-        remote_root = "C:/Node/workspace/checkout"
+        ledger_id = "00000000-0000-4000-8000-000000000089"
+        allocation_id = "ws-" + "3" * 32
+        logical_root = board.directory.resolve() / "workspaces" / allocation_id / "checkout"
         now = board.store.now()
         with board.store.db.write() as db:
-            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at)"
-                       " VALUES(?,'remote','win32','AMD64',?,?)", (remote, now, now))
+            db.execute("INSERT INTO execution_nodes(node_id,node_name,platform,arch,created_at,updated_at,ledger_id)"
+                       " VALUES(?,'remote','win32','AMD64',?,?,?)", (remote, now, now, ledger_id))
             db.execute("UPDATE workflow_runs SET target_node_id=? WHERE run_id=?", (remote, run_id))
             db.execute("UPDATE attempts SET node_id=? WHERE attempt_id=?", (remote, attempt_id))
             db.execute("UPDATE workflow_artifacts SET checkout_root=? WHERE run_id=? AND kind='input'",
-                       (remote_root, run_id))
-            workspace_id = db.execute("SELECT workspace_id FROM workflow_artifacts WHERE run_id=? AND kind='input'",
-                                      (run_id,)).fetchone()[0]
+                       (str(logical_root), run_id))
         accepted = False
 
         def cleanup(method, **fields):
-            self.assertEqual((method, fields), ("cleanup_workspace", {"workspaceId": workspace_id}))
+            self.assertEqual((method, fields), ("cleanup_workspace", {"allocationId": allocation_id, "ledgerId": ledger_id}))
             with storage.locked(board.store), board.store.db.write() as db:
                 self.assertEqual(db.execute("SELECT state FROM workspace_cleanup_plans WHERE run_id=?",
                                             (run_id,)).fetchone()[0], "applying")
             return {"accepted": accepted, "cleaned": accepted}
 
         board.store.node_pool = SimpleNamespace(get=lambda node_id: SimpleNamespace(call=cleanup))
+        with board.store.db.write() as db:
+            db.execute("DELETE FROM attempt_shutdown_evidence WHERE attempt_id=?", (attempt_id,))
+            for evidence, admitted in (("tombstoned", False), ("spawn-not-started", True)):
+                db.execute("INSERT OR REPLACE INTO attempt_shutdown_evidence VALUES (?,'execution-node',?,?)",
+                           (attempt_id, json.dumps({"execution": evidence}), now))
+                owners = reclamation._remote_workspaces(db, run_id)
+                scope = macro_task_deletion._collect(db, run["macroTaskId"], board.directory)
+                self.assertTrue(owners and scope.manifests)
+                self.assertEqual(bool(owners[0]["admitted_on_node"]), admitted)
+                self.assertEqual(any(row["admitted_on_node"] for row in scope.manifests), admitted)
+                self.assertEqual(attempt_id in scope.never_dispatched, not admitted)
         with patch.object(board.store.workflow, "_reclaim_checkout", side_effect=AssertionError("used local checkout")):
             pending = reclamation._reclaim_workspace(board.store, run_id)
             self.assertEqual(pending["reasons"], ["NODE_WORKSPACE_CLEANUP_PENDING"])
@@ -997,6 +1011,11 @@ class MacroTaskDeletionTests(WorkflowTestCase):
             settled = reclamation._reclaim_workspace(board.store, run_id)
         self.assertTrue(settled["removed"])
         self.assertEqual(settled["planId"], pending["planId"])
+        with board.store.db.read() as db:
+            scope = macro_task_deletion._collect(db, run["macroTaskId"], board.directory)
+        with patch.object(board.store.node_pool, "get", side_effect=AssertionError("already reclaimed")):
+            self.assertEqual(macro_task_deletion._delete_remote_workspaces(board.store, scope), [])
+
         with board.store.db.read() as db:
             self.assertEqual(db.execute("SELECT state FROM workspace_cleanup_plans WHERE plan_id=?",
                                         (settled["planId"],)).fetchone()[0], "applied")
@@ -1106,7 +1125,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                        " VALUES(?,?,?,?,?)", ("owned-stop-command", "macro_task.end", "hash",
                        json.dumps({"macroTaskId": run["macroTaskId"], "private": "content"}), "host-1"))
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
-            self.assertGreater(db.execute("SELECT COUNT(*) FROM workflow_host_conclusions WHERE run_id=?",
+            self.assertGreater(db.execute("SELECT COUNT(*) FROM workflow_cancellations WHERE run_id=?",
                                                 (run["runId"],)).fetchone()[0], 0)
         with self.without_physical_io()[0]:
             result = macro_task_deletion.delete(board.store, run["macroTaskId"], 1)
@@ -1120,7 +1139,7 @@ class MacroTaskDeletionTests(WorkflowTestCase):
                 ("workflow_suggestions", "suggestion_id", "owned-suggestion"),
                 ("workspace_reservations", "reservation_id", "owned-reservation"),
                 ("agent_credentials", "credential_id", "owned-credential"),
-                ("workflow_host_conclusions", "run_id", run["runId"]),
+                ("workflow_cancellations", "run_id", run["runId"]),
                 ("workflow_routes", "decision_id", "owned-decision"),
                 ("decision_requests", "decision_id", "owned-decision"),
                 ("evaluation_decisions", "decision_id", "owned-decision"),

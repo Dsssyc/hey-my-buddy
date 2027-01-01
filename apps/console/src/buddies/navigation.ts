@@ -10,9 +10,10 @@ export type BuddyLocation = {
   evaluation?: EvaluationIdentity;
   profile?: boolean;
   profileRunId?: string;
+  nodeId?: string;
 };
 
-export function buddyHash({ view, limitSection, target, targetKind, evaluation, profile, profileRunId }: BuddyLocation): string {
+export function buddyHash({ view, limitSection, target, targetKind, evaluation, profile, profileRunId, nodeId }: BuddyLocation): string {
   if (view === "evaluation") return `#buddies/evaluation${evaluation ? `/${[evaluation.harness, evaluation.modelId, evaluation.effort].map(encodeURIComponent).join("/")}${profile ? "/profile" : ""}` : ""}`;
   if (view === "router") return `#buddies/router${target ? `/${encodeURIComponent(target)}${profileRunId ? `/${encodeURIComponent(profileRunId)}` : ""}` : ""}`;
   if (view === "harness") return `#buddies/harness${target ? `/${encodeURIComponent(target)}` : ""}`;
@@ -21,6 +22,7 @@ export function buddyHash({ view, limitSection, target, targetKind, evaluation, 
     const section = limitSection ?? "concurrency";
     return `#buddies/limits/${section}${target ? `/${encodeURIComponent(target)}` : ""}`;
   }
+  if (nodeId && !target) return `#buddies/models/node/${encodeURIComponent(nodeId)}`;
   return `#buddies/models${target ? `/${targetKind ?? "buddy"}/${encodeURIComponent(target)}` : ""}`;
 }
 
@@ -47,7 +49,9 @@ export function buddyLocation(hash: string, defaultView: "harness" | "models" = 
     }
     if (route === "models") {
       if (parts.length === 0) return { view: "models" };
-      if (parts.length !== 2 || !parts[1] || !["model", "buddy"].includes(parts[0])) return null;
+      if (parts.length !== 2 || !parts[1]) return null;
+      if (parts[0] === "node") return { view: "models", nodeId: decodeURIComponent(parts[1]) };
+      if (!["model", "buddy"].includes(parts[0])) return null;
       return { view: "models", targetKind: parts[0] as "model" | "buddy", target: decodeURIComponent(parts[1]) };
     }
     if (route === "evaluation") {

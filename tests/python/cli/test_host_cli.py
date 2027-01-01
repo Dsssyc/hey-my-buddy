@@ -37,9 +37,9 @@ class HelpTests(unittest.TestCase):
 
     def test_host_help_lists_only_the_delegation_loop(self):
         general = help_text()
-        for name in ("create", "amend", "submit", "await", "get", "inquire", "continue", "accept", "conclude", "cancel", "console"):
+        for name in ("create", "amend", "submit", "await", "get", "inquire", "continue", "accept", "interrupt", "cancel", "console"):
             self.assertIn(f"  {name}:", general)
-        for retired in ("decide", "takeover", "scope-amend", "goal-amend", "workspace-resolve", "status", "result", "events", "wait-capacity", "controlFile", "submissionToken"):
+        for retired in ("conclude", "decide", "takeover", "scope-amend", "goal-amend", "workspace-resolve", "status", "result", "events", "wait-capacity", "controlFile", "submissionToken"):
             self.assertNotIn(retired, general)
         self.assertNotIn("  health:", general)
         self.assertIn("  health:", help_text("operations"))
@@ -70,26 +70,36 @@ class HelpTests(unittest.TestCase):
         self.assertIn("limit and before apply only to a collection", get_help)
         self.assertIn("paused: {pausedAt, shutdownConfirmed}", get_help)
         self.assertIn("maxUtf8Bytes", help_text("role", "suggest"))
-        self.assertNotIn("creationKey", help_text("role", "submit"))
+        lead_submit = help_text("role", "submit")
+        self.assertNotIn("creationKey", lead_submit)
+        self.assertNotIn("'route'", lead_submit)
+        self.assertNotIn("`get` with buddies", lead_submit)
+        self.assertIn("alias (case-insensitive)", lead_submit)
+        lead_continue = help_text("role", "continue")
+        self.assertIn("'route'", lead_continue)
+        self.assertNotIn("`get` with buddies", lead_continue)
+        self.assertNotIn("buddies", help_text("role", "get"))
         self.assertNotIn("import ast", Path(cli_help.__file__).read_text())
-        self.assertIn("current stopped turn's fixed result",help_text("conclude"))
-        conclude = help_text("conclude")
-        self.assertIn("cancelling active work", conclude)
-        self.assertIn('"minimum":1', conclude)
-        self.assertIn('"maximum":86400', conclude)
-        self.assertIn('"default":86400', conclude)
-        self.assertIn("cancellation is recorded but no conclusion is recorded", conclude)
+        interrupt = help_text("interrupt")
+        self.assertIn("runId (required)", interrupt)
+        self.assertIn("note (optional)", interrupt)
+        self.assertNotIn("artifactId", interrupt)
+        cancel = help_text("cancel")
+        self.assertIn("artifactId (optional)", cancel)
+        self.assertIn("note (required)", cancel)
+        self.assertNotIn("waitSeconds", cancel)
 
-    def test_conclude_wait_window_has_the_same_strict_bounds_as_await(self):
-        for method, packet in (("await", {"runId": "run-1"}),
-                               ("conclude", {"runId": "run-1", "note": "Finish"})):
-            with self.subTest(method=method):
-                self.assertEqual(parse_request(method, packet).waitSeconds, 86400)
-                for seconds in (1, 86400):
-                    self.assertEqual(parse_request(method, {**packet, "waitSeconds": seconds}).waitSeconds, seconds)
-                for seconds in (None, True, 0, -1, 86401, 1.5, "1"):
-                    with self.subTest(seconds=seconds), self.assertRaises(BoardError):
-                        parse_request(method, {**packet, "waitSeconds": seconds})
+    def test_await_owns_the_wait_window(self):
+        params = {"runId": "run-1"}
+        self.assertEqual(parse_request("await", params).waitSeconds, 86400)
+        for seconds in (1, 86400):
+            self.assertEqual(parse_request("await", {**params, "waitSeconds": seconds}).waitSeconds, seconds)
+        for seconds in (None, True, 0, -1, 86401, 1.5, "1"):
+            with self.subTest(seconds=seconds), self.assertRaises(BoardError):
+                parse_request("await", {**params, "waitSeconds": seconds})
+        for method in ("interrupt", "cancel"):
+            with self.subTest(method=method), self.assertRaises(BoardError):
+                parse_request(method, {**params, "note": "Stop", "waitSeconds": 1})
 
     def test_help_argument_grammar_comes_from_local_request_model(self):
         for arguments in (["operations", "submit"], ["submit", "extra"], ["unknown"]):
@@ -161,8 +171,8 @@ class RequestTests(unittest.TestCase):
             ("continue", continuation),
             ("accept", {"runId": "run-1", "artifactId": "art-1", "note": "checked",
                         "notRequired": "no files"}),
-            ("conclude", {"runId": "run-1", "note": "checked"}),
-            ("cancel", {"runId": "run-1"}),
+            ("cancel", {"runId": "run-1", "note": "checked"}),
+            ("interrupt", {"runId": "run-1"}),
         ):
             for audience, entry in (("host", method), ("service", "workflow_" + method)):
                 with self.subTest(method=method, audience=audience):

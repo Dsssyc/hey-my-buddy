@@ -20,7 +20,10 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 LAUNCHER = ROOT / "skills" / "hey-my-buddy" / "scripts" / "hey-my-buddy"
-REQUIRED_RESOURCES = {"console.assets", "reasons.codes", "roles.worker", "roles.router", "roles.lead", "roles.wrap_up"}
+REQUIRED_RESOURCES = {
+    "c4.manifest", "console.assets", "reasons.codes", "roles.worker", "roles.lead", "roles.wrap_up",
+    "roles.router", "roles.router_selection", "roles.router_explore", "roles.router_maintain", "roles.router_profile",
+}
 
 
 def launcher_argv(*arguments: str, launcher: Path = LAUNCHER) -> list[str]:

@@ -6,11 +6,14 @@ Python operation the CLI and C-Two use.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import http.client
 import json
 import os
 import socket
 import sys
+import threading
+import uuid
 from support import FIXTURE_NODE_ID
 import unittest
 from unittest import mock
@@ -158,6 +161,131 @@ class ConsoleTestCase(BoardTestCase):
 
 
 class ConsoleSecurityTests(ConsoleTestCase):
+    def test_autostart_requires_current_session_and_csrf(self):
+        from hey_my_buddy.install import autostart
+
+        board = self.board()
+        opened, browser = self.open_console(board)
+        csrf = browser.bootstrap()["csrfToken"]
+        unauthenticated = Browser(opened["url"], redeem=False)
+        unauthenticated.prefix = browser.prefix
+        params = {"enabled": True}
+        report = {"supported": True, "enabled": True, "upToDate": True,
+                  "mechanism": "launchd", "location": "fixture.plist", "reason": None}
+        with mock.patch.object(autostart, "status", return_value=report) as status, \
+                mock.patch.object(autostart, "enable", return_value=report) as enable, \
+                mock.patch("hey_my_buddy.console.server.call_operation", side_effect=AssertionError("must stay local")):
+            self.assertEqual(unauthenticated.get("/api/autostart")[0], 401)
+            self.assertEqual(unauthenticated.command("autostart_set", params, csrf=csrf)[0], 401)
+            self.assertEqual(browser.command("autostart_set", params)[0], 403)
+            self.assertEqual(browser.command("autostart_set", params, csrf="forged")[0], 403)
+            status.assert_not_called()
+            enable.assert_not_called()
+            code, headers, body = browser.get("/api/autostart")
+            self.assertEqual((code, headers["cache-control"], json.loads(body)), (200, "no-store", report))
+            status.assert_called_once_with(state_dir=board.directory)
+            cookie = browser.cookie
+            code, _, body = browser.command("autostart_set", params, csrf=csrf)
+            self.assertEqual((code, json.loads(body)), (200, {"ok": True, "result": report}))
+            self.assertEqual(browser.cookie, cookie)
+            enable.assert_called_once_with(state_dir=board.directory, blocking=False)
+
+    def test_autostart_cookie_free_strict_params_and_upgrade_fence(self):
+        from hey_my_buddy.install import autostart
+
+        self.require_login = False
+        board = self.board()
+        _opened, browser = self.open_console(board)
+        csrf = browser.bootstrap()["csrfToken"]
+        disabled = {"supported": True, "enabled": False, "upToDate": False,
+                    "mechanism": "windows-run", "location": "fixture", "reason": None}
+
+        def disable_unlocked(**options):
+            self.assertFalse(board.console._lock._is_owned())
+            return disabled
+
+        with mock.patch.object(autostart, "status", return_value=disabled) as status, \
+                mock.patch.object(autostart, "disable", side_effect=disable_unlocked) as disable, \
+                mock.patch.object(autostart, "enable", side_effect=BoardError(
+                    "CONFLICT", "An installation is in progress; retry shortly")) as enable:
+            code, headers, body = browser.get("/api/autostart")
+            self.assertEqual((code, json.loads(body)), (200, disabled))
+            self.assertNotIn("set-cookie", headers)
+            for params in ({}, {"enabled": 0}, {"enabled": 1}, {"enabled": "true"},
+                           {"enabled": True, "extra": False}, [False]):
+                with self.subTest(params=params):
+                    code, _, body = browser.command("autostart_set", params, csrf=csrf)
+                    self.assertEqual((code, json.loads(body)["error"]["code"]), (400, "INVALID_ARGUMENT"))
+            disable.assert_not_called()
+            enable.assert_not_called()
+            code, headers, body = browser.command("autostart_set", {"enabled": False}, csrf=csrf)
+            self.assertEqual((code, json.loads(body)["result"]), (200, disabled))
+            self.assertNotIn("set-cookie", headers)
+            disable.assert_called_once_with(state_dir=board.directory, blocking=False)
+            code, _, body = browser.command("autostart_set", {"enabled": True}, csrf=csrf)
+            self.assertEqual((code, json.loads(body)["error"]["code"]), (409, "CONFLICT"))
+            enable.assert_called_once_with(state_dir=board.directory, blocking=False)
+            journal = board.directory / "upgrade.json"
+            journal.touch()
+            try:
+                self.assertEqual(browser.get("/api/autostart")[0], 503)
+                code, _, body = browser.command("autostart_set", {"enabled": False}, csrf=csrf)
+                self.assertEqual((code, json.loads(body)["error"]["code"]), (503, "UPGRADE_IN_PROGRESS"))
+            finally:
+                journal.unlink()
+            status.assert_called_once()
+            disable.assert_called_once()
+
+    def test_inbound_revoke_keeps_relay_peer_while_outbound_remains(self):
+        board = self.board()
+        peer, peer_board, bridge = (str(uuid.uuid4()) for _ in range(3))
+        board.store.pair_node({'nodeId': peer, 'nodeName': 'remote', 'relayRoute': f'hmb-node-{peer}',
+                               'token': 'a' * 64, 'peerBoardId': peer_board, 'bridgeId': bridge},
+                              {'nodeName': 'remote', 'platform': 'test', 'arch': 'test', 'ledgerId': str(uuid.uuid4())})
+        board.service.node = mock.Mock()
+        board.service.node.list_inbound_peers.return_value = [{'boardId': peer_board, 'peerNodeId': peer,
+                                                               'bridgeId': bridge, 'state': 'active'}]
+        board.service.node.revoke_inbound.return_value = {'boardId': peer_board, 'peerNodeId': peer, 'state': 'revoked'}
+        board.service.network = mock.Mock()
+        board.service.network._network_lock = threading.RLock()
+        self.assertEqual(board.call('inbound_revoke', {'boardId': peer_board})['state'], 'revoked')
+        board.service.network.bridges.relay_action.assert_not_called()
+        board.store.revoke_node(peer)
+        self.assertEqual(board.call('inbound_revoke', {'boardId': peer_board})['state'], 'revoked')
+        board.service.network.bridges.relay_action.assert_called_once_with(bridge, 'forget_peer', f'hmb-node-{peer}')
+
+    def test_pairing_does_not_block_console_reads(self):
+        board = self.board()
+        _, browser = self.open_console(board)
+        csrf = browser.bootstrap()["csrfToken"]
+        entered = threading.Event()
+        release = threading.Event()
+        replies = []
+
+        def pair(*_args, **_kwargs):
+            entered.set()
+            if not release.wait(10):
+                raise RuntimeError("pairing fixture was not released")
+            return {"requestId": "fixture"}
+
+        board.service.network = mock.Mock()
+        board.service.network.mesh.pair.side_effect = pair
+        board.service.network.network_status.return_value = {
+            "configured": False, "running": False, "relayId": None, "bridgeUrl": None,
+        }
+        thread = threading.Thread(target=lambda: replies.append(
+            browser.command("mesh_pair", {"target": "example-node"}, csrf=csrf)), daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(5))
+            status, _, body = browser.command("selection_list", {}, csrf=csrf)
+            self.assertEqual(status, 200, body)
+        finally:
+            release.set()
+            thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(replies[0][0], 200, replies[0][2])
+
     def test_console_starts_without_reverse_dns(self):
         board = self.board()
         with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("reverse DNS")):
@@ -211,7 +339,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         status, headers, body = browser.get("/api/console")
         self.assertEqual(status, 200)
         snapshot = json.loads(body)
-        self.assertEqual(sorted(snapshot), sorted(["consoleSession", "consoleAccess", "concurrencyGroups", "coolingGroups", "standaloneCooling", "reminderSettings", "harnesses", "harnessesByNode", "nodeNetwork", "csrfToken", "runtimeIdentity", "eventCursor", "executionNodes", "configuration", "buddies", "routingHealth", "unavailableBuddyCount", "models", "modelCorrespondences", "preferences", "decisions", "tasks", "capabilities", "maintenance", "domainNodes", "kindEvaluations"]))
+        self.assertEqual(sorted(snapshot), sorted(["consoleSession", "consoleAccess", "concurrencyGroups", "coolingGroups", "standaloneCooling", "reminderSettings", "harnesses", "harnessesByNode", "bridges", "csrfToken", "runtimeIdentity", "eventCursor", "executionNodes", "configuration", "buddies", "routingHealth", "unavailableBuddyCount", "models", "modelCorrespondences", "preferences", "decisions", "tasks", "capabilities", "maintenance", "domainNodes", "kindEvaluations"]))
         self.assertEqual(snapshot["runtimeIdentity"], board.control["runtime"])
         self.assertEqual(snapshot["reminderSettings"]["silenceSeconds"], 900)
         self.assertEqual(snapshot["routingHealth"], board.call("health", {})["routingHealth"])
@@ -342,7 +470,7 @@ class ConsoleSecurityTests(ConsoleTestCase):
         csrf = snapshot["csrfToken"]
         for operation in ("dispatch", "store.task_cancel", "_receipt", "console_snapshot", "unknown_operation", "task_retry", "task_acknowledge",
                           "workflow_submit", "workflow_decide", "workflow_continue", "workflow_takeover",
-                          "workflow_cancel", "workflow_accept", "workflow_conclude", "workflow_reclaim",
+                          "workflow_interrupt", "workflow_accept", "workflow_cancel", "workflow_reclaim",
                           "workflow_acknowledge", "workflow_scope_amend",
                           "workflow_workspace_resolve", "workflow_integration_record", "workspace_cleanup_plan",
                           "workspace_cleanup_apply", "workflow_suggest"):
@@ -386,7 +514,9 @@ class ConsoleSecurityTests(ConsoleTestCase):
         snapshot = browser.bootstrap()
         node, = snapshot["executionNodes"]
         self.assertTrue(node["isLocal"])
-        self.assertEqual((node["nodeName"], node["userAlias"], node["alias"]), ("local", None, "local"))
+        self.assertRegex(node["nodeName"], r"^(mac|win|linux|node)-[0-9a-f]{4}$")
+        self.assertEqual((node["userAlias"], node["alias"]), ("local", "local"))
+        self.assertEqual((node["accountScope"], node["peerBoardId"]), ("shared", None))
         status, _headers, data = browser.command(
             "node_rename",
             {"nodeId": node["nodeId"], "nodeAlias": "Workshop"},
@@ -396,29 +526,41 @@ class ConsoleSecurityTests(ConsoleTestCase):
         self.assertEqual(json.loads(data)["result"]["alias"], "Workshop")
         renamed, = browser.bootstrap()["executionNodes"]
         self.assertEqual((renamed["nodeId"], renamed["nodeName"], renamed["userAlias"], renamed["alias"], renamed["isLocal"]),
-                         (node["nodeId"], "local", "Workshop", "Workshop", True))
+                         (node["nodeId"], node["nodeName"], "Workshop", "Workshop", True))
 
     def test_node_management_keeps_pairing_credentials_private(self):
         board = self.board()
         _, browser = self.open_console(board)
         snapshot = browser.bootstrap()
         csrf = snapshot["csrfToken"]
-        board_id = snapshot["nodeNetwork"]["boardId"]
-        self.assertEqual(snapshot["nodeNetwork"], {
-            "configured": False, "state": "offline", "boardId": board_id, "relayId": None, "bridgeUrl": None,
-        })
+        from hey_my_buddy.blackboard.store.db import board_id as read_board_id
+        with board.store.db.read() as db:
+            board_id = read_board_id(db)
+        self.assertEqual(snapshot["bridges"], [])
         token = "a" * 64
         node_id = "00000000-0000-4000-8000-000000000099"
+        peer_board_id = "00000000-0000-4000-8000-000000000097"
         route = f"hmb-node-{node_id}"
-        status = {"configured": True, "running": True, "boardId": board_id, "relayId": "fixture-relay",
+        bridge_id = "00000000-0000-4000-8000-000000000095"
+        status = {"boardId": board_id, "bridges": [{"bridgeId": bridge_id, "label": None,
+                  "configured": True, "state": "online", "relayId": "fixture-relay",
                   "bridgeUrl": "https://identity:private@bridge.synthetic.invalid:443/path?query=private",
-                  "peers": [{"token": token}], "routes": []}
-        board.service.network = mock.Mock(network_status=lambda: status)
+                  "seedUrl": None, "peers": [{"token": token}], "lastError": None}]}
+        offline = {"boardId": board_id, "bridges": []}
+        board.service.network = mock.Mock(
+            network_status=lambda: status,
+            configure_network=mock.Mock(return_value=offline),
+        )
+        board.service.network._network_lock = threading.RLock()
+        board.service.network.bridges.select.return_value = bridge_id
+        board.service.network.bridges.pin.return_value = nullcontext()
         board.service.nodes = mock.Mock()
         candidate = board.service.nodes.candidate.return_value
         candidate.call.return_value = {"ledgerId": "00000000-0000-4000-8000-000000000098",
-                                       "nodeName": "Remote host", "platform": "Windows", "arch": "AMD64"}
-        params = {"nodeId": node_id, "nodeName": "Remote host", "nodeAlias": "Windows lab", "relayRoute": route, "token": token}
+                                       "nodeName": "Remote host", "platform": "Windows", "arch": "AMD64",
+                                       "nodeBoardId": peer_board_id}
+        params = {"nodeId": node_id, "nodeName": "Remote host", "nodeAlias": "Windows lab", "relayRoute": route,
+                  "token": token, "accountScope": "separate", "peerBoardId": peer_board_id}
         rejected, _, _ = browser.command("node_pair", params, csrf="invalid")
         self.assertEqual(rejected, 403)
         board.service.nodes.candidate.assert_not_called()
@@ -426,43 +568,66 @@ class ConsoleSecurityTests(ConsoleTestCase):
             rejected, _, body = browser.command("node_pair", params, csrf=csrf)
             self.assertNotEqual(rejected, 200)
             self.assertNotIn(token.encode(), body)
+        wrong_board = candidate.call.return_value | {"nodeBoardId": "00000000-0000-4000-8000-000000000096"}
+        with mock.patch.object(candidate, "call", return_value=wrong_board):
+            rejected, _, body = browser.command("node_pair", params, csrf=csrf)
+            self.assertEqual(rejected, 400, body)
+            self.assertNotIn(token.encode(), body)
+            self.assertEqual(len(board.store.list_nodes()), 1)
         accepted, _, body = browser.command("node_pair", params, csrf=csrf)
         self.assertEqual(accepted, 200, body)
         self.assertNotIn(token.encode(), body)
-        board.service.nodes.candidate.assert_called_with(node_id, route, token)
+        board.service.nodes.candidate.assert_called_with(node_id, route, token, bridge_id=bridge_id)
         candidate.client.close.assert_called()
         paired = browser.bootstrap()
         self.assertNotIn(token, json.dumps(paired))
         local, remote = paired["executionNodes"]
         self.assertEqual((remote["nodeId"], remote["trustState"], remote["relayRoute"]), (node_id, "active", route))
+        self.assertEqual((remote["accountScope"], remote["peerBoardId"]), ("separate", peer_board_id))
         self.assertEqual(paired["harnessesByNode"][local["nodeId"]], paired["harnesses"])
         self.assertIn(node_id, paired["harnessesByNode"])
 
-        public = {"configured": True, "state": "online", "boardId": board_id, "relayId": "fixture-relay",
-                  "bridgeUrl": "https://bridge.synthetic.invalid:443"}
-        self.assertEqual(paired["nodeNetwork"], public)
-        for operation in ("node_network", "node_list"):
+        public = {"bridgeId": bridge_id, "label": None, "configured": True, "state": "online",
+                  "relayId": "fixture-relay", "bridgeUrl": "https://bridge.synthetic.invalid:443",
+                  "seedUrl": None, "peers": [{"relayId": None, "nodeId": None, "status": None,
+                                                "routeCount": 0, "selectedPath": None}], "lastError": None}
+        self.assertEqual(paired["bridges"], [public])
+        for operation in ("node_list",):
             with self.subTest(operation=operation):
                 accepted, _, body = browser.command(operation, {}, csrf=csrf)
                 self.assertEqual(accepted, 200, body)
                 self.assertNotIn(token.encode(), body)
                 reply = json.loads(body)["result"]
-                self.assertEqual(reply if operation == "node_network" else reply["network"], public)
-        refused, _, _ = browser.command("node_network", {"action": "disable"}, csrf=csrf)
-        self.assertEqual(refused, 403)
-        refused, _, _ = browser.command("node_stop", {"nodeId": local["nodeId"], "requireIdle": True}, csrf=csrf)
-        self.assertEqual(refused, 403)
-        handle = board.service.nodes.get.return_value
-        handle.call.return_value = {"accepted": True, "stopped": False, "activeCount": 0}
-        accepted, _, body = browser.command("node_stop", {"nodeId": node_id, "requireIdle": True}, csrf=csrf)
+                self.assertEqual(reply["bridges"], [public])
+        accepted, _, body = browser.command("mesh_configure", {"action": "rename", "bridgeId": bridge_id, "label": "Singapore"}, csrf=csrf)
         self.assertEqual(accepted, 200, body)
-        handle.call.assert_called_once_with("node_stop", requireIdle=True, drainSeconds=0)
+        board.service.network.configure_network.assert_called_once_with(
+            {"action": "rename", "bridgeId": bridge_id, "label": "Singapore"})
+        board.service.network.configure_network.reset_mock()
+        accepted, _, body = browser.command("mesh_configure", {"action": "remove", "bridgeId": bridge_id}, csrf=csrf)
+        self.assertEqual(accepted, 200, body)
+        self.assertNotIn(token.encode(), body)
+        self.assertEqual(json.loads(body)["result"], offline)
+        board.service.network.configure_network.assert_called_once_with({"action": "remove", "bridgeId": bridge_id})
+        refused, _, _ = browser.command("node_network", {}, csrf=csrf)
+        self.assertEqual(refused, 404)
+        refused, _, _ = browser.command("node_stop", {"nodeId": local["nodeId"], "requireIdle": True}, csrf=csrf)
+        self.assertEqual(refused, 404)
+        refused, _, _ = browser.command("node_stop", {"nodeId": node_id, "requireIdle": True}, csrf=csrf)
+        self.assertEqual(refused, 404)
+        board.service.node = mock.Mock(
+            list_inbound_peers=mock.Mock(return_value=[{"boardId": peer_board_id, "peerNodeId": node_id, "state": "active"}]),
+        )
         accepted, _, body = browser.command("node_revoke", {"nodeId": node_id}, csrf=csrf)
         self.assertEqual(accepted, 200, body)
+        board.service.node.revoke_inbound.assert_called_once_with(peer_board_id)
         revoked = browser.bootstrap()
-        self.assertEqual(revoked["executionNodes"][1]["trustState"], "revoked")
+        self.assertEqual([node["nodeId"] for node in revoked["executionNodes"]], [local["nodeId"]])
         self.assertNotIn(node_id, revoked["harnessesByNode"])
         self.assertNotIn(token, json.dumps(board.store.events_read({"after": 0})))
+        with board.store.db.read() as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone())
 
     def test_commands_use_the_same_validated_operations(self):
         board = self.board()
@@ -1043,9 +1208,36 @@ class ConsoleDecisionBrowseTests(ConsoleTestCase):
             import macro_task_console_preview as preview
         finally:
             sys.path.remove(str(probes))
-        self.assertTrue(set(preview.ALLOWED_OPERATIONS) <= set(CONSOLE_OPERATIONS))
+        retired_mesh = {"node_network", "mesh_link", "mesh_join", "mesh_complete", "mesh_requests",
+                        "mesh_approve", "mesh_reject", "mesh_discover"}
+        self.assertTrue(set(CONSOLE_OPERATIONS).isdisjoint(retired_mesh))
+        self.assertTrue((set(preview.ALLOWED_OPERATIONS) - retired_mesh) <= set(CONSOLE_OPERATIONS))
+        self.assertNotIn("autostart_set", preview.ALLOWED_OPERATIONS)
         self.assertIn("message_list", preview.ALLOWED_OPERATIONS)
         self.assertEqual(preview.validate_fixtures(), [])
+        nodes = preview.console_snapshot("nodes", True)["executionNodes"]
+        self.assertEqual({node["nodeId"] for node in nodes},
+                         {preview.EXECUTION_NODE_ID, preview.REMOTE_NODE_ID, preview.BRIDGE_NODE_ID})
+        by_id = {node["nodeId"]: node for node in nodes}
+        local, remote = by_id[preview.EXECUTION_NODE_ID], by_id[preview.REMOTE_NODE_ID]
+        self.assertEqual((local["nodeName"], local["userAlias"], local["accountScope"], local["peerBoardId"]),
+                         (f"node-{preview.EXECUTION_NODE_ID[:4]}", "local", "shared", None))
+        self.assertEqual((remote["userAlias"], remote["accountScope"], remote["peerBoardId"]),
+                         (None, "separate", preview.REMOTE_BOARD_ID))
+        with preview.PreviewHTTPServer(("127.0.0.1", 0), assets=self.directory,
+                                       scenario="nodes", verbose=False) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                browser = Browser(f"http://127.0.0.1:{server.server_port}")
+                csrf = preview.SYNTHETIC_CSRF
+                self.assertFalse(json.loads(browser.get("/api/autostart")[2])["enabled"])
+                self.assertEqual(browser.command("autostart_set", {"enabled": 1}, csrf=csrf)[0], 400)
+                self.assertEqual(browser.command("autostart_set", {"enabled": True}, csrf=csrf)[0], 200)
+                self.assertTrue(json.loads(browser.get("/api/autostart")[2])["enabled"])
+            finally:
+                server.shutdown()
+                thread.join()
 
 
 if __name__ == "__main__":

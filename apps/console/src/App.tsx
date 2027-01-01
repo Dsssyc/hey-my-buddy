@@ -1,7 +1,7 @@
 import { BuddyNamesProvider } from "./components/AliasTag";
 import i18n from "i18next";
 import { cn } from "cn";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -26,10 +26,15 @@ import { formatClock, formatDateTime } from "./i18n/format";
 import { MacroTasks } from "./MacroTasks";
 import { BuddyConfig } from "./BuddyConfig";
 import { Settings } from "./Settings";
+import { useNodesLive } from "./nodes/use-nodes-live";
+import { offlineNodeIds } from "./nodes/topology";
+import { useViewPreference } from "./view-preferences";
 import buddyIcon from "../../../docs/assets/icon.svg?no-inline";
 
+const NodesView = lazy(() => import("./nodes/NodesView").then(module => ({ default: module.NodesView })));
+
 /** The pages. Each is addressed by its own name as the URL hash and named by `nav.<page>` in the text. */
-const tabs = ["tasks", "buddies", "settings"] as const;
+const tabs = ["tasks", "mesh", "buddies", "settings"] as const;
 type Tab = (typeof tabs)[number];
 /** The page the URL hash names; any other hash opens the tasks. */
 function currentTab(): Tab {
@@ -142,11 +147,36 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
   // The server's board-wide count of micro tasks awaiting their Host —
   // computed over every run, never inferred from a page of recent rows.
   const pending = snapshot.tasks.pendingCount;
+  const [meshPref, setMeshPref] = useViewPreference("mesh.enabled");
+  const activeRemoteNodes = useMemo(
+    () => snapshot.executionNodes.filter(node => !node.isLocal && node.trustState === "active"),
+    [snapshot.executionNodes],
+  );
+  const hasSnapshotBridges = snapshot.bridges.length > 0;
+  const initialMeshInUse = hasSnapshotBridges || activeRemoteNodes.length > 0;
+  const { live, error: topologyError, refresh: refreshNodes } = useNodesLive(
+    api,
+    tab === "mesh" && (meshPref || initialMeshInUse),
+    hasSnapshotBridges,
+  );
+  const topologyBridges = live?.bridges ?? snapshot.bridges;
+  const hasBridges = topologyBridges.length > 0;
+  const hasInboundPeers = (live?.inboundPeers.length ?? 0) > 0;
+  const hasBoundNodes = activeRemoteNodes.length > 0 || hasInboundPeers;
+  const meshInUse = hasBridges || hasBoundNodes;
+  const meshEnabled = meshPref || meshInUse;
+  useEffect(() => {
+    if (meshInUse && !meshPref) setMeshPref(true);
+  }, [meshInUse, meshPref, setMeshPref]);
+  const visibleTabs = useMemo(() => tabs.filter(key => key !== "mesh" || meshEnabled), [meshEnabled]);
+  const offlineNodes = useMemo(() => offlineNodeIds(snapshot.executionNodes, topologyBridges),
+    [snapshot.executionNodes, snapshot.bridges, live]);
   const saveRefusal = editor.saveBlockedReason;
   // Draft banners belong to the Buddy settings page.
   const draftTab = tab === "buddies";
   // What a mark on a tab means; the tab shows it on hover and on focus.
   const buddies = useTranslation("buddies");
+  const nodesText = useTranslation("nodes");
   const waiting = attentionHints(buddyAttention(editor.view, snapshot), buddies.t);
   const tabHints: Partial<Record<Tab, string>> = {
     tasks: pending > 0 ? t("nav.pendingHost") : undefined,
@@ -155,26 +185,27 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
   return <BuddyNamesProvider buddies={snapshot.buddies}><TooltipProvider><div className="flex h-dvh min-h-0 flex-col overflow-hidden">
     <a className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-primary-foreground"
       href="#main" onClick={event => { event.preventDefault(); document.getElementById("main")?.focus(); }}>{t("skipToContent")}</a>
-    <header className="flex h-9 shrink-0 items-center gap-2 bg-bar px-3 text-bar-ink sm:gap-7 sm:px-4">
+    <header className="flex h-9 shrink-0 items-center gap-1.5 bg-bar px-2 text-bar-ink sm:gap-7 sm:px-4">
       <a className="flex shrink-0 items-center gap-2 rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-bar-ink/60"
         href={tasksAddress} aria-label="Hey my buddy" onClick={() => select("tasks")}>
         <BrandMark />
         <span className="font-semibold tracking-tight max-sm:hidden">Hey my buddy</span>
       </a>
       <UnderlineNav className="flex h-full" aria-label={t("nav.label")}>
-        {tabs.map(key => {
+        {visibleTabs.map(key => {
           const hint = tabHints[key];
+          const count = key === "tasks" ? pending : 0;
           const link = <a key={key} href={key === "tasks" ? tasksAddress : "#" + key} onClick={() => select(key)} aria-current={tab === key ? "page" : undefined}
-            className="relative flex items-center gap-[7px] px-3.5 whitespace-nowrap text-bar-ink2 outline-none transition-colors duration-150 hover:text-bar-ink focus-visible:bg-bar-ink/10 motion-reduce:transition-none aria-[current=page]:font-medium aria-[current=page]:text-bar-ink aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-3.5 aria-[current=page]:after:bottom-0 aria-[current=page]:after:h-0.5 aria-[current=page]:after:bg-bar-ink">
+            className="relative flex items-center gap-1 px-2 whitespace-nowrap sm:gap-[7px] sm:px-3.5 text-bar-ink2 outline-none transition-colors duration-150 hover:text-bar-ink focus-visible:bg-bar-ink/10 motion-reduce:transition-none aria-[current=page]:font-medium aria-[current=page]:text-bar-ink aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-2 sm:aria-[current=page]:after:inset-x-3.5 aria-[current=page]:after:bottom-0 aria-[current=page]:after:h-0.5 aria-[current=page]:after:bg-bar-ink">
             {t(`nav.${key}`)}
-            {key === "tasks" && pending > 0 && <span className="min-w-[18px] rounded-sm border border-bar-hand/60 px-[5px] text-center text-xs leading-4 font-medium text-bar-hand tabular-nums">{pending}</span>}
+            {count > 0 && <span className="min-w-[18px] rounded-sm border border-bar-hand/60 px-[5px] text-center text-xs leading-4 font-medium text-bar-hand tabular-nums">{count}</span>}
             {key === "buddies" && hint && <span className="size-1.5 rounded-full bg-bar-hand" aria-hidden="true" />}
             {hint && <span className="sr-only">{hint}</span>}
           </a>;
           return hint ? <Tooltip key={key}><TooltipTrigger asChild>{link}</TooltipTrigger><TooltipContent>{hint}</TooltipContent></Tooltip> : link;
         })}
       </UnderlineNav>
-      <div className="ml-auto flex min-w-0 items-center gap-3 text-xs text-bar-ink2">
+      <div className="ml-auto flex shrink-0 items-center gap-3 text-xs text-bar-ink2 max-[365px]:hidden">
         {/* The bar shows the time alone; what it is the time of is said on hover and to a screen reader. */}
         <p className={connectionError && tab !== "tasks" ? "truncate text-bar-fail" : "truncate"}>
           {connectionError && tab !== "tasks" && <span className="max-sm:hidden">{t("connection.lost")} · </span>}
@@ -217,10 +248,26 @@ function Connected({ api, snapshot, refresh, connectionError, verifiedAt, runtim
         className="view-presence min-h-0 min-w-0 flex-1 overflow-hidden" aria-label={t(`nav.${key}`)}>
         {key === "tasks" ? <MacroTasks snapshot={snapshot} api={api} refresh={refresh} active={tab === key}
           authority={authority} writesAvailable={writesAvailable} onAddress={setTasksAddress} connectionError={connectionError} verifiedAtMs={verifiedAt} /> :
-          key === "buddies" ? <BuddyConfig snapshot={snapshot} editor={editor} api={api} refresh={refresh} active={tab === key} mutationsAvailable={mutationsAvailable} /> :
+          key === "mesh" ? (meshEnabled ? <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-ink3" role="status">{nodesText.t("loading")}</div>}>
+            <NodesView api={api} snapshot={snapshot} active={tab === key} writable={writesAvailable}
+              live={live} readError={topologyError} refreshLive={refreshNodes} refreshSnapshot={refresh}
+              onExpired={() => { authority.lose(snapshot.consoleSession?.id); void refresh(); }} />
+          </Suspense> : <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center" data-slot="mesh-disabled">
+            <h2 className="text-base font-semibold text-ink">{nodesText.t("disabledTitle")}</h2>
+            <p className="max-w-[420px] text-sm text-ink2">{nodesText.t("disabledDescription")}</p>
+            <div className="mt-1 flex items-center gap-2">
+              <Button size="sm" onClick={() => setMeshPref(true)}>{nodesText.t("enableMesh")}</Button>
+              <Button variant="outline" size="sm" asChild>
+                <a href="#settings" onClick={() => select("settings")}>{nodesText.t("openSettings")}</a>
+              </Button>
+            </div>
+          </div>) :
+          key === "buddies" ? <BuddyConfig snapshot={snapshot} editor={editor} api={api} refresh={refresh}
+            active={tab === key} offlineNodes={offlineNodes} mutationsAvailable={mutationsAvailable} /> :
             <Settings api={api} csrfToken={snapshot.csrfToken} connectionError={connectionError}
-              executionNodes={snapshot.executionNodes} nodeNetwork={snapshot.nodeNetwork} access={snapshot.consoleAccess} reminders={snapshot.reminderSettings} refresh={refresh} writesAvailable={writesAvailable}
+              access={snapshot.consoleAccess} reminders={snapshot.reminderSettings} refresh={refresh} writesAvailable={writesAvailable}
               active={tab === "settings"}
+              mesh={{ enabled: meshEnabled, locked: meshInUse, hasNodes: hasBoundNodes, hasBridges, onToggle: setMeshPref }}
               theme={theme.choice} onTheme={theme.setChoice} language={getLanguageChoice()} onLanguage={setLanguageChoice} />}
       </section>)}
       {draftTab && <Collapsible open={Boolean(editor.mode)} className="shrink-0"><CollapsibleContent>

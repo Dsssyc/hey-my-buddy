@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 import uuid
 
 import c_two as cc
-from c_two.error import AdmissionDenied
+from c_two.error import AdmissionDenied, ResourceNotFound
 
 from hey_my_buddy.blackboard.service.daemon import _BoardInput
 from hey_my_buddy.blackboard.service.execution_scheduler import ExecutionScheduler
@@ -56,14 +56,80 @@ class NodeReconciliationTests(BoardTestCase):
         return self.store.dispatch_snapshots(self.node_id)[0]
 
     def lose_dispatch_reply(self):
-        self.client.dispatch_attempt.side_effect = BoardError('ACK_LOST', 'Response was lost')
+        def lose_reply(fact, *, suffix, on_sending):
+            self.assertTrue(on_sending())
+            raise BoardError('ACK_LOST', 'Response was lost')
+
+        def accept(fact, *, suffix, on_sending):
+            return {'status': 'accepted'} if on_sending() else None
+
+        self.client.dispatch_attempt.side_effect = lose_reply
         with self.assertRaisesRegex(BoardError, 'Response was lost'):
             self.scheduler._observe(self.row())
         self.first_dispatch = self.client.dispatch_attempt.call_args.args[0]
         self.assertEqual(self.row()['dispatch_state'], 'inflight-unknown')
         self.client.dispatch_attempt.reset_mock()
-        self.client.dispatch_attempt.side_effect = None
-        self.client.dispatch_attempt.return_value = {'status': 'accepted'}
+        self.client.dispatch_attempt.side_effect = accept
+
+    def test_pre_send_failure_leaves_dispatch_pending(self):
+        self.scheduler.node.is_local = False
+        self.scheduler._next_node_info = float('inf')
+        self.client.dispatch_attempt.side_effect = ResourceNotFound('Remote node is offline')
+        self.scheduler._reconcile()
+        row = self.row()
+        self.assertEqual((row['dispatch_state'], row['execution_state'], row['current_call_id']),
+                         ('pending-unstarted', 'starting', None))
+        self.client.query_attempt.assert_not_called()
+
+    def test_transient_connection_issues_preserve_the_transport_error_until_recovery(self):
+        for stage in ('node-reconciliation', 'node-stop', 'reconnection:remote', 'catalog-sync:remote',
+                      'node-stop:remote'):
+            with self.subTest(stage=stage):
+                if stage in ('node-reconciliation', 'node-stop'):
+                    record = lambda error: self.store.record_execution_issue(self.attempt_id, stage, error)
+                    clear = lambda: self.store.clear_execution_issue(self.attempt_id, stage)
+                    kind = 'execution.issue'
+                else:
+                    record = lambda error: self.store.record_service_issue(stage, error)
+                    clear = lambda: self.store.clear_service_issue(stage)
+                    kind = 'service.issue'
+                record(ResourceNotFound('Remote node is offline'))
+                for code in ('NODE_RECONNECT_BACKOFF', 'NODE_CONNECT_PENDING') * 3:
+                    record(BoardError(code, 'Waiting for a connection'))
+                record(BoardError('C4_UNAVAILABLE', 'Remote route was removed'))
+                clear()
+                record(BoardError('NODE_CONNECT_PENDING', 'Opening a new connection'))
+                with self.store.db.read() as connection:
+                    events = connection.execute(
+                        "SELECT kind,json_extract(payload_json,'$.code')"
+                        " FROM events WHERE kind LIKE ? AND json_extract(payload_json,'$.stage')=? ORDER BY seq",
+                        (kind + '%', stage),
+                    ).fetchall()
+                self.assertEqual([tuple(event) for event in events], [
+                    (kind, 'ResourceNotFound'),
+                    (kind + '_updated', 'C4_UNAVAILABLE'),
+                    (kind + '_resolved', None),
+                    (kind, 'NODE_CONNECT_PENDING'),
+                ])
+
+    def test_force_only_releases_unsent_attempt_and_resolves_node_issues(self):
+        for stage in ('node-stop', 'node-reconciliation'):
+            self.store.record_execution_issue(self.attempt_id, stage, ResourceNotFound('Node is offline'))
+        with self.store.db.write() as connection:
+            connection.execute("UPDATE attempts SET force_requested_at=?,force_reason='forced-stop' WHERE attempt_id=?",
+                               (self.store.now(), self.attempt_id))
+        self.scheduler._reconcile()
+        self.assertEqual(self.store.task_get({'runId': self.task_id})['task']['state'], 'cancelled')
+        self.client.call.assert_not_called()
+        self.client.dispatch_attempt.assert_not_called()
+        self.store.record_execution_issue(self.attempt_id, 'node-stop', ResourceNotFound('Late stop reply'))
+        self.store.record_execution_issue(self.attempt_id, 'credential-cleanup', OSError('Retained cleanup error'))
+        with self.store.db.read() as connection:
+            self.assertEqual([row['stage'] for row in connection.execute(
+                'SELECT stage FROM execution_issues WHERE attempt_id=?', (self.attempt_id,))], ['credential-cleanup'])
+            self.assertEqual([row[0] for row in connection.execute(
+                "SELECT json_extract(payload_json,'$.stage') FROM events WHERE kind='execution.issue_resolved'"
+                " AND attempt_id=? ORDER BY seq", (self.attempt_id,))], ['node-stop', 'node-reconciliation'])
 
     def test_unknown_after_lost_ack_requires_the_original_ledger_before_retry_or_cancel(self):
         self.lose_dispatch_reply()
@@ -87,8 +153,10 @@ class NodeReconciliationTests(BoardTestCase):
             'stopReason': 'tombstoned', 'tombstoned': True,
         }
         self.scheduler._observe(self.row())
-        self.assertEqual(self.client.call.call_args.args[0], 'cancel_attempt')
-        self.assertEqual(self.client.call.call_args.args[1]['ledgerId'], LEDGER_ID)
+        self.assertEqual([call.args[0] for call in self.client.call.call_args_list],
+                         ['cancel_attempt', 'cleanup_archive'])
+        self.assertEqual(self.client.call.call_args_list[0].args[1]['ledgerId'], LEDGER_ID)
+        self.assertEqual(self.client.call.call_args_list[1].args[1], self.binding)
         self.assertEqual(self.store.task_get({'runId': self.task_id})['task']['state'], 'cancelled')
 
     def test_unknown_after_lost_ack_replays_the_same_request_on_the_original_ledger(self):
@@ -129,6 +197,146 @@ class NodeReconciliationTests(BoardTestCase):
         return self.binding | {'ledgerId': LEDGER_ID, 'status': 'archived', 'archiveKind': 'normal',
                                'requestSha256': manifest['requestSha256'], 'receiptSha256': files[0]['sha256'],
                                'archiveSha256': sha256(payload).hexdigest(), 'archiveBytes': len(payload)}, receipt
+
+    def wire_node_owner_archive(self):
+        report = {'status': 'cancelled', 'result': {'interruptionEvidence': {'kind': 'identity-absent'},
+                  'partialOutput': {'reason': 'node-owner-stop', 'verified': False, 'final': False}},
+                  'shutdownConfirmed': True, 'artifacts': [], 'error': 'Stopped by node owner',
+                  'terminationReason': 'node-owner-stop'}
+        receipt = canonical_json({**{key: self.binding[key] for key in ('taskId', 'attemptId', 'generation')},
+                                  'version': 2, 'createdAt': self.store.now(), 'report': report}).encode()
+        digest = sha256(receipt).hexdigest()
+        request = self.row()['request_sha256']
+        manifest = {'version': 2, 'attempt': self.binding, 'archiveKind': 'interrupted',
+                    'requestSha256': request,
+                    'files': [{'path': RECEIPT, 'entry': 'receipt', 'sha256': digest}]}
+        stream = BytesIO()
+        with tarfile.open(fileobj=stream, mode='w') as archive:
+            for name, raw in (('manifest.json', canonical_json(manifest).encode()), ('receipt', receipt)):
+                member = tarfile.TarInfo(name)
+                member.size = len(raw)
+                archive.addfile(member, BytesIO(raw))
+        payload = stream.getvalue()
+        self.client.pull_archive.side_effect = lambda fact, destination, timeout: destination.write_bytes(payload)
+        self.client.call.return_value = {'accepted': True, 'ledgerId': LEDGER_ID}
+        self.scheduler._update(self.attempt_id, 'accepted')
+        return self.binding | {'ledgerId': LEDGER_ID, 'status': 'archived', 'archiveKind': 'interrupted',
+                               'requestSha256': request, 'receiptSha256': digest,
+                               'archiveSha256': sha256(payload).hexdigest(), 'archiveBytes': len(payload),
+                               'stopped': True, 'stopReason': 'identity-absent', 'cancelRequested': True,
+                               'stopInitiator': 'node-owner', 'terminationReason': 'node-owner-stop'}
+
+    def test_node_owner_stop_settles_cancelled_with_bound_archive(self):
+        observation = self.wire_node_owner_archive()
+        self.client.query_attempt.return_value = observation
+        self.scheduler._observe(self.row())
+        from hey_my_buddy.protocol.node_client import stream_transfer_timeout
+        self.assertAlmostEqual(
+            self.client.pull_archive.call_args.kwargs['timeout'],
+            stream_transfer_timeout(observation['archiveBytes'], base_seconds=60.0),
+        )
+        with self.store.db.read() as connection:
+            attempt = self.store._attempt_row(connection, self.attempt_id)
+            result = json.loads(attempt['result_json'])
+            proof = json.loads(connection.execute(
+                'SELECT detail_json FROM attempt_shutdown_evidence WHERE attempt_id=?',
+                (self.attempt_id,)).fetchone()[0])
+        self.assertEqual(self.store.task_get({'runId': self.task_id})['task']['state'], 'cancelled')
+        self.assertEqual((attempt['stop_initiator'], attempt['stop_purpose'], attempt['shutdown_confirmed']),
+                         ('node-owner', 'end', 1))
+        self.assertIsNotNone(attempt['cancel_requested_at'])
+        self.assertEqual((result['status'], result['terminationReason']), ('cancelled', 'node-owner-stop'))
+        self.assertEqual(proof['archiveSha256'], observation['archiveSha256'])
+        self.assertEqual(proof['ledgerId'], LEDGER_ID)
+        self.assertEqual(proof['stopInitiator'], 'node-owner')
+
+    def test_node_owner_stop_overrides_earlier_board_stop_after_verified_archive(self):
+        observation = self.wire_node_owner_archive()
+        self.store.task_cancel({'runId': self.task_id, 'note': 'Board stop raced the node owner'})
+        self.client.query_attempt.return_value = observation
+        self.scheduler._observe(self.row())
+        with self.store.db.read() as connection:
+            attempt = self.store._attempt_row(connection, self.attempt_id)
+        self.assertEqual(attempt['stop_initiator'], 'node-owner')
+        self.assertEqual(self.store.task_get({'runId': self.task_id})['task']['state'], 'cancelled')
+
+    def test_node_owner_stop_refuses_mismatched_observation_binding(self):
+        observation = self.wire_node_owner_archive()
+        self.client.query_attempt.return_value = observation | {'attemptId': str(uuid.uuid4())}
+        with self.assertRaises(BoardError) as refused:
+            self.scheduler._observe(self.row())
+        self.assertEqual(refused.exception.code, 'NODE_RESPONSE_BINDING')
+        self.client.pull_archive.assert_not_called()
+        self.assertEqual(self.row()['execution_state'], 'starting')
+
+    def test_node_owner_stop_refuses_unbound_cancel_fact(self):
+        observation = self.wire_node_owner_archive()
+        self.client.query_attempt.return_value = observation | {'stopInitiator': 'service'}
+        with self.assertRaises(BoardError) as refused:
+            self.scheduler._observe(self.row())
+        self.assertEqual(refused.exception.code, 'NODE_STOP_BINDING')
+        self.assertEqual(self.row()['execution_state'], 'finalizing')
+        self.client.call.assert_not_called()
+
+    def test_normal_receipt_wins_node_owner_stop_race(self):
+        observation, _ = self.wire_archive()
+        self.client.query_attempt.return_value = observation | {
+            'stopped': True, 'stopReason': 'identity-absent', 'cancelRequested': True,
+            'stopInitiator': 'node-owner'}
+        self.scheduler._observe(self.row())
+        with self.store.db.read() as connection:
+            attempt = self.store._attempt_row(connection, self.attempt_id)
+            result = json.loads(attempt['result_json'])
+        self.assertEqual((result['status'], result['terminationReason']), ('ok', None))
+        self.assertIsNone(attempt['stop_initiator'])
+        self.assertEqual(self.store.task_get({'runId': self.task_id})['task']['state'], 'completed')
+
+    def test_node_owner_unstarted_tombstone_waits_for_board_ack(self):
+        self.scheduler._update(self.attempt_id, 'accepted')
+        self.client.query_attempt.return_value = self.binding | {
+            'ledgerId': LEDGER_ID, 'status': 'tombstoned', 'stopped': True,
+            'stopReason': 'spawn-not-started', 'cancelRequested': True,
+            'stopInitiator': 'node-owner', 'terminationReason': 'node-owner-stop'}
+        self.client.call.return_value = {'accepted': True, 'status': 'cleaned', 'alreadyCleaned': False,
+                                         'ledgerId': LEDGER_ID}
+        self.scheduler._observe(self.row())
+        with self.store.db.read() as connection:
+            attempt = self.store._attempt_row(connection, self.attempt_id)
+            result = json.loads(attempt['result_json'])
+        self.assertEqual((result['status'], result['terminationReason']), ('cancelled', 'node-owner-stop'))
+        self.assertEqual(attempt['stop_initiator'], 'node-owner')
+        self.assertEqual(self.store.task_get({'runId': self.task_id})['task']['state'], 'cancelled')
+        self.assertEqual(self.client.call.call_args.args, ('cleanup_archive', self.binding))
+
+    def test_node_owner_tombstone_takes_precedence_over_a_board_pause(self):
+        self.scheduler._update(self.attempt_id, 'accepted')
+        with self.store.db.write() as connection:
+            connection.execute("UPDATE attempts SET stop_initiator='console',stop_purpose='pause',"
+                               "cancel_requested_at=? WHERE attempt_id=?", (self.store.now(), self.attempt_id))
+        self.client.query_attempt.return_value = self.binding | {
+            'ledgerId': LEDGER_ID, 'status': 'tombstoned', 'stopped': True,
+            'stopReason': 'spawn-not-started', 'cancelRequested': True,
+            'stopInitiator': 'node-owner', 'terminationReason': 'node-owner-stop'}
+        self.client.call.return_value = {'accepted': True, 'status': 'cleaned', 'alreadyCleaned': False,
+                                         'ledgerId': LEDGER_ID}
+        self.scheduler._observe(self.row())
+        with self.store.db.read() as connection:
+            attempt = self.store._attempt_row(connection, self.attempt_id)
+        self.assertEqual((attempt['stop_initiator'], attempt['stop_purpose']), ('node-owner', 'end'))
+        self.assertEqual(json.loads(attempt['result_json'])['terminationReason'], 'node-owner-stop')
+        self.assertEqual(self.store.task_get({'runId': self.task_id})['task']['state'], 'cancelled')
+
+    def test_inconsistent_node_owner_tombstone_cannot_settle(self):
+        self.scheduler._update(self.attempt_id, 'accepted')
+        self.client.query_attempt.return_value = self.binding | {
+            'ledgerId': LEDGER_ID, 'status': 'tombstoned', 'stopped': True,
+            'stopReason': 'spawn-not-started', 'cancelRequested': True,
+            'stopInitiator': 'node-owner', 'terminationReason': 'forced-stop'}
+        with self.assertRaises(BoardError) as refused:
+            self.scheduler._observe(self.row())
+        self.assertEqual(refused.exception.code, 'NODE_STOP_BINDING')
+        self.assertEqual(self.row()['shutdown_confirmed'], 0)
+        self.client.call.assert_not_called()
 
     def test_archived_alive_remains_finalizing_and_sends_cancel_then_projects_local_paths(self):
         archive, receipt = self.wire_archive()
@@ -192,7 +400,9 @@ class NodeReconciliationTests(BoardTestCase):
         reference = json.loads(self.row()['input_ref_json'])['executionInput']
         input_fact = self.binding | reference
         auth = 'a' * 64
-        resource = _BoardInput(self.store, self.binding['boardId'], {self.node_id: auth})
+        resource = _BoardInput(self.store, self.binding['boardId'], bridge_id=None)
+        from hey_my_buddy.protocol.c4_relay import node_credential_path, write_private_json
+        write_private_json(node_credential_path(self.store.directory, self.node_id), {"token": auth})
         root = self.directory / 'input-test-ipc'
         root.mkdir()
         runtime = cc.Runtime(inherit_env=False)

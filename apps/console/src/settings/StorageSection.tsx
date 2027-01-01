@@ -7,7 +7,7 @@ import { Hint } from "../components/hint";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "../components/ui/dialog";
 import { StateMark } from "../components/ui/state-mark";
-import { formatDateTime, formatDuration } from "../i18n/format";
+import { formatDateTime, formatDuration, formatNumber } from "../i18n/format";
 import { StorageOrphans, StorageOutcome, StorageTable } from "./StorageDetails";
 import { Section } from "./Section";
 import { CATEGORY_ORDER, byteText, categoryText } from "./storage-display";
@@ -47,9 +47,10 @@ export function StorageSection({ api, csrfToken, connectionError }: {
   }) : [], [plan]);
   const totalBytes = categories.reduce((sum, category) => sum + category.bytes, 0);
   const totalReclaimable = categories.reduce((sum, category) => sum + category.reclaimableBytes, 0);
+  const totalEligible = categories.reduce((sum, category) => sum + category.eligibleCount, 0);
   const checkReason = connectionError || (busy ? t(phase === "planning" ? "checking" : "applying") : unresolved ? t("replayFirst") : "");
   const reclaimReason = connectionError || (!plan ? t("unchecked") : busy ? t(phase === "planning" ? "checking" : "applying") : expired ? t("expiredHint") : "");
-  const reclaimDisabled = !!reclaimReason || totalReclaimable <= 0;
+  const reclaimDisabled = !!reclaimReason || totalEligible === 0;
   const checkHint = checkReason || (expired || phase === "applied" ? t("expiredHint") : undefined);
   const checked = plan ? t(expired || phase === "applied" ? "checkedAt" : "checked", { time: formatDateTime(Date.parse(plan.createdAt)), duration: formatDuration(Math.max(0, Date.parse(plan.expiresAt) - now)) }) : null;
 
@@ -106,7 +107,7 @@ export function StorageSection({ api, csrfToken, connectionError }: {
       {error && <div className="flex items-center gap-3"><p role="alert" className="text-xs text-fail">{error}</p><Hint text={checkHint}><Button variant="outline" aria-disabled={!!checkReason} onClick={() => { if (!checkReason) void requestPlan(); }}>{t("retry")}</Button></Hint>{checked && <p className="text-xs text-ink3">{checked}</p>}</div>}
       {plan && <>
         {(expired || phase === "applied") && <p className="text-xs text-ink3">{t(phase === "applied" ? "applied" : "expired")}</p>}
-        <StorageTable categories={categories} />
+        <StorageTable categories={categories} candidates={plan.candidates} />
         {plan.orphanProcesses.length > 0 && <StorageOrphans processes={plan.orphanProcesses} />}
         {phase === "applied" && result && <StorageOutcome key={commandId} result={result} />}
         {unresolved && <div className="flex flex-wrap items-center gap-3"><p role="status" className="flex items-center gap-2 text-xs text-hand"><StateMark kind="hand" />{t(phase === "unknown" ? "unknown" : "incomplete")}</p><Hint text={connectionError || undefined}><Button variant="outline" size="sm" aria-disabled={!!connectionError} onClick={() => { if (!connectionError) void applyPlan(true); }}>{t("replay")}</Button></Hint></div>}
@@ -116,7 +117,7 @@ export function StorageSection({ api, csrfToken, connectionError }: {
       <DialogContent aria-modal="true" onOpenAutoFocus={event => { event.preventDefault(); cancelRef.current?.focus(); }}>
         <DialogTitle>{t("confirmTitle")}</DialogTitle>
         <DialogDescription>{t("confirmDetail")}</DialogDescription>
-        {plan && <ul className="space-y-2 text-sm">{categories.filter(category => category.reclaimableBytes > 0).map(category => <li key={category.id}>{t("confirmRow", { category: categoryText(category.id), bytes: byteText(category.reclaimableBytes) })}</li>)}
+        {plan && <ul className="space-y-2 text-sm">{categories.filter(category => category.eligibleCount > 0).map(category => <li key={category.id}>{t("confirmRow", { category: categoryText(category.id), bytes: byteText(category.reclaimableBytes), count: formatNumber(category.eligibleCount) })}</li>)}
           <li className="font-medium">{t("confirmTotal", { bytes: byteText(totalReclaimable) })}</li><li className="text-xs text-ink3">{t("confirmChecked", { time: formatDateTime(Date.parse(plan.createdAt)) })}</li>
         </ul>}
         {expired && <p role="alert" className="text-sm text-fail">{t("confirmExpired")}</p>}

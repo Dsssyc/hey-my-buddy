@@ -64,6 +64,13 @@ for (const locale of ["zh-CN", "en-US"]) for (const theme of ["light", "dark"]) 
       expect(geometry.field.y).toBeLessThan(geometry.note.y);
       expect(new Set(geometry.labels.map(label => label.x)).size).toBe(1);
       expect(geometry.aliasStyle).toEqual(geometry.noteStyle);
+      const preferenceIcon = drawer.getByRole("radio", { name: zh ? "排除" : "Exclude", exact: true });
+      const iconGap = await preferenceIcon.evaluate(button => {
+        const range = document.createRange();
+        range.selectNode(button.lastChild!);
+        return range.getBoundingClientRect().left - button.querySelector("svg")!.getBoundingClientRect().right;
+      });
+      expect(iconGap).toBeCloseTo(4, 0);
       await field.fill("Review desk");
       await page.getByRole("button", { name: saveName, exact: true }).click();
       await expect.poll(() => alias).toBe("Review desk");
@@ -71,6 +78,8 @@ for (const locale of ["zh-CN", "en-US"]) for (const theme of ["light", "dark"]) 
       expect(published[0]).toEqual({ buddyId: targetId, alias: "Review desk" });
       const tag = drawer.locator('[data-slot=buddy-stop][aria-pressed=true] [data-slot=alias-tag]');
       await expect(tag).toHaveText("Review desk");
+      await expect(tag.locator("[data-slot=scrolling-title]")).toHaveAttribute("data-trigger", "pill");
+      await expect(page.locator('[data-slot=model-row] [data-slot=alias-tag]')).toHaveCSS("margin-left", "0px");
       const colors = await tag.evaluate(node => {
         const actual = getComputedStyle(node);
         const tokens = getComputedStyle(document.documentElement);
@@ -81,7 +90,7 @@ for (const locale of ["zh-CN", "en-US"]) for (const theme of ["light", "dark"]) 
       const rgb = (hex: string) => `rgb(${hex.slice(1).match(/../g)!.map(part => parseInt(part, 16)).join(", ")})`;
       expect([colors.ink, colors.line, colors.wash]).toEqual([colors.tokenInk, colors.tokenLine, colors.tokenWash].map(rgb));
       expect([colors.tokenInk, colors.tokenLine, colors.tokenWash]).toEqual(theme === "light" ? ["#104aee", "#104aee", "#dee6fd"] : ["#5593e6", "#5593e6", "#1f2837"]);
-      expect([colors.height, colors.radius, colors.margin, colors.size]).toEqual([20, "4px", "8px", "12px"]);
+      expect([colors.height, colors.radius, colors.margin, colors.size]).toEqual([20, "4px", "0px", "12px"]);
       await expect(page.locator('[data-slot=model-row] [data-slot=alias-tag]')).toHaveText("Review desk");
       await page.getByRole("searchbox").fill("review desk");
       await expect(page.getByRole("button", { name: model, exact: true })).toBeVisible();

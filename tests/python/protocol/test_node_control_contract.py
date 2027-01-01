@@ -41,6 +41,29 @@ def _raw_payload(spec, write):
 
 
 class NodeWireTests(unittest.TestCase):
+    def test_pairing_claim_requires_direction_and_reverse_credential(self):
+        fact = {'inviteId': LEDGER, 'inviteSecret': 'a' * 64,
+                'initiatorNodeId': NODE['nodeId'], 'initiatorBoardId': BOARD_ID,
+                'initiatorNodeName': 'peer', 'initiatorPlatform': 'test', 'initiatorArch': 'test',
+                'direction': 'one-way', 'reverseToken': 'b' * 64, 'reverseRelayRoute': 'route',
+                'reverseInputRoute': 'input', 'contractVersion': '0.86.0'}
+        for direction in ('one-way', 'bidirectional'):
+            with nc.encode_envelope(fact | {'direction': direction}) as payload:
+                self.assertEqual(nc.decode_pairing_fact('claim_invite', 'request', payload)['direction'], direction)
+        for invalid in ({k: v for k, v in fact.items() if k != 'reverseToken'},
+                        {k: v for k, v in fact.items() if k != 'direction'},
+                        fact | {'direction': 'sideways'}, fact | {'bidirectional': True}):
+            with self.subTest(invalid=invalid), nc.encode_envelope(invalid) as payload:
+                with self.assertRaises(ValueError):
+                    nc.decode_pairing_fact('claim_invite', 'request', payload)
+        response = {'ledgerId': LEDGER, 'relayRoute': 'route', 'nodeBoardId': BOARD_ID,
+                    'nodeName': 'peer', 'platform': 'test', 'arch': 'test'}
+        for value in (response, response | {'token': 'c' * 64}):
+            with nc.encode_envelope(value) as payload:
+                self.assertEqual(nc.decode_pairing_fact('claim_invite', 'response', payload), value)
+        with nc.encode_envelope(response | {'token': 'bad'}) as payload, self.assertRaises(ValueError):
+            nc.decode_pairing_fact('claim_invite', 'response', payload)
+
     def test_remote_discovery_projects_both_candidate_lists(self):
         candidate = {"path": "/private/codex", "source": "path", "status": "ready", "reason": None}
         record = {"harness": "codex", "status": "ready", "version": "1.2.3", "executable": candidate["path"],
@@ -129,6 +152,27 @@ class NodeWireTests(unittest.TestCase):
         with nc.encode_envelope({**ATTEMPT, "mode": "question"}) as request:
             with self.assertRaisesRegex(ValueError, "inquiryId"):
                 nc.decode_request("send_inquiry", request, board_id=BOARD_ID)
+
+    def test_workspace_wire_bounds_and_frozen_allocation_binding(self):
+        allocation = "ws-" + "a" * 32
+        clean = NODE | {"ledgerId": ATTEMPT["attemptId"], "allocationId": allocation}
+        with nc.encode_envelope(clean) as payload:
+            self.assertEqual(nc.decode_request("cleanup_workspace", payload, board_id=BOARD_ID), clean)
+        with nc.encode_envelope(NODE | {"allocationId": allocation}) as payload:
+            with self.assertRaisesRegex(ValueError, "ledgerId"):
+                nc.decode_request("cleanup_workspace", payload, board_id=BOARD_ID)
+        with nc.encode_envelope(NODE | {"allocationIds": [allocation]}) as payload:
+            self.assertEqual(nc.decode_request("inspect_workspaces", payload, board_id=BOARD_ID)["allocationIds"],
+                             [allocation])
+        for ids in ([], [allocation, allocation], [f"ws-{index:032x}" for index in range(nc.MAX_WORKSPACE_INSPECTIONS + 1)]):
+            with nc.encode_envelope(NODE | {"allocationIds": ids}) as payload, self.assertRaises(ValueError):
+                nc.decode_request("inspect_workspaces", payload, board_id=BOARD_ID)
+        launch = ATTEMPT | {"ledgerId": ATTEMPT["attemptId"], "allocationId": allocation,
+                            "executionInput": {"sha256": DIGEST, "sizeBytes": 1}}
+        launch["requestSha256"] = nc.dispatch_request_digest(launch)
+        with nc.encode_envelope(launch | {"allocationId": "ws-" + "b" * 32}) as payload:
+            with self.assertRaisesRegex(ValueError, "dispatch digest"):
+                nc.decode_request("dispatch_attempt", payload, board_id=BOARD_ID)
 
     def test_delete_sessions_boundary_bounds_its_cleanup_scope(self):
         base = {**NODE, "sessions": [{"harness": "codex", "sessionId": "native-1"}]}
@@ -249,9 +293,12 @@ class ArchiveUnpackBoundaryTests(unittest.TestCase):
 class _Node:
     def __init__(self):
         self.dispatches = 0
+        facts = {"harnesses": [], "catalogCurrent": [], "modelServices": [], "buddies": []}
+        self.snapshot = {**facts, "catalogDigest": nc.catalog_snapshot_digest(facts)}
 
     def node_info(self, request):
-        return nc.encode_envelope({**_incoming("node_info", request), "nodeName": "测试节点", "capacity": 1, "ledgerId": LEDGER})
+        return nc.encode_envelope({**_incoming("node_info", request), "nodeBoardId": OTHER_BOARD_ID,
+                                   "nodeName": "测试节点", "capacity": 1, "ledgerId": LEDGER})
 
     def dispatch_attempt(self, request):
         fact = _incoming("dispatch_attempt", request)
@@ -267,12 +314,34 @@ class _Node:
     def _unused(self, request):
         raise AssertionError("unexpected operation")
 
-    node_stop = query_attempt = cancel_attempt = send_inquiry = _unused
-    cleanup_archive = delete_sessions = repo_refs = cleanup_workspace = _unused
+    query_attempt = cancel_attempt = send_inquiry = _unused
+    cleanup_archive = delete_sessions = repo_refs = cleanup_workspace = inspect_workspaces = _unused
 
-    def discover_harnesses(self, request):
-        _incoming("discover_harnesses", request)
-        yield nc.encode_chunk(0, b'{"harnesses":[],"details":{}}')
+    def _empty_snapshot(self):
+        facts = {"harnesses": [], "catalogCurrent": [], "modelServices": [], "buddies": []}
+        return {**facts, "catalogDigest": nc.catalog_snapshot_digest(facts)}
+
+    def get_catalog_snapshot(self, request):
+        fact = _incoming("get_catalog_snapshot", request)
+        self.snapshot_request = fact
+        raw = json.dumps(self.snapshot).encode()
+        for seq, offset in enumerate(range(0, len(raw), nc.MAX_CHUNK_BYTES)):
+            yield nc.encode_chunk(seq, raw[offset:offset + nc.MAX_CHUNK_BYTES])
+
+    def refresh_harnesses(self, request):
+        fact = _incoming("refresh_harnesses", request)
+        self.refresh_request = fact
+        raw = json.dumps(self.snapshot).encode()
+        for seq, offset in enumerate(range(0, len(raw), nc.MAX_CHUNK_BYTES)):
+            yield nc.encode_chunk(seq, raw[offset:offset + nc.MAX_CHUNK_BYTES])
+
+    def set_local_buddy_enabled(self, request):
+        fact = _incoming("set_local_buddy_enabled", request)
+        self.enabled_request = fact
+        results = [{key: item[key] for key in ("harness", "provider", "model", "effort", "enabled")}
+                   for item in fact["changes"]]
+        return nc.encode_envelope({"results": results,
+                                   "catalogDigest": self._empty_snapshot()["catalogDigest"]})
 
 
 class _ExecutionSink:
@@ -332,7 +401,8 @@ class NodeLocalIPCTests(unittest.TestCase):
         with nc.encode_envelope(NODE) as request:
             with client.node_info(request) as response:
                 self.assertEqual(nc.decode_response("node_info", response),
-                                 {**NODE, "nodeName": "测试节点", "capacity": 1, "ledgerId": LEDGER})
+                                 {**NODE, "nodeBoardId": OTHER_BOARD_ID,
+                                  "nodeName": "测试节点", "capacity": 1, "ledgerId": LEDGER})
 
         key = f"{BOARD_ID}_dispatch"
         dispatch = cc.with_call_id(client.dispatch_attempt, key)
@@ -384,14 +454,14 @@ class NodeLocalIPCTests(unittest.TestCase):
         with nc.encode_envelope(ATTEMPT) as request, client.cancel_state(request) as response:
             self.assertEqual(nc.decode_response("cancel_state", response), {"cancelRequested": False})
 
-    def test_discovery_stream_collects_large_directories_and_fails_closed(self):
-        class DiscoveryNode(_Node):
-            def discover_harnesses(self, request):
-                _incoming("discover_harnesses", request)
+    def test_catalog_snapshot_stream_collects_large_snapshots_and_fails_closed(self):
+        class CatalogNode(_Node):
+            def get_catalog_snapshot(self, request):
+                _incoming("get_catalog_snapshot", request)
                 for seq, data in enumerate(self.chunks):
                     yield nc.encode_chunk(seq, data)
 
-        resource = DiscoveryNode()
+        resource = CatalogNode()
         root = self.enterContext(tempfile.TemporaryDirectory(dir=os.environ["HMB_CHECKS_TMPDIR"]))
         runtime = cc.Runtime(inherit_env=False)
         self.addCleanup(self._shutdown, runtime)
@@ -402,17 +472,21 @@ class NodeLocalIPCTests(unittest.TestCase):
         endpoint = NodeEndpoint(NODE['nodeId'], runtime.server_address(), ipc_root)
         client = NodeClient(BOARD_ID, {NODE['nodeId']: NodeTarget('catalog', lambda: endpoint)})
         self.addCleanup(client.close)
-        large = {"harnesses": [{"harness": "codex", "available": True}],
-                 "details": {"codex": {"catalog": {"model": "星" * nc.MAX_CHUNK_BYTES}}}}
+        facts = {
+            "harnesses": [{"harness": "codex", "status": "ready",
+                           "reason": {"code": "fixture", "params": {"blob": "星" * nc.MAX_CHUNK_BYTES}}}],
+            "catalogCurrent": [], "modelServices": [], "buddies": [],
+        }
+        large = {**facts, "catalogDigest": nc.catalog_snapshot_digest(facts)}
         raw = json.dumps(large, ensure_ascii=False).encode()
         resource.chunks = [raw[i:i + nc.MAX_CHUNK_BYTES] for i in range(0, len(raw), nc.MAX_CHUNK_BYTES)]
-        self.assertEqual(client.discover_harnesses(NODE), large)
+        self.assertEqual(client.get_catalog_snapshot(NODE), large)
         resource.chunks = resource.chunks[:-1]
         with self.assertRaises(BoardError) as broken:
-            client.discover_harnesses(NODE)
-        self.assertEqual(broken.exception.code, 'NODE_DISCOVERY_STREAM')
-        resource.chunks = [b'x' * nc.MAX_CHUNK_BYTES] * (1 + nc.MAX_DISCOVERY_BYTES // nc.MAX_CHUNK_BYTES)
+            client.get_catalog_snapshot(NODE)
+        self.assertEqual(broken.exception.code, 'NODE_CATALOG_STREAM')
+        resource.chunks = [b'x' * nc.MAX_CHUNK_BYTES] * (1 + nc.MAX_SNAPSHOT_BYTES // nc.MAX_CHUNK_BYTES)
         with self.assertRaises(BoardError) as big:
-            client.discover_harnesses(NODE)
-        self.assertEqual(big.exception.code, 'NODE_DISCOVERY_TOO_LARGE')
+            client.get_catalog_snapshot(NODE)
+        self.assertEqual(big.exception.code, 'NODE_CATALOG_TOO_LARGE')
         self.assertEqual(registration.active_subscribers, 1)

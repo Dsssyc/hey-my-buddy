@@ -23,7 +23,7 @@ PHYSICAL_STAGES = (
 )
 RESPONSE_BINDINGS = (
     "runId", "targetRunId", "requestId", "continuationId", "planId",
-    "artifactId", "integrationId", "conclusionId", "conflictId", "macroTaskId",
+    "artifactId", "integrationId", "cancellationId", "conflictId", "macroTaskId",
 )
 
 
@@ -89,7 +89,8 @@ class WorkflowDeletionCommandTests(WorkflowTestCase, ConsoleTestCase):
         selected = self.submit(board, request_id="split-run")
         parent = self.submit(board, request_id="old-parent", cwd=str(self.workdir("old-parent")))
         run_id = selected["runId"]
-        board.call("workflow_conclude", {"runId": run_id, "note": "Close the selected micro task"})
+        board.call("workflow_interrupt", {"runId": run_id})
+        board.call("workflow_cancel", {"runId": run_id, "note": "Close the selected micro task"})
         with board.store.db.write() as connection:
             connection.executemany(
                 "INSERT INTO commands(command_id,kind,request_hash,response_json) VALUES(?,?,?,?)",
@@ -118,14 +119,14 @@ class WorkflowDeletionCommandTests(WorkflowTestCase, ConsoleTestCase):
         self.assertEqual(accepted["state"], "accepted")
 
         second = self.submit(board, request_id="commands-second", macroTaskId=first["macroTaskId"])
-        cancelled = board.call("workflow_cancel", {"runId": second["runId"]})
-        board.call("workflow_conclude", {"runId": second["runId"],
+        cancelled = board.call("workflow_interrupt", {"runId": second["runId"]})
+        board.call("workflow_cancel", {"runId": second["runId"],
                                          "note": "Cancelled before execution"})
 
         other = self.submit(board, request_id="commands-other", create_macro={"title": "Retained", 'goal': "Retained"},
                             cwd=str(self.workdir("commands-other")))
-        other_cancelled = board.call("workflow_cancel", {"runId": other["runId"]})
-        board.call("workflow_conclude", {"runId": other["runId"],
+        other_cancelled = board.call("workflow_interrupt", {"runId": other["runId"]})
+        board.call("workflow_cancel", {"runId": other["runId"],
                                          "note": "Retained group"})
 
         _, browser = self.open_console(board)
@@ -172,8 +173,7 @@ class WorkspaceDeletionCommandTests(RealWorkspaceTestCase):
         conflict = view["workspaceConflicts"][0]
         resolved = self.resolve(board, view, conflict, "restore", paths=["outside.txt", "tracked.txt"],
                                 note="Restore refused paths")
-        board.call("workflow_cancel", {"runId": submitted["runId"]})
-        board.call("workflow_conclude", {"runId": submitted["runId"], "note": "Resolved work closed"})
+        board.call("workflow_cancel", {"runId": submitted["runId"], "note": "Resolved work closed"})
         with board.store.db.read() as connection:
             self.assertIsNotNone(connection.execute("SELECT resolution_json FROM workflow_requests WHERE request_id=?",
                                                     (view["activeRequest"]["requestId"],)).fetchone())

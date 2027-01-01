@@ -31,7 +31,7 @@ ROUTER_SETTINGS_DDL = """CREATE TABLE router_settings (
 , exploration_every INTEGER DEFAULT 5 CHECK (exploration_every IS NULL OR exploration_every >= 2)
 , profile_buddy_id TEXT REFERENCES buddies(buddy_id) ON DELETE RESTRICT);"""
 
-SCHEMA_VERSION = 47
+SCHEMA_VERSION = 53
 DB_FILE = "board.sqlite3"
 SECRET_KEY = "capability_secret"
 AGENT_TOKEN_VERSION = 1
@@ -128,12 +128,12 @@ TASK_STATES = (
     "running",
     "cancelling",
     "completed",
-    "concluded",
+    "interrupted",
     "failed",
     "cancelled",
     "reconciliation-needed",
 )
-TERMINAL_TASK_STATES = frozenset({"completed", "concluded", "failed", "cancelled"})
+TERMINAL_TASK_STATES = frozenset({"completed", "interrupted", "failed", "cancelled"})
 
 ATTEMPT_STATES = ("starting", "executing", "finalizing", "uncertain", "finished")
 ACTIVE_ATTEMPT_STATES = frozenset({"starting", "executing", "finalizing", "uncertain"})
@@ -197,7 +197,7 @@ CREATE TABLE IF NOT EXISTS "tasks" (
     adapter                 TEXT NOT NULL,
     cwd                     TEXT NOT NULL,
     state                   TEXT NOT NULL
-        CHECK (state IN ('queued','running','cancelling','completed','concluded','failed','cancelled','reconciliation-needed')),
+        CHECK (state IN ('queued','running','cancelling','completed','failed','interrupted','cancelled','reconciliation-needed')),
     queue_reason            TEXT,
     revision                INTEGER NOT NULL,
     selected_attempt_id     TEXT,
@@ -256,7 +256,7 @@ CREATE TABLE attempts (
     result_form         TEXT CHECK (result_form IN ('archived-report-v1','current-report-v2')),
     shutdown_confirmed  INTEGER NOT NULL DEFAULT 0,
     cancel_requested_at TEXT,
-    stop_initiator      TEXT CHECK (stop_initiator IN ('host','lead','console','service','unknown')),
+    stop_initiator      TEXT CHECK (stop_initiator IN ('host','lead','console','service','unknown','node-owner')),
     stop_purpose        TEXT CHECK (stop_purpose IN ('pause','end')),
     grace_deadline      TEXT,
     force_reason        TEXT,
@@ -681,6 +681,12 @@ CREATE TABLE IF NOT EXISTS workflow_turns (
             AND json_extract(input_json,'$.executionWorkspace.kind') IS 'none'
             AND workspace_id IS NULL AND workspace_manifest_sha256 IS NULL)
         OR (json_type(input_json,'$.version') IS 'integer'
+            AND json_extract(input_json,'$.version') IS 6
+            AND COALESCE(json_extract(input_json,'$.executionWorkspace.kind') IN ('scratch','macro'), 0)
+            AND workspace_id IS NOT NULL
+            AND json_extract(input_json,'$.executionWorkspace.workspaceId') IS workspace_id
+            AND workspace_manifest_sha256 IS NULL)
+        OR (json_type(input_json,'$.version') IS 'integer'
             AND json_extract(input_json,'$.version') BETWEEN 1 AND 4
             AND workspace_id IS NOT NULL AND workspace_manifest_sha256 IS NOT NULL)),
     UNIQUE(run_id, turn_index)
@@ -698,7 +704,7 @@ CREATE TABLE workflow_runs (
     macro_task_id            TEXT REFERENCES macro_tasks(macro_task_id) ON DELETE RESTRICT,
     standalone_project_id    TEXT REFERENCES projects(project_id) ON DELETE RESTRICT,
     project_kind             TEXT NOT NULL CHECK (project_kind IN ('git','folder')),
-    checkout                 TEXT NOT NULL CHECK (checkout IN ('existing','worktree','none')),
+    checkout                 TEXT NOT NULL CHECK (checkout IN ('existing','worktree','none','scratch','macro')),
     title                   TEXT,
     activity_seq            INTEGER NOT NULL DEFAULT 0,
     activity_at             TEXT,
@@ -711,7 +717,7 @@ CREATE TABLE workflow_runs (
     workspace_id            TEXT,
     workspace_manifest_sha256 TEXT,
     state                   TEXT NOT NULL
-        CHECK (state IN ('executing','awaiting-host','waiting-owned','delivered','accepted','concluded','cancelled','failed')),
+        CHECK (state IN ('executing','awaiting-host','waiting-owned','delivered','interrupted','failed','accepted','cancelled')),
     active_request_id       TEXT,
     current_turn_id         TEXT,
     current_attempt_id      TEXT,
@@ -724,9 +730,12 @@ CREATE TABLE workflow_runs (
     CHECK ((macro_task_id IS NULL AND standalone_project_id IS NOT NULL)
         OR (macro_task_id IS NOT NULL AND standalone_project_id IS NULL)),
     CHECK ((checkout='none' AND workspace_id IS NULL AND workspace_manifest_sha256 IS NULL)
+        OR (checkout IN ('scratch','macro') AND workspace_manifest_sha256 IS NULL
+            AND (checkout='scratch' OR macro_task_id IS NOT NULL)
+            AND ((state IN ('accepted','cancelled')) = (workspace_id IS NULL)))
         OR (checkout IN ('existing','worktree') AND project_kind='git' AND
-            ((state IN ('accepted','concluded') AND workspace_id IS NULL AND workspace_manifest_sha256 IS NULL)
-            OR (state NOT IN ('accepted','concluded') AND workspace_id IS NOT NULL AND workspace_manifest_sha256 IS NOT NULL))))
+            ((state IN ('accepted','cancelled') AND workspace_id IS NULL AND workspace_manifest_sha256 IS NULL)
+            OR (state NOT IN ('accepted','cancelled') AND workspace_id IS NOT NULL AND workspace_manifest_sha256 IS NOT NULL))))
 );
 """
 
@@ -735,7 +744,8 @@ WORKFLOW_TABLES = (
 CREATE TABLE IF NOT EXISTS projects (
     project_id TEXT PRIMARY KEY,
     kind       TEXT NOT NULL CHECK (kind IN ('git','folder')),
-    path       TEXT NOT NULL
+    path       TEXT,
+    CHECK (kind = 'folder' OR path IS NOT NULL)
 );
 """,
     """
@@ -783,6 +793,26 @@ CREATE INDEX workflow_runs_state_idx ON workflow_runs(state, updated_at);
 CREATE INDEX workflow_runs_macro_task_idx ON workflow_runs(macro_task_id, activity_seq DESC, run_id DESC);
 CREATE INDEX workflow_runs_activity_idx ON workflow_runs(activity_seq);
 CREATE UNIQUE INDEX workflow_runs_creation_key_unique ON workflow_runs(creation_key) WHERE creation_key IS NOT NULL;
+""",
+    """
+CREATE TABLE IF NOT EXISTS remote_managed_workspaces (
+    workspace_id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL REFERENCES execution_nodes(node_id) ON DELETE RESTRICT,
+    run_id TEXT REFERENCES workflow_runs(run_id) ON DELETE RESTRICT,
+    macro_task_id TEXT REFERENCES macro_tasks(macro_task_id) ON DELETE RESTRICT,
+    state TEXT NOT NULL CHECK (state IN ('active','clearing','cleaned')),
+    node_ledger_id TEXT,
+    created_at TEXT NOT NULL,
+    cleared_at TEXT,
+    CHECK ((run_id IS NULL) <> (macro_task_id IS NULL)),
+    CHECK ((state = 'cleaned') = (cleared_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS remote_managed_workspaces_run_unique
+    ON remote_managed_workspaces(node_id, run_id)
+    WHERE run_id IS NOT NULL AND state IN ('active','clearing');
+CREATE UNIQUE INDEX IF NOT EXISTS remote_managed_workspaces_macro_unique
+    ON remote_managed_workspaces(node_id, macro_task_id)
+    WHERE macro_task_id IS NOT NULL AND state IN ('active','clearing');
 """,
     # Each routing link binds one existing decision task to a run; old
     # links remain auditable and retain their real attempt/stop evidence.
@@ -895,18 +925,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS workflow_continuations_lead_pending_unique
 CREATE TABLE IF NOT EXISTS workspace_reservations (
     reservation_id  TEXT PRIMARY KEY,
     workspace_id    TEXT NOT NULL,
-    checkout_root   TEXT NOT NULL,
+    checkout_root   TEXT,
     access          TEXT NOT NULL CHECK (access IN ('read','write')),
     holder_task_id  TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE RESTRICT,
-    manifest_sha256 TEXT NOT NULL,
+    manifest_sha256 TEXT,
     state           TEXT NOT NULL CHECK (state IN ('held','released')),
     created_at      TEXT NOT NULL,
-    released_at     TEXT
+    released_at     TEXT,
+    CHECK ((checkout_root IS NULL) = (manifest_sha256 IS NULL))
 );
 """,
     """
 CREATE UNIQUE INDEX IF NOT EXISTS workspace_reservations_writer_unique
-    ON workspace_reservations(checkout_root) WHERE state='held' AND access='write';
+    ON workspace_reservations(COALESCE(checkout_root, workspace_id)) WHERE state='held' AND access='write';
+""",
+    """
+CREATE INDEX IF NOT EXISTS workspace_reservations_workspace_idx ON workspace_reservations(workspace_id, state);
 """,
     """
 CREATE INDEX IF NOT EXISTS workspace_reservations_checkout_idx ON workspace_reservations(checkout_root, state);
@@ -1079,7 +1113,7 @@ CREATE TABLE IF NOT EXISTS workflow_artifacts (
     output_origin   TEXT CHECK (output_origin IN ('worker','host')),
     created_at      TEXT NOT NULL,
     CHECK ((response_kind IS NULL) = (response_id IS NULL)),
-    CHECK (response_kind IS NULL OR response_kind IN ('accept','continue','conclude')),
+    CHECK (response_kind IS NULL OR response_kind IN ('accept','continue','cancel')),
     CHECK (response_kind IS NULL OR kind IN ('output','resolved-output','partial-output','abandoned-site','result')),
     CHECK ((kind IN ('input','turn-input') AND workspace_id IS NOT NULL AND input_manifest_sha256 IS NOT NULL
             AND output_snapshot_sha256 IS NULL AND shared_refs_sha256 IS NULL)
@@ -1172,12 +1206,12 @@ CREATE TABLE harness_health (
 """
 
 #: The only supported schema; used to create a fresh state directory.
-HOST_CONCLUSION_TABLE = """
-CREATE TABLE IF NOT EXISTS workflow_host_conclusions (
-    conclusion_id    TEXT PRIMARY KEY,
+WORKFLOW_CANCELLATION_TABLE = """
+CREATE TABLE IF NOT EXISTS workflow_cancellations (
+    cancellation_id    TEXT PRIMARY KEY,
     run_id           TEXT NOT NULL REFERENCES workflow_runs(run_id) ON DELETE RESTRICT,
     attempt_id       TEXT REFERENCES attempts(attempt_id) ON DELETE RESTRICT,
-    execution_status TEXT NOT NULL CHECK (execution_status IN ('failed','cancelled','delivered')),
+    execution_status TEXT NOT NULL CHECK (execution_status IN ('failed','interrupted','awaiting-host','delivered')),
     note             TEXT,
     reason_code      TEXT,
     reason_params_json TEXT,
@@ -1192,7 +1226,7 @@ CREATE TABLE IF NOT EXISTS workflow_host_conclusions (
             AND json_valid(reason_params_json) AND json_type(reason_params_json)='object'))
 );
 """
-HOST_CONCLUSION_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS workflow_host_conclusions_run_idx ON workflow_host_conclusions(run_id)"
+WORKFLOW_CANCELLATION_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS workflow_cancellations_run_idx ON workflow_cancellations(run_id)"
 ROUTER_REQUESTS_DDL = """
 CREATE TABLE IF NOT EXISTS router_requests (
     decision_id      TEXT NOT NULL REFERENCES decision_requests(decision_id) ON DELETE RESTRICT,
@@ -1417,26 +1451,15 @@ CREATE TABLE IF NOT EXISTS reminder_settings (
 );
 CREATE TABLE IF NOT EXISTS attempt_reminders (
     reminder_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    task_id TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE RESTRICT,
-    attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id) ON DELETE RESTRICT,
-    kind TEXT NOT NULL CHECK (kind IN ('expected-duration','native-silence')),
-    expected_multiple INTEGER,
-    silence_started_at TEXT,
+    attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id),
+    silence_started_at TEXT NOT NULL,
     last_native_event_at TEXT,
-    tool_in_progress INTEGER NOT NULL CHECK (tool_in_progress IN (0,1)),
+    tool_in_progress INTEGER NOT NULL CHECK (tool_in_progress IN (0, 1)),
     created_at TEXT NOT NULL,
-    delivered_at TEXT,
-    delivery_id TEXT UNIQUE,
-    CHECK ((delivered_at IS NULL AND delivery_id IS NULL)
-        OR (delivered_at IS NOT NULL AND delivery_id IS NOT NULL)),
-    CHECK ((kind = 'expected-duration' AND expected_multiple IS NOT NULL
-            AND expected_multiple >= 1 AND silence_started_at IS NULL)
-        OR (kind = 'native-silence' AND expected_multiple IS NULL AND silence_started_at IS NOT NULL))
+    delivery_id TEXT UNIQUE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS attempt_reminders_expected_idx
-    ON attempt_reminders(attempt_id, expected_multiple) WHERE kind = 'expected-duration';
 CREATE UNIQUE INDEX IF NOT EXISTS attempt_reminders_silence_idx
-    ON attempt_reminders(attempt_id, silence_started_at) WHERE kind = 'native-silence';
+    ON attempt_reminders(attempt_id, silence_started_at);
 
 CREATE TABLE IF NOT EXISTS issue_deliveries (
     task_id         TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE RESTRICT,
@@ -1465,11 +1488,17 @@ CREATE TABLE execution_nodes (
     relay_route TEXT CHECK ((is_local=1 AND relay_route IS NULL) OR is_local=0),
     ledger_id TEXT CHECK (ledger_id IS NULL OR length(trim(ledger_id)) > 0),
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    account_scope TEXT NOT NULL DEFAULT 'shared' CHECK (account_scope IN ('shared','separate')),
+    peer_board_id TEXT CHECK (peer_board_id IS NULL OR length(trim(peer_board_id)) > 0),
+    bridge_id TEXT CHECK ((is_local = 1 AND bridge_id IS NULL) OR is_local = 0),
+    CHECK (is_local = 0 OR account_scope = 'shared'),
+    CHECK (lower(trim(node_name)) != 'local')
 );
-CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_display_name_unique ON execution_nodes(COALESCE(alias, node_name));
+CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_display_name_unique ON execution_nodes(COALESCE(alias, node_name)) WHERE trust_state = 'active';
 CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_local_unique ON execution_nodes(is_local) WHERE is_local = 1;
 CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_relay_route_unique ON execution_nodes(relay_route) WHERE relay_route IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS execution_nodes_peer_board_unique ON execution_nodes(peer_board_id) WHERE peer_board_id IS NOT NULL;
 """
 
 ATTEMPT_DISPATCH_SCHEMA = """
@@ -1494,7 +1523,7 @@ CREATE INDEX attempt_dispatches_state_idx ON attempt_dispatches(dispatch_state, 
 
 SCHEMA = "\n".join((EXECUTION_NODE_SCHEMA, MODEL_IDENTITY_SCHEMA, CORE_SCHEMA, ATTEMPT_DISPATCH_SCHEMA, ATTEMPT_PROCESS_IDENTITIES_DDL, ATTEMPT_RECEIVED_RECEIPTS_DDL, CORE_SCHEMA_TAIL,
                     EVENTS_ROUTER_CLAIMED_INDEX_DDL, MESSAGES_DDL, ALLOCATION_REVOCATIONS_DDL, MACRO_TASK_DELETIONS_DDL, EVALUATION_SCHEMA, WORKFLOW_SCHEMA, HARNESS_SCHEMA,
-                    HOST_CONCLUSION_TABLE, HOST_CONCLUSION_INDEX + ";", ROUTER_SCHEMA, DOMAIN_EVALUATION_SCHEMA, STATISTICS_SCHEMA,
+                    WORKFLOW_CANCELLATION_TABLE, WORKFLOW_CANCELLATION_INDEX + ";", ROUTER_SCHEMA, DOMAIN_EVALUATION_SCHEMA, STATISTICS_SCHEMA,
                     REMINDER_SCHEMA, FIX_SCHEMA))
 
 
@@ -1528,19 +1557,22 @@ def execution_target(connection, node_id: str) -> dict:
 
 def node_by_alias(connection, alias: str):
     return next((row for row in connection.execute(
-        "SELECT *, COALESCE(alias, node_name) AS node_alias FROM execution_nodes")
+        "SELECT *, COALESCE(alias, node_name) AS node_alias FROM execution_nodes WHERE trust_state='active'")
         if row["node_alias"].casefold() == alias.casefold()), None)
 
 
 def execution_node_view(node) -> dict:
     return {**execution_target_view(node), "nodeName": node["node_name"], "userAlias": node["alias"],
             "platform": node["platform"], "arch": node["arch"], "trustState": node["trust_state"],
-            "relayRoute": node["relay_route"], "createdAt": node["created_at"], "updatedAt": node["updated_at"]}
+            "relayRoute": node["relay_route"], "accountScope": node["account_scope"], "peerBoardId": node["peer_board_id"],
+            "bridgeId": node["bridge_id"],
+            "createdAt": node["created_at"], "updatedAt": node["updated_at"]}
 
 
 def ordered_execution_nodes(connection):
     return connection.execute(
-        "SELECT * FROM execution_nodes ORDER BY is_local DESC, COALESCE(alias, node_name) COLLATE NOCASE, node_id")
+        "SELECT * FROM execution_nodes WHERE trust_state='active'"
+        " ORDER BY is_local DESC, COALESCE(alias, node_name) COLLATE NOCASE, node_id")
 
 
 def resolve_execution_target(connection: sqlite3.Connection, raw_target: str) -> sqlite3.Row:
@@ -1568,10 +1600,12 @@ def initialize_execution_identity(connection: sqlite3.Connection) -> None:
     now = utc_now()
     connection.execute("INSERT INTO board_identity(id, board_id, created_at) VALUES(1, ?, ?)",
                        (str(uuid.uuid4()), now))
+    node_id = str(uuid.uuid4())
+    prefix = {"darwin": "mac", "win32": "win", "linux": "linux"}.get(sys.platform, "node")
     connection.execute(
-        "INSERT INTO execution_nodes(node_id, node_name, is_local, platform, arch, created_at, updated_at) "
-        "VALUES(?, 'local', 1, ?, ?, ?, ?)",
-        (str(uuid.uuid4()), sys.platform, platform.machine() or "unknown", now, now),
+        "INSERT INTO execution_nodes(node_id, node_name, alias, is_local, platform, arch, created_at, updated_at) "
+        "VALUES(?, ?, 'local', 1, ?, ?, ?, ?)",
+        (node_id, f"{prefix}-{node_id[:4]}", sys.platform, platform.machine() or "unknown", now, now),
     )
 
 

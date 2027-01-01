@@ -56,8 +56,7 @@ _ROW_COLUMNS = (
 )
 _ROW_FROM = " FROM decision_requests r JOIN evaluation_decisions d ON d.decision_id = r.decision_id"
 
-ANSWER_VALIDATION_CODES = (router_selection.FORMAT_ERROR_CODES | router_selection.HARD_BOUND_CODES
-                           | {"answer-not-json", "answer-unexpected-field"})
+ANSWER_VALIDATION_CODES = router_selection.HARD_BOUND_CODES | {"answer-shape"}
 #: The exploration counter, derived from the recorded routes and served by the
 #: ``workflow_routes(exploration)`` index: the greatest route row carrying a
 #: quota, then the ``counted`` routes after it. Every step is an index seek on
@@ -859,7 +858,7 @@ class DecisionCoordinator:
             (row["decision_id"],)).fetchone()
         if route is not None:
             ancestor = self.board.workflow._terminal_ancestor(connection, route["run_id"])
-            cancelled = cancelled or route["run_state"] == "cancelled" or (ancestor is not None and ancestor["state"] == "cancelled")
+            cancelled = cancelled or route["run_state"] in ("interrupted", "cancelled") or (ancestor is not None and ancestor["state"] == "cancelled")
             if (route["state"] != "pending"
                     or route["current_routing_id"] != row["decision_id"]
                     or route["run_state"] != "executing"
@@ -1044,7 +1043,8 @@ class DecisionCoordinator:
             self._finish(connection, self._row(connection, row["decision_id"]), status="needs-host", now=now,
                          reason=problem, output={"code": problem["code"]})
 
-    def _tool_evidence_problem(self, row: sqlite3.Row, document: dict, output: dict) -> dict | None:
+    def _tool_evidence_problem(self, row: sqlite3.Row, document: dict, output: dict,
+                               *, decision_call_id: str | None = None) -> dict | None:
         """The blackboard wrapper over the unified tool-evidence judgment.
 
         Bind native evidence to the frozen attempt; the input's routing mode
@@ -1073,7 +1073,8 @@ class DecisionCoordinator:
         if not isinstance(roots, list) or any(identity not in roots for identity in reported):
             return {"code": unverified}
         permission = {"fast": "none", "review": "read", "profile": "web"}[document["routingMode"]]
-        judged = tool_evidence.judge_tool_evidence(evidence, permission, state_dir=self.board.directory)
+        judged = tool_evidence.judge_tool_evidence(
+            evidence, permission, state_dir=self.board.directory, decision_call_id=decision_call_id)
         if judged is None:
             return None
         return {"code": judged}
@@ -1087,8 +1088,10 @@ class DecisionCoordinator:
                    "selected": None, "evidence": []}
 
         def refuse(code, *, changed=False, **params):
-            return {**checked, "code": code, "params": params, "changed": changed,
-                    "output": {**output, "code": code}}
+            refused = {**output, "code": code}
+            if "bound" in params:
+                refused["bound"] = params["bound"]
+            return {**checked, "code": code, "params": params, "changed": changed, "output": refused}
 
         # Check review input even when the Router failed: an explicit changed
         # copy/manifest is a circumstance boundary, never a Router no-answer.
@@ -1105,18 +1108,24 @@ class DecisionCoordinator:
             return refuse("router-stop-unconfirmed")
         succeeded = output.get("status") == "ok"
         code = output.get("code")
-        if succeeded or isinstance(code, str) and code in ANSWER_VALIDATION_CODES:
-            problem = self._tool_evidence_problem(row, document, output)
+        if not succeeded and (not isinstance(code, str) or not code.strip() or len(code) > 128
+                              or any(ord(c) < 32 or ord(c) == 127 for c in code)):
+            code = "router-no-answer"
+        if succeeded or code in (ANSWER_VALIDATION_CODES | {"router-no-answer"}):
+            if document.get("protocolVersion") != router_selection.VERSION:
+                return refuse(tool_evidence.TOOL_EVIDENCE_UNVERIFIED)
+            raw_call_id = output.get("decisionCallId") if succeeded else None
+            call_id = raw_call_id if isinstance(raw_call_id, str) and raw_call_id else None
+            problem = self._tool_evidence_problem(row, document, output, decision_call_id=call_id)
             if problem is not None:
                 return refuse(problem["code"])
+            if succeeded and call_id is None:
+                return refuse(tool_evidence.TOOL_EVIDENCE_UNVERIFIED)
             usage = output.get("usage")
             if (not isinstance(usage, dict) or type(usage.get("elapsedMs")) is not int or usage["elapsedMs"] < 0
                     or type(usage.get("toolCalls")) is not int or usage["toolCalls"] != output["toolEvidence"]["toolCalls"]):
                 return refuse("router-tool-evidence-unverified")
         if not succeeded:
-            if (not isinstance(code, str) or not code.strip() or len(code) > 128
-                    or any(ord(c) < 32 or ord(c) == 127 for c in code)):
-                code = "router-no-answer"
             if code == WorkingDirectoryRejected.code:
                 params = WorkingDirectoryRejected.reason_params(output.get("reason"))
                 return refuse(code, changed=True, **params)

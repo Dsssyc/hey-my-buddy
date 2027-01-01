@@ -726,6 +726,46 @@ class HarnessDiscoveryTests(unittest.TestCase):
         self.assertNotIn("OPENAI_API_KEY", result)
         self.assertNotIn("HMB_STATE_DIR", result)
 
+    def test_native_environment_preserves_windows_system_keys_and_deduplicates_proxies(self):
+        from hey_my_buddy import environment as environment_module
+
+        class CaseInsensitiveMapping(dict):
+            def __contains__(self, key):
+                return isinstance(key, str) and super().__contains__(key.upper())
+
+            def __getitem__(self, key):
+                return super().__getitem__(key.upper())
+
+        windows_env = CaseInsensitiveMapping({
+            "PATH": str(Path("/sys/bin")),
+            "SYSTEMDRIVE": "C:",
+            "SYSTEMROOT": r"C:\Windows",
+            "WINDIR": r"C:\Windows",
+            "PROGRAMFILES": r"C:\Program Files",
+            "PROGRAMFILES(X86)": r"C:\Program Files (x86)",
+            "PROGRAMDATA": r"C:\ProgramData",
+            "OS": "Windows_NT",
+            "PROCESSOR_ARCHITECTURE": "AMD64",
+            "NUMBER_OF_PROCESSORS": "8",
+            "HTTP_PROXY": "http://proxy.local:8080",
+            "OPENAI_API_KEY": "secret",
+        })
+        with tempfile.TemporaryDirectory() as directory:
+            cli = Path(directory) / "dsh.exe"
+            cli.write_text("stub", encoding="utf-8", newline="\n")
+            with patch.object(environment_module, "os", SimpleNamespace(name="nt")):
+                first = discovery.native_environment(windows_env, command=[str(cli)])
+                second = discovery.native_environment(first, command=[str(cli)])
+            for key in ("SYSTEMDRIVE", "SYSTEMROOT", "WINDIR", "PROGRAMFILES", "PROGRAMFILES(X86)",
+                        "PROGRAMDATA", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"):
+                self.assertEqual(first[key], windows_env[key], key)
+            self.assertEqual(first["HTTP_PROXY"], "http://proxy.local:8080")
+            self.assertNotIn("http_proxy", first)
+            self.assertNotIn("OPENAI_API_KEY", first)
+            # Re-running native_environment with the same command never doubles the leading directory.
+            self.assertEqual(first["PATH"].split(os.pathsep)[0], str(cli.parent))
+            self.assertEqual(second["PATH"], first["PATH"])
+
 
 class WindowsEntryBoundaryTests(unittest.TestCase):
     def test_fixed_windows_candidates_ignore_pathext_and_scripts(self):
@@ -747,12 +787,15 @@ class WindowsEntryBoundaryTests(unittest.TestCase):
 
     def test_windows_common_dirs_follow_environment_roots(self):
         home = Path('/private/home')
-        env = {'APPDATA': '/different/Roaming', 'LOCALAPPDATA': '/different/Local',
-               'ProgramFiles': '/programs', 'PATH': '/irrelevant'}
+        for program_files_key in ('PROGRAMFILES', 'ProgramFiles'):
+            env = {'APPDATA': '/different/Roaming', 'LOCALAPPDATA': '/different/Local',
+                   program_files_key: '/programs', 'PATH': '/irrelevant'}
+            with self.subTest(program_files_key=program_files_key), \
+                 patch.object(harness_locations, 'os', SimpleNamespace(name='nt')):
+                self.assertEqual(harness_locations._common_dirs(home, env), [
+                    Path('/different/Roaming/npm'), Path('/different/Local/Programs/nodejs'),
+                    Path('/different/Local/agy/bin'), Path('/programs/nodejs'), home / '.local/bin'])
         with patch.object(harness_locations, 'os', SimpleNamespace(name='nt')):
-            self.assertEqual(harness_locations._common_dirs(home, env), [
-                Path('/different/Roaming/npm'), Path('/different/Local/Programs/nodejs'),
-                Path('/different/Local/agy/bin'), Path('/programs/nodejs'), home / '.local/bin'])
             self.assertEqual(harness_locations._common_dirs(home, {}), [home / '.local/bin'])
 
     def test_windows_node_and_manual_scripts_require_native_exe(self):

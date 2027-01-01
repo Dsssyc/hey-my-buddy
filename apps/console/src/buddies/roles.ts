@@ -53,10 +53,11 @@ function statusOf(buddyId: string, current: string | null, recorded: string[], e
 }
 
 /** Why a buddy cannot be the Router in a mode; the words are the page's own, under `roles.refusal`. */
-type RouterRefusal = "fast" | "review" | "unavailable" | "disabled";
+type RouterRefusal = "remote" | "fast" | "review" | "unavailable" | "disabled";
 
-/** The capability comes first: it is the one reason the user cannot fix here. */
+/** Local ownership and capability come first: the user cannot fix them on this board. */
 export function routerRefusalOf(buddy: Buddy, mode: RoutingMode): RouterRefusal | null {
+  if (!buddy.isLocal) return "remote";
   if (mode === "fast" && !hasFastRoutingCapability(buddy)) return "fast";
   if (mode === "review" && !hasDecisionCapability(buddy)) return "review";
   if (!buddy.available) return "unavailable";
@@ -67,10 +68,10 @@ export function routerRefusalOf(buddy: Buddy, mode: RoutingMode): RouterRefusal 
 /** One buddy that the list does not have yet, with the reason it cannot be added in the current mode. */
 type RouterCandidate = { buddy: Buddy; refusal: RouterRefusal | null };
 
-/** The buddies of the catalogue outside the list that match the search, those that can serve in `mode` first. */
+/** The local buddies of the catalogue outside the list that match the search, those that can serve in `mode` first. */
 export function routerCandidates(buddies: Buddy[], list: string[], mode: RoutingMode, query: string): RouterCandidate[] {
   const candidates = buddies
-    .filter(buddy => !list.includes(buddy.buddyId) && matchesModelService(buddy, query))
+    .filter(buddy => buddy.isLocal && !list.includes(buddy.buddyId) && matchesModelService(buddy, query))
     .map(buddy => ({ buddy, refusal: routerRefusalOf(buddy, mode) }));
   return [...candidates.filter(entry => !entry.refusal), ...candidates.filter(entry => entry.refusal)];
 }

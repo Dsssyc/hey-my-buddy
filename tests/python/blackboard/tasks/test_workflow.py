@@ -23,6 +23,8 @@ from support import FIXTURE_NODE_ID
 from support import BoardTestCase, FakeClock, enable_fixture_buddy
 
 from hey_my_buddy.blackboard.tasks import workflow as workflow_module
+from hey_my_buddy.blackboard.store.schema_51_52 import upgrade as upgrade_to_schema_52
+from hey_my_buddy.protocol.turn_output import SEALED_V2_TURN_OUTPUT_VERSION
 from hey_my_buddy.cli import cli_views
 from hey_my_buddy.errors import BoardError
 from hey_my_buddy.buddy.harnesses.base import ExecutionContext
@@ -102,22 +104,12 @@ class WorkflowTestCase(BoardTestCase):
         """
         if outcome is None:
             if disposition == "completed":
-                outcome = {"disposition": "completed", "summary": "did the work", "remaining": [], "decisions": [],
-                           "artifacts": [], "request": None}
+                outcome = {"disposition": "completed", "summary": "did the work", "needed": None}
             else:
                 outcome = {
                     "disposition": disposition,
-                    "summary": "need the Host",
-                    "remaining": ["finish the integration"],
-                    "decisions": [],
-                    "artifacts": [],
-                    "request": {
-                        "summary": "please review the approach",
-                        "attempted": "tried the obvious fix",
-                        "neededWork": "decide the schema",
-                        "expectedArtifacts": ["a reviewed design"],
-                        "acceptance": "the design is approved",
-                    },
+                    "summary": "Tried the obvious fix. Integration is pending a schema decision.",
+                    "needed": "Decide the schema.",
                 }
         record = native_turn.claim_record(claim_response["claim"], outcome=outcome, session_id=session_id)
         record.update(overrides)
@@ -345,7 +337,20 @@ class LifecycleTests(WorkflowTestCase):
         self.assertEqual(view["currentTurn"]["state"], "failed")
         receipt = board.call("task_result", {"runId": submitted["runId"]})["result"]
         self.assertEqual(receipt["microTaskError"]["code"], "TURN_INVALID")
-        self.assertIn("current turn fields", receipt["microTaskError"]["message"])
+        self.assertIn("fields for its version", receipt["microTaskError"]["message"])
+
+    def test_new_receipt_refuses_the_sealed_v2_contract(self):
+        board = self.board()
+        run_id = self.submit(board)["runId"]
+        claim = self.claim(board)
+        record = self.turn_record(claim, version=SEALED_V2_TURN_OUTPUT_VERSION, outcome={
+            "disposition": "completed", "summary": "A valid version 2 report.",
+            "remaining": [], "decisions": [], "artifacts": [], "request": None,
+        })
+        self.assertEqual(self.finish_turn(board, claim, record=record)["taskState"], "failed")
+        receipt = board.call("task_result", {"runId": run_id})["result"]
+        self.assertEqual(receipt["microTaskError"]["code"], "TURN_INVALID")
+        self.assertIn("version is not supported", receipt["microTaskError"]["message"])
 
     def test_stored_outcome_truncation_metadata_stays_readable(self):
         board = self.board()
@@ -567,15 +572,15 @@ class LifecycleTests(WorkflowTestCase):
         with self.assertRaises(BoardError) as raised:
             board.call("task_cancel", {"runId": run_id})
         self.assertEqual(raised.exception.code, "MICRO_TASK_REQUIRED")
-        self.assertIn("workflow_cancel", raised.exception.message)
+        self.assertIn("workflow_interrupt", raised.exception.message)
         for retired in ("task_retry", "task_acknowledge"):
             with self.subTest(operation=retired), self.assertRaises(BoardError) as raised:
                 board.call(retired, {"runId": run_id})
             self.assertEqual(raised.exception.code, "METHOD_NOT_FOUND")
         unchanged = board.call("workflow_get", {"runId": run_id})
         self.assertEqual(unchanged["state"], "executing")
-        cancelled = board.call("workflow_cancel", {"runId": run_id})
-        self.assertEqual(cancelled["state"], "cancelled")
+        cancelled = board.call("workflow_interrupt", {"runId": run_id})
+        self.assertEqual(cancelled["state"], "interrupted")
         # The caller-owned execution primitive remains independently cancellable.
         execution = board.submit_execution(**{"requestId": "execution-1", "adapter": "command", "argv": ["/bin/true"], "task": "plain", "cwd": str(self.workdir("execution")),
                                               "expectedSeconds": 1800})
@@ -928,7 +933,7 @@ class LateCancellationTests(WorkflowTestCase):
         board = self.board()
         submitted = self.submit(board)
         claim = self.claim(board)
-        board.call("workflow_cancel", {"runId": submitted["runId"], "note": "stop"})
+        board.call("workflow_interrupt", {"runId": submitted["runId"], "note": "stop"})
 
         def bad_seal(result):
             result["workspaceSeal"] = {"manifestSha256": "not-a-hash"}
@@ -938,7 +943,7 @@ class LateCancellationTests(WorkflowTestCase):
         self.assertEqual(result["microTaskError"]["code"], "ARTIFACT_MISMATCH")
         self.assertNotIn("receiptRejection", result)
         view = board.call("workflow_get", {"runId": submitted["runId"]})
-        self.assertEqual(view["state"], "cancelled")
+        self.assertEqual(view["state"], "failed")
         self.assertEqual(view["currentTurn"]["state"], "failed")
         self.assertFalse(any(row["kind"] in ("output", "partial-output") for row in view["artifacts"]))
 
@@ -1205,68 +1210,81 @@ class AcknowledgementBoundaryTests(WorkflowTestCase):
         self.assertIsNone(accepted_view["task"]["reviewRejectedAt"])
         self.assertIsNone(accepted_view["task"]["reviewRejectionNote"])
 
-    def test_late_result_never_reopens_a_cancelled_micro_task(self):
+    def test_normal_result_wins_a_race_with_an_interrupt(self):
         board = self.board()
         self.register(board)
         submitted = self.submit(board)
         claim = self.claim(board)
         cancelled = board.call(
-            "workflow_cancel", {"runId": submitted["runId"], 'note': "stop"}
+            "workflow_interrupt", {"runId": submitted["runId"], 'note': "stop"}
         )
-        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertEqual(cancelled["state"], "executing")
         late = self.finish_turn(board, claim)
-        self.assertEqual(late["workflow"]["state"], "cancelled")
-        self.assertTrue(late["workflow"]["late"])
+        self.assertEqual(late["workflow"]["state"], "delivered")
         parent = board.call("workflow_get", {"runId": submitted["runId"]})
-        self.assertEqual(parent["state"], "cancelled")
+        self.assertEqual(parent["state"], "delivered")
         self.assertEqual(parent["currentTurn"]["state"], "returned")
         self.assertIsNone(parent["currentTurn"]["outcomeTruncated"])
 
 
 class NativeRequestShapeTests(WorkflowTestCase):
-    def _native_request_outcome(self):
-        return {
-            "disposition": "attention",
-            "summary": "need the Host",
-            "remaining": ["finish"],
-            "decisions": [],
-            "artifacts": [],
-            "request": {
-                "summary": "please review",
-                "attempted": "tried the obvious fix",
-                "neededWork": "decide the schema",  # native single string
-                "expectedArtifacts": ["a reviewed design"],
-                "acceptance": "the design is approved",
-            },
-        }
-
-    def test_native_string_needed_work_surfaces_as_one_item(self):
+    def test_current_worker_request_stores_only_the_host_action(self):
         board = self.board()
         self.register(board)
         submitted = self.submit(board)
-        self.finish_turn(
-            board,
-            self.claim(board),
-            disposition="attention",
-            outcome=self._native_request_outcome(),
-        )
-        view = board.call("workflow_get", {"runId": submitted["runId"]})
-        self.assertEqual(view["activeRequest"]["neededWork"], ["decide the schema"])
-        self.assertEqual(view["activeRequest"]["attempted"], "tried the obvious fix")
-        self.assertEqual(view["activeRequest"]["acceptance"], "the design is approved")
-        self.assertEqual(view["activeRequest"]["expectedArtifacts"], ["a reviewed design"])
-
-    def test_request_projection_keeps_long_text_and_every_reference(self):
-        board = self.board()
-        submitted = self.submit(board)
-        outcome = self._native_request_outcome()
-        request = outcome["request"]
-        request["neededWork"] = "n" * 8001
-        request["expectedArtifacts"] = ["a" * 4097] + ["artifact"] * 36
+        outcome = {"disposition": "attention", "summary": "Tried the obvious fix.",
+                   "needed": "Decide the schema.\n\n" + "细" * 8001}
         self.finish_turn(board, self.claim(board), outcome=outcome)
         view = board.call("workflow_get", {"runId": submitted["runId"], "includeAudit": True})
-        self.assertEqual(view["activeRequest"]["neededWork"], [request["neededWork"]])
-        self.assertEqual(view["activeRequest"]["expectedArtifacts"], request["expectedArtifacts"])
+        self.assertEqual(view["activeRequest"]["summary"], outcome["needed"])
+        self.assertEqual(view["currentTurn"]["summary"], outcome["summary"])
+        self.assertEqual(view["currentTurn"]["needed"], outcome["needed"])
+        self.assertEqual(view["audit"]["turns"][0]["outcome"], outcome)
+        self.assertFalse({"remaining", "request", "artifactReferences"} & view["audit"]["turns"][0].keys())
+        self.assertEqual(view["audit"]["requests"][0]["payload"], {})
+
+    def test_first_continuation_after_upgrade_keeps_the_sealed_report_and_remaining_work(self):
+        board = self.board()
+        submitted = self.submit(board)
+        claim = self.claim(board)
+        attempt_id = claim["claim"]["attempt"]["attemptId"]
+        self.finish_turn(board, claim, disposition="attention")
+        legacy = {
+            "disposition": "attention", "summary": "Drafted the design.",
+            "remaining": ["Integrate the approved design.", "Verify the schema."],
+            "decisions": ["Keep the old reader through the review."], "artifacts": ["draft.md"],
+            "request": {"summary": "Review the draft.", "attempted": "Gathered the constraints.",
+                        "neededWork": "Choose a schema.", "expectedArtifacts": ["A checked draft."],
+                        "acceptance": "Record the schema decision."},
+        }
+        request = legacy["request"]
+        with board.store.db.write() as connection:
+            # Seed the receipt and request as written by schema 51 before upgrading the private board.
+            report = json.loads(connection.execute(
+                "SELECT result_json FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()[0])
+            report["result"]["turn"].update(version=SEALED_V2_TURN_OUTPUT_VERSION, outcome=legacy)
+            stored = json.dumps(report)
+            connection.execute("UPDATE attempts SET result_json=? WHERE attempt_id=?", (stored, attempt_id))
+            connection.execute("UPDATE workflow_requests SET summary=?,payload_json=? WHERE attempt_id=?",
+                               (request["summary"], json.dumps(request), attempt_id))
+            connection.execute("UPDATE meta SET value='51' WHERE key='schema_version'")
+            upgrade_to_schema_52(connection)
+        run_id = submitted["runId"]
+        view = board.call("workflow_get", {"runId": run_id, "includeAudit": True})
+        self.assertEqual(view["audit"]["turns"][0]["outcome"], legacy)
+        self.assertEqual(view["currentTurn"]["needed"], view["activeRequest"]["summary"])
+        self.continue_run(board, view, input="Use the reviewed schema.")
+        next_claim = self.claim(board, run_id=run_id)
+        checkpoint = next_claim["claim"]["turn"]["input"]["context"]["lastCheckpoint"]
+        self.assertEqual(checkpoint, {
+            "turnId": claim["claim"]["turn"]["turnId"], "disposition": "attention",
+            "summary": "Drafted the design.\n\nRemaining work:\n- Integrate the approved design.\n- Verify the schema.",
+            "needed": view["activeRequest"]["summary"],
+        })
+        with board.store.db.read() as connection:
+            self.assertEqual(connection.execute(
+                "SELECT result_json FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()[0], stored)
+
 
 class RetiredTakeoverTests(WorkflowTestCase):
     def test_takeover_is_not_an_operation_and_run_stays_addressable(self):

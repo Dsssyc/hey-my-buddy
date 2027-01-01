@@ -66,13 +66,13 @@ class HostWorkflowTests(WorkflowTestCase):
         delivered = board.call("workflow_get", {"runId": submitted["runId"]})
         packet = {"runId": submitted["runId"], "artifactId": delivered["finalArtifactId"],
                   "note": "The delivered work is intentionally closed without acceptance"}
-        first = board.call("workflow_conclude", packet)
-        self.assertEqual(first["state"], "concluded")
-        replay = board.call("workflow_conclude", packet)
-        self.assertEqual(replay["conclusionId"], first["conclusionId"])
+        first = board.call("workflow_cancel", packet)
+        self.assertEqual(first["state"], "cancelled")
+        replay = board.call("workflow_cancel", packet)
+        self.assertEqual(replay["cancellationId"], first["cancellationId"])
         self.assertTrue(replay["alreadyResponded"])
         with self.assertRaises(BoardError) as raised:
-            board.call("workflow_conclude", {**packet, "note": "Different outcome"})
+            board.call("workflow_cancel", {**packet, "note": "Different outcome"})
         self.assertEqual(raised.exception.code, "CONFLICT")
         with self.assertRaises(BoardError) as raised:
             board.call("workflow_accept", {"runId": submitted["runId"], "artifactId": packet["artifactId"],
@@ -82,8 +82,9 @@ class HostWorkflowTests(WorkflowTestCase):
     def test_cancel_is_run_bound_and_replay_keeps_first_stop_identity(self):
         board = self.board()
         submitted = self.submit(board)
-        first = board.call("workflow_cancel", {"runId": submitted["runId"], "note": "Stop now"})
-        replay = board.call("workflow_cancel", {"runId": submitted["runId"], "note": "Different later note"})
+        self.claim(board)
+        first = board.call("workflow_interrupt", {"runId": submitted["runId"], "note": "Stop now"})
+        replay = board.call("workflow_interrupt", {"runId": submitted["runId"], "note": "Different later note"})
         self.assertEqual(replay["stopEventId"], first["stopEventId"])
         self.assertTrue(replay["alreadyRequested"])
 
@@ -92,10 +93,10 @@ class HostWorkflowTests(WorkflowTestCase):
         submitted = self.submit(board)
         claim = self.claim(board)["claim"]
         with self.assertRaises(BoardError) as raised:
-            board.call("workflow_cancel", {"runId": submitted["runId"], "credential": claim["agentCredential"]})
+            board.call("workflow_interrupt", {"runId": submitted["runId"], "credential": claim["agentCredential"]})
         self.assertEqual(raised.exception.code, "FORBIDDEN")
         with self.assertRaises(BoardError) as raised:
-            board.call("workflow_cancel", {"runId": submitted["runId"], "credential": "invalid-attempt-token"})
+            board.call("workflow_interrupt", {"runId": submitted["runId"], "credential": "invalid-attempt-token"})
         self.assertEqual(raised.exception.code, "UNAUTHORIZED")
         self.assertEqual(board.call("workflow_get", {"runId": submitted["runId"]})["state"], "executing")
 

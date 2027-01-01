@@ -28,7 +28,7 @@ class MaintenancePendingPerformanceTests(WorkflowTestCase):
             self.finish_turn(board, self.claim(board, run_id=submitted["runId"]))
             delivered = board.call("workflow_get", {"runId": submitted["runId"]})
             if number % 2:
-                board.call("workflow_conclude", {
+                board.call("workflow_cancel", {
                     "runId": submitted["runId"], "note": "Fixture task concluded",
                     "artifactId": delivered["finalArtifactId"],
                 })
@@ -57,11 +57,11 @@ class MaintenancePendingPerformanceTests(WorkflowTestCase):
             self.assertEqual(connection.execute(
                 "SELECT COUNT(*) FROM workflow_runs WHERE state='accepted'").fetchone()[0], TASK_COUNT // 2)
             self.assertEqual(connection.execute(
-                "SELECT COUNT(*) FROM workflow_runs WHERE state='concluded'").fetchone()[0], TASK_COUNT // 2)
+                "SELECT COUNT(*) FROM workflow_runs WHERE state='cancelled'").fetchone()[0], TASK_COUNT // 2)
             self.assertEqual(connection.execute(
                 "SELECT COUNT(*) FROM tasks WHERE accepted_at IS NOT NULL").fetchone()[0], TASK_COUNT // 2)
             self.assertEqual(connection.execute(
-                "SELECT COUNT(*) FROM workflow_host_conclusions").fetchone()[0], TASK_COUNT // 2)
+                "SELECT COUNT(*) FROM workflow_cancellations").fetchone()[0], TASK_COUNT // 2)
             self.assertEqual(connection.execute(
                 "SELECT COUNT(*) FROM micro_task_classifications").fetchone()[0], 0)
             self.assertEqual(connection.execute(
@@ -108,7 +108,7 @@ class MaintenancePendingPerformanceTests(WorkflowTestCase):
         OUTPUT.write_text(json.dumps({
             "microTasks": TASK_COUNT,
             "accepted": TASK_COUNT // 2,
-            "concluded": TASK_COUNT // 2,
+            "cancelled": TASK_COUNT // 2,
             "samplesPerQuery": SAMPLES,
             "unprocessed": unprocessed,
             "processed": processed,

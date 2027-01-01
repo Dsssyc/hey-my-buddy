@@ -18,7 +18,7 @@ class NodePoolTests(BoardTestCase):
         super().setUp()
         self.store = self.board().store
         self.token = "first"
-        self.params = {"nodeId": REMOTE, "nodeName": "remote", "relayRoute": f"hmb-node-{REMOTE}"}
+        self.params = {"nodeId": REMOTE, "nodeName": "remote", "relayRoute": f"hmb-node-{REMOTE}", "bridgeId": "00000000-0000-4000-8000-0000000000bb"}
         self.info = {"nodeName": "remote", "ledgerId": REMOTE, "platform": "win32", "arch": "AMD64"}
         self.store.pair_node(self.params | {"token": self.token}, self.info)
 
@@ -34,7 +34,7 @@ class NodePoolTests(BoardTestCase):
             old, new = Mock(), Mock()
             old.close.return_value = new.close.return_value = True
             client.side_effect = [old, new]
-            pool = NodePool(self.store, local, relay=lambda: supervisor[0])
+            pool = NodePool(self.store, local, bridges=SimpleNamespace(config=lambda _: {}, endpoint=lambda _: supervisor[0].endpoint()))
             self.addCleanup(pool.close)
             original = pool.get(REMOTE)
             self.store.rename_node(REMOTE, "renamed")
@@ -44,7 +44,8 @@ class NodePoolTests(BoardTestCase):
             old.close.assert_called_once()
             self.assertIs(pool.get(REMOTE).client, new)
             self.assertEqual(client.call_args.args[1][REMOTE].token, "rotated")
-            supervisor[0] = None
+            supervisor[0] = Mock()
+            supervisor[0].endpoint.side_effect = BoardError("C4_UNAVAILABLE", "offline")
             pool.reset_network()
             new.close.assert_called_once()
             self.assertIs(pool.get(FIXTURE_NODE_ID), pool.local)
@@ -55,7 +56,7 @@ class NodePoolTests(BoardTestCase):
             self.assertEqual(pool.active_ids(), (FIXTURE_NODE_ID,))
             with self.assertRaises(BoardError) as revoked:
                 pool.get(REMOTE)
-            self.assertEqual(revoked.exception.code, "NODE_REVOKED")
+            self.assertEqual(revoked.exception.code, "NODE_UNPAIRED")
 
     def remote_scheduler(self):
         node = SimpleNamespace(node_id=REMOTE, is_local=False, client=Mock(), binding={"nodeId": REMOTE})
@@ -87,7 +88,7 @@ class NodePoolTests(BoardTestCase):
     def test_scheduler_observes_active_dispatch_when_the_name_refresh_loses_contact(self):
         scheduler = self.remote_scheduler()
         scheduler.client.call.side_effect = BoardError("NODE_CONTROL_UNAVAILABLE", "Remote node is offline")
-        dispatch = {"attempt_id": "attempt"}
+        dispatch = {"attempt_id": "attempt", "dispatch_state": "accepted", "ledger_id": self.info["ledgerId"]}
         with patch.object(self.store, "dispatch_snapshots", return_value=[dispatch]), \
              patch.object(scheduler, "_observe") as observe:
             scheduler._reconcile()
@@ -99,7 +100,8 @@ class NodePoolTests(BoardTestCase):
     def test_scheduler_refreshes_original_name_without_displacing_another_display_name(self):
         self.store.rename_node(FIXTURE_NODE_ID, "Workshop")
         scheduler = self.remote_scheduler()
-        self.enterContext(patch.object(self.store, "dispatch_snapshots", return_value=[{"attempt_id": "attempt"}]))
+        self.enterContext(patch.object(self.store, "dispatch_snapshots", return_value=[
+            {"attempt_id": "attempt", "dispatch_state": "accepted", "ledger_id": self.info["ledgerId"]}]))
         self.enterContext(patch.object(scheduler, "_observe"))
 
         def reconcile(name):
@@ -130,11 +132,22 @@ class NodePoolTests(BoardTestCase):
         self.assertEqual((rep["nodeName"], rep["userAlias"], rep["alias"]), ("Repaired", None, "Repaired"))
 
     def test_remote_probe_does_not_lock_local_harness_or_read_board_paths(self):
+        from hey_my_buddy.protocol.node_control import catalog_snapshot_digest
         entered, release, local_finished = Event(), Event(), Event()
+        facts = {
+            "harnesses": [{"harness": "codex", "status": "missing"}],
+            "catalogCurrent": [], "modelServices": [], "buddies": [],
+        }
+        snapshot = {**facts, "catalogDigest": catalog_snapshot_digest(facts)}
         remote = Mock()
-        remote.discover.side_effect = lambda *a, **k: (
-            entered.set(), release.wait(10), {"discovery": {"status": "missing"}}
-        )[-1]
+
+        def refresh(harnesses):
+            self.assertEqual(harnesses, ["codex"])
+            entered.set()
+            release.wait(10)
+            return snapshot
+
+        remote.refresh_harnesses.side_effect = refresh
         local = Mock()
         local.discover.return_value = {"discovery": {"status": "missing"}}
         health = HarnessHealth(self.store, node=local, nodes=Mock(get=Mock(return_value=remote)))
@@ -156,7 +169,7 @@ class NodePoolTests(BoardTestCase):
             finally:
                 release.set()
                 worker.join(5)
-        remote.discover.assert_called_once_with("codex", refresh=True, include_catalog=False)
+        remote.refresh_harnesses.assert_called_once_with(["codex"])
         self.assertEqual(health.get("codex", node_id=REMOTE)["status"], "missing")
 
     @staticmethod
@@ -184,7 +197,7 @@ class NodePoolTests(BoardTestCase):
         with patch.object(ExecutionScheduler, "_reconcile", reconcile), \
              patch.object(ExecutionScheduler, "_admit_available", lambda self: admitted.set()), \
              patch.object(self.store, "dispatch_snapshots", return_value=[
-                 {"task_id": "task", "attempt_id": "attempt", "generation": 1}]), \
+                 {"task_id": "task", "attempt_id": "attempt", "generation": 1, "dispatch_state": "accepted"}]), \
              patch.object(ExecutionScheduler, "_send_stop",
                           lambda self, *a, **k: stopped.set() if self.node.is_local else None):
             scheduler.start()
@@ -231,7 +244,7 @@ class NodePoolTests(BoardTestCase):
             stop_finished.set()
 
         stopper = Thread(target=stop, daemon=True)
-        row = {"task_id": "task", "attempt_id": "attempt", "generation": 1}
+        row = {"task_id": "task", "attempt_id": "attempt", "generation": 1, "dispatch_state": "accepted"}
         with patch.object(ExecutionScheduler, "_reconcile", reconcile), \
              patch.object(ExecutionScheduler, "_send_stop", send_stop), \
              patch.object(self.store, "dispatch_snapshots", return_value=[row]):

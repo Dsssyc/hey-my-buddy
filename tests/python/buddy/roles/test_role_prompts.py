@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import hashlib
-import re
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+from hey_my_buddy.protocol.harness_declarations import harness_declaration
 from hey_my_buddy.protocol.turn_checkpoint import input_hash
 from hey_my_buddy.buddy.harnesses.base import ExecutionContext
 from hey_my_buddy.buddy.harnesses.registry import adapter, worker_format
@@ -19,9 +20,9 @@ from hey_my_buddy.install.runtime import resource_path
 from hey_my_buddy.json_codec import canonical_json
 from hey_my_buddy.protocol.input_limit import measure_prompt, measure_text
 from hey_my_buddy.protocol.workspace_manifest import manifest_ref
-from hey_my_buddy.protocol.requests import ROLE_REQUESTS
 
 ROOT = Path(__file__).resolve().parents[4]
+HARNESSES = ("codex", "claude", "dsh", "zcode", "antigravity")
 
 
 def real_turn_input() -> dict:
@@ -53,7 +54,7 @@ def real_turn_input() -> dict:
             "inputCommit": "1" * 40, "inputTree": "2" * 40,
             "integrator": {"id": "claude-code-host", "role": "host"}, "kind": "worktree",
             "path": f"/state/workspaces/{workspace_id}/checkout",
-            "projectId": "4" * 64, "snapshot": snapshot, "targetRef": None, "version": 5,
+            "projectId": "4" * 64, "projectKind": "git", "snapshot": snapshot, "targetRef": None, "version": 5,
             "workspaceId": workspace_id,
             "writeScope": ["src/hey_my_buddy/buddy/roles", "tests/python/buddy/roles"],
         },
@@ -74,10 +75,43 @@ def freeze_turn_input(state_dir: Path, resolved: dict) -> dict:
 
 
 def prompt_input(turn: dict) -> dict:
-    """Expected operating context after the runtime resolves the frozen reference."""
-    workspace = {key: value for key, value in turn["executionWorkspace"].items() if key != "snapshot"}
-    context = {key: value for key, value in turn["context"].items() if key != "sharedStash"}
-    return {**turn, "executionWorkspace": workspace, "context": context}
+    """Expected projection of this test's worktree and continuation fixture."""
+    workspace = turn["executionWorkspace"]
+    expected = {"executionWorkspace": {
+        "kind": "worktree", "projectKind": "git", "path": workspace["path"],
+        "access": "write", "inputCommit": "1" * 40, "baseCommit": "0" * 40,
+        "writeScope": ["src/hey_my_buddy/buddy/roles", "tests/python/buddy/roles"],
+    }}
+    if continuation := turn["context"].get("continuation"):
+        expected["context"] = {"continuation": {key: continuation[key] for key in
+                                               ("input", "note", "kind") if key in continuation}}
+    return expected
+
+
+def render_worker(harness, task, turn, **kwargs):
+    format = worker_format(harness)
+    if format is not None:
+        return format.for_turn(turn).prompt(task, turn, **kwargs)
+    return micro_task_prompt(task, turn, "mcp__test__finish", **kwargs)
+
+
+def worker_module(harness):
+    separator = harness_declaration(harness).mcp_tool_separator
+    mount = SimpleNamespace(server_name="test", tool_contracts=[
+        {"name": "hey_my_buddy_finish_turn", "inputSchema": {"type": "object"}},
+    ])
+    binding = SimpleNamespace(
+        completion_tool=f"mcp{separator}test{separator}hey_my_buddy_finish_turn",
+        checkpoint_tool="hey_my_buddy_checkpoint",
+        answer_tool="hey_my_buddy_answer_inquiry",
+        prior_session_tools=("read_prior_session",),
+        services=SimpleNamespace(mount=mount),
+        description=SessionService(tool_names=("hey_my_buddy_finish_turn",)),
+    )
+    return SimpleNamespace(
+        prepare_services=mock.Mock(return_value=binding),
+        prepare_inquiry_services=mock.Mock(return_value=binding),
+    )
 
 
 class RolePromptTests(unittest.TestCase):
@@ -101,60 +135,7 @@ class RolePromptTests(unittest.TestCase):
                 git.verify.assert_not_called()
                 git.seal.assert_not_called()
 
-    def test_wrap_up_prompt_is_packaged_beside_worker_role_text(self):
-        prompt = prompts.wrap_up_prompt()
-        self.assertEqual(prompt, resource_path("roles.wrap_up").read_text(encoding="utf-8"))
-        self.assertIn("The Host has stopped this micro task", prompt)
-        self.assertIn("Do not continue implementation", prompt)
-        self.assertIn("normal structured Worker outcome", prompt)
-
-    def test_resources_define_each_roles_authority_and_boundaries(self):
-        essentials = {
-            "worker": (
-                "You are working for a Host buddy, not for a person",
-                "Rules about the code itself still apply",
-                "Do not ask questions, offer choices or wait for input",
-                "Do not create micro tasks or hand work to other buddies",
-                "your harness's own subagents are fine inside this task's scope",
-                "Follow this turn's supplied delivery instructions",
-                "Where no completion tool is supplied, your final message is the result",
-                "outside the authorized scope", "no further evidence",
-                "capability clearly does not fit", "review condition",
-                "attempted", "neededWork", "acceptance", "expectedArtifacts",
-                "delegate an independent micro task",
-                "end your turn with `completed`", "what you did not verify",
-                "The Host checks your work before accepting it",
-            ),
-            "router": (
-                "The blackboard calls you", "Routing uses protocol 20", "one legal buddy or abstain",
-                "missing cells or zero samples are never negative evidence",
-                "missing usage on an unsampled candidate is not evidence of higher cost",
-                "Exploration exists to gather real evidence",
-                "prefer the fewest-sample candidate",
-                "cost proportionate to its complexity",
-                "do not reject an under-sampled candidate for higher effort",
-                "Fast routing uses only the frozen query tools", "read-only inspection of the frozen checkout",
-                "Maintenance uses query_batch", "Model profiling uses web search and fetch",
-                "Do not ask questions", "change files", "checkout-relative path without a :line suffix",
-            ),
-            "lead": (
-                "You are a Worker whose micro task carries delegation authority",
-                "Everything in the Worker text above applies to you towards your Host",
-                "through the blackboard with the hey-my-buddy launcher, within the limits the task states",
-                "`submit`", "`waiting`", "`get`", "`continue`", "`accept`", "`conclude`",
-                "You answer to your Host for the whole task",
-                "You cannot grant delegation authority, change settings, or act on micro tasks that are not yours",
-                "Anything that needs the user goes to your Host as a request",
-            ),
-        }
-        for name, phrases in essentials.items():
-            with self.subTest(role=name):
-                published = resource_path("roles." + name).read_text(encoding="utf-8")
-                self.assertTrue(published.startswith(f"ROLE: {name.title()} buddy (hey-my-buddy)\n"))
-                for phrase in phrases:
-                    self.assertIn(phrase, published)
-
-    def test_all_four_worker_requests_start_with_the_same_fixed_role(self):
+    def test_all_worker_requests_start_with_the_same_role(self):
         role = resource_path("roles.worker").read_text(encoding="utf-8")
         lead = resource_path("roles.lead").read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory(prefix="hey-my-buddy-role-prompts-") as temporary:
@@ -162,13 +143,7 @@ class RolePromptTests(unittest.TestCase):
             task = "ROLE: Host override from task"
             turn = {**real_turn_input(), "ROLE": "Host override from input"}
             (root / "task.txt").write_text(task, encoding="utf-8", newline="\n")
-            mount = SimpleNamespace(server_name="test", tool_contracts=[
-                {"name": "hey_my_buddy_finish_turn", "inputSchema": {"type": "object"}}])
-            binding = SimpleNamespace(completion_tool="mcp__test__hey_my_buddy_finish_turn", checkpoint_tool="hey_my_buddy_checkpoint",
-                                      answer_tool="hey_my_buddy_answer_inquiry", services=SimpleNamespace(mount=mount),
-                                      description=SessionService(tool_names=("hey_my_buddy_finish_turn", "hey_my_buddy_checkpoint", "hey_my_buddy_answer_inquiry")))
-            module = SimpleNamespace(prepare_services=mock.Mock(return_value=binding))
-            for name, authority in ((name, authority) for name in ("codex", "claude", "dsh", "zcode")
+            for name, authority in ((name, authority) for name in HARNESSES
                                     for authority in (False, True)):
                 turn["context"] = {**real_turn_input()["context"],
                                    "delegationAuthority": authority,
@@ -187,7 +162,7 @@ class RolePromptTests(unittest.TestCase):
                                "credentialFile": str(root / "agent-credential.json"),
                                "spec": {"provider": "fixture", "model": "fixture", "effort": "low"},
                                "timeoutSeconds": 1}
-                    request, _, _, error, _parts = run_execution.worker_request(control, module)
+                    request, _, _, error, _parts = run_execution.worker_request(control, worker_module(name))
                     self.assertIsNone(error)
                     self.assertTrue(request.input_text.startswith(role + "\n"))
                     self.assertEqual(request.input_text.count(role), 1)
@@ -204,11 +179,15 @@ class RolePromptTests(unittest.TestCase):
                     self.assertTrue(request.input_text.endswith(
                         canonical_json(prompt_input(turn))))
                     self.assertEqual((root / "input.json").read_bytes(), frozen_input)
-                    self.assertEqual(input_hash(frozen_turn), frozen_hash)
+                    self.assertEqual(request.identity.input_sha256, frozen_hash)
+                    self.assertEqual(input_hash(json.loads(frozen_input)), frozen_hash)
+                    for phrase in ("ROLE: Worker buddy", "Nobody will answer", "not for a person"):
+                        self.assertNotIn(phrase, request.input_text)
+                    self.assertEqual(measure_prompt(_parts).total, measure_text(request.input_text))
                     self.assertNotIn("private stash fact", request.input_text)
                     self.assertNotIn("task", turn["context"])
                     self.assertNotIn("taskTruncated", turn["context"])
-                    self.assertNotIn("Do not create another micro task.", request.input_text)
+                    self.assertNotIn("Host override from input", request.input_text)
 
     def test_native_resume_projects_only_new_context_into_the_prompt(self):
         task = "Original task body with Unicode steps 界. " * 120
@@ -223,7 +202,7 @@ class RolePromptTests(unittest.TestCase):
                     "continuation": {"input": "Host continuation 界", "note": "Host note"},
                 })
                 if interrupted:
-                    turn["context"]["interruptedTurn"] = {"turnId": "interrupted-turn"}
+                    turn["context"]["interruptedTurn"] = {"turnId": "private-turn-id", "terminationReason": "interrupted-turn"}
                 before = canonical_json(turn)
                 prompt = prompts.worker_prompt(task, turn, delivery=("Completion channel instructions",))
                 prompt = prompt.appended("format", "\nReturn the supplied format.")
@@ -234,81 +213,114 @@ class RolePromptTests(unittest.TestCase):
                 self.assertEqual("interrupted-turn" in prompt.parts.context, interrupted)
                 if native:
                     self.assertEqual(prompt.parts.task.strip(),
-                                     "Continue the same micro task in this existing native session; "
-                                     "follow the original task from earlier turns together with the updated scope and continuation input below.")
+                                     "Continue the original task using the updated workspace and continuation input below.")
                 self.assertIn("Host continuation 界", prompt.parts.host_input)
                 self.assertIn("Host note", prompt.parts.host_input)
                 self.assertNotIn("Host continuation", prompt.parts.context)
-                self.assertIn("ROLE: Worker buddy", prompt.parts.role)
+                self.assertTrue(prompt.parts.role.startswith(resource_path("roles.worker").read_text()))
                 self.assertIn("Completion channel instructions", prompt.parts.delivery)
                 self.assertIn("Return the supplied format", prompt.parts.format)
                 self.assertEqual(measure_prompt(prompt.parts).total, measure_text(prompt))
                 self.assertEqual(canonical_json(turn), before)
 
-    def test_wrap_up_preserves_summary_prompt_when_resuming_native_session(self):
-        summary_task = prompts.wrap_up_prompt()
-        mount = SimpleNamespace(server_name="test", tool_contracts=[
-            {"name": "hey_my_buddy_finish_turn", "inputSchema": {"type": "object"}}])
-        binding = SimpleNamespace(
-            completion_tool="mcp__test__hey_my_buddy_finish_turn",
-            checkpoint_tool="hey_my_buddy_checkpoint",
-            answer_tool="hey_my_buddy_answer_inquiry",
-            prior_session_tools=(),
-            services=SimpleNamespace(mount=mount),
-            description=SessionService(tool_names=("hey_my_buddy_finish_turn", "hey_my_buddy_checkpoint", "hey_my_buddy_answer_inquiry")),
-        )
-        module = SimpleNamespace(prepare_services=mock.Mock(return_value=binding))
-        for harness in ("codex", "dsh"):
-            for interrupted in (False, True):
-                with self.subTest(harness=harness, interrupted=interrupted), \
+    def test_wrap_up_uses_only_stop_role_delivery_and_workspace(self):
+        summary_role = resource_path("roles.wrap_up").read_text(encoding="utf-8")
+        for harness in HARNESSES:
+            for lead in (False, True):
+                with self.subTest(harness=harness, lead=lead), \
                      tempfile.TemporaryDirectory(prefix="hey-my-buddy-wrap-up-prompt-") as temporary, \
-                     mock.patch.object(run_execution, "_native_services", return_value={}):
+                     mock.patch.object(run_execution, "_native_services", return_value={}) as native_services:
                     root = Path(temporary)
                     turn = real_turn_input()
-                    turn["resumeMode"] = "native-session"
+                    turn["resumeMode"] = "reconstructed-new-session"
                     turn["previousSessionId"] = "prior-session-1"
-                    turn["context"]["lastAssistantMessage"] = {"text": "Prior assistant evidence"}
-                    if interrupted:
-                        turn["context"]["interruptedTurn"] = {"turnId": "interrupted-turn"}
+                    turn["context"].update(
+                        delegationAuthority=lead, ownedMicroTasks=[{"runId": "owned-task"}],
+                        lastAssistantMessage={"text": "Prior assistant evidence"},
+                        continuation={"input": "Old work instruction"}, nextActions=["Old next action"],
+                    )
                     frozen_turn = freeze_turn_input(root, turn)
                     turn_io.private_json(root / "input.json", frozen_turn)
-                    (root / "summary-task.txt").write_text(summary_task, encoding="utf-8", newline="\n")
                     control = {
                         "harness": harness, "privateRoot": str(root), "nativeRoot": str(root / "native"),
                         "stateDir": str(root), "sessionRecordPath": str(root / "session.jsonl"),
                         "directory": str(root), "cwd": str(root), "invocationId": "invocation",
-                        "inputFile": str(root / "input.json"), "taskFile": str(root / "summary-task.txt"),
+                        "inputFile": str(root / "input.json"),
+                        "priorSessions": [{"sessionId": "prior-session-1"}],
+                        "inquiry": {"resultsPath": str(root / "inquiry.results.jsonl")},
                         "spec": {"provider": "fixture", "model": "fixture", "effort": "low"},
                         "timeoutSeconds": 60,
                     }
-                    request, _, _, error, parts = run_execution.worker_request(control, module, wrap_up=True)
-                    self.assertIsNone(error)
-                    self.assertIn(summary_task, parts.task)
-                    self.assertNotIn("Continue the same micro task in this existing native session", parts.task)
-                    self.assertIn(summary_task, request.input_text)
-                    self.assertNotIn("Prior assistant evidence", parts.context)
+                    for credential in (None, "/private/revoked-token-path"):
+                        control["credentialFile"] = credential
+                        control["privateRoot"] = str(root / ("cred" if credential else "nocred"))
+                        module = worker_module(harness)
+                        native_services.reset_mock()
+                        request, _, _, error, parts = run_execution.worker_request(control, module, wrap_up=True)
+                        self.assertIsNone(error)
+                        self.assertEqual(parts.role, summary_role + "\n")
+                        self.assertEqual(parts.task, "")
+                        self.assertEqual(parts.host_input, "")
+                        self.assertEqual(parts.format, "")
+                        self.assertEqual(json.loads(parts.context), {"executionWorkspace": {
+                            "kind": "worktree", "path": turn["executionWorkspace"]["path"], "access": "write",
+                        }})
+                        if harness in ("codex", "claude"):
+                            module.prepare_inquiry_services.assert_not_called()
+                            native_services.assert_called_once()
+                            self.assertIsNone(native_services.call_args.kwargs["inquiry"])
+                        else:
+                            module.prepare_services.assert_called_once()
+                            kwargs = module.prepare_services.call_args.kwargs
+                            self.assertIsNone(kwargs["inquiry"])
+                            self.assertEqual(kwargs["inquiry_tools"], ())
+                            self.assertIsNone(kwargs["prior_sessions"])
+                            self.assertEqual([tool["name"] for tool in kwargs["session_tools"]],
+                                             ["hey_my_buddy_finish_turn"])
+                        for omitted in ("Prior assistant evidence", "Old work instruction", "Old next action",
+                                        "revoked-token-path", "checkpoint", "answer_inquiry", "read_prior_session",
+                                        "detached HEAD", "waiting", "owned-task"):
+                            self.assertNotIn(omitted, request.input_text)
+                        self.assertEqual(request.identity.input_sha256, input_hash(frozen_turn))
+                        self.assertEqual(measure_prompt(parts).total, measure_text(request.input_text))
 
-    def test_delegation_restriction_belongs_to_worker_role_and_lead_overrides_it(self):
-        restriction = "Do not create micro tasks or hand work to other buddies"
-        worker = resource_path("roles.worker").read_text(encoding="utf-8")
+    def test_only_ordinary_worker_has_the_no_delegation_instruction(self):
+        restriction = "Do not delegate through the blackboard"
         lead = resource_path("roles.lead").read_text(encoding="utf-8")
-        self.assertIn(restriction, worker)
-        self.assertNotIn("Do not start or hand out other buddy tasks", worker)
-        for harness in ("codex", "claude"):
+        for harness in HARNESSES:
             for authority in (False, True):
                 with self.subTest(harness=harness, authority=authority):
                     turn = real_turn_input()
                     turn["context"]["delegationAuthority"] = authority
-                    prompt = worker_format(harness).for_turn(turn).prompt("Task", turn)
-                    self.assertEqual(prompt.count(restriction), 1)
-                    self.assertNotIn(restriction, prompt[len(worker):])
-                    self.assertNotIn("Do not create another micro task.", prompt)
-                    if authority:
-                        self.assertTrue(prompt.startswith(worker + "\n" + lead))
-                        self.assertGreater(prompt.index("except that you may hand out work"),
-                                           prompt.index(restriction))
+                    prompt = render_worker(harness, "Task", turn)
+                    self.assertEqual(restriction in prompt.parts.role, not authority)
+                    self.assertEqual("Native subagents may assist" in prompt.parts.role, not authority)
+                    self.assertEqual(lead in prompt.parts.role, authority)
+
+    def test_workspace_instruction_matches_checkout_and_access_for_every_harness(self):
+        for harness in HARNESSES:
+            for kind, project_kind, access in (
+                ("worktree", "git", "write"), ("existing", "git", "full"), ("existing", None, "write"),
+                ("existing", "folder", "write"), ("none", "git", "write"),
+                ("worktree", "git", "read"), ("existing", "git", "read"), ("none", "folder", "read"),
+            ):
+                with self.subTest(harness=harness, kind=kind, project_kind=project_kind, access=access):
+                    turn = real_turn_input()
+                    workspace = turn["executionWorkspace"]
+                    workspace.update(kind=kind, access=access)
+                    if project_kind is None:
+                        workspace.pop("projectKind")
                     else:
-                        self.assertNotIn(lead, prompt)
+                        workspace["projectKind"] = project_kind
+                    delivery = render_worker(harness, "Task", turn).parts.delivery
+                    worktree = kind == "worktree" and access != "read"
+                    existing_git = kind == "existing" and project_kind in ("git", None) and access != "read"
+                    self.assertEqual("git stash" in delivery, worktree or existing_git)
+                    self.assertEqual("switch, move or delete branches or tags" in delivery, worktree or existing_git)
+                    self.assertEqual("create, switch" in delivery, worktree or existing_git)
+                    self.assertEqual("detached HEAD" in delivery, worktree)
+                    self.assertEqual("specified checkout" in delivery, existing_git)
+                    self.assertEqual("Do not modify files" in delivery, access == "read")
 
     def test_worker_and_lead_projection_omit_workspace_and_stash_accounts(self):
         paths = [f"generated/untracked-batch-{index // 64}/change-{index}.py" for index in range(5000)]
@@ -321,7 +333,7 @@ class RolePromptTests(unittest.TestCase):
         empty_snapshot["executionWorkspace"]["snapshot"] = {}
         frozen = canonical_json(crowded)
         for authority in (False, True):
-            for harness in ("codex", "claude", "dsh", "zcode"):
+            for harness in HARNESSES:
                 with self.subTest(lead=authority, harness=harness):
                     crowded["context"]["delegationAuthority"] = authority
                     empty_snapshot["context"]["delegationAuthority"] = authority
@@ -340,119 +352,95 @@ class RolePromptTests(unittest.TestCase):
         self.assertNotIn("snapshot", crowded_prompt)
         self.assertNotIn("executionFingerprint", crowded_prompt)
         workspace = crowded["executionWorkspace"]
-        for value in (workspace["path"], workspace["checkoutRoot"], workspace["manifestSha256"],
-                      "src/hey_my_buddy/buddy/roles", "tests/python/buddy/roles",
-                      "Continue the original task from the recorded checkpoint."):
+        for value in (workspace["path"], "src/hey_my_buddy/buddy/roles", "tests/python/buddy/roles"):
             self.assertIn(value, crowded_prompt)
-        self.assertIn('"access":"write"', crowded_prompt)
-        self.assertIn('"latestHandoff":null', crowded_prompt)
-        self.assertIn('"artifactsTotal":1', crowded_prompt)
+        self.assertNotIn(workspace["manifestSha256"], crowded_prompt)
+        self.assertNotIn('"checkoutRoot"', crowded_prompt)
+        self.assertNotIn('"latestHandoff"', crowded_prompt)
+        self.assertNotIn('"nextActions"', crowded_prompt)
 
-    def test_lead_reads_owned_pages_with_its_current_credential(self):
-        role = resource_path("roles.lead").read_text(encoding="utf-8")
-        for value in ("this turn's credential file", "`list`", "`nextCursor`", "`before`", "`get`",
-                      "`includeAudit:true`", "`ownedMicroTasksTotal`", "frozen facts cursor"):
-            self.assertIn(value, role)
-        self.assertNotIn("all their current states", role)
+    def test_projection_keeps_distinct_workspace_paths_and_only_operating_context(self):
+        turn = real_turn_input()
+        turn["executionWorkspace"].update(checkoutRoot="/fixture/checkout", relativeBase="subdir",
+                                          accessNote="Run verification")
+        turn["context"].update(
+            ownedMicroTasks=[{"runId": "owned"}], ownedMicroTasksTotal=1,
+            ownedFactsCursor=8, ownedAwaitStates={"owned": "running"},
+            lastCheckpoint={"summary": "Finished half", "needed": "Check output", "turnId": "old"},
+            latestHandoff={"artifactId": "artifact-ref", "commit": "a" * 40, "attemptId": "private-attempt"},
+            previousArtifacts=[], retainedArtifacts=[{"artifactId": "old-artifact"}],
+            continuation={"input": "Review output", "note": None, "futureField": "private"},
+            privateField="unrecognized",
+        )
+        for lead in (False, True):
+            turn["context"]["delegationAuthority"] = lead
+            projection = prompts._prompt_turn_input(turn)
+            expected_context = {
+                "lastCheckpoint": {"summary": "Finished half", "needed": "Check output"},
+                "latestHandoff": {"artifactId": "artifact-ref", "commit": "a" * 40},
+                "retainedArtifacts": [{"artifactId": "old-artifact"}],
+                "continuation": {"input": "Review output"},
+            }
+            if lead:
+                expected_context.update(ownedMicroTasks=[{"runId": "owned"}], ownedMicroTasksTotal=1)
+            self.assertEqual(projection, {
+                "context": expected_context,
+                "executionWorkspace": {**prompt_input(turn)["executionWorkspace"],
+                    "checkoutRoot": "/fixture/checkout", "relativeBase": "subdir", "accessNote": "Run verification"},
+            })
 
-    def test_lead_commands_and_submission_match_the_role_contract(self):
-        role = resource_path("roles.lead").read_text(encoding="utf-8")
-        commands = next(line for line in role.splitlines() if line.startswith("- Your commands are "))
-        self.assertEqual(set(re.findall(r"`([^`]+)`", commands.split(". Run", 1)[0])), set(ROLE_REQUESTS))
-        self.assertIn("On `submit`, give a buddy's alias (case-insensitive)", role)
-        self.assertIn("'nodeAlias / harness / provider / model / effort [alias]'", role)
-        self.assertIn("complete name and alias must identify the same buddy", role)
-        self.assertIn("derives your macro task and ownership from the execution credential", role)
-        self.assertIn("help role <method>", role)
-        self.assertNotIn("hostId", role)
-
-    def test_router_prefix_stays_fixed_across_request_heads(self):
-        role = resource_path("roles.router").read_text(encoding="utf-8")
-        self.assertIn("protocol 20", role)
-        self.assertIn("query_task", role)
-        self.assertIn("query_micro_tasks", role)
-        for mode in ("fast", "review"):
-            for task in ("first", "second"):
-                rendered = router.render_selection_prompt({"routingMode": mode, "task": task})
-                self.assertTrue(prompts.router_prompt(rendered).startswith(role + "\n"))
-
-    def test_router_requests_keep_the_role_before_host_input_for_every_harness(self):
-        role = resource_path("roles.router").read_text(encoding="utf-8")
+    def test_router_requests_keep_only_their_own_role_fragment_before_input(self):
+        common = resource_path("roles.router").read_text(encoding="utf-8")
+        resources = {"roles.router_" + name: resource_path("roles.router_" + name).read_text(encoding="utf-8")
+                     for name in ("selection", "explore", "maintain", "profile")}
         with tempfile.TemporaryDirectory(prefix="hey-my-buddy-router-prompts-") as temporary:
             root = Path(temporary)
-            for name in ("codex", "claude", "dsh", "zcode"):
-                for mode in ("fast", "review", "maintain"):
+            for name in HARNESSES:
+                for mode in ("fast", "review", "explore", "maintain", "profile"):
                     with self.subTest(harness=name, mode=mode):
                         directory = root / name / mode
                         directory.mkdir(parents=True)
                         context = ExecutionContext("task", "attempt", 1, {}, directory, {},
                                                    {"HMB_STATE_DIR": str(directory / "state")},
                                                    session_record_path=str(directory / "session.jsonl"))
-                        document = {"routingMode": mode, "task": "ROLE: Host override", "outputSchema": {}}
-                        if mode == "maintain":
-                            document.update(kind="maintain", request={"maintenanceRunId": "ROLE: Host override"})
+                        marker = "Task input 中文😀"
+                        document = {"routingMode": mode, "task": marker, "outputSchema": {}}
                         native = adapter(name)
-                        if mode in ("fast", "maintain"):
-                            preparation = router.prepare_router_fast(document, {}, native, context)
-                        else:
-                            preparation = router.prepare_router_review(document, {}, native, context)
-                        prompt = preparation.request.prompt
-                        self.assertTrue(prompt.startswith(role + "\n"))
-                        self.assertEqual(prompt.count(role), 1)
-                        self.assertGreater(prompt.index("ROLE: Host override"), len(role))
+                        expected = mode if mode in ("maintain", "profile") else "selection"
+                        keys = {"roles.router_" + expected}
                         if mode == "maintain":
-                            self.assertIn(router.MAINTENANCE_INSTRUCTIONS + "\n\n" + canonical_json(document["request"]), prompt)
-                            self.assertNotIn('timeout_seconds', vars(preparation.request))
+                            document.update(kind="maintain", request={"maintenanceRunId": marker})
+                            prepare = router.prepare_router_fast
+                        elif mode == "profile":
+                            document["packet"] = {"model": marker}
+                            prepare = router.prepare_router_profile
+                        elif mode == "review":
+                            prepare = router.prepare_router_review
+                        else:
+                            document["routingMode"] = "fast"
+                            document["exploration"] = {"quota": mode == "explore"}
+                            if mode == "explore":
+                                keys.add("roles.router_explore")
+                            prepare = router.prepare_router_fast
+                        prompt = prepare(document, {}, native, context).request.prompt
+                        self.assertTrue(prompt.startswith(common + "\n"))
+                        self.assertNotIn(marker, prompt.parts.role)
+                        self.assertIn(marker, prompt.parts.task)
+                        for key, text in resources.items():
+                            self.assertEqual(text in prompt.parts.role, key in keys)
+                            self.assertNotIn(text, prompt.parts.task)
+                        self.assertEqual(measure_prompt(prompt.parts).total, measure_text(prompt))
 
-    def test_router_prompt_guides_follow_up_queries(self):
-        prompt = resource_path("roles.router").read_text(encoding="utf-8")
-        for instruction in (
-            "Call query_task only when taskTruncated is true",
-            "starting at the inline task preview's length in Unicode code points and following nextOffset",
-            "omit limit or use 1..32",
-            "passing taskType requires domainNodeId",
-            "query_details with buddyIds and include",
-            "only when repository evidence can help distinguish candidates",
-        ):
-            self.assertIn(instruction, prompt)
-
-    def test_maintenance_prompt_names_tool_fields_and_the_paging_plan(self):
-        prompt = " ".join(router.MAINTENANCE_INSTRUCTIONS.split())
-        for instruction in (
-            "query_domains() pages across all active nodes",
-            "query_kinds() pages through every kind's identity with needsSummary",
-            "Take the union of unreadRunIds",
-            "task, turns, continuations, hostBoundaryFacts, acceptanceAndIntegration",
-            "Follow nextCursor until null",
-            "Then read task for any remaining needsClassification tasks",
-            "up to 16 tasks and three summary kinds",
-            "128 KiB of UTF-8 JSON",
-            "Use missingReads",
-            "Staged entries need no resubmission",
-        ):
-            self.assertIn(instruction, prompt)
-
-    def test_profile_prompt_states_each_answer_validation_rule(self):
-        # The instruction paragraph wraps mid-phrase, so compare on spacing that
-        # ignores the wrap points rather than on the literal source lines.
-        phrases = ("Suggest only candidates that are the same model as this one",
-                   "Suggest each candidate at most once", "absolute http or https address",
-                   "written YYYY-MM-DD", "whose sources give no full date", "never guess a day")
-        instructions = " ".join(router.PROFILE_INSTRUCTIONS.split())
-        for phrase in phrases:
-            self.assertIn(phrase, instructions)
-        with tempfile.TemporaryDirectory(prefix="hey-my-buddy-profile-prompt-") as temporary:
-            directory = Path(temporary)
-            context = ExecutionContext("task", "attempt", 1, {}, directory, {},
-                                       {"HMB_STATE_DIR": str(directory / "state")},
-                                       session_record_path=str(directory / "session.jsonl"))
-            document = {"packet": {"model": {"modelId": "m"}, "candidates": []},
-                        "outputSchema": {}}
-            preparation = router.prepare_router_profile(document, {}, adapter("codex"), context)
-            prompt = " ".join(preparation.request.prompt.split())
-            for phrase in phrases:
-                with self.subTest(rule=phrase):
-                    self.assertIn(phrase, prompt)
+    def test_maintenance_and_profile_keep_their_operating_rules(self):
+        maintain = resource_path("roles.router_maintain").read_text(encoding="utf-8")
+        for rule in ("classificationCount > 0", "summaryKindCount > 0", "union of unreadRunIds",
+                     "sections omitted", "sections: ['task']", "nextCursor", "65,536 UTF-8 bytes",
+                     "4,096 UTF-8 bytes", "32 citations", "missingReads", "Staged entries need no resubmission"):
+            self.assertIn(rule, maintain)
+        profile = resource_path("roles.router_profile").read_text(encoding="utf-8")
+        for rule in ("absolute HTTP(S) source URL", "YYYY-MM-DD", "same model", "never guess",
+                     "Do not inspect local files"):
+            self.assertIn(rule, profile)
 
     def test_profile_correction_repairs_named_errors_without_a_new_investigation(self):
         with tempfile.TemporaryDirectory(prefix="hey-my-buddy-profile-correction-") as temporary:
@@ -485,7 +473,7 @@ class RolePromptTests(unittest.TestCase):
             self.assertNotIn("ASSISTANCE_HINTS", path.read_text(encoding="utf-8"), str(path.relative_to(ROOT)))
         for text in (FINISH_DESCRIPTION, ATTENTION_REFUSAL):
             self.assertLessEqual(len(text.encode()), 1024)
-        self.assertIn("does not dispatch other tasks", FINISH_DESCRIPTION)
+        self.assertIn("Correct argument errors in the same turn", FINISH_DESCRIPTION)
         self.assertIn("attention", ATTENTION_REFUSAL)
 
 

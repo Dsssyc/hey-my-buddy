@@ -66,24 +66,24 @@ class WorkflowReceiptTests(WorkflowTestCase):
             "input": "Use the current findings",
         })
         self.assertEqual(answered["state"], "executing")
-        cancelled = board.call("workflow_cancel", {"runId": submitted["runId"],
+        cancelled = board.call("workflow_interrupt", {"runId": submitted["runId"],
                                                     "note": "Close disposable work"})
-        self.assertEqual(cancelled["state"], "cancelled")
-        board.call("workflow_conclude", {"runId": submitted["runId"],
+        self.assertEqual(cancelled["state"], "interrupted")
+        board.call("workflow_cancel", {"runId": submitted["runId"],
                                          "note": "Reviewed the stopped work"})
         with ExitStack() as stack:
             for stage in ("_delete_sessions", "_delete_workspaces", "_delete_private_roots"):
                 stack.enter_context(patch.object(macro_task_deletion, stage, return_value=[]))
             macro_task_deletion.delete(board.store, submitted["macroTaskId"], 1)
         with board.store.db.read() as connection:
-            for table in ("workflow_requests", "workflow_continuations", "workflow_host_conclusions"):
+            for table in ("workflow_requests", "workflow_continuations", "workflow_cancellations"):
                 self.assertEqual(connection.execute(
                     f"SELECT COUNT(*) FROM {table} WHERE run_id=?", (submitted["runId"],)
                 ).fetchone()[0], 0)
         for operation, params in (("workflow_continue", {"runId": submitted["runId"],
                                                          "requestId": view["activeRequest"]["requestId"],
                                                          "input": "Use the current findings"}),
-                                  ("workflow_cancel", {"runId": submitted["runId"]})):
+                                  ("workflow_interrupt", {"runId": submitted["runId"]})):
             with self.subTest(operation=operation), self.assertRaises(BoardError) as caught:
                 board.call(operation, params)
             self.assertEqual(caught.exception.code, "NOT_FOUND")
@@ -141,17 +141,17 @@ class WorkflowReceiptTests(WorkflowTestCase):
         delivered = board.call("workflow_get", {"runId": submitted["runId"]})
         params = {"runId": submitted["runId"], "artifactId": delivered["finalArtifactId"],
                   "note": "Close with the recorded output"}
-        first = board.call("workflow_conclude", params)
-        replayed = board.call("workflow_conclude", params)
+        first = board.call("workflow_cancel", params)
+        replayed = board.call("workflow_cancel", params)
         self.assertTrue(replayed["alreadyResponded"])
-        self.assertEqual(replayed["conclusionId"], first["conclusionId"])
+        self.assertEqual(replayed["cancellationId"], first["cancellationId"])
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute(
-                "SELECT COUNT(*) FROM workflow_host_conclusions WHERE run_id=?",
+                "SELECT COUNT(*) FROM workflow_cancellations WHERE run_id=?",
                 (submitted["runId"],),
             ).fetchone()[0], 1)
         with self.assertRaises(BoardError) as changed:
-            board.call("workflow_conclude", {**params, "note": "Different conclusion"})
+            board.call("workflow_cancel", {**params, "note": "Different conclusion"})
         self.assertEqual(changed.exception.code, "CONFLICT")
 
     def test_small_answers_remain_exact(self):

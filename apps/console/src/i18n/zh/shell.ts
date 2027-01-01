@@ -215,7 +215,7 @@ export default {
       "awaiting-host": "等待 Host",
       "delivered": "待验收",
       "accepted": "已验收",
-      "concluded": "已作结论",
+      "interrupted": "已打断",
       "cancelled": "已取消",
       "failed": "失败"
     }
@@ -235,7 +235,9 @@ export default {
     unrecorded: "未记录", identity: "{{role}} · {{id}}", recordedBy: "记录来源",
     markerIdentity: "{{sentence}}，记录来源 {{actor}}", origin: "发起 {{role}}", reason: "停止理由",
     roles: { host: "Host", lead: "Lead", console: "控制台", service: "服务", workflow: "黑板", bridge: "桥接" },
-    stop: { host: "由 Host 停止", lead: "由 Lead 停止", console: "从控制台停止", service: "由服务停止", workflow: "由黑板停止", bridge: "由桥接停止", unknown: "已停止（发起者未知）" },
+    stop: { host: "由 Host 停止", lead: "由 Lead 停止", console: "从控制台停止", service: "由服务停止", workflow: "由黑板停止", bridge: "由桥接停止", "node-owner": "由远端节点所有者停止", unknown: "已停止（发起者未知）" },
+    interrupt: { host: "由 Host 打断", lead: "由 Lead 打断", console: "从控制台打断", service: "由服务打断", workflow: "由黑板打断", bridge: "由桥接打断", "node-owner": "由远端节点所有者打断", unknown: "已打断（发起者未知）" },
+    cancel: { host: "由 Host 取消", lead: "由 Lead 取消", console: "从控制台取消", service: "由服务取消", workflow: "由黑板取消", bridge: "由桥接取消", "node-owner": "由远端节点所有者取消", unknown: "已取消（发起者未知）" },
   },
   /** A length of time: the number comes first, then the unit. */
   duration: { hour: "{{n}} 时", minute: "{{n}} 分", second: "{{n}} 秒" },
@@ -246,7 +248,7 @@ export default {
     fixedBy: "有 {{count}} 项修正",
     target: "被修正的微任务",
   },
-  nav: {
+  nav: { mesh: "Mesh",
     label: "主要导航",
     tasks: "任务",
     buddies: "Buddy",
@@ -263,14 +265,13 @@ export default {
     refresh: "刷新",
   },
   reminders: {
-    overdue: "已超过预期",
     possiblyStuck: "疑似停滞",
   },
   macroWork: {
     pause: "暂停", resume: "继续", end: "结束",
     pausing: "暂停中", paused: "已暂停",
     title: "结束宏任务", cancel: "取消", confirm: "确认结束",
-    scope: "没了结的微任务会停下，并写上你在控制台结束它们的结论，检出随后回收。已交付的留给 Host 验收。结束不能撤销。",
+    scope: "没了结的微任务会先被打断，再写上你在控制台结束它们的取消决定，检出随后回收。已交付的留给 Host 验收。结束不能撤销。",
     scopeUnfinished: "结束 {{count}} 个微任务", scopeDelivered: "保留 {{count}} 个已交付微任务",
     pauseUnknown: "暂停的结果未知，可能已生效；可以重试同一请求或刷新核对。",
     resumeUnknown: "继续的结果未知，可能已生效；可以重试同一请求或刷新核对。",

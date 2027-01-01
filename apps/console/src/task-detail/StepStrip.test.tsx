@@ -95,7 +95,7 @@ describe("the step strip along the top of a micro task's detail", () => {
     expect(stripSlice("span:r1")!.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(stripSlice("span:h1")!);
     await Promise.resolve();
-    expect(pane().textContent).toContain("需要读取样例目录");
+    expect(pane().textContent).toContain("核对样例目录后继续");
     // The wait is focused within the step that ends it.
     expect(stripSlice("cluster:event:2")!.getAttribute("aria-pressed")).toBe("false");
     expect(stripSlice("span:h1")!.getAttribute("aria-pressed")).toBe("true");

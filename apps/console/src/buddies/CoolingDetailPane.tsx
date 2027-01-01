@@ -5,11 +5,12 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Segmented, SegmentedItem } from "@/components/ui/segmented";
-import { StateMark } from "@/components/ui/state-mark";
-import { harnessName } from "../buddy-display";
 import { modelServiceKey } from "../console-data";
 import { formatNumber } from "../i18n/format";
 import type { ExecutionNode, GroupMember } from "../types";
+import { GroupHarnessEyebrow } from "./HarnessSlot";
+import { InlineGroupName } from "./InlineGroupFields";
+import { LimitMemberCells, LimitMemberList, memberRowClass } from "./LimitMemberCells";
 import { HarnessLogo } from "./HarnessLogo";
 import { CoolingTime } from "./LimitUsage";
 import {
@@ -39,7 +40,7 @@ export function CoolingDetailPane({
   hasAddableMembers: boolean;
   disabled: boolean;
   showProvider: (member: GroupMember) => boolean;
-  onRename: (trigger: HTMLButtonElement) => void;
+  onRename: (name: string) => void;
   onClearCooling: () => void;
   onDissolve: (trigger: HTMLButtonElement) => void;
   onAddMembers: (trigger: HTMLButtonElement) => void;
@@ -99,63 +100,36 @@ export function CoolingDetailPane({
 
   function renderMemberRow(member: GroupMember) {
     const key = modelServiceKey(member);
-    const { nodeId, nodeAlias, model, harness, provider, enabledEffortCount } = member;
-    const isLocal = nodeId === localNodeId;
-    const node = nodesById.get(nodeId);
-    const aliased = node !== undefined && node.userAlias !== null && node.userAlias !== node.nodeName;
+    const { nodeId, nodeAlias, model, enabledEffortCount } = member;
     const displayProvider = showProvider(member) || distinctProviders > 1 || distinctHarnesses > 1;
     const checked = selectedKeys.has(key);
+    const checkbox = <Checkbox checked={checked} disabled={disabled} aria-label={`${model} · ${nodeAlias}`}
+      onCheckedChange={() => toggleOne(key)} />;
 
     return <li key={key} data-slot="cooling-member" data-member-node={nodeId}
-      className={cn(
-        "flex min-w-0 items-center gap-2.5 px-3 py-2.5 sm:px-4",
+      className={cn(memberRowClass,
+        batchMode ? "[--member-actions:0px]" : "[--member-actions:5.5rem]",
         checked && "bg-selected-row",
         enabledEffortCount === 0 && "opacity-75",
       )}>
-      {batchMode && <Checkbox checked={checked} disabled={disabled} aria-label={`${model} · ${nodeAlias}`} onCheckedChange={() => toggleOne(key)} />}
-      <HarnessLogo harness={harness} className="size-4" />
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
-          <span className="font-medium text-foreground wrap-anywhere">{model}</span>
-          <span className="text-xs text-ink2">{harnessName(harness)}</span>
-          {displayProvider && <span className="text-xs text-ink3 wrap-anywhere">{provider}</span>}
-        </div>
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-ink2">
-          <span data-slot="limit-node-badge"
-            className={cn("border-l-2 pl-2 font-medium wrap-anywhere", isLocal ? "border-line2 text-foreground" : "border-live text-live")}>
-            {nodeAlias}
-          </span>
-          {aliased && <span className="text-ink3">({node.nodeName})</span>}
-          <span className="inline-flex items-center gap-1.5">
-            <StateMark kind={enabledEffortCount ? "live" : "idle"} />
-            {enabledEffortCount > 0 ? t("limits.enabled", { n: formatNumber(enabledEffortCount) }) : t("limits.disabledMember")}
-          </span>
-        </div>
-      </div>
-      {!batchMode && <Button type="button" variant="ghost" size="sm" disabled={disabled}
-        onClick={() => onRemoveMembers([member])}>
-        <X size={13} aria-hidden="true" />
-        {t("limits.cooling.remove")}
-      </Button>}
+      <LimitMemberCells member={member} node={nodesById.get(nodeId)} local={nodeId === localNodeId} provider={displayProvider}
+        control={batchMode && checkbox}
+        actions={!batchMode && <Button type="button" variant="ghost" size="sm" disabled={disabled}
+          onClick={() => onRemoveMembers([member])}>
+          <X size={13} aria-hidden="true" />
+          {t("limits.cooling.remove")}
+        </Button>} />
     </li>;
   }
 
   return <section id={coolingGroupElementId(group.groupId)} tabIndex={-1} aria-labelledby={headingId}
     data-slot="cooling-group" data-group-id={group.groupId}
-    className="min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    className="@container min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring">
     <header className="space-y-3 border-b pb-5">
-      {harnesses.length > 0 && <div className="flex flex-wrap items-center gap-2 text-xs text-ink2">
-        <span className="inline-flex items-center gap-1.5">
-          {harnesses.map(harness => <HarnessLogo key={harness} harness={harness} className="size-4" />)}
-        </span>
-        <span>{harnesses.map(harness => harnessName(harness)).join(" · ")}</span>
-      </div>}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <h2 id={headingId} className="min-w-0 flex-1 text-lg font-semibold text-foreground wrap-anywhere">{group.name}</h2>
+      <GroupHarnessEyebrow harnesses={harnesses} members={group.members} />
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <InlineGroupName headingId={headingId} title={group.name} kind="cooling" disabled={disabled} onSave={onRename} />
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={event => onRename(event.currentTarget)}>
-            {t("limits.cooling.editName")}
-          </Button>
           <Button type="button" variant="ghost" size="sm" disabled={disabled}
             className="text-fail transition-colors duration-150 hover:text-fail motion-reduce:transition-none"
             onClick={event => onDissolve(event.currentTarget)}>
@@ -214,7 +188,7 @@ export function CoolingDetailPane({
         </Button>
       </div>}
 
-      {sortedMembers.length > 0 ? <div className="border bg-card">
+      {sortedMembers.length > 0 ? <LimitMemberList className={sortedMembers.length > 6 ? "[&_[data-slot=scroll-area-viewport]]:pr-2.5" : ""}>
         {effectiveGrouping === "flat"
           ? <ul className="divide-y">{sortedMembers.map(renderMemberRow)}</ul>
           : <div className="divide-y">
@@ -225,7 +199,7 @@ export function CoolingDetailPane({
               const bucketChecked: boolean | "indeterminate" = checkedCount === 0
                 ? false : checkedCount === bucketKeys.length ? true : "indeterminate";
               return <div key={bucket.key} data-slot="member-bucket">
-                <div className="flex items-center gap-2 bg-sunk px-3 py-2 text-xs sm:px-4">
+                <div className="sticky top-0 z-10 flex items-center gap-2 bg-sunk px-3 py-2 text-xs sm:px-4">
                   {batchMode && <Checkbox checked={bucketChecked} disabled={disabled}
                     aria-label={t("limits.picker.selectBucket", { name: bucket.label })}
                     onCheckedChange={() => toggleBucket(bucketKeys, checkedCount < bucketKeys.length)} />}
@@ -246,7 +220,7 @@ export function CoolingDetailPane({
               </div>;
             })}
           </div>}
-      </div> : <p className="border bg-card px-4 py-6 text-center text-sm text-ink3">{t("limits.cooling.noMembers")}</p>}
+      </LimitMemberList> : <p className="border bg-card px-4 py-6 text-center text-sm text-ink3">{t("limits.cooling.noMembers")}</p>}
     </div>
   </section>;
 }

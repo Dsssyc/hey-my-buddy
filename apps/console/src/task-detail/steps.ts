@@ -7,7 +7,7 @@ import type { MacroTaskTimeline, TimelineBuddy, TimelineEvent, TimelineSpan } fr
 /**
  * The steps of one micro task: its row of the macro task's timeline stood on end.
  * Each step is one thing that happened (a delegation, a route, a turn, a change
- * of buddy, a Host decision, a cancel, a takeover, the acceptance); the lines
+ * of buddy, a Host decision, an interrupt, a takeover, the acceptance); the lines
  * between steps are the waits. Built from the spans and events the page has
  * already read, so what the rail says is what the timeline says.
  */
@@ -25,7 +25,7 @@ export type Wait = {
   requestId: string | null;
 };
 
-type StepKind = "delegation" | "routing" | "turn" | "handoff" | "decision" | "continue" | "cancel" | "takeover" | "acceptance";
+type StepKind = "delegation" | "routing" | "turn" | "handoff" | "decision" | "continue" | "interrupt" | "takeover" | "acceptance";
 
 export type Step = {
   key: string;
@@ -59,13 +59,13 @@ export type Steps = {
 };
 
 /** What the acceptance step lists, and of those what settles it: an integration alone leaves the micro task waiting. */
-const ACCEPTANCE_EVENTS = ["integrate", "accept", "reject", "conclude"];
+const ACCEPTANCE_EVENTS = ["integrate", "accept", "reject", "cancel"];
 /** The marks a settled acceptance selects in the strip: the first of these the record holds. */
-export const SETTLING_EVENTS = ["accept", "reject", "conclude"];
-const AFTER_DELIVERY = ["delivered", "accepted", "concluded"];
+export const SETTLING_EVENTS = ["accept", "reject", "cancel"];
+const AFTER_DELIVERY = ["delivered", "accepted", "cancelled"];
 /** Order of steps that start at the same instant. */
 const RANK: Record<StepKind, number> = {
-  delegation: 0, decision: 1, continue: 2, cancel: 2, takeover: 2, routing: 3, handoff: 4, turn: 5, acceptance: 6,
+  delegation: 0, decision: 1, continue: 2, interrupt: 2, takeover: 2, routing: 3, handoff: 4, turn: 5, acceptance: 6,
 };
 
 /** A change of buddy needs both sides recorded: a missing buddy is not a different one. */
@@ -113,13 +113,18 @@ export function buildSteps(timeline: MacroTaskTimeline | null, runId: string, no
       const continuation = continuations.find(item => item.continuationId === event.continuationId);
       steps.push({ ...blank("continue", `event:${event.seq}`, ms(event.at)), events: [event], requestId: continuation?.requestId ?? null });
     }
-    else if (event.kind === "cancel") steps.push({ ...blank("cancel", `event:${event.seq}`, ms(event.at)), events: [event] });
+    else if (event.kind === "interrupt") steps.push({ ...blank("interrupt", `event:${event.seq}`, ms(event.at)), events: [event] });
     else if (event.kind === "takeover") steps.push({ ...blank("takeover", `event:${event.seq}`, ms(event.at)), events: [event] });
   }
-  // A retained resolution can outlive its timeline event.
+  // A closed Host request (resolved, superseded, or cancelled) not already referenced by a decision or continuation step keeps its historical decision step.
   for (const span of spans) {
-    if (span.kind === "host" && span.state === "resolved" && !steps.some(step => step.kind === "decision" && step.requestId === span.requestId)) {
-      steps.push({ ...blank("decision", `span:${span.spanId}`, ms(span.endAt)), span, requestId: span.requestId });
+    if (
+      span.kind === "host"
+      && span.requestId !== null
+      && (span.state === "resolved" || span.state === "superseded" || span.state === "cancelled")
+      && !steps.some(step => (step.kind === "decision" || step.kind === "continue") && step.requestId === span.requestId)
+    ) {
+      steps.push({ ...blank("decision", `span:${span.spanId}`, ms(span.endAt) ?? ms(span.startAt)), span, requestId: span.requestId });
     }
   }
   // A Host request that is still open ends in a decision nobody has made.

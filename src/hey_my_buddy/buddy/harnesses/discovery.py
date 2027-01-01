@@ -18,6 +18,7 @@ import time
 import selectors
 
 from ... import harness_locations, private_dirs
+from ...environment import WINDOWS_BASIC_ENVIRONMENT_KEYS, allowlisted_environment, merge_environment
 from ...paths import is_absolute_path
 from ...protocol.harness_declarations import HARNESS_DECLARATIONS
 from ...protocol.reasons import reason as make_reason
@@ -40,7 +41,8 @@ def native_environment(environment: dict, *, command: tuple[str, ...] | list[str
     """
     # The login name is identity, not a credential: Claude Code on macOS looks up
     # its keychain login by USER and reports "not logged in" without it.
-    allowed = ("HOME", "USER", "LOGNAME", "USERNAME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+    allowed = ("HOME", "USER", "LOGNAME", "USERNAME",
+               *WINDOWS_BASIC_ENVIRONMENT_KEYS,
                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
                "XDG_RUNTIME_DIR",
                *(declaration.config_dir_env_var for declaration in HARNESS_DECLARATIONS.values()
@@ -48,20 +50,26 @@ def native_environment(environment: dict, *, command: tuple[str, ...] | list[str
                "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE",
                "LC_NUMERIC", "LC_TIME", "LC_MONETARY", "LC_PAPER", "LC_NAME",
                "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION",
-               "TMPDIR", "TMP", "TEMP", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+               "TMPDIR", "TMP", "TEMP",
                "TERM", "COLORTERM", "PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
                "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
                "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
                "NODE_EXTRA_CA_CERTS")
-    result = {key: environment[key] for key in allowed if key in environment}
+    result = allowlisted_environment(environment, allowed)
     prefixes = []
     if command:
         path = Path(command[0])
         if is_absolute_path(path) and harness_locations.file_fingerprint(path):
             prefixes.append(str(path.parent))
     inherited_path = result.get("PATH", "")
+    inherited_entries = inherited_path.split(os.pathsep) if inherited_path else []
+    if prefixes and inherited_entries:
+        first = os.path.normcase(inherited_entries[0]) if os.name == "nt" else inherited_entries[0]
+        candidate = os.path.normcase(prefixes[0]) if os.name == "nt" else prefixes[0]
+        if first == candidate:
+            prefixes = []
     result["PATH"] = os.pathsep.join([*prefixes, *([inherited_path] if inherited_path else [])])
-    result.update(shim_environment(entry))
+    merge_environment(result, shim_environment(entry))
     return result
 
 
@@ -589,7 +597,7 @@ def _candidate_handshake(harness: str, candidate: dict, environment: dict, deadl
             return result
         launch_environment = shim_environment(path)
         child_env = native_environment(environment, command=command)
-        child_env.update(launch_environment)
+        merge_environment(child_env, launch_environment)
         shutdown = False
         code, output = version_probe(command, child_env, deadline, launch_environment=launch_environment)
         shutdown = code != "shutdown-unverified"

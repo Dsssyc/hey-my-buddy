@@ -63,7 +63,7 @@ class ReceiptTests(unittest.TestCase):
                        "inputSha256": "a" * 64, "key": "b" * 64,
                        "attentionPath": str(self.temporary / "absent-attention.json"),
                        "finishAcceptedPath": str(self.temporary / "finish-accepted.json")}
-        self.outcome = {"disposition": "completed", "summary": "done", "remaining": [], "decisions": [], "artifacts": [], "request": None}
+        self.outcome = {"disposition": "completed", "summary": "done", "needed": None}
 
     def receipt(self):
         result = respond({"id": 1, "method": "tools/call", "params": {"name": "hey_my_buddy_finish_turn", "arguments": self.outcome}}, self.bridge)
@@ -398,7 +398,7 @@ class ReceiptSeamTests(unittest.TestCase):
                        "inputSha256": "a" * 64, "key": "b" * 64,
                        "attentionPath": str(Path(temporary.name) / "absent-attention.json"),
                        "finishAcceptedPath": str(Path(temporary.name) / "finish-accepted.json")}
-        self.outcome = {"disposition": "completed", "summary": "done", "remaining": [], "decisions": [], "artifacts": [], "request": None}
+        self.outcome = {"disposition": "completed", "summary": "done", "needed": None}
         self.native = "mcp__buddy_x__hey_my_buddy_finish_turn"
 
     def test_finish_and_inquiry_names_bind_identity_and_refusals_bind_signature(self):
@@ -512,8 +512,8 @@ class InquiryEvidenceTests(unittest.TestCase):
 
     def test_late_answer_after_finish_preserves_successful_completion(self):
         self.event(2, "tool.updated", {"kind": "scheduled", "toolName": "mcp__buddy_x__hey_my_buddy_finish_turn", "toolCallId": "finish"})
-        outcome = {"disposition": "completed", "summary": "work preserved", "remaining": [], "decisions": [], "artifacts": [], "request": None}
-        finish = self.signed({"version": 2, "identity": self.bridge["identity"], "inputSha256": self.bridge["inputSha256"],
+        outcome = {"disposition": "completed", "summary": "work preserved", "needed": None}
+        finish = self.signed({"version": 3, "identity": self.bridge["identity"], "inputSha256": self.bridge["inputSha256"],
                               "outcome": outcome, "receiptId": "f"*32})
         self.result(3, "finish", content=finish)
         self.answer(4, "late"); self.result(5, "late")
@@ -893,7 +893,8 @@ class NativeConnectionShapeTests(unittest.TestCase):
         connection.messages.put({"id": 17, "result": {}})
         connection.responses = {index: {"result": {}} for index in range(1, 17)}
         connection.ordinal = 0
-        connection._pump()
+        connection.after_pump = lambda: None
+        connection.pump()
         self.assertEqual(len(connection.responses), 17)
 
 

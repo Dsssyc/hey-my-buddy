@@ -45,12 +45,16 @@ def read(store, task_id: str, attempt_id: str, params: dict) -> dict:
                          reason=reason('session.not-integrated'))
     stored = json.loads(owner['result_json']) if owner['result_json'] else {}
     result = WorkflowCoordinator.result_payload(stored)
-    redactor = historical_result_redactor(result, owner['preserve_cwd']) if owner['remote'] else None
+    redactor = historical_result_redactor(result, checkout_root=owner['checkout_root']) if owner['remote'] else None
     if redactor is not None:
-        result = redact_remote_result_payload(result, redactor=redactor, preserve_cwd=owner['preserve_cwd'])
+        result = redact_remote_result_payload(result, redactor=redactor)
     stopped = result.get('sessionRecordFailure')
     response = {'state': 'ended' if owner['execution_state'] == 'finished' else 'running',
                 'stopped': stopped, 'coverage': {kind: declaration.to_payload() for kind, declaration in session_coverage(harness).items()}}
+    call_id, decision = result.get('decisionCallId'), result.get('decision')
+    if (result.get('status') == 'ok' and 'code' not in result
+            and isinstance(call_id, str) and call_id and isinstance(decision, dict)):
+        response['acceptedDecision'] = {'callId': call_id, 'decision': decision}
     path = private_dirs.session_record_path(store.directory, owner['session_group_id'], attempt_id)
     try:
         page = read_raw_page(path, params)

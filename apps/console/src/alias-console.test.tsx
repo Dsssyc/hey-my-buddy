@@ -9,7 +9,7 @@ import { BuddyIdentityName, BuddyName, BuddyNamesProvider } from "./components/A
 import { snapshot, fixture, MEDIUM_ID, MEDIUM } from "./buddies/roles.testing";
 import { makeDraft, publication, rebaseDraft, draftDiffers } from "./draft";
 import { blockingIssues } from "./policy";
-import { modelServiceSearchText } from "./buddy-display";
+import { matchesModelService, modelServiceSearchText } from "./buddy-display";
 import { completeBuddyName } from "./buddy-name";
 import { routerCandidates } from "./buddies/roles";
 import { reasonText } from "./i18n/reason";
@@ -125,8 +125,10 @@ it("uses the recorded node to resolve the alias and omits a missing node segment
     "Workshop / claude / anthropic / claude-sonnet-5 / mediumWorkshop reviewer",
     "claude / anthropic / claude-sonnet-5 / mediumLocal reviewer",
   ]);
-  expect(routerCandidates([local, remote], [], "review", "workSHOP/claude /anthropic")).toEqual([
-    expect.objectContaining({ buddy: remote }),
+  expect(matchesModelService(remote, "workSHOP/claude /anthropic")).toBe(true);
+  expect(routerCandidates([local, remote], [], "review", "workSHOP/claude /anthropic")).toEqual([]);
+  expect(routerCandidates([local, remote], [], "review", "local/claude /anthropic")).toEqual([
+    expect.objectContaining({ buddy: local }),
   ]);
 });
 

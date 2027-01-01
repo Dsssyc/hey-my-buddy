@@ -23,8 +23,18 @@ export function actorRoleText(name?: ActorRole): string {
 }
 
 /** One attribution for a recorded stop across the timeline, detail and shell. */
-export function stopActorText(role: ActorRole | "unknown" | null | undefined): string {
+export function stopActorText(role: ActorRole | "node-owner" | "unknown" | null | undefined): string {
   return i18n.t(`shell:actor.stop.${role ?? "unknown"}`);
+}
+
+/** One attribution for a non-terminal interrupt request. */
+export function interruptActorText(role: ActorRole | "node-owner" | "unknown" | null | undefined): string {
+  return i18n.t(`shell:actor.interrupt.${role ?? "unknown"}`);
+}
+
+/** One attribution for a terminal cancellation decision. */
+export function cancelActorText(role: ActorRole | "node-owner" | "unknown" | null | undefined): string {
+  return i18n.t(`shell:actor.cancel.${role ?? "unknown"}`);
 }
 
 export function actorText(actor: Actor | null | undefined): string {

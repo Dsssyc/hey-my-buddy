@@ -16,8 +16,8 @@ const at = (minutes: number) => new Date(Date.UTC(2026, 9, 17, 8, minutes)).toIS
 const scale = createTimelineScale({ domain: { startMs: Date.parse(at(0)), endMs: Date.parse(at(40)) }, busy: [], instants: [], canFold: false, nowAtEnd: true }, 800);
 const base = macroTaskTimelineFixture();
 const execution = (extra: Partial<TimelineSpan> = {}): TimelineSpan => ({ ...base.spans.find(span => span.kind === "execution")!, spanId: "e", startAt: at(5), endAt: at(15), resultStatus: "ok", state: "finished", uncertain: false, shutdownConfirmed: true, expectedSeconds: 600, reminders: null, inquiries: [], ...extra });
-function track(spans: TimelineSpan[], extra: { state?: string; rowBuddy?: TimelineBuddy | null; acceptedAt?: string; events?: TimelineEvent[]; width?: number; tabKey?: string; highlightedKey?: string; buddyColors?: ReadonlyMap<string, string>; onOpen?: (runId: string, key: string) => void; onSelect?: (runId: string, key?: string) => void } = {}) {
-  return render(<Track row={{ ...base.rows[0]!, buddy: extra.rowBuddy === undefined ? base.rows[0]!.buddy : extra.rowBuddy, state: extra.state ?? "accepted", acceptedAt: extra.acceptedAt ?? null, reviewRejectedAt: null }} spans={spans} events={extra.events ?? []} scale={extra.width ? createTimelineScale({ domain: { startMs: Date.parse(at(0)), endMs: Date.parse(at(40)) }, busy: [], instants: [], canFold: false, nowAtEnd: true }, extra.width, extra.width / 40) : scale} nowMs={Date.parse(at(40))} onOpen={extra.onOpen ?? vi.fn()} onSelect={extra.onSelect ?? vi.fn()} onHover={vi.fn()} onFocusSpan={vi.fn()} onMarker={vi.fn()} buddyColors={extra.buddyColors ?? new Map([[buddyColorKey(execution().buddy), "#6d7ec0"]])} selected={false} tabKey={extra.tabKey} highlightedKey={extra.highlightedKey}/>);
+function track(spans: TimelineSpan[], extra: { state?: string; conclusionStatus?: "failed" | "interrupted" | "delivered" | "awaiting-host" | null; rowBuddy?: TimelineBuddy | null; acceptedAt?: string; events?: TimelineEvent[]; width?: number; tabKey?: string; highlightedKey?: string; buddyColors?: ReadonlyMap<string, string>; onOpen?: (runId: string, key: string) => void; onSelect?: (runId: string, key?: string) => void } = {}) {
+  return render(<Track row={{ ...base.rows[0]!, buddy: extra.rowBuddy === undefined ? base.rows[0]!.buddy : extra.rowBuddy, state: extra.state ?? "accepted", conclusionStatus: extra.conclusionStatus ?? null, acceptedAt: extra.acceptedAt ?? null, reviewRejectedAt: null }} spans={spans} events={extra.events ?? []} scale={extra.width ? createTimelineScale({ domain: { startMs: Date.parse(at(0)), endMs: Date.parse(at(40)) }, busy: [], instants: [], canFold: false, nowAtEnd: true }, extra.width, extra.width / 40) : scale} nowMs={Date.parse(at(40))} onOpen={extra.onOpen ?? vi.fn()} onSelect={extra.onSelect ?? vi.fn()} onHover={vi.fn()} onFocusSpan={vi.fn()} onMarker={vi.fn()} buddyColors={extra.buddyColors ?? new Map([[buddyColorKey(execution().buddy), "#6d7ec0"]])} selected={false} tabKey={extra.tabKey} highlightedKey={extra.highlightedKey}/>);
 }
 const slot = (name: string) => document.querySelector(`[data-slot=${name}]`);
 
@@ -98,10 +98,10 @@ describe("timeline drawings follow recorded facts", () => {
     expect(onSelect).toHaveBeenCalledWith(base.rows[0]!.runId, "span:e");
     expect(onOpen).toHaveBeenCalledWith(base.rows[0]!.runId, "span:e");
   });
-  it("draws silence only for the reminder and turns a passed expected mark orange", () => {
-    track([execution({ endAt: null, state: "executing", shutdownConfirmed: false, resultStatus: undefined, reminders: { overdue: true, possiblyStuck: true, lastNativeEventAt: at(20), toolInProgress: false } })]);
+  it("draws a silent tail without an elapsed-duration mark", () => {
+    track([execution({ endAt: null, state: "executing", shutdownConfirmed: false, resultStatus: undefined, reminders: { possiblyStuck: true, lastNativeEventAt: at(20), toolInProgress: false } })]);
     expect(slot("silent-tail")?.getAttribute("x")).toBe("400");
-    expect(slot("expected-mark")?.getAttribute("class")).toBe("stroke-hand-mark");
+    expect(slot("expected-mark")).toBeNull();
     expect(document.querySelectorAll('[data-slot=track-label]').length).toBeGreaterThan(0);
     cleanup(); track([execution({ reminders: null })]);
     expect(slot("silent-tail")).toBeNull(); expect(slot("expected-mark")).toBeNull();
@@ -135,7 +135,7 @@ describe("timeline drawings follow recorded facts", () => {
     expect(document.querySelector('[data-slot=track-label]')?.textContent).toContain("排队");
   });
   it("draws hollow inquiries, acceptance checks and dots for separate Host events, excluding dispatch and integration", () => {
-    const events = ["dispatch", "accept", "decide", "continue", "integrate", "reject", "conclude", "cancel", "takeover"].map((kind, seq) => ({ ...base.events[0]!, seq, kind, at: at(16 + seq * 2), note: "Explanation" }));
+    const events = ["dispatch", "accept", "decide", "continue", "integrate", "reject", "cancel", "interrupt", "takeover"].map((kind, seq) => ({ ...base.events[0]!, seq, kind, at: at(16 + seq * 2), note: "Explanation" }));
     track([execution({ inquiries: [{ inquiryId: "q", createdAt: at(10), state: "answered" }] })], { events });
     expect(slot("inquiry-mark")?.getAttribute("class")).toContain("fill-card");
     expect(document.querySelectorAll('[data-slot=accept-mark]')).toHaveLength(1);
@@ -298,7 +298,7 @@ it("draws minute readouts and adds seconds only above thirty pixels per minute",
 });
 
 it("draws acceptance and failed conclusions as circles with separate glyphs", () => {
-  track([], { state: "failed", events: [{ ...base.events[0]!, kind: "accept", at: at(5) }, { ...base.events[0]!, seq: 99, kind: "conclude", at: at(35) }] });
+  track([], { state: "cancelled", conclusionStatus: "failed", events: [{ ...base.events[0]!, kind: "accept", at: at(5) }, { ...base.events[0]!, seq: 99, kind: "cancel", at: at(35) }] });
   for (const name of ["accept-mark", "failed-conclusion-mark"]) {
     expect(slot(name)?.querySelector("circle")).toBeTruthy();
     expect(slot(name)?.querySelector("path")).toBeTruthy();
@@ -342,8 +342,19 @@ it("keeps an alias beside the measured model name and drops both when only durat
   expect(slot("alias-tag")?.textContent).toBe("Reviewer");
   expect(slot("track-label")?.textContent).toBe("other-model");
   expect(slot("track-label-duration")?.textContent).toContain("分");
+  const modelX = Number(slot("track-label")!.getAttribute("x"));
   const alias = slot("alias-tag")!.parentElement!.parentElement!;
-  expect(Number(alias.getAttribute("x"))).toBeGreaterThan(Number(slot("track-label")!.getAttribute("x")));
+  const aliasX = Number(alias.getAttribute("x"));
+  const aliasWidth = Number(alias.getAttribute("width"));
+  const durationX = Number(slot("track-label-duration")!.getAttribute("x"));
+  expect(Number.isFinite(modelX)).toBe(true);
+  expect(Number.isFinite(aliasX)).toBe(true);
+  expect(Number.isFinite(aliasWidth)).toBe(true);
+  expect(Number.isFinite(durationX)).toBe(true);
+  expect(aliasX).toBeGreaterThan(modelX);
+  expect(aliasX).toBeLessThan(800);
+  expect(durationX).toBeGreaterThan(aliasX + aliasWidth);
+  expect(durationX).toBeLessThan(800);
   cleanup();
   track([span], { width: 90, buddyColors: colors });
   expect(slot("alias-tag")).toBeNull();

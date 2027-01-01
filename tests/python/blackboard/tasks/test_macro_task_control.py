@@ -140,7 +140,7 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
                 self.control(board, 'resume', target)
                 second = self.claim(board, run_id=run['runId'])['claim']['turn']['input']
                 self.assertEqual(second['resumeMode'], expected)
-                self.assertIn('Continue the original task', second['context']['continuation']['input'])
+                self.assertIn('Continue within the original scope', second['context']['continuation']['input'])
                 with board.store.db.read() as connection:
                     records = connection.execute('SELECT * FROM workflow_continuations WHERE run_id=?', (run['runId'],)).fetchall()
                     self.assertEqual(len(records), 1)
@@ -162,13 +162,13 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         workflow = board.store.workflow
         for code in ('WORKSPACE_GIT_ERROR', 'WORKSPACE_MANIFEST_CHANGED'):
             with self.subTest(code=code):
-                with patch.object(workflow, '_conclude_seal_work', return_value=('manifest', [], 'attempt')):
-                    with patch.object(workflow, '_seal_conclusion', side_effect=BoardError(code, 'Injected seal failure')):
+                with patch.object(workflow, '_cancel_seal_work', return_value=('manifest', [], 'attempt')):
+                    with patch.object(workflow, '_seal_cancellation', side_effect=BoardError(code, 'Injected seal failure')):
                         with self.assertRaises(BoardError) as caught:
                             workflow.end_macro_task({'macroTaskId':target, 'commandId':'seal-error-'+code},
                                                     console_authority={'sessionId':'browser'})
                 self.assertEqual(caught.exception.code, code)
-                self.assertIsNone(board.call('workflow_get', {'runId':run['runId']})['hostConclusion'])
+                self.assertIsNone(board.call('workflow_get', {'runId':run['runId']})['cancellation'])
                 with board.store.db.read() as connection:
                     receipt = connection.execute("SELECT 1 FROM commands WHERE command_id=?",
                                                 ('seal-error-'+code,)).fetchone()
@@ -182,11 +182,11 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         with patch.object(board.store.workflow, 'END_WAIT_SECONDS', 0):
             result = self.control(board, 'end', first['macroTaskId'])
         self.assertEqual(result, {'macroTaskId': first['macroTaskId'], 'duplicate': False})
-        self.assertIsNone(board.call('workflow_get', {'runId':first['runId']})['hostConclusion'])
-        self.assertIsNotNone(board.call('workflow_get', {'runId':second['runId']})['hostConclusion'])
+        self.assertIsNone(board.call('workflow_get', {'runId':first['runId']})['cancellation'])
+        self.assertIsNotNone(board.call('workflow_get', {'runId':second['runId']})['cancellation'])
         self.finish_turn(board, active, runner_status='cancelled', seal=False)
         self.control(board, 'end', first['macroTaskId'], 'retry-mixed-stop')
-        self.assertIsNotNone(board.call('workflow_get', {'runId':first['runId']})['hostConclusion'])
+        self.assertIsNotNone(board.call('workflow_get', {'runId':first['runId']})['cancellation'])
 
     def test_host_continue_during_pause_is_recorded_then_starts_after_resume(self):
         board = self.board()
@@ -264,7 +264,7 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         with patch.object(board.store.workflow, 'END_WAIT_SECONDS', 0):
             result = self.control(board, 'end', run['macroTaskId'])
         self.assertEqual(result, {'macroTaskId': run['macroTaskId'], 'duplicate': False})
-        self.assertIsNone(board.call('workflow_get', {'runId':run['runId']})['hostConclusion'])
+        self.assertIsNone(board.call('workflow_get', {'runId':run['runId']})['cancellation'])
         with board.store.db.read() as connection:
             attempt = board.store._attempt_row(connection, claim['attempt']['attemptId'])
             self.assertEqual((attempt['stop_initiator'],attempt['stop_purpose']), ('console','end'))
@@ -283,7 +283,7 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         self.assertEqual(board.call('task_get', {'runId': router_id})['task']['state'], 'queued')
         result = self.control(board, 'end', run['macroTaskId'])
         self.assertEqual(result, {'macroTaskId': run['macroTaskId'], 'duplicate': False})
-        self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'concluded')
+        self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'cancelled')
         self.assertEqual(board.call('task_get', {'runId':router_id})['task']['state'], 'cancelled')
         self.assertIsNone(self.claim(board, run_id=router_id)['claim'])
 
@@ -295,7 +295,7 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
             run = self.submit(board, kind='worktree', request_id=state, macroTaskId=queued['macroTaskId'])
             runs[state] = run
             if state == 'cancelled':
-                board.call('workflow_cancel', {'runId':run['runId']})
+                board.call('workflow_interrupt', {'runId':run['runId']})
                 continue
             self.finish_turn(board, self.claim(board, run_id=run['runId']),
                 disposition='attention' if state == 'awaiting-host' else 'completed',
@@ -316,11 +316,11 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
                 self.assertEqual(view['state'], state)
                 self.assertEqual(view['task']['revision'], before[state]['task']['revision'])
             else:
-                self.assertEqual(view['state'], 'concluded', view)
-                self.assertEqual(view['hostConclusion']['actor']['role'], 'console')
-                self.assertEqual(view['hostConclusion']['reason']['code'], 'macro-task-ended')
+                self.assertEqual(view['state'], 'cancelled', view)
+                self.assertEqual(view['cancellation']['actor']['role'], 'console')
+                self.assertEqual(view['cancellation']['reason']['code'], 'macro-task-ended')
                 if state in ('failed','cancelled'):
-                    self.assertEqual(view['hostConclusion']['executionStatus'], state)
+                    self.assertEqual(view['cancellation']['executionStatus'], 'interrupted' if state == 'cancelled' else state)
         replay = self.control(board, 'end', queued['macroTaskId'])
         self.assertEqual(replay, {'macroTaskId': queued['macroTaskId'], 'duplicate': True})
 
@@ -332,12 +332,12 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         with patch.object(board.store.workflow, 'END_WAIT_SECONDS', 0):
             result = self.control(board, 'end', target)
         self.assertEqual(result, {'macroTaskId': target, 'duplicate': False})
-        self.assertIsNone(board.call('workflow_get', {'runId':run['runId']})['hostConclusion'])
+        self.assertIsNone(board.call('workflow_get', {'runId':run['runId']})['cancellation'])
         self.assertFalse(board.call('workflow_get', {'runId':run['runId']})['shutdown']['selfConfirmed'])
         self.finish_turn(board, active, runner_status='cancelled', seal=False)
         result = self.control(board, 'end', target, 'confirmed-end')
         self.assertEqual(result, {'macroTaskId': target, 'duplicate': False})
-        self.assertIsNotNone(board.call('workflow_get', {'runId':run['runId']})['hostConclusion'])
+        self.assertIsNotNone(board.call('workflow_get', {'runId':run['runId']})['cancellation'])
 
     def test_end_waits_for_real_settlement_before_concluding(self):
         board = self.board()
@@ -355,7 +355,31 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
             thread.join(timeout=10)
         self.assertFalse(thread.is_alive())
         self.assertEqual(result, {'macroTaskId': 'run:' + run['runId'], 'duplicate': False})
-        self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'concluded')
+        self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'cancelled')
+
+    def test_end_does_not_wake_a_parked_lead_as_its_running_child_stops(self):
+        board = self.board(max_concurrent=4)
+        lead, claim = self.lead(board, create_macro={'title': 'End parked Lead', 'goal': 'Settle owned work'})
+        child = self.owned(board, claim)
+        self.finish_turn(board, {'claim': claim}, outcome={
+            'disposition': 'waiting', 'summary': 'Waiting for owned work',
+            'needed': None})
+        self.register(board, 'w2')
+        child_claim = self.claim(board, 'w2', run_id=child['runId'])
+        self.assertEqual(board.call('workflow_get', {'runId': lead['runId']})['state'], 'waiting-owned')
+
+        def settle_child(_seq, _seconds):
+            self.finish_turn(board, child_claim, worker_id='w2', runner_status='cancelled', seal=False)
+            return True
+
+        with patch.object(board.store, 'wait_change', side_effect=settle_child):
+            self.control(board, 'end', lead['macroTaskId'])
+        for run_id in (lead['runId'], child['runId']):
+            self.assertEqual(board.call('workflow_get', {'runId': run_id})['state'], 'cancelled')
+        with board.store.db.read() as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM workflow_continuations WHERE run_id=? AND kind='lead-wakeup'", (lead['runId'],),
+            ).fetchone())
 
     @staticmethod
     def _end_recorded(board):
@@ -368,19 +392,19 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         with patch.object(board.store.workflow, '_reclaim_checkout', side_effect=BoardError('STORAGE_BUSY','Fixture cleanup is busy')):
             result = self.control(board, 'end', 'run:'+run['runId'])
         self.assertEqual(result, {'macroTaskId': 'run:'+run['runId'], 'duplicate': False})
-        self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'concluded')
+        self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'cancelled')
 
     def test_new_end_can_settle_an_end_interrupted_before_its_receipt(self):
         board = self.board()
         run = self.submit(board, kind='worktree')
         target = 'run:'+run['runId']
-        with patch.object(board.store.workflow, '_seal_conclusion', side_effect=RuntimeError('simulated service loss')):
+        with patch.object(board.store.workflow, '_seal_cancellation', side_effect=RuntimeError('simulated service loss')):
             with self.assertRaises(RuntimeError):
                 board.store.workflow.end_macro_task({'macroTaskId':target, 'commandId':'lost-end'},
                                                      console_authority={'sessionId':'browser'})
         result = self.control(board, 'end', target, 'recover-end')
         self.assertEqual(result, {'macroTaskId': target, 'duplicate': False})
-        self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'concluded')
+        self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'cancelled')
         self.control(board, 'pause', target, 'pause-closed-unit')
 
     def test_end_reports_unconcluded_when_host_continues_before_conclusion_commits(self):
@@ -390,19 +414,20 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         waiting = board.call('workflow_get', {'runId':run['runId']})
         params = {'runId':run['runId'], 'requestId':waiting['activeRequest']['requestId'], 'input':'Continue'}
         board.call('workflow_continue', params)
-        seal = board.store.workflow._seal_conclusion
+        seal = board.store.workflow._seal_cancellation
         continued = []
         def host_wins(run_id, work):
             sealed = seal(run_id, work)
-            continued.append(board.call('workflow_continue', params))
+            stopped = board.call('workflow_get', {'runId': params['runId']})
+            continued.append(board.call('workflow_continue', {**params, 'requestId': stopped['activeRequest']['requestId']}))
             return sealed
-        with patch.object(board.store.workflow, '_seal_conclusion', side_effect=host_wins):
+        with patch.object(board.store.workflow, '_seal_cancellation', side_effect=host_wins):
             result = self.control(board, 'end', 'run:'+run['runId'])
         self.assertEqual(len(continued), 1)
         self.assertEqual(result, {'macroTaskId': 'run:'+run['runId'], 'duplicate': False})
         view = board.call('workflow_get', {'runId':run['runId']})
         self.assertEqual(view['state'], 'executing')
-        self.assertIsNone(view['hostConclusion'])
+        self.assertIsNone(view['cancellation'])
         self.assertIsNotNone(self.claim(board, run_id=run['runId'])['claim'])
 
     def test_end_keeps_a_host_turn_that_returns_during_another_stop_wait(self):
@@ -416,7 +441,8 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         active = self.claim(board, run_id=other['runId'])
         continued = []
         def host_finishes(_seq, _timeout):
-            continued.append(board.call('workflow_continue', params))
+            stopped = board.call('workflow_get', {'runId': params['runId']})
+            continued.append(board.call('workflow_continue', {**params, 'requestId': stopped['activeRequest']['requestId']}))
             self.finish_turn(board, self.claim(board, run_id=first['runId']), disposition='attention')
             self.finish_turn(board, active, runner_status='cancelled', seal=False)
             return True
@@ -427,29 +453,29 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         view = board.call('workflow_get', {'runId':first['runId']})
         self.assertEqual(view['state'], 'awaiting-host')
         self.assertIsNotNone(view['activeRequest'])
-        self.assertIsNone(view['hostConclusion'])
+        self.assertIsNone(view['cancellation'])
 
     def test_retry_without_end_receipt_recomputes_unfinished_scope(self):
         board = self.board()
         first = self.submit(board, kind='worktree', create_macro={'title':'Retry end','goal':'Work'})
         second = self.submit(board, kind='worktree', request_id='second-end', macroTaskId=first['macroTaskId'])
         params = {'macroTaskId':first['macroTaskId'], 'commandId':'lost-end'}
-        seal = board.store.workflow._seal_conclusion
+        seal = board.store.workflow._seal_cancellation
         sealed_runs = []
         def stop_after_one(run_id, work):
             if sealed_runs:
                 raise RuntimeError('service loss')
             sealed_runs.append(run_id)
             return seal(run_id, work)
-        with patch.object(board.store.workflow, '_seal_conclusion', side_effect=stop_after_one):
+        with patch.object(board.store.workflow, '_seal_cancellation', side_effect=stop_after_one):
             with self.assertRaises(RuntimeError):
                 board.store.workflow.end_macro_task(params, console_authority={'sessionId':'browser'})
-        self.assertEqual(board.call('workflow_get', {'runId':sealed_runs[0]})['state'], 'concluded')
+        self.assertEqual(board.call('workflow_get', {'runId':sealed_runs[0]})['state'], 'cancelled')
         late = self.submit(board, kind='worktree', request_id='later-end', macroTaskId=first['macroTaskId'])
         result = self.control(board, 'end', first['macroTaskId'], 'lost-end')
         self.assertEqual(result, {'macroTaskId': first['macroTaskId'], 'duplicate': False})
         for run in (first, second, late):
-            self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'concluded')
+            self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'cancelled')
 
     def test_end_preserves_delivered_owned_work_below_the_lead(self):
         board = self.board(max_concurrent=4)
@@ -462,17 +488,23 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         self.finish_owned(board, failed, worker='w3', runner_status='failed', seal=False)
         self.finish_owned(board, cancelled, worker='w4', runner_status='cancelled', seal=False)
         self.finish_turn(board, {'claim':claim}, outcome={
-            'disposition':'waiting','summary':'Wait for owned work','remaining':[], 'decisions':[], 'artifacts':[], 'request':None})
+            'disposition': 'waiting', 'summary': 'Wait for owned work', 'needed': None})
         counts = board.call('workflow_get', {'macroTaskId':lead['macroTaskId']})['counts']
         self.assertEqual(counts['unfinished'], 4)
         self.assertEqual(counts['delivered'], 1)
         result = self.control(board, 'end', lead['macroTaskId'])
         self.assertEqual(result, {'macroTaskId': lead['macroTaskId'], 'duplicate': False})
         self.assertEqual(board.call('workflow_get', {'runId':delivered['runId']})['state'], 'delivered')
-        self.assertEqual(board.call('workflow_get', {'runId':pending['runId']})['state'], 'concluded')
-        self.assertEqual(board.call('workflow_get', {'runId':failed['runId']})['state'], 'concluded')
-        self.assertEqual(board.call('workflow_get', {'runId':cancelled['runId']})['state'], 'concluded')
-        self.assertEqual(board.call('workflow_get', {'runId':lead['runId']})['state'], 'concluded')
+        self.assertEqual(board.call('workflow_get', {'runId':pending['runId']})['state'], 'cancelled')
+        self.assertEqual(board.call('workflow_get', {'runId':failed['runId']})['state'], 'cancelled')
+        self.assertEqual(board.call('workflow_get', {'runId':cancelled['runId']})['state'], 'cancelled')
+        parked = board.call('workflow_get', {'runId': lead['runId']})
+        self.assertEqual(parked['state'], 'interrupted')
+        self.assertIn('continue', parked['actions'])
+        self.continue_run(board, parked)
+        resumed = self.claim(board, run_id=lead['runId'])['claim']
+        reply = board.call('workflow_get', {'runId': delivered['runId'], 'credential': resumed['agentCredential']})
+        self.assertEqual(reply['state'], 'delivered')
 
     def test_recovery_without_receipt_keeps_pause_intent_and_queues_continuation(self):
         board = self.board()
@@ -506,13 +538,13 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
         board = self.board()
         run = self.submit(board, kind='worktree')
         claim = self.claim(board)
-        board.call('workflow_cancel', {'runId':run['runId']})
+        board.call('workflow_interrupt', {'runId':run['runId']})
         self.control(board, 'pause', 'run:'+run['runId'])
         with board.store.db.read() as connection:
             attempt = board.store._attempt_row(connection, claim['claim']['attempt']['attemptId'])
             self.assertEqual(attempt['stop_purpose'], 'pause')
         self.pause_result(board, claim)
-        self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'cancelled')
+        self.assertEqual(board.call('workflow_get', {'runId':run['runId']})['state'], 'interrupted')
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM workflow_continuations WHERE run_id=?', (run['runId'],)).fetchone()[0], 0)
 
@@ -554,14 +586,14 @@ class MacroTaskControlTests(WorkflowTestCase, ConsoleTestCase):
             with patch.object(board.store.workflow, 'END_WAIT_SECONDS', 0):
                 result = self.control(board, 'end', target)
         self.assertEqual(result, {'macroTaskId': target, 'duplicate': False})
-        self.assertIsNone(board.call('workflow_get', {'runId':run['runId']})['hostConclusion'])
+        self.assertIsNone(board.call('workflow_get', {'runId':run['runId']})['cancellation'])
         with board.store.db.read() as connection:
             attempt = board.store._attempt_row(connection, claim['claim']['attempt']['attemptId'])
             self.assertEqual(attempt['cancel_requested_at'], instant)
             self.assertEqual(attempt['stop_purpose'], 'end')
         self.interrupted(board, claim)
         view = board.call('workflow_get', {'runId':run['runId']})
-        self.assertEqual(view['state'], 'cancelled')
+        self.assertEqual(view['state'], 'interrupted')
         self.assertEqual(view['task']['terminationReason'], 'console-stop')
         with board.store.db.read() as connection:
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM workflow_continuations WHERE run_id=?',

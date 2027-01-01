@@ -941,7 +941,7 @@ class ProcessObservationTests(unittest.TestCase):
 
     def test_windows_service_inventory_still_observes_its_lock_files(self):
         foreign = self.root / 'foreign'
-        service = process(123, ['python', '-m', 'hey_my_buddy.blackboard.service.daemon'],
+        service = process(123, ['python', '-m', 'hey_my_buddy.cli.daemon'],
                           files=[foreign / 'board-owner.lock'])
         with (processes(service), patch.object(observation.psutil, 'WINDOWS', True),
               patch.object(observation.psutil, 'MACOS', False)):

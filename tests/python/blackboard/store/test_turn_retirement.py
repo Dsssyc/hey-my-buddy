@@ -23,17 +23,8 @@ from support import BoardTestCase, InProcessBoard
 def attention():
     return {
         "disposition": "attention",
-        "summary": "The input needs review",
-        "remaining": ["Apply the Host's review"],
-        "decisions": [],
-        "artifacts": [],
-        "request": {
-            "summary": "Review the input",
-            "attempted": "Checked the input against the specification",
-            "neededWork": "Choose the intended input",
-            "expectedArtifacts": [],
-            "acceptance": "The intended input is named",
-        },
+        "summary": "Checked the input against the specification. Applying the review is pending.",
+        "needed": "Choose the intended input.",
     }
 
 
@@ -67,8 +58,7 @@ class TurnRetirementTests(WorkflowTestCase):
         lead, claim = self.lead(board)
         owned = self.owned(board, claim)
         self.finish_turn(board, {"claim": claim}, outcome={
-            "disposition": "waiting", "summary": "Waiting for the owned result", "remaining": [],
-            "decisions": [], "artifacts": [], "request": None,
+            "disposition": "waiting", "summary": "Waiting for the owned result", "needed": None,
         })
         workflow = board.store.workflow
         with patch.object(workflow, "_requeue", side_effect=BoardError("SHUTDOWN_UNCONFIRMED", "synthetic stop boundary")):
@@ -84,7 +74,7 @@ class TurnRetirementTests(WorkflowTestCase):
                 "WHERE run_id=? AND kind='lead-wakeup'", (lead["runId"],),
             ).fetchall()
             self.assertEqual(len(wakeups), 1)
-            self.assertEqual(wakeups[0]["state"], "recorded")
+            self.assertEqual(wakeups[0]["state"], "invalidated")
             self.assertEqual(json.loads(wakeups[0]["trigger_event_json"]), request["trigger"])
         board.call("workflow_continue", {
             "runId": lead["runId"], "requestId": request["requestId"], "input": "Review the owned result",
@@ -131,7 +121,7 @@ class TurnRetirementTests(WorkflowTestCase):
         variants = (
             {"version": 1},
             {"disposition": "assistance"},
-            {"request": {**attention()["request"], "suggestedBuddyId": "obsolete"}},
+            {"request": {"suggestedBuddyId": "obsolete"}},
         )
         for index, change in enumerate(variants):
             with self.subTest(change=change):

@@ -85,14 +85,13 @@ def discovery_args() -> list[str]:
 
 
 def execution_args(*, session_id: str, model: str, effort: str, settings_path: str, read_only: bool,
-                   output_schema: dict, full_access: bool = False,
+                   output_schema: dict | None, full_access: bool = False,
                    mcp_config_path: str | None = None, inquiry_tools=(), web_only: bool = False,
                    no_tools: bool = False, snapshot_mcp: bool = False) -> list[str]:
     """The native permission invocation; user configuration sources stay enabled.
 
-    ``output_schema`` is the run's own ending contract and is always explicit:
-    the micro task turn passes the shared worker schema, the read-only call the
-    caller's answer schema. Permission alone selects the native tool posture.
+    Structured-output runs pass their ending schema. A mounted submission tool
+    owns delivery in selection runs.
     """
     args = [*base_args(),
             "--no-session-persistence",
@@ -127,5 +126,6 @@ def execution_args(*, session_id: str, model: str, effort: str, settings_path: s
         args += ["--effort", effort]
     if mcp_config_path is not None and not web_only:
         args += ["--mcp-config", mcp_config_path, "--allowedTools", ",".join(inquiry_tools)]
-    args += ["--json-schema", canonical_json(output_schema)]
+    if output_schema is not None:
+        args += ["--json-schema", canonical_json(output_schema)]
     return args

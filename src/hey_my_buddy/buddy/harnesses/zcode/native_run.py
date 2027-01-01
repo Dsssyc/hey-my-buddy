@@ -34,6 +34,7 @@ import queue
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,9 +47,10 @@ from ....json_codec import canonical_json, decode_strict_json
 from ....private_dirs import ensure_private_dir
 from ....paths import native_path
 from ....private_files import read_bytes
+from ...roles.snapshot_mcp import MCP_READY_NAME
 from ...roles.turn_io import private_json
 from ...roles.attention import AttentionRecorder
-from ..snapshot_mount import snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
+from ..snapshot_mount import selection_delivery, snapshot_coverage_refs, stdio_mcp_entry, stdio_tool_names, verify_mounted_calls
 from ..version import VersionShutdownError, probe_version
 from ..base import BoundSessionServices, ProcessHandle
 from ..input_admission import admission_error
@@ -128,6 +130,9 @@ from ....harness_selection import environment_for
 
 _END_FACTS_FILE = "run-end-facts.json"
 _NATIVE_STDERR_FILE = "native.stderr.log"
+_MCP_READY_TIMEOUT = 10.0
+_MCP_STARTUP_GRACE = 0.5
+_MCP_READY_POLL_INTERVAL = 0.02
 
 
 def _model_settings(snapshot: dict) -> dict:
@@ -556,17 +561,29 @@ class NoToolProtocol:
 
     SESSION_EVENTS = _PRE_ADMITTED_KINDS
 
-    def __init__(self, session_id: str, input_id: str, tools: ZcodeToolFacts | None = None, *,
+    def __init__(self, session_id: str, tools: ZcodeToolFacts | None = None, *, submits_decision: bool = False,
                  on_unknown: Callable[[str], None] = lambda _label: None):
-        self.session_id, self.input_id = session_id, input_id
+        self.session_id = session_id
         self.tools = tools
+        self.submits_decision = submits_decision
         self.on_unknown = on_unknown
-        self.turn_id = None
         self.last_seq = -1
+        self.events = 0
+        self.turn_ids: set[str] = set()
+        self.input_id: str | None = None
+        self.turn_id: str | None = None
         self.completed = False
         self.settled = False
         self.raw_answer = None
-        self.events = 0
+
+    def start_prompt(self, input_id: str) -> None:
+        if self.input_id is not None and not self.settled:
+            raise NativeError("invalid-protocol", "a new no-tool input requires a settled turn")
+        self.input_id = input_id
+        self.turn_id = None
+        self.completed = False
+        self.settled = False
+        self.raw_answer = None
 
     def observe(self, message: dict, _ordinal: int) -> None:
         method, params = message.get("method"), message.get("params")
@@ -597,10 +614,12 @@ class NoToolProtocol:
             if kind in self.SESSION_EVENTS:
                 return
             if kind == "turn.started":
-                if (self.turn_id is not None or data.get("inputId") != self.input_id
-                        or not isinstance(params.get("turnId"), str)):
+                turn_id = params.get("turnId")
+                if (self.input_id is None or self.turn_id is not None or data.get("inputId") != self.input_id
+                        or not isinstance(turn_id, str) or not turn_id or turn_id in self.turn_ids):
                     raise NativeError("wrong-native-turn", "no-tool turn identity differs")
-                self.turn_id = params["turnId"]
+                self.turn_id = turn_id
+                self.turn_ids.add(turn_id)
                 if self.tools is not None:
                     # The trusted root identity comes only from this verified
                     # canonical turn start, never from the observed events.
@@ -618,7 +637,8 @@ class NoToolProtocol:
                 if isinstance(self.raw_answer, str) and len(self.raw_answer.encode()) > 65536:
                     raise NativeError("invalid-native-result", "native answer exceeds the byte limit")
                 if not isinstance(self.raw_answer, str):
-                    self.on_unknown("final-answer-unrecognized")
+                    if not (self.submits_decision and self.raw_answer is None):
+                        self.on_unknown("final-answer-unrecognized")
                     self.raw_answer = None
                 self.completed = True
         elif method == "state.updated":
@@ -884,38 +904,88 @@ def _open_root(connection: NativeConnection, workspace: dict, *, create_params: 
     return connection.call("session/create", {"workspace": workspace, **create_params})
 
 
-def _admit_root_input(connection: NativeConnection, *, snapshot: dict, request: RunRequest,
-                      spec: dict, input_id: str, input_text: str,
-                      previous: str | None, mode: str, require_interactive: bool,
-                      settled: Callable[[], bool], classifier: "_Classifier",
-                      state: _RunState, session: ZcodeSessionProjector | None, on_configured: Callable[[str, dict], None] | None = None,
-                      before_send: Callable[[str], None] | None = None,
-                      after_admit: Callable[[str], None] | None = None) -> tuple[str, dict]:
-    """The one configure/subscribe/send/settlement site of every root session.
+class _McpStartup:
+    """Retain startup facts before the opening RPC confirms the root session."""
 
-    Both carriers spell their differences as parameters: how the session was
-    opened, whether the root must be interactive, what input id and text this
-    round admits, when settlement is proven, and the two carrier-specific
-    moments — binding this round's observers before the input is sent and
-    activating the live channel after the input was admitted. The lifecycle
-    itself — root checks, configuration readback, subscription, admission, the
-    settle pump — exists exactly once here.
-    """
-    session_id = _checked_root_session(snapshot, request.cwd, previous=previous, mode=mode,
-                                       require_interactive=require_interactive)
+    def __init__(self, config_path: str | None):
+        self.marker = native_path(Path(config_path).with_name(MCP_READY_NAME)) if config_path else None
+        self.sessions: dict[str, tuple[float, bool]] = {}
+
+    def observe(self, message: dict, _ordinal: int) -> None:
+        if self.marker is None or message.get("method") != "process/mcpTelemetry":
+            return
+        params = message.get("params")
+        if not isinstance(params, dict) or params.get("kind") != "session_startup":
+            return
+        session_id = params.get("sessionId")
+        if not isinstance(session_id, str) or not session_id:
+            return
+        first_seen, failed = self.sessions.get(session_id, (time.monotonic(), False))
+        count = params.get("failedCount")
+        reports_failure = (type(count) is int and count > 0) or params.get("status") == "failed"
+        self.sessions[session_id] = (first_seen, failed or reports_failure)
+
+    def wait(self, connection: NativeConnection, session_id: str) -> None:
+        if self.marker is None:
+            return
+        execution_end = connection.deadline
+        ready_deadline = time.monotonic() + _MCP_READY_TIMEOUT
+        timeout_message = "the private MCP service did not publish its tools/list readiness marker"
+        failure_message = "ZCode reported MCP startup failure before the private tools were ready"
+        while True:
+            if connection.cancelled.is_set():
+                raise NativeError("cancelled", "the owned ZCode execution was cancelled")
+            if self.marker.is_file():
+                return
+            now = time.monotonic()
+            if now >= execution_end:
+                raise NativeRpcError("timeout", "the owned ZCode execution exceeded its deadline")
+            startup = self.sessions.get(session_id)
+            # The startup notification (even with an unrelated user MCP failure)
+            # can reach this pipe before our private MCP carrier finishes
+            # publishing its marker after flushing tools/list.
+            limit = min(ready_deadline, execution_end)
+            if startup is not None:
+                limit = min(limit, startup[0] + _MCP_STARTUP_GRACE)
+            remaining = limit - now
+            if remaining <= 0:
+                if startup is not None and startup[1]:
+                    raise NativeError("mcp-startup-failed", failure_message)
+                raise NativeError("mcp-ready-timeout", timeout_message)
+            # Reverse-request responses share the readiness limit if native
+            # input is blocked while the connection is pumping.
+            connection.deadline = limit
+            try:
+                connection.pump(wait_seconds=min(remaining, _MCP_READY_POLL_INTERVAL))
+            except NativeRpcError as error:
+                if error.code == "timeout" and limit < execution_end:
+                    if startup is not None and startup[1]:
+                        raise NativeError("mcp-startup-failed", failure_message) from error
+                    raise NativeError("mcp-ready-timeout", timeout_message) from error
+                raise
+            finally:
+                connection.deadline = execution_end
+
+
+def _configure_root(connection: NativeConnection, *, session_id: str, snapshot: dict,
+                    spec: dict, mode: str, classifier: _Classifier, state: _RunState,
+                    on_configured: Callable[[str, dict], None]) -> None:
+    """Configure and subscribe once to the checked root session."""
     if mode == "native-session":
         configure_mode(connection, session_id, state.create_params["mode"])
     resolved = configure_session(connection, snapshot, spec)
-    if on_configured is not None:
-        # The run keeps its buddy facts the moment the native readback
-        # returned them, so a later failure still reports known values and unknown fields.
-        on_configured(session_id, resolved)
+    on_configured(session_id, resolved)
     connection.call("session/subscribe", {"sessionId": session_id,
                                           "deliveryKind": "web-remote-replayable",
                                           "includeSnapshot": False})
     classifier.admitted = True
-    if before_send is not None:
-        before_send(session_id)
+
+
+def _admit_root_input(connection: NativeConnection, *, session_id: str, request: RunRequest,
+                      input_id: str, input_text: str, settled: Callable[[], bool],
+                      state: _RunState, session: ZcodeSessionProjector | None,
+                      after_admit: Callable[[str], None] | None = None) -> None:
+    """Send a new input on the subscribed root and pump through settlement."""
     if session is not None:
         session.record.project(session.start_prompt, session_id, input_id, input_text, request.identity.invocation_id)
     initial = not state.initial_request_attempted
@@ -947,7 +1017,6 @@ def _admit_root_input(connection: NativeConnection, *, snapshot: dict, request: 
         after_admit(session_id)
     while not settled():
         connection.pump()
-    return session_id, resolved
 
 
 def _root_model_activity(message: dict, session_id: str, turn_id: str | None) -> bool:
@@ -1164,7 +1233,7 @@ def _run(request: RunRequest, *, services: Any, no_tool: bool, completion_carrie
             workspace = {"workspacePath": request.cwd, "workspaceKey": request.cwd}
 
             if not completion_carrier:
-                _final_message_rounds(connection=connection, request=request, spawn=spawn,
+                _final_message_rounds(connection=connection, request=request,
                                       workspace=workspace, no_tool=no_tool, facts=facts,
                                       classifier=classifier, state=state, tools=tools,
                                       notify=notify, outcome=outcome, session=session)
@@ -1206,6 +1275,26 @@ def _run(request: RunRequest, *, services: Any, no_tool: bool, completion_carrie
             state.error_text = "the native execution returned invalid or incomplete data"
             outcome.record = None
         finally:
+            if not completion_carrier and outcome.session_id is not None:
+                # Cancellation blocks model input. The close gets a bounded
+                # chance to acknowledge before the owned group is stopped.
+                cancel_flag, close_deadline = connection.cancelled, connection.deadline
+                if state.status != "ok" or cancel.is_set():
+                    connection.cancelled = threading.Event()
+                    connection.deadline = min(close_deadline, time.monotonic() + 1)
+                try:
+                    _close_root_session(connection, outcome.session_id, tools)
+                except ObserverInterrupt:
+                    if state.status == "ok":
+                        state.status, state.reason = "cancelled", "observer-interrupt"
+                        state.observer_stopped = True
+                except (NativeError, ReceiptError) as error:
+                    state.note_drain_error(error)
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, BoardError):
+                    state.note_drain_error(NativeError(
+                        "invalid-protocol", "a native frame could not be recorded during the session close"))
+                finally:
+                    connection.cancelled, connection.deadline = cancel_flag, close_deadline
             explain_terminal = (
                 (lambda msg: tools.explains_terminal_metadata(msg, read=request.permission == "read"))
                 if tools is not None and request.snapshot_query is not None else None
@@ -1240,8 +1329,7 @@ def _run(request: RunRequest, *, services: Any, no_tool: bool, completion_carrie
             except (OSError, ValueError, BoardError):
                 outcome.binding_save_failed = True
         tool_package = None
-        verified_session_calls: frozenset[tuple[str, str]] = frozenset()
-        snapshot_coverage: list[dict] = []
+        mounted = None
         if state.session_opened:
             # A stream is complete only when it was read to its EOF with the owned
             # group confirmed stopped — the same rule for both carriers; anything
@@ -1251,24 +1339,25 @@ def _run(request: RunRequest, *, services: Any, no_tool: bool, completion_carrie
                                    and not tools.close_pending)
             exclude = outcome.evidence.verified_delivery() if outcome.evidence is not None else frozenset()
             if request.snapshot_query is not None:
-                # The mounted snapshot calls are verified against the signed
-                # ledger in both directions only now, after the stream ended:
-                # a mismatch leaves every mounted call unverified for the
-                # publication judge instead of failing the driver.
-                verified_session_calls, snapshot_coverage = verify_mounted_calls(
-                    request.snapshot_query, tools.snapshot_calls, tools.roots)
-            tool_package = tools.finish(stream_complete and snapshot_coverage is not None, exclude_calls=exclude,
-                                        verified_session_calls=verified_session_calls)
+                mounted = verify_mounted_calls(request.snapshot_query, tools.snapshot_calls, tools.roots)
+                stream_complete = stream_complete and mounted is not None
+            tool_package = tools.finish(stream_complete, exclude_calls=exclude,
+                                        verified_session_calls=mounted.keys if mounted is not None else ())
         evidence_refs = _evidence_refs(invocation_root=invocation_root, stderr_path=stderr_path,
                                        state=state, facts=facts, record=outcome.record)
-        if tool_package and tool_package["streamComplete"]:
-            evidence_refs.extend(snapshot_coverage_refs(invocation_root, snapshot_coverage))
-        return _finish_result(request=request, spawn=spawn, state=state, owned_spawn=owned_spawn,
-                              outcome=outcome, completion_carrier=completion_carrier, drained=drained,
-                              evidence_refs=evidence_refs, tool_package=tool_package, facts=facts).model_copy(
-                                  update={"session_record_failure": SessionRecordFailure(**session_record.failure)
-                                          if session_record is not None and session_record.failure is not None
-                                          else request.session_record_failure})
+        if mounted is not None and tool_package["streamComplete"]:
+            evidence_refs.extend(snapshot_coverage_refs(invocation_root, mounted.coverage))
+        result = _finish_result(request=request, spawn=spawn, state=state, owned_spawn=owned_spawn,
+                                outcome=outcome, completion_carrier=completion_carrier, drained=drained,
+                                evidence_refs=evidence_refs, tool_package=tool_package, facts=facts)
+        updates = {"session_record_failure": SessionRecordFailure(**session_record.failure)
+                   if session_record is not None and session_record.failure is not None
+                   else request.session_record_failure}
+        if request.submits_decision:
+            value, completion = selection_delivery(
+                mounted, bool(tool_package and tool_package["streamComplete"] and result.end.status == "ok"))
+            updates.update(value=value, completion_evidence=completion)
+        return result.model_copy(update=updates)
 
 
 #: The native tools the read plane keeps when a mounted snapshot service
@@ -1296,57 +1385,12 @@ def _snapshot_create_params(request: RunRequest) -> dict:
             "mcpServers": [server], "mode": _session_mode()}
 
 
-def _final_message_rounds(*, connection: NativeConnection, request: RunRequest, spawn: _Spawn,
+def _final_message_rounds(*, connection: NativeConnection, request: RunRequest,
                           workspace: dict, no_tool: bool, facts: _RunFacts, classifier: _Classifier,
                           state: _RunState, tools: ZcodeToolFacts,
                           notify: Callable[..., RunFeedback], outcome: _CarrierOutcome,
                           session: ZcodeSessionProjector | None) -> None:
-    """The final-message carrier: fresh root sessions on the one process and
-    total deadline, one per executed observer correction.
-
-    How often a correction is offered — at most once, never for an enum — is
-    the role's rule alone; this loop only executes what a settled feedback
-    asks, under the shared deadline and cancel.
-    """
-    def final_chain(holder: list) -> Callable[[dict, int], None]:
-        def observe(message: dict, ordinal: int) -> None:
-            # Projection precedes classification and every check: a
-            # refused, foreign or child call stays in the evidence
-            # whatever this chain decides, and the retained facts reach
-            # the role before any driver-side protocol check runs.
-            tools.observe(message)
-            _project_session(session, state, message)
-            first_output = False
-            if holder:
-                holder[0].observe(message, ordinal)
-                outcome.attempt_usage.observe(message, holder[0].turn_id)
-                model_activity = _root_model_activity(message, holder[0].session_id, holder[0].turn_id)
-                state.root_model_activity |= model_activity
-                first_output = model_activity and not facts.model_responded
-                if first_output:
-                    facts.model_responded = True
-            explained = request.snapshot_query is not None and tools.explains_tool_frame(
-                message, read=request.permission == "read")
-            changed = explained or classifier.observe(message)
-            if changed or first_output:
-                notify()
-        return observe
-
-    protocol_holder: list = []
-
-    def note_configured(opened_session: str, resolved_spec: dict) -> None:
-        outcome.session_id, outcome.resolved = opened_session, resolved_spec
-        state.configured = True
-
-    def bind_protocol(opened_session: str) -> None:
-        outcome.last_protocol = NoToolProtocol(opened_session, input_id, tools, on_unknown=connection.on_unknown)
-        outcome.attempt_usage = ZcodeAttemptUsage(opened_session, resumed=False)
-        outcome.usage_rounds.append(outcome.attempt_usage)
-        protocol_holder[:] = [outcome.last_protocol]
-        connection.observe = final_chain(protocol_holder)
-        outcome.attempt_usage.capture_baseline(connection)
-
-    input_text = request.input_text
+    """Send format corrections on the root subscription after both settlement events."""
     if request.snapshot_query is not None:
         create_params = _snapshot_create_params(request)
     elif no_tool:
@@ -1354,44 +1398,73 @@ def _final_message_rounds(*, connection: NativeConnection, request: RunRequest, 
                          "mcpServers": [], "offPeakToolEnabled": False,
                          "dynamicWorkflowEnabled": False}
     else:
-        # A read or write permission without a bound service runs the same
-        # final-message carrier over the user's native tools.
         create_params = {"mode": _session_mode(), "mcpServers": []}
     state.create_params = create_params
-    while True:
-        protocol_holder[:] = []
+    startup = _McpStartup(request.snapshot_query.config_path if request.snapshot_query is not None else None)
+    protocol: NoToolProtocol | None = None
+    usage: ZcodeAttemptUsage | None = None
+
+    def note_configured(_session_id: str, resolved_spec: dict) -> None:
+        outcome.resolved = resolved_spec
+        state.configured = True
+
+    def observe(message: dict, ordinal: int) -> None:
+        startup.observe(message, ordinal)
+        tools.observe(message)
+        _project_session(session, state, message)
+        first_output = False
+        if protocol is not None:
+            protocol.observe(message, ordinal)
+            if usage is not None:
+                usage.observe(message, protocol.turn_id)
+            model_activity = _root_model_activity(message, protocol.session_id, protocol.turn_id)
+            first_output = model_activity and not facts.model_responded
+            state.root_model_activity |= model_activity
+            facts.model_responded |= model_activity
+        explained = request.snapshot_query is not None and tools.explains_tool_frame(
+            message, read=request.permission == "read")
+        changed = explained or classifier.observe(message)
+        if changed or first_output:
+            notify()
+
+    connection.observe = observe
+    snapshot = _open_root(connection, workspace, create_params=create_params)
+    state.session_opened = True
+    session_id = _checked_root_session(snapshot, request.cwd, previous=None, mode="initial",
+                                       require_interactive=False)
+    outcome.session_id = session_id
+    startup.wait(connection, session_id)
+    protocol = NoToolProtocol(session_id, tools=tools, submits_decision=request.submits_decision,
+                              on_unknown=connection.on_unknown)
+    outcome.last_protocol = protocol
+    _configure_root(connection, session_id=session_id, snapshot=snapshot, spec=buddy_spec(request),
+                    mode="initial", classifier=classifier, state=state, on_configured=note_configured)
+    input_text = request.input_text
+    for round_index in range(3):
+        outcome.final_message_completed = False
+        outcome.raw_answer = outcome.turn_id = None
+        state.completion_ordinal = None
         state.root_model_activity = False
-        connection.observe = final_chain(protocol_holder)
-        snapshot = _open_root(connection, workspace, create_params=create_params)
-        state.session_opened = True
         input_id = "hey-my-buddy-no-tool-" + secrets.token_hex(16)
-        outcome.session_id, outcome.resolved = _admit_root_input(
-            connection, snapshot=snapshot, request=request, spec=buddy_spec(request),
-            input_id=input_id, input_text=input_text,
-            previous=None, mode="initial", require_interactive=False,
-            settled=lambda: bool(outcome.last_protocol is not None and outcome.last_protocol.settled),
-            classifier=classifier, state=state, session=session,
-            on_configured=note_configured,
-            before_send=lambda opened: bind_protocol(opened))
-        outcome.attempt_usage.capture_final(connection)
-        protocol = outcome.last_protocol
+        protocol.start_prompt(input_id)
+        previous_usage = usage
+        usage = ZcodeAttemptUsage(session_id, resumed=round_index > 0)
+        outcome.attempt_usage = usage
+        outcome.usage_rounds.append(usage)
+        usage.capture_baseline(connection, previous=previous_usage)
+        _admit_root_input(connection, session_id=session_id, request=request,
+                          input_id=input_id, input_text=input_text, settled=lambda: protocol.settled,
+                          state=state, session=session)
+        usage.capture_final(connection)
         state.completion_ordinal = connection.ordinal
-        final_message_completed = bool(protocol and protocol.completed)
-        # The observed answer, count and turn identity are facts of the
-        # settled round: capture them before the close, so a close that
-        # is not acknowledged fails the run without erasing them.
-        outcome.final_message_completed = final_message_completed
+        outcome.final_message_completed = protocol.completed
         outcome.raw_answer = protocol.raw_answer
-        outcome.event_count = protocol.events
         outcome.turn_id = protocol.turn_id
-        _close_root_session(connection, outcome.session_id, tools)
-        state.status = "ok"
         feedback = notify(settled=True, raw=outcome.raw_answer)
-        if feedback.action == "correct":
-            input_text = feedback.input_text
-            classifier.admitted = False
-            continue
-        break
+        if feedback.action != "correct":
+            break
+        input_text = feedback.input_text
+    state.status = "ok"
 
 
 def _micro_task_turn(*, connection: NativeConnection, request: RunRequest, services: SessionServices,
@@ -1405,7 +1478,8 @@ def _micro_task_turn(*, connection: NativeConnection, request: RunRequest, servi
     mode, previous = _continuation_of(request)
     create_params = {"mode": _session_mode(), "mcpServers": list(mount.mcp_servers)}
     state.create_params = create_params
-    snapshot = None
+    startup = _McpStartup(mount.bridge_config_path if mount.mcp_servers else None)
+    connection.observe = startup.observe
     if mode == "native-session":
         outcome.binding_path = native_root / (hashlib.sha256(previous.encode()).hexdigest() + ".json")
         try:
@@ -1419,8 +1493,8 @@ def _micro_task_turn(*, connection: NativeConnection, request: RunRequest, servi
     else:
         snapshot = _open_root(connection, workspace, create_params=create_params)
     state.session_opened = True
-    # The per-run observers exist before the session opens; the session
-    # identity is bound onto them the moment the root is opened.
+    # Worker turn evidence is bound only after the checked session is ready
+    # and configured.
     outcome.projection = ActivityProjection(None)
     outcome.attempt_usage = ZcodeAttemptUsage(None, resumed=mode == "native-session")
     outcome.usage_rounds.append(outcome.attempt_usage)
@@ -1444,6 +1518,7 @@ def _micro_task_turn(*, connection: NativeConnection, request: RunRequest, servi
         state.inquiry = outcome.inquiry_bridge.report()
 
     def observe(message: dict, ordinal: int) -> None:
+        startup.observe(message, ordinal)
         if outcome.evidence is None:
             return
         # Projection precedes everything and keeps every observed
@@ -1519,13 +1594,16 @@ def _micro_task_turn(*, connection: NativeConnection, request: RunRequest, servi
             outcome.inquiry_bridge.activate(opened_session)
 
     try:
-        outcome.session_id, outcome.resolved = _admit_root_input(
-            connection, snapshot=snapshot, request=request, spec=buddy_spec(request),
-            input_id=mount.input_id, input_text=request.input_text,
-            previous=previous, mode=mode, require_interactive=True,
-            settled=lambda: bool(outcome.evidence is not None and outcome.evidence.settled_ordinal),
-            classifier=classifier, state=state, session=session, on_configured=note_configured,
-            before_send=bind_worker_session, after_admit=after_admit)
+        session_id = _checked_root_session(snapshot, request.cwd, previous=previous, mode=mode,
+                                           require_interactive=True)
+        startup.wait(connection, session_id)
+        _configure_root(connection, session_id=session_id, snapshot=snapshot, spec=buddy_spec(request),
+                        mode=mode, classifier=classifier, state=state, on_configured=note_configured)
+        bind_worker_session(session_id)
+        _admit_root_input(connection, session_id=session_id, request=request,
+                          input_id=mount.input_id, input_text=request.input_text,
+                          settled=lambda: bool(outcome.evidence.settled_ordinal),
+                          state=state, session=session, after_admit=after_admit)
     finally:
         # Cleanup RPCs still dispatch root evidence. A real native failure here
         # must reach _run's normal error handling and owned-process shutdown.
@@ -1552,8 +1630,6 @@ def _micro_task_turn(*, connection: NativeConnection, request: RunRequest, servi
     outcome.turn_id = outcome.evidence.turn_id
     state.status = "ok"
     notify(settled=True)
-    # Only the micro task turn is closed here; a final-message loop closes
-    # every session itself, including a corrected one.
     _close_root_session(connection, outcome.session_id, None)
     outcome.record = {"outcome": outcome.verified_outcome, "provenance": None}
     outcome.evidence.close_ordinal = connection.ordinal
@@ -1624,6 +1700,9 @@ def _stop_collection(*, spawn: _Spawn | None, deadline: float, cancel: CancelFla
             spawn.process.stdout.close()
         except OSError:
             pass
+    if outcome.last_protocol is not None:
+        outcome.event_count = outcome.last_protocol.events
+        outcome.turn_id = outcome.last_protocol.turn_id
     if cancel.is_set():
         state.status = "cancelled"
         state.reason = "cancelled"
@@ -1786,10 +1865,10 @@ def _build_result(request: RunRequest, *, spawn, state, owned_spawn, resolved, s
         # the mechanism or erases the verified receipt facts already given.
         if verified_outcome is not None and verified_completion is not None:
             value = RunValue(schema_status="valid",
-                             parsed=_json_package(verified_outcome),
+                             parsed=verified_outcome,
                              correction_count=0)
             completion = CompletionEvidence(stream_end=state.shutdown and drained is True)
-    elif tool_package is not None:
+    elif tool_package is not None and not request.submits_decision:
         # The final-message carrier: the role's schema subset rule is the
         # role's; the driver only reports the raw final message, so the schema
         # status stays unknown rather than naming a check that did not run here.

@@ -19,15 +19,15 @@ import { useHarnessActions } from "./buddies/use-harness-actions";
  * Visited evaluation content stays mounted so selections and profile notifications
  * survive a change of section.
  */
-export function BuddyConfig({ snapshot, editor, api, refresh, active = true, mutationsAvailable = true }: {
+export function BuddyConfig({ snapshot, editor, api, refresh, active = true, mutationsAvailable = true, offlineNodes }: {
   snapshot: Snapshot; editor: Editor; api: ConsoleApi; refresh: () => Promise<Snapshot | null>;
-  active?: boolean; mutationsAvailable?: boolean;
+  active?: boolean; mutationsAvailable?: boolean; offlineNodes?: ReadonlySet<string>;
 }) {
   const hasConfiguredBuddies = snapshot.buddies.some(b => b.enabled) || editor.view.buddies.some(b => b.enabled) || editor.dirty;
   const defaultView = hasConfiguredBuddies ? "models" : "harness";
   const [location, setLocation] = useState<BuddyLocation>(() => buddyLocation(window.location.hash, defaultView) ?? { view: defaultView });
   const [evaluationVisited, setEvaluationVisited] = useState(location.view === "evaluation");
-  const [selectedNode, setSelectedNode] = useState<string>();
+  const [selectedNode, setSelectedNode] = useState<string | undefined>(location.nodeId);
   const nodes = snapshot.executionNodes;
   const selectedNodeId = nodes.length > 1
     ? (nodes.find(node => node.nodeId === selectedNode) ?? nodes.find(node => node.isLocal))?.nodeId : undefined;
@@ -45,7 +45,11 @@ export function BuddyConfig({ snapshot, editor, api, refresh, active = true, mut
   useEffect(() => {
     const changed = () => {
       const next = buddyLocation(window.location.hash, defaultView);
-      if (next) { setLocation(next); if (next.view === "evaluation") setEvaluationVisited(true); }
+      if (next) {
+        setLocation(next);
+        if (next.nodeId) setSelectedNode(next.nodeId);
+        if (next.view === "evaluation") setEvaluationVisited(true);
+      }
     };
     window.addEventListener("hashchange", changed);
     return () => window.removeEventListener("hashchange", changed);
@@ -68,7 +72,8 @@ export function BuddyConfig({ snapshot, editor, api, refresh, active = true, mut
       enabledCountByNode={enabledCountByNode}
       actions={harnessActions} active={active && location.view === "harness"} hidden={location.view !== "harness"} />
     <CatalogView {...shared} editor={editor} api={api} refresh={refresh} mutationsAvailable={mutationsAvailable} actions={harnessActions}
-      nodeId={selectedNodeId} onNodeChange={setSelectedNode} enabledCountByNode={enabledCountByNode}
+      nodeId={selectedNodeId} enabledCountByNode={enabledCountByNode} offlineNodes={offlineNodes}
+      onNodeChange={next => { setSelectedNode(next); if (location.nodeId) navigate({ view: "models", nodeId: next }); }}
       active={active && location.view === "models"} hidden={location.view !== "models"} />
     {location.view === "limits" && <ConcurrencyCoolingView {...shared} api={api} refresh={refresh}
       canWrite={mutationsAvailable && editor.sessionWritable} active={active} />}

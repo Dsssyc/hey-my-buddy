@@ -24,20 +24,20 @@ class HostAttentionTests(WorkflowTestCase):
     def test_attention_ids_actions_and_history_follow_mutations(self):
         attention = self.returned("attention", disposition="attention")
         delivered = self.returned("delivered")
-        concluded = self.returned("concluded")
+        concluded = self.returned("cancelled")
         self.assertEqual(attention["state"], "awaiting-host")
         self.assertTrue(attention["activeRequest"]["requestId"])
-        self.assertEqual(attention["actions"], ["continue", "cancel", "conclude", "get"])
+        self.assertEqual(attention["actions"], ["accept", "continue", "cancel", "get"])
         self.assertEqual(delivered["state"], "delivered")
         self.assertTrue(delivered["finalArtifactId"])
-        self.assertEqual(delivered["actions"], ["accept", "continue", "conclude", "get"])
+        self.assertEqual(delivered["actions"], ["accept", "continue", "cancel", "get"])
         self.assert_history(host=1, review=2)
 
         self.continue_run(self.board_instance, attention)
         self.assert_history(host=0, review=2)
         self.accept_run(self.board_instance, delivered)
         self.assert_history(host=0, review=1)
-        self.board_instance.call("workflow_conclude", {"runId": concluded["runId"],
+        self.board_instance.call("workflow_cancel", {"runId": concluded["runId"],
                                                       "artifactId": concluded["finalArtifactId"],
                                                       "note": "retained fixture conclusion"})
         self.assert_history(host=0, review=0)

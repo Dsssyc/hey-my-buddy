@@ -97,8 +97,7 @@ for (const { locale, language, tasks } of [
       await expandDetailTimeline(page);
       await expect(page.locator("[data-slot=detail-strip] [aria-pressed=true]")).toHaveAccessibleName(new RegExp(zh ? "等待 Lead" : "Waiting for Lead"));
       const request = detail.locator("[data-slot=detail-pane]");
-      await expect(request).toContainText("需要 Lead 决定路径样例的核对范围");
-      await expect(request).toContainText("由 Lead 确定后续核对范围");
+      await expect(request).toContainText("请由 Lead 确定后续核对范围");
       await expectTextUncut(request.locator("h3, dt, dd, p"));
       await expectNoSidewaysScroll(page);
       expect(errors).toEqual({ page: [], console: [] });
@@ -156,10 +155,10 @@ for (const { locale, language, tasks } of [
       expect(updatedResponse.status()).toBe(200);
       const updated = await updatedResponse.json() as MacroTaskTimeline;
       expect(updated.macroTask.counts.unfinished).toBeLessThan(summary.counts.unfinished);
-      expect(updated.rows.filter(item => item.state === "concluded").length)
-        .toBeGreaterThan(timeline.rows.filter(item => item.state === "concluded").length);
-      const concluded = updated.rows.find(item => item.state === "concluded")!;
-      await expect(row(page, concluded.runId)).toHaveAccessibleName(new RegExp(zh ? "已结束" : "Ended"));
+      expect(updated.rows.filter(item => item.state === "cancelled").length)
+        .toBeGreaterThan(timeline.rows.filter(item => item.state === "cancelled").length);
+      const cancelled = updated.rows.find(item => item.state === "cancelled")!;
+      await expect(row(page, cancelled.runId)).toHaveAccessibleName(new RegExp(zh ? "已取消" : "Cancelled"));
       await expectNoSidewaysScroll(page);
       expect(errors.page).toEqual([]);
       expect(errors.console).toEqual([]);

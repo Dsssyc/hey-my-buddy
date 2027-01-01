@@ -105,16 +105,11 @@ class DeletionAdmissionTests(LifecycleTestCase):
             "status": "failed", "result": result, "shutdownConfirmed": True, "exitCode": 1,
             "error": result.get("workspaceSealError", "Private fixture failure"),
         })
-        # A failed run may conclude after cancellation; a scope request stays open
-        # so the resolution action still identifies the exact recorded site.
-        if not conflict:
-            board.call("workflow_cancel", {"runId": run_id})
-        view = self.view(board, run_id)
-        return board, manifest, view
+        return board, manifest, self.view(board, run_id)
 
     def host_write(self, board, view, *, conflict):
         if not conflict:
-            return board.call("workflow_conclude", {
+            return board.call("workflow_cancel", {
                 "runId": view["runId"], "note": "Review this failed execution",
             })
         site = view["workspaceConflicts"][0]

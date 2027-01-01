@@ -13,9 +13,44 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import psutil
+
 import support
 from hey_my_buddy.protocol.owned_process import owned_popen
+from hey_my_buddy.protocol.process_exit import child_exit_code
 from hey_my_buddy.protocol.process_handle import ProcessHandle
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX child exit observation")
+class ChildExitCodeTests(unittest.TestCase):
+    def setUp(self):
+        self.child = self.enterContext(subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ))
+        self.addCleanup(self.reap_child)
+
+    def reap_child(self):
+        if self.child.returncode is None:
+            self.child.kill()
+            self.child.wait(timeout=5)
+
+    def test_stopped_child_stays_alive_and_exits_normally_after_resume(self):
+        child = self.child
+        child.send_signal(signal.SIGSTOP)
+        process = psutil.Process(child.pid)
+        self.assertTrue(support.wait_for(lambda: process.status() == psutil.STATUS_STOPPED, timeout=5))
+        self.assertIsNone(child_exit_code(child.pid))
+        child.send_signal(signal.SIGCONT)
+        child.stdin.close()
+        self.assertTrue(support.wait_for(lambda: child_exit_code(child.pid) == 0, timeout=5))
+        self.assertEqual(child.wait(timeout=5), 0)
+
+    def test_child_killed_by_signal_has_a_negative_exit_code(self):
+        child = self.child
+        child.kill()
+        self.assertTrue(support.wait_for(lambda: child_exit_code(child.pid) == -signal.SIGKILL, timeout=5))
+        self.assertEqual(child.wait(timeout=5), -signal.SIGKILL)
 
 
 class StopSequenceTests(unittest.TestCase):

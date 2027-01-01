@@ -10,7 +10,8 @@ from ..store.db import local_node_id
 SERVICE_FIELDS = ('harness', 'provider', 'model')
 CURRENT_CORRESPONDENCES = """SELECT m.rowid AS correspondence_order,m.* FROM model_correspondences m WHERE m.rowid=(
     SELECT MAX(h.rowid) FROM model_correspondences h
-    WHERE h.node_id=m.node_id AND h.harness=m.harness AND h.provider=m.provider AND h.model=m.model)"""
+    WHERE h.node_id=m.node_id AND h.harness=m.harness AND h.provider=m.provider AND h.model=m.model)
+    AND EXISTS (SELECT 1 FROM execution_nodes n WHERE n.node_id=m.node_id AND n.trust_state='active')"""
 
 
 def current_model(connection, harness, provider, model, *, node_id=None):

@@ -39,8 +39,7 @@ class ZcodeToolRefusalFlowTests(ZcodeFixtureCase):
         self.assertEqual(outcome.status, "ok", outcome.to_report())
         self.assertTrue(outcome.shutdown_confirmed)
         turn = outcome.result["turn"]
-        request = turn["outcome"]["request"]
-        self.assertNotIn("suggestedBuddyId", request)
+        self.assertEqual(set(turn["outcome"]), {"disposition", "summary", "needed"})
         self.assertEqual(turn["provenance"]["toolCallId"], "call-finish-final")
         self.assertEqual(turn["provenance"]["toolResultSuccess"], True)
         self.assertEqual(turn["provenance"]["settlement"], "session-closed")
@@ -120,7 +119,7 @@ class ZcodeToolRefusalFlowTests(ZcodeFixtureCase):
         self.assertEqual(outcome.status, "ok", outcome.to_report())
         self.assertTrue(outcome.shutdown_confirmed)
         turn = outcome.result["turn"]
-        self.assertNotIn("suggestedBuddyId", turn["outcome"]["request"])
+        self.assertEqual(set(turn["outcome"]), {"disposition", "summary", "needed"})
         self.assertEqual(turn["provenance"]["toolCallId"], "call-finish-final")
         self.assertEqual(turn["provenance"]["settlement"], "session-closed")
 

@@ -141,6 +141,8 @@ export function StepStrip({ row, timeline, steps, selected, onStep, nowMs, revea
   </svg> : null;
   const delegationAt = steps.steps[0]?.at ?? null;
   const acceptanceIndex = steps.steps.findIndex(item => item.kind === "acceptance");
+  const acceptanceStep = acceptanceIndex >= 0 ? steps.steps[acceptanceIndex] ?? null : null;
+  const acceptanceAt = wait?.startMs ?? (acceptanceStep !== null && acceptanceStep.at !== null && Number.isFinite(acceptanceStep.at) ? acceptanceStep.at : null);
   const sliceButton = (key: string, index: number, label: string, at: number, mark: ReactNode, itemKey?: string) => {
     const pressed = selected === index && (itemKey
       ? focusedKey === itemKey || step?.pending && focusedKey === null
@@ -159,7 +161,7 @@ export function StepStrip({ row, timeline, steps, selected, onStep, nowMs, revea
   const buddy = step?.span?.routing?.routerBuddy ?? step?.span?.buddy ?? step?.to ?? null;
   const color = buddyColors.get(buddyColorKey(buddy));
   const title = !step ? null : step.kind === "turn" ? t("step.turn", { n: step.turnIndex })
-    : step.kind === "cancel" ? step.events[0] && eventName(step.events[0])
+    : step.kind === "interrupt" ? step.events[0] && eventName(step.events[0])
       : t(`step.${step.kind}`);
   const end = parseTimelineInstant(step?.span?.endAt ?? null) ?? (step?.outcome === "running" ? nowMs : null);
   return <div data-slot="detail-strip" role="group" aria-label={t("strip.label")} onKeyDown={event => {
@@ -223,8 +225,8 @@ export function StepStrip({ row, timeline, steps, selected, onStep, nowMs, revea
                       ? sliceButton(item.key, index, [t("step.handoff"), accessibleBuddyName(modelEffort(item.from), named(item.from)) || t("unknown"), accessibleBuddyName(modelEffort(item.to), named(item.to)) || t("unknown")].join(" · "), x(item.at!),
                         <path d={`M${x(item.at!)} ${middle - 5.5}l5.5 5.5-5.5 5.5-5.5-5.5Z`} className="fill-ink2"/>)
                       : null)}
-                    {acceptanceIndex >= 0 && wait && sliceButton(`settle:${row.runId}`, acceptanceIndex, t("wait.acceptance"), x(wait.startMs),
-                      <WaitingDiamond x={x(wait.startMs)} y={middle} kind="review"/>,
+                    {acceptanceIndex >= 0 && acceptanceAt !== null && sliceButton(`settle:${row.runId}`, acceptanceIndex, t("wait.acceptance"), x(acceptanceAt),
+                      <WaitingDiamond x={x(acceptanceAt)} y={middle} kind="review"/>,
                       `settle:${row.runId}`)}
                   </>)}
                   {input.nowAtEnd && <NowLine x={SLACK + scale.toX(nowMs)!}/>}

@@ -420,18 +420,29 @@ class AcceptanceLifecycleTests(LifecycleTestCase):
             )
         params = {"runId": submitted["runId"],"artifactId":adopted["artifactId"], "note": "the forged record must not smuggle this path"}
         with self.assertRaises(BoardError) as raised:
-            board.call("workflow_conclude", params)
+            board.call("workflow_cancel", params)
         self.assertEqual(raised.exception.code, "WORKSPACE_SCOPE_VIOLATION")
         self.assertEqual(raised.exception.details["paths"], ["smuggled.txt"])
         self.assertTrue(checkout.exists())
-        # Without the forgery the same conclusion seals the real adopted site and
-        # the Host's in-scope work, then reclaims the checkout.
         with board.store.db.write() as connection:
             connection.execute("DELETE FROM workflow_artifacts WHERE artifact_id='art-forged'")
-        (checkout / "smuggled.txt").unlink()
-        concluded = board.call("workflow_conclude", params)
-        self.assertEqual(concluded["state"], "concluded")
-        self.assertTrue(concluded["reclaim"]["removed"], concluded["reclaim"])
+        opened = self.view(board, submitted["runId"])
+        conflict, = (site for site in opened["workspaceConflicts"] if site["state"] == "open")
+        self.assertEqual(opened["activeRequest"]["requestId"], raised.exception.details["requestId"])
+        self.assertEqual(conflict["blockingPaths"], ["smuggled.txt"])
+        restored = board.call("workflow_continue", {
+            "runId": submitted["runId"], "requestId": opened["activeRequest"]["requestId"],
+            "resolution": "restore", "observedFingerprint": conflict["observedFingerprint"],
+        })
+        self.assertEqual(restored["resolutionState"], "restored")
+        self.assertFalse((checkout / "smuggled.txt").exists())
+        stopped = self.view(board, submitted["runId"])
+        packet = {"runId": submitted["runId"], "note": "Close after restoring the refused path"}
+        if stopped["state"] == "delivered":
+            packet["artifactId"] = stopped["finalArtifactId"]
+        cancelled = board.call("workflow_cancel", packet)
+        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertTrue(cancelled["reclaim"]["removed"], cancelled["reclaim"])
         self.assertFalse(checkout.exists())
 
     def test_accept_refuses_an_unrelated_commit_interval(self):

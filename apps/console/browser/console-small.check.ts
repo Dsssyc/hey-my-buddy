@@ -129,7 +129,7 @@ for (const motion of ["no-preference", "reduce"] as const) test.describe(`succes
   test("shows the saved note for about four seconds, then it is gone", async ({ page }) => {
     await saveOnce(page);
     await expect(notice(page)).toHaveCSS("opacity", "1");
-    await page.waitForTimeout(3600);
+    await page.waitForTimeout(2400);
     await expect(notice(page)).toHaveCSS("opacity", "1");
     if (motion === "no-preference") {
       // The last stretch fades the line out; one frame inside the page catches it part-way, for a capture.

@@ -8,7 +8,7 @@ from ...errors import BoardError
 from ...private_dirs import attempt_root, native_root
 from ...private_files import open_read, read_bytes
 from ...protocol.remote_redaction import RemotePathRedactor, redact_remote_report
-from ...protocol.turn_input import NONE_TURN_INPUT_VERSION
+from ...protocol.turn_input import MANAGED_TURN_INPUT_VERSION, is_fixed_result_turn
 from ...protocol.harness_declarations import HARNESS_DECLARATIONS
 from ...protocol.turn_checkpoint import validated_acp_checkpoint, validated_checkpoint
 from ...protocol.workspace_manifest import record_reference, turn_manifest
@@ -22,13 +22,16 @@ def execution_redactor(material, files):
         harness_paths = json.loads(read_bytes(files / "remote-harness-paths.json"))
     except FileNotFoundError:
         harness_paths = []
-    return RemotePathRedactor(
+    redactor = RemotePathRedactor(
         state_dir=state, node_root=state.parent.parent if state.parent.name == "boards" else files.parent,
-        checkout_root=manifest["checkoutRoot"] if material.get("executionWorkspace") else None,
-        repository_path=manifest["snapshot"]["repositoryPath"] if material.get("executionWorkspace") else None,
+        checkout_root=(claim["task"]["spec"]["cwd"] if turn["version"] == MANAGED_TURN_INPUT_VERSION
+                       else manifest["path"] if is_fixed_result_turn(turn["version"]) else manifest["checkoutRoot"]),
+        repository_path=manifest["snapshot"]["repositoryPath"] if not is_fixed_result_turn(turn["version"]) else None,
         harness_paths=harness_paths,
-        preserve_cwd=manifest["path"] if turn["version"] == NONE_TURN_INPUT_VERSION else None,
     )
+    if "remotePaths" in material:
+        redactor.add_managed_paths(material["remotePaths"])
+    return redactor
 
 
 def interrupted_report(key, row, material, *, files=None):
@@ -38,6 +41,7 @@ def interrupted_report(key, row, material, *, files=None):
         initiator = row["stop_initiator"]
         explicit = row["cancel_reason"]
         reason = ("pause" if row["stop_purpose"] == "pause" else
+                  "node-owner-stop" if initiator == "node-owner" else
                   "deadline" if initiator == "deadline" else
                   explicit if explicit in ("service-stop", "grace-expired", "forced-stop", "unknown-stop") else
                   "console-stop" if initiator == "console" else
@@ -62,7 +66,7 @@ def interrupted_report(key, row, material, *, files=None):
         if "turn" in claim:
             turn = claim["turn"]["input"]
             manifest = turn_manifest(state, turn, node_workspace=material.get("executionWorkspace"))
-            if manifest.get("workspaceId"):
+            if not is_fixed_result_turn(turn["version"]):
                 try:
                     sealed = workspace.seal(state, manifest, key.task_id, key.attempt_id,
                                             **({"portable": True} if material.get("remote") else {}))
@@ -80,7 +84,8 @@ def interrupted_report(key, row, material, *, files=None):
                     if not cancelled:
                         error = partial["workspaceSealError"]
             partial.update(interrupted_native_facts(
-                state, claim["task"]["spec"]["adapter"], key.task_id, key.attempt_id, turn, manifest))
+                state, claim["task"]["spec"]["adapter"], key.task_id, key.attempt_id, turn,
+                {**manifest, "path": claim["task"]["spec"]["cwd"]} if turn["version"] == MANAGED_TURN_INPUT_VERSION else manifest))
     report = {"status": "cancelled" if cancelled else "failed", "result": partial,
             "shutdownConfirmed": True, "artifacts": [], "error": error, "exitCode": row["exit_code"],
               "terminationReason": reason, "logPaths": log_paths}

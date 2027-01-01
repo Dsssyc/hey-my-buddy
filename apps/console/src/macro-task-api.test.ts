@@ -168,6 +168,9 @@ describe("work macro task reads", () => {
       { ...good, observedAt: null }, { ...good, totals: { rows: 6, allRows: 6 } },
       { ...good, truncated: {} }, { ...good, scopeComplete: "yes" }, { ...good, filtered: null },
       { ...good, macroTask: null },
+      { ...good, remoteWorkspaces: undefined },
+      { ...good, remoteWorkspaces: [{ workspaceId: "ws-fixture", nodeId: "node-fixture", nodeAlias: "Fixture",
+        state: "cleaned", createdAt: good.observedAt }] },
     ];
     for (const payload of variants) {
       const api = createApi("/private", vi.fn(async () => new Response(JSON.stringify(payload))) as typeof fetch);
@@ -181,7 +184,7 @@ describe("work macro task reads", () => {
     const { timeline } = await api.macroTaskTimeline("macro-1", {});
     expect(timeline.spans.find(span => span.spanId === "s-r4-e")).toMatchObject({
       expectedSeconds: 1800,
-      reminders: { overdue: true, possiblyStuck: false, lastNativeEventAt: "2026-09-26T08:10:00Z", toolInProgress: true },
+      reminders: { possiblyStuck: false, lastNativeEventAt: "2026-09-26T08:10:00Z", toolInProgress: true },
       inquiries: [],
     });
     expect(timeline.spans.find(span => span.spanId === "s-r2-e1")?.inquiries).toEqual([
@@ -208,7 +211,7 @@ describe("work macro task reads", () => {
       { spanId: execution.spanId, expectedSeconds: 0 },
       { spanId: execution.spanId, expectedSeconds: 1.5 },
       { spanId: execution.spanId, reminders: undefined },
-      { spanId: execution.spanId, reminders: { ...execution.reminders, overdue: "yes" } },
+      { spanId: execution.spanId, reminders: { ...execution.reminders, possiblyStuck: "yes" } },
       { spanId: execution.spanId, reminders: { ...execution.reminders, lastNativeEventAt: undefined } },
       { spanId: execution.spanId, reminders: { ...execution.reminders, lastNativeEventAt: "invalid" } },
       { spanId: execution.spanId, reminders: { ...execution.reminders, toolInProgress: undefined } },
@@ -217,7 +220,7 @@ describe("work macro task reads", () => {
       { spanId: execution.spanId, inquiries: [{ inquiryId: "i", createdAt: "now" }] },
       { spanId: execution.spanId, inquiries: [{ inquiryId: "i", createdAt: "invalid", state: "queued" }] },
       { spanId: queue.spanId, expectedSeconds: undefined },
-      { spanId: queue.spanId, reminders: { overdue: false, possiblyStuck: false, lastNativeEventAt: null, toolInProgress: false } },
+      { spanId: queue.spanId, reminders: { possiblyStuck: false, lastNativeEventAt: null, toolInProgress: false } },
       { spanId: queue.spanId, inquiries: [] },
     ];
     for (const variant of variants) {

@@ -4,6 +4,7 @@ from __future__ import annotations
 from ...errors import BoardError
 from ...protocol.reasons import reason
 from .macro_tasks import group_for_task
+from .workspace_bindings import historical_remote_cwd
 from ..store.db import local_node_id
 
 
@@ -29,8 +30,8 @@ def identity(store, task_id: str, attempt_id: str) -> dict:
             raise BoardError('SESSION_DELETED', 'The session record was deleted',
                              reason=reason('session.deleted'))
         remote = row['node_id'] != local_node_id(connection)
-        preserve_cwd = store._remote_folder_cwd(connection, task_id) if remote else None
-    return {**dict(row), 'group_id': group_id, 'remote': remote, 'preserve_cwd': preserve_cwd}
+        checkout_root = historical_remote_cwd(connection, task_id) if remote else None
+    return {**dict(row), 'group_id': group_id, 'remote': remote, 'checkout_root': checkout_root}
 
 
 def deleting(store, task_id: str, attempt_id: str) -> bool:

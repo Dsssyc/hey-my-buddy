@@ -13,7 +13,7 @@ import math
 
 from ...protocol.turn_input import turn_buddy
 
-NEITHER = frozenset({"service-stop", "console-stop", "transport-error",
+NEITHER = frozenset({"service-stop", "console-stop", "node-owner-stop", "transport-error",
                      "workspace-error", "unknown-stop", "interrupted"})
 PROVIDER_REJECTIONS = frozenset({"overloaded", "quota-exceeded", "rate-limited"})
 NON_ABILITY_PROVIDER_REJECTIONS = PROVIDER_REJECTIONS | {"content-policy"}
@@ -65,21 +65,27 @@ def ended_turns(connection, run_id=None):
                "delivered": row["state"] == "returned" and turn["outcome"]["disposition"] == "completed"}
 
 
-def samples_for_run(connection, run_id):
+def samples_for_run(connection, run_id, *, accepted_only=False):
     """The original read-time sample rule, restricted to the ending micro task."""
-    run = connection.execute(
-        "SELECT r.state,r.final_attempt_id,c.execution_status FROM workflow_runs r"
-        " LEFT JOIN workflow_host_conclusions c ON c.run_id=r.run_id"
-        " WHERE r.run_id=? AND r.state IN ('accepted','concluded')", (run_id,)
-    ).fetchone()
+    if accepted_only:
+        run = connection.execute(
+            "SELECT state,final_attempt_id,NULL AS execution_status FROM workflow_runs"
+            " WHERE run_id=? AND state='accepted'", (run_id,),
+        ).fetchone()
+    else:
+        run = connection.execute(
+            "SELECT r.state,r.final_attempt_id,c.execution_status FROM workflow_runs r"
+            " LEFT JOIN workflow_cancellations c ON c.run_id=r.run_id"
+            " WHERE r.run_id=? AND r.state IN ('accepted','cancelled')", (run_id,),
+        ).fetchone()
     if run is None:
         return {}
     groups = defaultdict(list)
     for turn in ended_turns(connection, run_id):
         groups[key(turn["buddy"], KIND)].append(turn)
     continuations = list(connection.execute(
-        "SELECT c.created_at,w.turn_index FROM workflow_continuations c"
-        " LEFT JOIN workflow_turns w ON w.turn_id=c.turn_id WHERE c.kind='manual' AND c.run_id=?", (run_id,)))
+        "SELECT w.turn_index FROM workflow_continuations c"
+        " JOIN workflow_turns w ON w.turn_id=c.turn_id WHERE c.kind='manual' AND c.run_id=?", (run_id,)))
     integrations = [json.loads(row[0]) for row in connection.execute(
         "SELECT i.verification_json FROM workflow_integrations i JOIN workflow_runs r"
         " ON r.run_id=i.run_id AND r.final_artifact_id=i.artifact_id WHERE r.run_id=? AND r.state='accepted'"
@@ -92,7 +98,7 @@ def samples_for_run(connection, run_id):
         success = run["state"] == "accepted" and any(
             turn["attempt_id"] == run["final_attempt_id"] for turn in turns)
         deliveries = [turn for turn in turns if turn["delivered"]]
-        if run["execution_status"] == "cancelled" and not deliveries:
+        if run["execution_status"] in ("interrupted", "awaiting-host") and not deliveries:
             continue
         if not success and turns[-1]["category"] != "ability":
             continue
@@ -106,10 +112,7 @@ def samples_for_run(connection, run_id):
         rework = 0
         if deliveries:
             first = deliveries[0]
-            rework = sum(
-                (item["turn_index"] > first["turn_index"] if item["turn_index"] is not None
-                 else time(item["created_at"]) >= time(first["finished_at"]))
-                for item in continuations)
+            rework = sum(item["turn_index"] > first["turn_index"] for item in continuations)
         first_pass = False
         if success:
             integration = integrations[-1]
@@ -188,7 +191,7 @@ def _add_defect(connection, kind, cell):
 
 def defect_kinds(connection, run_id):
     """The kinds whose sample holds this run's accepted delivery; one at most."""
-    return [kind for kind, sample in samples_for_run(connection, run_id).items() if sample["success"]]
+    return [kind for kind, sample in samples_for_run(connection, run_id, accepted_only=True).items() if sample["success"]]
 
 
 def accumulate_defect(connection, fixed_run_id):
@@ -209,8 +212,8 @@ def accumulate_defect(connection, fixed_run_id):
     return kinds
 
 
-def accumulate_overall(connection, run_id):
-    for kind, sample in samples_for_run(connection, run_id).items():
+def accumulate_overall(connection, run_id, *, accepted_only=False):
+    for kind, sample in samples_for_run(connection, run_id, accepted_only=accepted_only).items():
         _add_sample(connection, kind, sample, None)
 
 
@@ -247,7 +250,7 @@ def accumulate_infrastructure(connection, buddy, receipt, finished_at, *, node_i
         (buddy_id, *identity, latest))
 
 def backfill(connection):
-    for row in connection.execute("SELECT run_id FROM workflow_runs WHERE state IN ('accepted','concluded')").fetchall():
+    for row in connection.execute("SELECT run_id FROM workflow_runs WHERE state IN ('accepted','cancelled')").fetchall():
         accumulate_overall(connection, row["run_id"])
     for turn in ended_turns(connection):
         receipt = json.loads(turn["result_json"]) if turn["result_json"] is not None else None

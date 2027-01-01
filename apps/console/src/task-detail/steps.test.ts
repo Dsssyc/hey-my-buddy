@@ -59,23 +59,23 @@ describe("the steps of a micro task", () => {
     expect(defaultStep(result)).toBe(result.steps.length - 1);
   });
 
-  it("gives cancel and takeover their own steps, and a takeover is not a handoff", () => {
+  it("gives interrupt and takeover their own steps, and a takeover is not a handoff", () => {
     const changed = timeline();
-    changed.events.push(event(4, "cancel", at("10:50"), { stopInitiator: "host" }), event(5, "takeover", at("10:55")));
+    changed.events.push(event(4, "interrupt", at("10:50"), { stopInitiator: "host" }), event(5, "takeover", at("10:55")));
     const result = buildSteps(changed, "m1", NOW);
-    expect(kinds(result)).toContain("cancel");
+    expect(kinds(result)).toContain("interrupt");
     expect(kinds(result)).toContain("takeover");
     expect(result.steps.filter(step => step.kind === "handoff")).toHaveLength(1);
   });
 
-  it("collects the integration, the acceptance, the review and the Host's conclusion into the last step", () => {
+  it("collects the integration, the acceptance, the review and the terminal cancellation into the last step", () => {
     const settled = timeline();
-    settled.events.push(event(4, "integrate", at("11:03")), event(5, "accept", at("11:05")), event(6, "reject", at("11:06")), event(7, "conclude", at("11:07")));
+    settled.events.push(event(4, "integrate", at("11:03")), event(5, "accept", at("11:05")), event(6, "reject", at("11:06")), event(7, "cancel", at("11:07")));
     settled.rows = [row({ state: "accepted", acceptedAt: at("11:05") })];
     const result = buildSteps(settled, "m1", NOW);
     const acceptance = result.steps.at(-1)!;
     expect(acceptance.kind).toBe("acceptance");
-    expect(acceptance.events.map(item => item.kind)).toEqual(["integrate", "accept", "reject", "conclude"]);
+    expect(acceptance.events.map(item => item.kind)).toEqual(["integrate", "accept", "reject", "cancel"]);
     expect(acceptance.pending).toBe(false);
     // A micro task that is still running has no acceptance to wait for.
     const running = timeline();
@@ -145,14 +145,14 @@ describe("what the steps do not make up", () => {
     expect(buildSteps(route, "m1", NOW).steps.find(step => step.kind === "routing")!.outcome).toBe("unknown");
   });
 
-  it("does not take the registering of an integration for the acceptance: the Host is waited for until it accepts, sends back or concludes", () => {
+  it("does not take the registering of an integration for the acceptance: the Host is waited for until it accepts, sends back or cancels", () => {
     const integrated = timeline();
     integrated.events.push(event(4, "integrate", at("11:03")));
     const waiting = buildSteps(integrated, "m1", NOW).steps.at(-1)!;
     expect(waiting).toMatchObject({ kind: "acceptance", pending: true });
     expect(waiting.events.map(item => item.kind)).toEqual(["integrate"]);
     expect(waiting.waits.map(wait => [wait.kind, wait.open])).toEqual([["acceptance", true]]);
-    for (const verdict of ["accept", "reject", "conclude"]) {
+    for (const verdict of ["accept", "reject", "cancel"]) {
       const settled = timeline();
       settled.events.push(event(4, "integrate", at("11:03")), event(5, verdict, at("11:05")));
       settled.rows = [row({ state: "accepted", acceptedAt: at("11:05") })];
@@ -186,5 +186,21 @@ describe("what the steps do not make up", () => {
     tied.spans.push(span("q9", "queue", at("10:00"), at("10:01")), span("q8", "queue", null, null));
     expect(() => buildSteps(tied, "m1", NOW)).not.toThrow();
     expect(buildSteps(tied, "m1", NOW).steps.map(step => step.kind)).toEqual(kinds(buildSteps(timeline(), "m1", NOW)));
+  });
+
+  it("retains a historical decision step for unlinked superseded or cancelled Host requests without duplicating linked continuations", () => {
+    for (const state of ["superseded", "cancelled"] as const) {
+      const data = timeline();
+      data.spans = [
+        data.spans[0]!, data.spans[1]!, data.spans[2]!,
+        span("h-unlinked", "host", at("10:30"), at("10:40"), { state, requestId: "req-unlinked" }),
+      ];
+      data.events = [event(1, "dispatch", at("10:00"))];
+      data.rows = [row({ state: state === "cancelled" ? "cancelled" : "accepted" })];
+      const built = buildSteps(data, "m1", NOW);
+      const decisions = built.steps.filter(step => step.kind === "decision" && step.requestId === "req-unlinked");
+      expect(decisions, state).toHaveLength(1);
+      expect(decisions[0]!.waits.map(wait => wait.requestId), state).toEqual(["req-unlinked"]);
+    }
   });
 });

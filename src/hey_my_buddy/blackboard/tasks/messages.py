@@ -85,7 +85,7 @@ def consume(store, selector: dict) -> dict:
         receipt = _receipt(connection, task_id, wait_id)
         if receipt is not None:
             return receipt
-        reminder = reminders.consume(store, connection, task, wait_id)
+        reminder = reminders.consume(connection, task, wait_id)
         if reminder is not None:
             return {'reminder': reminder}
         issue = pending_issue(connection, task_id)
@@ -126,7 +126,9 @@ def observation(store, connection, task) -> dict:
     facts = {'revision': task['revision'], 'state': task['state'],
              'resultAvailable': attempt is not None and bool(attempt['available']),
              'workflowState': workflow['state'] if workflow is not None else None}
-    if workflow is not None and workflow['state'] in ('delivered', 'accepted', 'concluded', 'cancelled', 'failed'):
+    if workflow is not None:
+        facts['workflowActive'] = store.workflow._tree_has_active_or_unconfirmed_work(connection, task['task_id'])
+    if workflow is not None and workflow['state'] in ('delivered', 'accepted', 'cancelled', 'interrupted', 'failed'):
         stop = store.workflow.shutdown_summary(connection, task['task_id'])
         facts['workflowShutdown'] = {key: stop[key] for key in ('selfConfirmed', 'descendantsConfirmed')}
     return facts
@@ -151,13 +153,13 @@ def ready(store, connection, task, *, previous: dict | None, lead_run_id: str, c
         (task['task_id'], cursor, current['revision'], lead_run_id),
     ).fetchone()[0]
     if own_change is not None:
-        # Acceptance/conclusion already required whole-lineage stop. A cancel
+        # Acceptance and terminal cancellation already required whole-lineage stop. An interruption
         # can still gain a later stop proof, independently of the task revision.
         proof = connection.execute(
             "SELECT 1 FROM events WHERE task_id=? AND seq>?"
             " AND kind IN ('execution.shutdown_confirmed','workflow.owned_stop_reported') LIMIT 1",
             (task['task_id'], own_change),
-        ).fetchone() if current['workflowState'] == 'cancelled' and stopped_changed else None
+        ).fetchone() if current['workflowState'] == 'interrupted' and stopped_changed else None
         if proof is None:
             return None
     return connection.execute('SELECT MAX(seq) FROM events WHERE task_id=?', (task['task_id'],)).fetchone()[0]

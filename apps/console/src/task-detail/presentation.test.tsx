@@ -10,9 +10,9 @@ afterEach(cleanup);
 describe("the common step presentation", () => {
   it("puts the title before waits, tabs and content for every kind of step", async () => {
     const recorded = timeline();
-    recorded.events.push(event(4, "takeover", at("10:50")), event(5, "cancel", at("10:55")));
+    recorded.events.push(event(4, "takeover", at("10:50")), event(5, "interrupt", at("10:55")));
     const steps = buildSteps(recorded, "m1", Date.parse(at("11:30"))).steps;
-    expect(new Set(steps.map(step => step.kind))).toEqual(new Set(["delegation", "routing", "turn", "decision", "continue", "handoff", "takeover", "cancel", "acceptance"]));
+    expect(new Set(steps.map(step => step.kind))).toEqual(new Set(["delegation", "routing", "turn", "decision", "continue", "handoff", "takeover", "interrupt", "acceptance"]));
     const f = open({ step: 1, timeline: recorded });
     await ready();
     for (const [index, step] of steps.entries()) {
@@ -53,7 +53,7 @@ describe("the common step presentation", () => {
     const quote = pane().querySelector("blockquote")!;
     expect(within(quote).getByText("需要决定").className).toContain("text-ink3");
     expect(quote.className).toContain("border-l-2");
-    expect(quote.textContent).toContain("已尝试");
+    expect(quote.textContent).toContain("核对");
     expect(quote.querySelector("h2")?.textContent).toBe("需要读取");
     const response = pane().querySelector('[data-slot="workspace-resolution"]')!;
     expect(response.querySelector("[data-streamdown=strong]")?.textContent).toBe("允许");
@@ -66,15 +66,29 @@ describe("the common step presentation", () => {
     expect(pane().querySelector(".text-hand")).toBeNull();
   });
 
-  it("points a returned request to the next step and leaves its body there", async () => {
+  it("shows the full Markdown report for a Git attention turn and its action in the next step", async () => {
     const history = audit();
-    history.turns[0]!.disposition = "assistance";
-    history.turns[0]!.summary = "需要读取样例目录";
-    open({ step: 3, replies: { audit: history } });
+    history.turns[0]!.disposition = "attention";
+    history.turns[0]!.summary = "## 已检查\n\n读取了 `sample/`；还需 Host 决定范围。";
+    history.turns[0]!.needed = "请决定是否扩大范围";
+    const f = open({ step: 3, replies: { audit: history } });
     await ready();
-    expect(pane().textContent).toContain("已向 Host 提交请求，见下一步。");
-    expect(pane().textContent).not.toContain("需要读取样例目录");
+    expect(within(pane()).getByRole("heading", { name: "已检查" })).toBeTruthy();
+    expect(pane().textContent).toContain("读取了 sample/");
+    expect(pane().textContent).not.toContain("请决定是否扩大范围");
+    f.atStep(4);
+    expect(pane().textContent).toContain("核对样例目录后继续");
+    expect(pane().textContent).not.toContain("读取了 sample/");
     expect(pane().textContent).not.toContain(task().task);
+  });
+
+  it("keeps a Worker action visible when the request also records a boundary reason", async () => {
+    const history = audit();
+    history.requests[0]!.reason = { code: "workspace-scope-violation", params: { conflictIds: ["conflict-1"] } };
+    open({ step: 4, replies: { audit: history } });
+    await ready();
+    expect(pane().textContent).toContain("核对样例目录后继续");
+    expect(pane().textContent).toContain("工作区");
   });
 
   it("renders the actual continuation input in its step, and not inside the later turn", async () => {

@@ -13,6 +13,7 @@ from typing import Any
 from ...errors import BoardError
 from ...paths import resolved_path
 from ...protocol.remote_redaction import RemotePathRedactor
+from ...protocol.turn_input import MANAGED_TURN_INPUT_VERSION
 from ...protocol.process_identity import COMMAND_STOP_GRACE_SECONDS
 from ...protocol.process_handle import ProcessHandle, open_logs
 
@@ -52,7 +53,7 @@ class ExecutionContext:
     def cwd(self) -> str:
         """The Worker workspace path, or the directory of a non-Worker execution."""
         turn_input = self.turn_input
-        if turn_input is not None:
+        if turn_input is not None and turn_input["version"] != MANAGED_TURN_INPUT_VERSION:
             from ...protocol.workspace_manifest import turn_manifest
             if self.effective_workspace is None:
                 self.effective_workspace = turn_manifest(Path(self.environment["HMB_STATE_DIR"]), turn_input, node_workspace=self.node_workspace)
@@ -128,7 +129,7 @@ class ReadOnlyStructuredRequest:
 
     cwd: str
     prompt: str
-    output_schema: dict
+    output_schema: dict | None = None
     capture_evidence: bool = False
 
 
@@ -138,7 +139,7 @@ class NoToolStructuredRequest:
 
     cwd: str
     prompt: str
-    output_schema: dict
+    output_schema: dict | None = None
     capture_evidence: bool = False
 
 

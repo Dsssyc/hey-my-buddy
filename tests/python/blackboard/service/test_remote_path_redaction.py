@@ -25,6 +25,7 @@ from hey_my_buddy.buddy.harnesses.inquiry_bridge import InquiryBridge
 from hey_my_buddy.buddy.harnesses.session_record import SessionRecord
 from hey_my_buddy.buddy.node.archive import Archives
 from hey_my_buddy.buddy.node.ledger import Attempt, Ledger, archive_view, stop_view
+from hey_my_buddy.buddy.node.managed_workspaces import ManagedWorkspaces
 from hey_my_buddy.buddy.node.workspace import _materialize, portable_seal
 from hey_my_buddy.buddy.roles.attention import AttentionRecorder
 from hey_my_buddy.buddy.roles.run_execution import _artifacts, _worker_result
@@ -118,7 +119,7 @@ class RemotePathRedactionTests(WorkflowTestCase):
         with archives.open(key, row["archive_sha256"]) as stream:
             archive_bytes = stream.read()
         self.assertNotIn(root.name.encode(), archive_bytes)
-        self.assertIn(str(host).encode() if host.anchor == "/" else host.name.encode(), archive_bytes)
+        self.assertNotIn(host.name.encode(), archive_bytes)
         node_receipt = native_path(files / RECEIPT).read_bytes()
 
         client = Mock()
@@ -160,14 +161,15 @@ class RemotePathRedactionTests(WorkflowTestCase):
             "base": {"kind": "working-tree"}, "integrator": {"role": "host"},
         }, portable_target={"platform": "Linux", "arch": "aarch64"})
         client = Mock()
-        client.call.return_value = {"commits": []}
+        client.call.return_value = {"commits": [], "cacheId": None}
         bundle = self.directory / "isolated-input.bundle"
-        metadata = _bundle(client, key.fact(), original, bundle)
+        metadata = _bundle(client, key.fact(), original, bundle, {"projectLabel": "portable", "title": "Redaction fixture"})
         transfer = self.directory / "isolated-input.tar"
         with tarfile.open(transfer, "w") as archive:
             archive.add(bundle, arcname="workspace.bundle")
         with tarfile.open(transfer) as archive:
-            materialized = _materialize(state, key.attempt_id, metadata, archive, archive.getmember("workspace.bundle"))
+            materialized = _materialize(ManagedWorkspaces(root, ledger, dict), key, state, metadata, archive,
+                                        archive.getmember("workspace.bundle"))
         checkout = Path(materialized["checkoutRoot"])
         bare = materialized["snapshot"]["repositoryPath"]
         (checkout / "output.txt").write_bytes(b"business data\n")
@@ -182,7 +184,7 @@ class RemotePathRedactionTests(WorkflowTestCase):
         log = evidence / "execution.stdout.log"
         native_path(log).write_text(f"git cache {bare} checkout {checkout}\n")
         outcome = {"disposition": "completed", "summary": f"Edited {checkout / 'output.txt'} using {bare}",
-                   "remaining": [], "request": None, "artifacts": [], "decisions": []}
+                   "needed": None}
 
         def deliver(*_):
             output = workspace.seal(state, materialized, key.task_id, key.attempt_id, portable=True)
@@ -357,12 +359,15 @@ class RemotePathRedactionTests(WorkflowTestCase):
             db.execute("UPDATE attempts SET result_json=? WHERE attempt_id=?",
                        (json.dumps(receipt["report"]), key.attempt_id))
         display = SessionRecord(session_record_path(board.directory, group, key.attempt_id), key.attempt_id)
-        display.append(MessageChunk(session_update="agent_message_chunk", content=TextContent(text=str(evidence))))
+        display.append(MessageChunk(session_update="agent_message_chunk",
+                                    content=TextContent(text=f"{evidence} from {host}")))
         display.close()
 
         self._assert_public_surfaces(board, key, root.name)
+        self._assert_public_surfaces(board, key, host.name)
         projected = board.call("task_result", {"runId": key.task_id})["result"]
-        self.assertEqual(projected["reason"]["params"]["cwd"], str(host))
+        self.assertEqual(projected["reason"]["code"], "harness.remote-working-directory-rejected")
+        self.assertNotIn("cwd", projected["reason"]["params"])
         self.assertEqual(projected["harnessAttempts"][0]["harness"]["version"], "0.81.0")
         self.assertEqual(path.read_bytes(), raw)
         with board.store.db.read() as db:

@@ -1,7 +1,6 @@
 """Deterministic in-process native review fixture; never calls a model."""
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 import threading
 import time
@@ -70,17 +69,14 @@ def _answer(document, options, mode):
         # A quota-carrying routing answers with its preferred buddy kept.
         answer["preferredBuddyId"] = preferred
     if mode == "answer_error":
-        return "{not json", None, "invalid"
+        return {"unexpected": True}
     if mode == "answer_extra":
         answer["policyCheck"] = {"hardConstraints": {"harness": "invented"}}
     elif mode == "answer_bad_evidence":
         answer["evidence"] = ["invalid-reference"]
     elif mode == "answer_escape":
         answer["evidence"] = [{"kind": "file", "ref": "../secret"}]
-    valid = mode in ("select_first", "abstain", "abstain_with_evidence", "json_answer", "input_changed")
-    if mode == "json_answer":
-        return json.dumps(answer), None, "valid"
-    return json.dumps(answer), answer, "valid" if valid else "invalid"
+    return answer
 
 
 _END = {"error": ("call-timeout", 1), "protocol_error": ("invalid-native-result", 1),
@@ -96,9 +92,7 @@ def start(harness, context, request, fixture, options):
 
     assert context.turn is None and context.agent_credential is None
     assert context.cwd == request.cwd
-    assert set(request.output_schema["properties"]) in (
-        {"buddyId", "domainNodeId", "taskType", "note", "evidence"},
-        {"buddyId", "domainNodeId", "taskType", "note", "evidence", "preferredBuddyId"})
+    assert request.output_schema is None
     identity = RunIdentity(task_id=context.task_id, attempt_id=context.attempt_id,
                            generation=context.generation, invocation_id=uuid.uuid4().hex)
     private = ensure_private_dir(context_root(context, harness) / ("review-" + identity.invocation_id))
@@ -112,7 +106,6 @@ def start(harness, context, request, fixture, options):
         "taskId": context.task_id, "attemptId": context.attempt_id, "generation": context.generation,
         "invocationId": identity.invocation_id,
         "spec": {key: context.spec[key] for key in ("provider", "model", "effort")},
-        "canCorrect": True,
         "snapshot": context.decision_input["snapshot"],
         "inputSha256": context.decision_input["inputSha256"],
         "readOnlyRequest": {"prompt": request.prompt, "outputSchema": request.output_schema,
@@ -145,7 +138,16 @@ def start(harness, context, request, fixture, options):
         snapshot = context.decision_input["snapshot"]
         frozen = read_snapshot(Path(control["stateDir"]), snapshot["namespace"], snapshot["owner"],
                                snapshot["reference"], round=snapshot["round"])
-        raw, parsed, schema_status = _answer(frozen, options, mode)
+        from hey_my_buddy.errors import BoardError
+        from hey_my_buddy.protocol.router_selection import validate_answer
+
+        try:
+            parsed = validate_answer(_answer(frozen, options, mode), frozen)
+        except BoardError as failure:
+            value = RunValue(schema_status="invalid", rejection_code=failure.code,
+                             rejection_bound=failure.details.get("bound"))
+        else:
+            value = RunValue(schema_status="valid", parsed=parsed, call_id="fixture-submission")
         reason_code, exit_code = _END.get(mode, (None, 0))
         binding = {"harness": harness, "taskId": context.task_id,
                    "attemptId": context.attempt_id, "generation": context.generation}
@@ -157,8 +159,11 @@ def start(harness, context, request, fixture, options):
                 provider=CheckedValue(value=context.spec["provider"]),
                 model=CheckedValue(value=context.spec["model"]), effort=CheckedValue(value=context.spec["effort"]))),
             native_identity=NativeIdentity(session_id="mock-native"),
-            value=None if mode in _END else RunValue(schema_status=schema_status, raw=raw, parsed=parsed),
-            tool_evidence=tool_receipt(binding, 1, state_dir=Path(built_request.private_state.state_dir), native_identity={"sessionId": "mock-native"})["toolEvidence"],
+            value=None if mode in _END else value,
+            tool_evidence=tool_receipt(binding, 0 if value.schema_status == "valid" else 1,
+                                       state_dir=Path(built_request.private_state.state_dir),
+                                       native_identity={"sessionId": "mock-native"},
+                                       decision_submission=value.schema_status == "valid")["toolEvidence"],
             stop_evidence=StopEvidence(native=StopLayer(
                 group_state="unknown" if mode == "no_shutdown" else "gone")),
         )

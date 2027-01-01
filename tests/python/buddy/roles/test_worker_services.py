@@ -46,11 +46,8 @@ class WorkerServicesCase(unittest.TestCase):
 
     @staticmethod
     def outcome(disposition: str) -> dict:
-        request = None if disposition in ("completed", "waiting") else {
-            "summary": "help", "attempted": "tried", "neededWork": "decide",
-            "expectedArtifacts": [], "acceptance": "decided"}
-        return {"disposition": disposition, "summary": "fixture", "remaining": [], "decisions": [],
-                "artifacts": [], "request": request}
+        needed = None if disposition in ("completed", "waiting") else "Host must decide"
+        return {"disposition": disposition, "summary": "fixture", "needed": needed}
 
     def call(self, name: str, arguments: object) -> dict:
         result = worker_services.call_session_tool(name, arguments, self.configuration)
@@ -110,20 +107,6 @@ class NativeAttentionTests(WorkerServicesCase):
 
 
 class MicroTaskPromptTests(unittest.TestCase):
-    def test_scope_reminds_shared_git_ownership_without_rewriting_turn_protocol(self):
-        for resume in ("initial", "reconstructed-new-session", "native-session"):
-            with self.subTest(resume=resume):
-                turn = real_turn_input()
-                turn["resumeMode"] = resume
-                prompt = worker_services.micro_task_prompt("task", turn, "finish")
-                scope = prompt.split("\n\n")[1]
-                self.assertIn("share Git stash, branches and tags", scope)
-                self.assertIn("owner's repository", scope)
-                self.assertIn("do not use git stash", scope)
-                self.assertIn("create, switch, move or delete branches or tags", scope)
-                self.assertIn("leave changes in the workspace", scope)
-                self.assertIn("commit on the current detached HEAD", scope)
-
     def test_waiting_is_offered_only_to_a_lead_turn(self):
         ordinary = worker_services.session_tools()[-1]["inputSchema"]
         lead = worker_services.session_tools(delegation_authority=True)[-1]["inputSchema"]
@@ -140,28 +123,27 @@ class MicroTaskPromptTests(unittest.TestCase):
                 self.assertEqual("waiting" in finish["inputSchema"]["properties"]["disposition"]["enum"],
                                  authorized)
 
-    def test_mcp_finish_description_uses_the_actually_mounted_checkpoint_mode(self):
+    def test_mcp_lists_checkpoint_only_for_its_mounted_mode(self):
         message = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-        guard = "A completed outcome is refused while a Host inquiry is still unanswered."
         for checkpoint in (False, True):
             with self.subTest(checkpoint=checkpoint):
                 names = [tool["name"] for tool in worker_services.session_tools(checkpoint=checkpoint)]
                 response = session_mcp.respond(message, {"toolNames": names})
                 self.assertEqual([tool["name"] for tool in response["result"]["tools"]], names)
-                finish = response["result"]["tools"][-1]
-                self.assertEqual(guard in finish["description"], checkpoint)
+                self.assertEqual("hey_my_buddy_checkpoint" in names, checkpoint)
+                self.assertIn("Correct argument errors", response["result"]["tools"][-1]["description"])
 
     def test_the_prompt_assembles_role_scope_finish_contract_task_and_input_in_order(self):
         turn = real_turn_input()
         prompt = worker_services.micro_task_prompt("task text", turn, "mcp__srv__hey_my_buddy_finish_turn")
         sections = prompt.split("\n\n")
-        self.assertEqual(sections[0] + "\n", resource_path("roles.worker").read_text(encoding="utf-8"))
-        self.assertTrue(sections[1].startswith("This is a Buddy root turn for a micro task."))
-        self.assertIn("obtain one successful receipt from mcp__srv__hey_my_buddy_finish_turn", sections[2])
-        self.assertIn("all six fields: disposition, summary, remaining, decisions, artifacts, request", sections[2])
+        self.assertTrue(prompt.startswith(resource_path("roles.worker").read_text(encoding="utf-8")))
+        self.assertIn("Deliver the structured outcome with mcp__srv__hey_my_buddy_finish_turn", prompt.parts.delivery)
+        self.assertIn("git stash", prompt.parts.delivery)
+        self.assertNotIn("all six fields", prompt.parts.delivery)
         self.assertEqual(sections[-2], "task text")
         self.assertEqual(sections[-1], canonical_json(prompt_input(turn)))
-        self.assertNotIn("Host inquiries arrive cooperatively", prompt, "no inquiry paragraph without both inquiry tools")
+        self.assertNotIn("checkpoint", prompt.parts.delivery)
         self.assertLessEqual(len(prompt.encode()), 64 * 1024)
 
     def test_the_inquiry_paragraph_arrives_only_with_both_fully_qualified_tool_names(self):
@@ -169,35 +151,26 @@ class MicroTaskPromptTests(unittest.TestCase):
                                       "mcp__other__hey_my_buddy_answer_inquiry")
         turn = real_turn_input()
         neither = worker_services.micro_task_prompt("t", turn, finish)
-        self.assertNotIn("Host inquiries arrive cooperatively", neither)
+        self.assertNotIn(checkpoint, neither)
         half = worker_services.micro_task_prompt("t", turn, finish, checkpoint_tool=checkpoint)
-        self.assertNotIn("Host inquiries arrive cooperatively", half)
+        self.assertNotIn(checkpoint, half)
         both = worker_services.micro_task_prompt("t", turn, finish, checkpoint_tool=checkpoint,
                                                answer_tool=answer)
-        self.assertIn(f"call {checkpoint} proactively after completing each step", both)
-        self.assertIn(f"before calling {finish}", both)
-        self.assertIn(f"Answer each listed question with {answer}", both)
-        for instructions in (both, worker_services.CHECKPOINT_DESCRIPTION):
-            self.assertIn("after completing each step", instructions)
-            self.assertIn("before starting a time-consuming check or long-running command", instructions)
-            self.assertIn("No timer-based polling is needed", instructions)
-        self.assertIn("before calling hey_my_buddy_finish_turn", worker_services.CHECKPOINT_DESCRIPTION)
-        # The names are plain arguments: arbitrary identifiers flow through
-        # verbatim, and no harness name appears anywhere in the role's own text
-        # ("review"/"reviewer" are ordinary words of the frozen hints). The
-        # turn input's buddy fact names its own harness, so the check covers
-        # the role text and delivery sections, not the serialized input.
-        head = "\n\n".join(both.split("\n\n")[:-2])
-        for harness_word in ("zcode", "ZCode", "codex", "Claude", "claude", "dsh", "DSH"):
-            self.assertNotIn(harness_word, head)
+        self.assertIn(f"Call {checkpoint} after each step, before lengthy work and before finishing", both)
+        self.assertIn(f"Answer each listed inquiry using {answer} and its exact inquiryId", both)
+        self.assertIn("Pending unanswered inquiries block completion", both)
+        self.assertIn("No timed polling is needed", both)
+        self.assertIn("morePending", worker_services.CHECKPOINT_DESCRIPTION)
+        self.assertNotIn("after each step", worker_services.CHECKPOINT_DESCRIPTION)
+        for harness in ("ZCode", "Codex", "Claude", "DSH", "Antigravity"):
+            self.assertNotIn(harness, both.parts.role + both.parts.delivery)
 
     def test_realtime_tool_manifest_and_prompt_expose_answer_without_checkpoint(self):
         tools = worker_services.session_tools(checkpoint=False)
         self.assertEqual([tool["name"] for tool in tools], ["hey_my_buddy_answer_inquiry", "hey_my_buddy_finish_turn"])
-        self.assertNotIn("A completed outcome is refused while a Host inquiry is still unanswered.", tools[-1]["description"])
         prompt = worker_services.micro_task_prompt("task", real_turn_input(), "finish", answer_tool="answer")
-        self.assertIn("Host inquiries arrive as inputs to this running root turn", prompt)
-        self.assertIn("Unanswered questions do not block finishing", prompt)
+        self.assertIn("Answer live Host inquiries with answer", prompt)
+        self.assertIn("Unanswered inquiries do not block completion", prompt)
         self.assertNotIn("hey_my_buddy_checkpoint", prompt)
 
 
@@ -230,19 +203,19 @@ class RoleBoundaryTests(unittest.TestCase):
         self.assertEqual(harness_free, "False")
         self.assertEqual(callables, "True True")
 
-    def test_the_three_session_tools_carry_the_six_field_contract(self):
+    def test_the_three_session_tools_carry_the_three_field_contract(self):
         tools = {tool["name"]: tool for tool in worker_services.session_tools()}
         self.assertEqual(set(tools), {"hey_my_buddy_checkpoint", "hey_my_buddy_answer_inquiry", "hey_my_buddy_finish_turn"})
         schema = tools["hey_my_buddy_finish_turn"]["inputSchema"]
-        self.assertEqual(schema["required"], ["disposition", "summary", "remaining", "decisions",
-                                              "artifacts", "request"])
+        self.assertEqual(schema["required"], ["disposition", "summary", "needed"])
         self.assertEqual(schema["properties"]["disposition"]["enum"], ["completed", "attention"])
-        request = schema["properties"]["request"]["anyOf"][1]
-        self.assertEqual(set(request["required"]), set(request["properties"]))
-        self.assertNotIn("suggestedBuddyId", request["properties"])
-        self.assertIn("does not dispatch other tasks", tools["hey_my_buddy_finish_turn"]["description"])
-        self.assertIn("A completed outcome is refused while a Host inquiry is still unanswered.",
-                      tools["hey_my_buddy_finish_turn"]["description"])
+        self.assertEqual(schema["properties"]["needed"]["type"], ["string", "null"])
+        self.assertIn("After success, end the turn", tools["hey_my_buddy_finish_turn"]["description"])
+        self.assertNotIn("all six fields", tools["hey_my_buddy_finish_turn"]["description"])
+        wrap_up_tools = worker_services.session_tools(checkpoint=False, inquiry=False)
+        self.assertEqual([tool["name"] for tool in wrap_up_tools], ["hey_my_buddy_finish_turn"])
+        listed = session_mcp.respond({"id": 1, "method": "tools/list"}, {"toolNames": ["hey_my_buddy_finish_turn"]})
+        self.assertEqual([tool["name"] for tool in listed["result"]["tools"]], ["hey_my_buddy_finish_turn"])
 
 
 class FinishBoundaryTests(WorkerServicesCase):
@@ -257,20 +230,20 @@ class FinishBoundaryTests(WorkerServicesCase):
         self.assertEqual(self.envelope(self.call("hey_my_buddy_finish_turn", self.outcome("completed")),
                                        "hey_my_buddy_finish_turn")["reason"], "attention-outstanding")
 
-    def test_waiting_finish_requires_delegation_authority_and_null_request(self):
+    def test_waiting_finish_requires_delegation_authority_and_null_needed(self):
         waiting = self.outcome("waiting")
         refused = self.envelope(self.call("hey_my_buddy_finish_turn", waiting), "hey_my_buddy_finish_turn")
         self.assertEqual(refused["reason"], "invalid-arguments")
         self.configuration["delegationAuthority"] = True
         receipt = self.receipt(self.call("hey_my_buddy_finish_turn", waiting))
         self.assertEqual(receipt["outcome"], waiting)
-        waiting["request"] = self.outcome("attention")["request"]
+        waiting["needed"] = self.outcome("attention")["needed"]
         refused = self.envelope(self.call("hey_my_buddy_finish_turn", waiting), "hey_my_buddy_finish_turn")
         self.assertEqual(refused["reason"], "invalid-arguments")
 
     def test_an_accepted_finish_mints_a_receipt_bound_to_this_attempt_and_input(self):
         receipt = self.receipt(self.call("hey_my_buddy_finish_turn", self.outcome("completed")))
-        self.assertEqual(receipt["version"], 2)
+        self.assertEqual(receipt["version"], 3)
         self.assertEqual(receipt["identity"], IDENTITY)
         self.assertEqual(receipt["inputSha256"], "a" * 64)
         self.assertEqual(receipt["outcome"]["disposition"], "completed")

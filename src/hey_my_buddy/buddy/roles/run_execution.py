@@ -21,7 +21,7 @@ from ...errors import BoardError
 from ...paths import native_path, resolved_path
 from ...json_codec import decode_strict_json
 from ...private_dirs import context_root, native_root, ensure_private_dir, make_temporary_dir
-from ...private_files import open_read, publish_bytes, read_bytes, read_snapshot, read_text
+from ...private_files import open_read, publish_bytes, read_bytes, read_text
 from ...protocol import usage
 from ...protocol.remote_redaction import redact_remote_message
 from ...protocol.owned_process import ProcessCreationEvidence, WorkingDirectoryRejected
@@ -41,8 +41,9 @@ from ..harnesses.run_contract import (
 )
 from ..harnesses.snapshot_mount import mounted_micro_task_coverage, prepare_snapshot_mount
 from . import turn_io, worker_services
-from .run_observers import FastCorrection, MaintenanceCorrection, ReviewObserver, selection_validator, worker_observer
+from .run_observers import MaintenanceCorrection, NoToolObserver, ReviewObserver, worker_observer
 from .run_controller import NATIVE_OPERATIONS
+from .prompts import PromptText
 from .structured_call import (
     _NoToolEvidence, structured_prompt,
 )
@@ -226,6 +227,19 @@ def _snapshot_coverage(result) -> dict | None:
     return None
 
 
+def _selection_result(result: RunResult, payload: dict) -> None:
+    if payload["status"] != "ok" or result.value is None:
+        return
+    value = result.value
+    payload["correctionCount"] = value.correction_count
+    if value.schema_status == "valid":
+        payload.update(decision=value.parsed.value, decisionCallId=value.call_id)
+    elif value.schema_status == "invalid":
+        payload.update(status="error", code=value.rejection_code)
+        if value.rejection_bound is not None:
+            payload["bound"] = value.rejection_bound
+
+
 def _fast_result(result, request: RunRequest, verdict: dict) -> dict:
     from ..harnesses.registry import fast_evidence_is_top_level, run_seam
 
@@ -244,10 +258,12 @@ def _fast_result(result, request: RunRequest, verdict: dict) -> dict:
     payload["usage"] = {"toolCalls": calls,
                         "elapsedMs": verdict["elapsedMs"]}
     if payload["status"] == "ok":
-        raw = result.value.raw if result.value is not None else None
-        payload["rawAnswer"] = raw
-        payload["correctionCount"] = result.value.correction_count if result.value else 0
         payload["nativeEventCount"] = result.native_event_count
+        if request.submits_decision:
+            _selection_result(result, payload)
+        else:
+            payload["rawAnswer"] = result.value.raw if result.value is not None else None
+            payload["correctionCount"] = result.value.correction_count if result.value is not None else 0
     if result.usage is not None:
         payload["tokenUsage"] = usage.normalize_token_usage(result.usage.value)
     top_level = fast_evidence_is_top_level(result.harness)
@@ -321,7 +337,9 @@ def _review_result(result, request: RunRequest, verdict: dict) -> dict:
     coverage = _snapshot_coverage(result)
     if coverage is not None:
         payload["snapshotCoverage"] = coverage
-    if payload["status"] == "ok":
+    if request.submits_decision:
+        _selection_result(result, payload)
+    elif payload["status"] == "ok":
         raw = (result.value.parsed.value if result.value.parsed is not None else result.value.raw
                ) if result.value is not None else None
         payload.update(rawAnswer=raw,
@@ -450,12 +468,12 @@ def worker_request(control: dict, module, *, wrap_up: bool = False):
         raise BoardError("INVALID_ARGUMENT", "the micro task input is not an object")
     identity = {key: turn_input[key] for key in ("taskId", "attemptId", "generation", "turnId")}
     delegation_authority = turn_input.get("context", {}).get("delegationAuthority") is True
-    credential_file = control.get("credentialFile") if delegation_authority else None
-    if delegation_authority and not credential_file:
+    credential_file = control.get("credentialFile") if delegation_authority and not wrap_up else None
+    if delegation_authority and not wrap_up and not credential_file:
         raise BoardError("UNAUTHORIZED", "A Lead turn requires its attempt credential file")
-    inquiry = control.get("inquiry") if isinstance(control.get("inquiry"), dict) else None
+    inquiry = None if wrap_up else (control.get("inquiry") if isinstance(control.get("inquiry"), dict) else None)
     attention_path = Path(control["directory"]) / "attention.json"
-    task_text = read_text(Path(control["taskFile"]))
+    task_text = "" if wrap_up else read_text(Path(control["taskFile"]))
     from ..harnesses.registry import worker_format
     format = worker_format(control["harness"])
     declaration = harness_declaration(control["harness"])
@@ -466,13 +484,14 @@ def worker_request(control: dict, module, *, wrap_up: bool = False):
     prior_sessions = control.get("priorSessions")
     if not isinstance(prior_sessions, list):
         prior_sessions = []
-    mount_prior = (mode == "reconstructed-new-session" and bool(prior_sessions)
+    mount_prior = (not wrap_up and mode == "reconstructed-new-session" and bool(prior_sessions)
                    and not (permission == "web" and not declaration.web_allows_mcp))
     if format is None:
         from ...protocol.live import EXISTING_CAPABILITIES
         checkpoint = EXISTING_CAPABILITIES[control["harness"]].inquiry_delivery == "cooperative-checkpoint"
-        tools = worker_services.session_tools(delegation_authority=delegation_authority, checkpoint=checkpoint,
-                                              prior_sessions=mount_prior)
+        tools = worker_services.session_tools(delegation_authority=delegation_authority,
+                                              checkpoint=checkpoint and not wrap_up,
+                                              prior_sessions=mount_prior, inquiry=not wrap_up)
         binding = module.prepare_services(
             invocation_root=invocation_root, identity=identity, input_sha256=input_hash(turn_input),
             attention_path=attention_path,
@@ -500,19 +519,18 @@ def worker_request(control: dict, module, *, wrap_up: bool = False):
         prompt, schema = format.prompt(task_text, prompt_input, credential_file=credential_file, wrap_up=wrap_up), format.schema
         inquiry_services = None
         dynamic_tools = declaration.session_tool_carrier == "dynamic-tools"
-        carry_codex_prior = dynamic_tools and mode == "native-session" and bool(prior_sessions)
+        carry_codex_prior = not wrap_up and dynamic_tools and mode == "native-session" and bool(prior_sessions)
         if inquiry is not None or mount_prior or carry_codex_prior:
             inquiry_services = module.prepare_inquiry_services(
                 invocation_root=invocation_root, identity=identity, input_sha256=input_hash(turn_input),
                 attention_path=attention_path, inquiry=inquiry, answer_schema=worker_services.ANSWER_SCHEMA,
                 prior_sessions=prior_sessions if mount_prior or carry_codex_prior else None,
                 **({"mount_prior_tools": mount_prior} if dynamic_tools else {}))
-            if inquiry_services.answer_tool:
-                prompt = prompt.appended("delivery", "\nHost questions may arrive as inputs during this running turn. Answer each with "
-                           f"{inquiry_services.answer_tool}, using its exact "
-                           "inquiryId and answer text. Assistant prose does not count as an answer. "
-                           "Questions never open a new turn or extend this turn's deadline.\n")
-            if mount_prior and inquiry_services.prior_session_tools:
+            if not wrap_up and inquiry_services.answer_tool:
+                prompt = prompt.appended("delivery", "\nAnswer live Host inquiries using "
+                                         f"{inquiry_services.answer_tool} and the exact inquiryId. "
+                                         "Questions do not extend the turn.\n")
+            if not wrap_up and mount_prior and inquiry_services.prior_session_tools:
                 guidance = worker_services.prior_session_guidance(inquiry_services.prior_session_tools)
                 prompt = prompt.appended("delivery", "\n" + guidance + "\n")
         services = _native_services(module, inquiry=inquiry_services)
@@ -553,37 +571,27 @@ def _native_services(module, *, inquiry=None):
     return factory(inquiry=inquiry) if factory is not None else None
 
 
-def _mounted_snapshot(control: dict) -> tuple[SnapshotQueryMount | None, object | None]:
-    """Prepare this run's snapshot mount and its protocol-20 selection validator.
-
-    The control's ``snapshot`` reference is the frozen input the service
-    dispatched for this attempt. A routing mount also supplies the frozen
-    document the observer's unified selection validation reads; a maintenance
-    mount keeps the plane's own publisher semantics. No reference means no
-    mount, and the run stays on its existing single-prompt contract.
-    """
+def _mounted_snapshot(control: dict) -> SnapshotQueryMount | None:
+    """Mount the attempt's dispatched frozen input."""
     reference = control.get("snapshot")
     if not isinstance(reference, dict):
-        return None, None
+        return None
     state_dir = Path(control["stateDir"])
     identity = {"taskId": control["taskId"], "attemptId": control["attemptId"],
                 "generation": control["generation"], "invocationId": control["invocationId"]}
-    mount = prepare_snapshot_mount(
+    return prepare_snapshot_mount(
         invocation_root=Path(control["privateRoot"]), state_dir=state_dir, identity=identity,
         input_sha256=control.get("inputSha256", reference["reference"]["sha256"]), snapshot=reference)
-    if reference.get("namespace") != "routing":
-        return mount, None
-    document = read_snapshot(state_dir, reference["namespace"], reference["owner"],
-                             reference["reference"], round=reference.get("round"))
-    return mount, selection_validator(document)
 
 
 def fast_request(control: dict, module):
     """Project one no-tool control file into the frozen request and observer."""
     invocation_root = Path(control["privateRoot"])
     request_values = control["noToolRequest"]
-    base_prompt = structured_prompt(request_values["prompt"], request_values["outputSchema"])
-    snapshot, validator = _mounted_snapshot(control)
+    schema = request_values["outputSchema"]
+    base_prompt = (structured_prompt(request_values["prompt"], schema) if schema is not None
+                   else _selection_input(request_values["prompt"]))
+    snapshot = _mounted_snapshot(control)
     request = RunRequest(
         identity=RunIdentity(task_id=control["taskId"], attempt_id=control["attemptId"],
                              generation=control["generation"], invocation_id=control["invocationId"]),
@@ -595,28 +603,33 @@ def fast_request(control: dict, module):
         private_state=PrivateStatePaths(state_dir=control["stateDir"], invocation_root=str(invocation_root),
                                         native_root=control["nativeRoot"]),
         input_text=base_prompt, permission="none",
-        output_schema=request_values["outputSchema"], capture_evidence=request_values.get("captureEvidence") is True,
+        output_schema=schema, capture_evidence=request_values.get("captureEvidence") is True,
         budget=RunBudget(timeout_seconds=None),
         snapshot_query=snapshot,
     )
-    from ..harnesses.registry import adapter
-    session_preserved = adapter(control["harness"]).same_session_corrections
     if control.get("maintenance"):
+        from ..harnesses.registry import adapter
+        session_preserved = adapter(control["harness"]).same_session_corrections
         publish = _maintenance_publisher.get()
         publisher = (partial(publish, read_coverage=partial(mounted_micro_task_coverage, snapshot))
                      if publish is not None else None)
-        correction = MaintenanceCorrection(request_values["outputSchema"], base_prompt, publisher,
+        correction = MaintenanceCorrection(base_prompt, publisher,
                                            session_preserved=session_preserved)
     else:
-        correction = FastCorrection(request_values["outputSchema"], base_prompt,
-                                    validator=validator, session_preserved=session_preserved)
+        correction = NoToolObserver()
     return request, _native_services(module), correction.observer, correction, base_prompt.parts
+
+
+def _selection_input(prompt: str) -> PromptText:
+    return prompt if isinstance(prompt, PromptText) else PromptText((("task", prompt),))
 
 
 def review_request(control: dict, module):
     values = control["readOnlyRequest"]
-    prompt = structured_prompt(values["prompt"], values["outputSchema"])
-    snapshot, validator = _mounted_snapshot(control)
+    schema = values["outputSchema"]
+    prompt = (structured_prompt(values["prompt"], schema) if schema is not None
+              else _selection_input(values["prompt"]))
+    snapshot = _mounted_snapshot(control)
     request = RunRequest(
         identity=RunIdentity(task_id=control["taskId"], attempt_id=control["attemptId"],
                              generation=control["generation"], invocation_id=control["invocationId"]),
@@ -625,15 +638,11 @@ def review_request(control: dict, module):
         session_record_path=control["sessionRecordPath"],
         private_state=PrivateStatePaths(state_dir=control["stateDir"], invocation_root=control["privateRoot"],
                                         native_root=control["nativeRoot"]),
-        input_text=prompt, output_schema=values["outputSchema"], permission="read",
+        input_text=prompt, output_schema=schema, permission="read",
         budget=RunBudget(timeout_seconds=None),
         capture_evidence=values.get("captureEvidence") is True,
         snapshot_query=snapshot)
-    from ..harnesses.registry import adapter
-    observer = ReviewObserver(values["outputSchema"], prompt,
-                              can_correct=control["canCorrect"],
-                              validator=validator,
-                              session_preserved=adapter(control["harness"]).same_session_corrections)
+    observer = ReviewObserver(validate_tools=snapshot is not None)
     return request, _native_services(module), observer.observer, observer, prompt.parts
 
 
@@ -656,7 +665,7 @@ def profile_request(control: dict, module, *, round_index: int = 0,
         input_text=prompt, output_schema=values["outputSchema"], permission="web",
         budget=RunBudget(timeout_seconds=None),
     )
-    observer = ReviewObserver(values["outputSchema"], prompt, can_correct=False)
+    observer = ReviewObserver(validate_tools=False)
     return request, _native_services(module), observer.observer, observer, prompt.parts
 
 
@@ -760,8 +769,6 @@ def start_fast(module, name: str, context: ExecutionContext, request) -> InlineR
 
 def start_review(name: str, context: ExecutionContext, request) -> InlineRunHandle:
     """Use the same process owner and run seam over the frozen review mirror."""
-    from ..harnesses.registry import adapter
-
     environment = context.environment
     ensure_private_dir(context.directory)
     private = ensure_private_dir(context_root(context, name) / ("review-" + uuid.uuid4().hex))
@@ -773,7 +780,6 @@ def start_review(name: str, context: ExecutionContext, request) -> InlineRunHand
         "cwd": request.cwd,
         "taskId": context.task_id, "attemptId": context.attempt_id, "generation": context.generation,
         "spec": {key: context.spec[key] for key in ("provider", "model", "effort")},
-        "canCorrect": adapter(name).native_resume,
         "readOnlyRequest": {"prompt": request.prompt, "outputSchema": request.output_schema,
                             "captureEvidence": request.capture_evidence},
     }
@@ -781,7 +787,7 @@ def start_review(name: str, context: ExecutionContext, request) -> InlineRunHand
                            generation=context.generation, invocation_id=uuid.uuid4().hex)
     document = context.decision_input or {}
     if "snapshot" in document:
-        control.update(snapshot=document["snapshot"], inputSha256=document["inputSha256"], canCorrect=True)
+        control.update(snapshot=document["snapshot"], inputSha256=document["inputSha256"])
     return _launch(control, context, environment=environment, identity=identity)
 
 

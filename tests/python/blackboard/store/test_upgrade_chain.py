@@ -12,7 +12,8 @@ import unittest
 from unittest import mock
 
 from blackboard.store.upgrade_fixture import (
-    FIXTURE, FIXTURE_ROOT_TOKEN, add_schema45_node_stock, add_schema46_cooling_stock, load_fixture, load_schema36_model_stock, complete_fixture_cleanup,
+    FIXTURE, FIXTURE_ROOT_TOKEN, add_schema45_node_stock, add_schema46_cooling_stock, add_schema52_remote_none_stock,
+    SCHEMA52_REMOTE_PROJECT, SCHEMA52_REMOTE_RUN, load_fixture, load_schema36_model_stock, complete_fixture_cleanup,
 )
 from hey_my_buddy.blackboard.store import schema_30_31, schema_32_33, schema_34_35, schema_35_36, upgrade
 from hey_my_buddy.blackboard.store.db import Database, SCHEMA_VERSION
@@ -217,7 +218,12 @@ class UpgradeChainTests(unittest.TestCase):
                          [{**row, 'node_id': node_id, 'connection_reason': None, 'probe_unknown': 0, 'waiting_reason': None,
                            'waiting_hint_seq': 0}
                           for row in attempts])
+        current_runs = dict(self.db.execute('SELECT run_id,state FROM workflow_runs'))
         for task in tasks:
+            if task['state'] == 'concluded':
+                task['state'] = 'cancelled'
+            elif task['state'] == 'cancelled' and current_runs.get(task['task_id']) in ('interrupted', 'awaiting-host'):
+                task['state'] = 'interrupted'
             if task['queue_reason'] in ('helper-attention', 'awaiting-helpers'):
                 self.assertEqual(self.db.execute('SELECT queue_reason FROM tasks WHERE task_id=?',
                                                  (task['task_id'],)).fetchone()[0], None)
@@ -426,12 +432,29 @@ class UpgradeChainTests(unittest.TestCase):
             step_45(db)
             cooling_stock = add_schema46_cooling_stock(db)
 
+        step_51 = upgrade.STEPS[51]
+
+        def step_with_remote_folder_stock(db):
+            step_51(db)
+            add_schema52_remote_none_stock(db)
+
         with mock.patch.dict(upgrade.STEPS, {
             30: step_with_new_form, 44: step_with_remote_stock, 45: step_with_cooling_stock,
+            51: step_with_remote_folder_stock,
         }):
             self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 30, 'targetSchema': SCHEMA_VERSION})
+        worker_actions = self.db.execute(
+            "SELECT summary,payload_json FROM workflow_requests WHERE summary IS NOT NULL"
+        ).fetchall()
+        self.assertEqual(len(worker_actions), 2)
+        for action, payload in worker_actions:
+            self.assertIn("Review the fixture task", action)
+            self.assertEqual(payload, "{}")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM execution_nodes WHERE is_local=0").fetchone()[0], 1)
         self.assertEqual(tuple(self.db.execute(
-            "SELECT node_name,alias FROM execution_nodes WHERE is_local=0").fetchone()), ("Workshop", None))
+            "SELECT r.standalone_project_id,p.path FROM workflow_runs r JOIN projects p"
+            " ON p.project_id=r.standalone_project_id WHERE r.run_id=?", (SCHEMA52_REMOTE_RUN,),
+        ).fetchone()), (SCHEMA52_REMOTE_PROJECT, None))
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM maintenance_runs').fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM workspace_reservations w JOIN workflow_runs r"
                                         " ON r.run_id=w.holder_task_id WHERE w.state='held'"
@@ -440,7 +463,7 @@ class UpgradeChainTests(unittest.TestCase):
         self.assertEqual({tuple(row) for row in self.db.execute(
             "SELECT node_id,consecutive_rejections,cooling_until,last_rejected_at,updated_at"
             " FROM model_service_cooling WHERE (harness,provider,model)=(?,?,?)", identity,
-        )}, {(node_id, *cooling_state) for node_id in nodes})
+        )}, {(nodes[0], *cooling_state)})
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM cooling_groups").fetchone()[0], 0)
         self.assert_current_structure()
 
@@ -706,7 +729,14 @@ class UpgradeChainTests(unittest.TestCase):
                                          (reader_id,)).fetchone()[0],
                          roots[reader['workspace_id'], reader['manifest_sha256']])
         for table, rows in frozen.items():
-            self.assertEqual([tuple(row) for row in self.db.execute(f'SELECT {frozen_columns[table]} FROM {table} ORDER BY rowid')], rows)
+            columns = frozen_columns[table]
+            if table == 'workflow_host_conclusions':
+                table = 'workflow_cancellations'
+                columns = columns.replace('conclusion_id', 'cancellation_id')
+                columns = columns.replace('execution_status', "CASE execution_status WHEN 'interrupted' THEN 'cancelled' ELSE execution_status END")
+            if table == 'workflow_artifacts':
+                columns = columns.replace('response_kind', "CASE response_kind WHEN 'cancel' THEN 'conclude' ELSE response_kind END")
+            self.assertEqual([tuple(row) for row in self.db.execute(f'SELECT {columns} FROM {table} ORDER BY rowid')], rows)
         self.assert_current_structure()
 
     def test_a_terminal_reservation_without_its_decision_time_aborts_the_upgrade(self):
@@ -727,11 +757,20 @@ class UpgradeChainTests(unittest.TestCase):
         columns = ['rowid', *[r[1] for r in self.db.execute('PRAGMA table_info(tasks)')
                              if r[1] not in removed | {'spec_json', 'input_fingerprint'}]]
         query = 'SELECT ' + ','.join(columns) + ' FROM tasks ORDER BY rowid'
-        before = [tuple(r) for r in self.db.execute(query)]
+        state_index = columns.index('state')
+        state_by_run = dict(self.db.execute('SELECT run_id,state FROM workflow_runs'))
+        expected = []
+        for row in self.db.execute(query):
+            values = list(row)
+            if row['state'] == 'concluded':
+                values[state_index] = 'cancelled'
+            elif row['state'] == 'cancelled' and state_by_run.get(row['task_id']) == 'cancelled':
+                values[state_index] = 'interrupted'
+            expected.append(tuple(values))
         complete_fixture_cleanup(self.db)
         self.assertEqual(preflight(self.state, contract_changed=True)['schema'], 31)
         self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 31, 'targetSchema': SCHEMA_VERSION})
-        self.assertEqual([tuple(r) for r in self.db.execute(query)], before)
+        self.assertEqual([tuple(r) for r in self.db.execute(query)], expected)
         self.assertEqual(tuple(self.db.execute("SELECT spec_json,input_fingerprint FROM tasks"
                                                " WHERE task_id='schema31-maintenance-task'").fetchone()), tuple(stored))
         self.assertTrue(removed.isdisjoint({r[1] for r in self.db.execute('PRAGMA table_info(tasks)')}))
@@ -740,6 +779,18 @@ class UpgradeChainTests(unittest.TestCase):
                           "json_extract(spec_json,'$.decision.document.budget.timeoutSeconds')"
                           " FROM tasks WHERE task_id='schema31-maintenance-task'").fetchone()[:], (310,300,300))
         self.assert_current_structure()
+
+    def test_final_step_failure_rolls_back_every_earlier_step(self):
+        before = list(self.db.iterdump())
+        migrate = upgrade.STEPS[50]
+
+        def failing(db):
+            migrate(db)
+            raise RuntimeError('after-reminder-rebuild')
+
+        with mock.patch.dict(upgrade.STEPS, {50: failing}), self.assertRaisesRegex(RuntimeError, 'after-reminder-rebuild'):
+            upgrade.upgrade_state(self.state)
+        self.assertEqual(list(self.db.iterdump()), before)
 
     def test_second_step_failure_rolls_back_the_entire_chain_and_marker(self):
         before = list(self.db.iterdump())
@@ -878,8 +929,8 @@ class UpgradeChainTests(unittest.TestCase):
         query = f'SELECT rowid,{columns} FROM harness_health ORDER BY rowid'
         previous = [tuple(row) for row in self.db.execute(query)]
         self.assertEqual(len(previous), 4)
-        self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 43, 'targetSchema': 47})
-        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], '47')
+        self.assertEqual(upgrade.upgrade_state(self.state), {'sourceSchema': 43, 'targetSchema': SCHEMA_VERSION})
+        self.assertEqual(self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], str(SCHEMA_VERSION))
         self.assertEqual([tuple(row) for row in self.db.execute(query)], previous)
         self.assert_current_structure()
 

@@ -107,13 +107,29 @@ const executionNodeSchema = executionTargetSchema.extend({
   nodeName: nonblankString, userAlias: nonblankString.nullable(),
   platform: nonblankString, arch: nonblankString, createdAt: dateString, updatedAt: dateString,
   trustState: z.enum(["active", "revoked"]), relayRoute: nonblankString.nullable(),
+  accountScope: z.enum(["shared", "separate"]), peerBoardId: nonblankString.nullable(),
+  bridgeId: nonblankString.nullable(),
 });
 export type ExecutionNode = z.infer<typeof executionNodeSchema>;
-const nodeNetworkSchema = z.strictObject({
-  configured: z.boolean(), state: z.enum(["online", "offline"]),
-  boardId: nonblankString, relayId: nonblankString.nullable(), bridgeUrl: nonblankString.nullable(),
+
+const selectedPathSchema = z.strictObject({
+  kind: nonblankString.nullable(), rttMs: z.number().nonnegative().nullable(),
+  sentBytes: z.number().nonnegative().nullable(), receivedBytes: z.number().nonnegative().nullable(),
 });
-export type NodeNetwork = z.infer<typeof nodeNetworkSchema>;
+export type SelectedPath = z.infer<typeof selectedPathSchema>;
+export const livePeerSchema = z.strictObject({
+  relayId: nonblankString.nullable(), nodeId: nonblankString.nullable(),
+  status: nonblankString.nullable(), routeCount: safeCount, selectedPath: selectedPathSchema.nullable(),
+});
+export type LivePeer = z.infer<typeof livePeerSchema>;
+/** One locally managed personal-mesh Bridge and its live relay peers. */
+export const bridgeViewSchema = z.strictObject({
+  bridgeId: nonblankString, label: z.string().nullable(), configured: z.boolean(),
+  state: z.enum(["online", "offline", "error"]), bridgeUrl: nonblankString.nullable(),
+  relayId: nonblankString.nullable(), seedUrl: nonblankString.nullable(),
+  peers: z.array(livePeerSchema), lastError: nonblankString.nullable(),
+});
+export type BridgeView = z.infer<typeof bridgeViewSchema>;
 
 export type Buddy = {
   nodeId: string;
@@ -249,7 +265,7 @@ type Decision = {
   buddyId: string | null;
   reason: Reason | null;
   note: string | null;
-  evidence?: { kind: "annotation" | "preference" | "file"; ref: string }[] | null;
+  evidence?: { kind: "annotation" | "preference" | "statistics" | "summary" | "modelProfile" | "file"; ref: string }[] | null;
   createdAt: string;
   updatedAt?: string;
   routingMode?: RoutingMode | null;
@@ -271,6 +287,8 @@ export type ProviderRejection = { code: "quota-exceeded" | "rate-limited" | "ove
 
 export const blockingTaskSchema = z.object({ runId: z.string(), title: z.string().nullable(), macroTaskId: z.string().nullable() }).nullable().optional();
 export type BlockingTask = z.infer<typeof blockingTaskSchema>;
+export const CHECKOUT_MODES = ["existing", "worktree", "none", "scratch", "macro"] as const;
+export type Checkout = typeof CHECKOUT_MODES[number];
 
 export type Task = {
   blockingTask?: BlockingTask;
@@ -284,7 +302,7 @@ export type Task = {
   /** The execution the task view's per-attempt facts are about: the one running, and the last one chosen. */
   activeAttemptId?: string | null;
   selectedAttemptId?: string | null;
-  cwd: string;
+  cwd?: string | null;
   revision: number;
   createdAt: string;
   acceptedAt: string | null;
@@ -297,7 +315,7 @@ export type Task = {
   activity?: TaskActivity | null;
   /** Recorded real termination cause when the task view carries it directly. */
   terminationReason?: string | null;
-  stopInitiator?: "host" | "lead" | "console" | "service" | "unknown" | null;
+  stopInitiator?: "host" | "lead" | "console" | "service" | "node-owner" | "unknown" | null;
   graceDeadline?: string | null;
   /** First durable cancellation event for this run, when recorded. */
   cancellation?: { actor: Actor | null; note: string | null } | null;
@@ -308,7 +326,7 @@ export type Task = {
   workflow?: {
     state: string;
     awaitingHost: boolean;
-    checkout?: "none" | "worktree" | "existing";
+    checkout?: Checkout;
     projectKind?: "git" | "folder";
     revision: number;
     requestSummary?: string;
@@ -317,6 +335,11 @@ export type Task = {
     title?: string | null;
     /** The macro task the micro task belongs to; absent for a standalone one, which is its own group. */
     macroTaskId?: string | null;
+    /** Host verbs currently allowed on the micro task (`interrupt` while active, `cancel` once stopped). */
+    actions?: string[];
+    /** Terminal cancellation and interrupt request, when recorded. */
+    cancellation?: { cancellationId: string; executionStatus: string; note: string | null; artifactId: string | null; attemptId: string | null; createdAt: string } | null;
+    interruption?: { eventId: number; note: string | null } | null;
   };
   workflowShutdown?: Shutdown;
   [key: string]: unknown;
@@ -334,11 +357,11 @@ type AttemptReceipt = {
   error?: string | null;
   releaseReason?: Reason | null;
   terminationReason?: string | null;
-  stopInitiator?: "host" | "lead" | "console" | "service" | "unknown" | null;
+  stopInitiator?: "host" | "lead" | "console" | "service" | "node-owner" | "unknown" | null;
   graceDeadline?: string | null;
   /** Native usage of exactly this execution; null or absent means unknown. */
   tokenUsage?: TokenUsage | null;
-  reminders?: { overdue: boolean; possiblyStuck: boolean; lastNativeEventAt: string | null; toolInProgress: boolean };
+  reminders?: { possiblyStuck: boolean; lastNativeEventAt: string | null; toolInProgress: boolean };
 };
 /** Phases the frozen ADR-010 activity projection allows; nothing else claims progress. */
 export type ActivityPhase =
@@ -477,6 +500,17 @@ export type ConsoleAccess = z.infer<typeof consoleAccessSchema>;
 export const reminderSettingsSchema = z.looseObject({ silenceSeconds: z.int().min(1).max(86400), revision: z.int().min(1), updatedAt: dateString });
 export type ReminderSettings = z.infer<typeof reminderSettingsSchema>;
 
+export const autostartStatusSchema = z.strictObject({
+  supported: z.boolean(), enabled: z.boolean(), upToDate: z.boolean(),
+  mechanism: z.enum(["launchd", "windows-run", "systemd-user"]).nullable(),
+  location: z.string().nullable(),
+  reason: z.enum([
+    "source-mode", "non-default-state", "not-installed", "os-disabled", "os-state-unknown", "conflict",
+    "systemd-user-unavailable", "unsupported-platform",
+  ]).nullable(),
+});
+export type AutostartStatus = z.infer<typeof autostartStatusSchema>;
+
 // Only these snapshot fields were checked at the read boundary. The schema
 // validates; the API returns the original representation, including unknowns.
 export const buddyReadSchema = z.custom<Buddy>(value => buddyNodeSchema.safeParse(value).success);
@@ -486,7 +520,7 @@ const buddyNodeSchema = z.object({
 
 export const snapshotReadSchema = z.object({
   csrfToken: z.string(), runtimeIdentity: nonblankString, eventCursor: safeCount, configuration: configurationSchema.nullable(),
-  executionNodes: z.array(executionNodeSchema), nodeNetwork: nodeNetworkSchema,
+  executionNodes: z.array(executionNodeSchema), bridges: z.array(bridgeViewSchema),
   harnessesByNode: z.record(nonblankString, z.array(z.unknown())),
   buddies: z.array(buddyReadSchema), preferences: preferencesSchema,
   models: z.array(modelSchema),

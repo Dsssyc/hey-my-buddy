@@ -61,6 +61,16 @@ NATIVE_NOTIFICATION_METHODS = frozenset({
     "computer-use/operation-event", "v4/telemetry/event", "v4/telemetry/model-request-metrics",
     "v4/conversation/frame", "v4/conversation/contextCompositionChanged",
 })
+#: Non-interactive host queries ZCode's runtime emits unconditionally during
+#: session startup or turn setup even in a no-tool session (bundled official-
+#: plugin MCP auth headers since 0.17.1; reply-language preference read since
+#: 0.18.0). No Host answer exists (ADR-030), so both tool and no-tool runs
+#: refuse them with -32601 and retain unsupported evidence instead of a denied
+#: interaction.
+_UNSUPPORTED_NO_TOOL_REQUESTS = frozenset({
+    "interaction/requestOfficialMcpAuthHeaders",
+    "session/readReplyLanguage",
+})
 
 
 class NativeError(Exception):
@@ -434,6 +444,7 @@ class ZcodeAttemptUsage:
         self.baseline_ids: frozenset[str] = frozenset()
         self.baseline_ready = False
         self.baseline_last: str | None = None
+        self.final_cursor: str | None = None
         self.message_counters: dict | None = None
         self.message_records = 0
         self.message_complete = False
@@ -510,13 +521,18 @@ class ZcodeAttemptUsage:
                 "nativeRecords": len(self.delta_records), "completeness": "partial"}
 
     # -- message boundary reads ---------------------------------------------
-    def capture_baseline(self, connection) -> None:
+    def capture_baseline(self, connection, *, previous: ZcodeAttemptUsage | None = None) -> None:
         """Read the complete pre-model cursor of messages that already existed."""
         page = _message_pages(connection, self.session_id)
         if page is None:
             self.read_incomplete = True
             return
         self.baseline_ids = frozenset(item["info"]["messageId"] for item in page)
+        if previous is not None and previous.final_cursor not in self.baseline_ids:
+            # The previous turn's messages must already be visible. Otherwise
+            # a later read could attribute newly persisted old messages twice.
+            self.read_incomplete = True
+            return
         self.baseline_last = page[-1]["info"]["messageId"] if page else None
         self.baseline_ready = True
 
@@ -541,6 +557,8 @@ class ZcodeAttemptUsage:
                         if item["info"].get("role") == "assistant"
                         and isinstance(item["info"].get("parentMessageId"), str)
                         and item["info"]["parentMessageId"].strip()]
+        if new_messages:
+            self.final_cursor = page[-1]["info"]["messageId"]
         totals = {"input": 0, "output": 0, "reasoning": 0, "read": 0, "write": 0}
         contributing = 0
         usable = True
@@ -583,7 +601,7 @@ class ZcodeAttemptUsage:
 
 
 def combined_usage(rounds: list[ZcodeAttemptUsage]) -> dict | None:
-    """Sum the observed root usage across this run's correction sessions."""
+    """Sum disjoint root usage readings across the attempt's prompt rounds."""
     readings = [round.raw_usage() for round in rounds]
     known = [reading for reading in readings if reading is not None]
     if not known:
@@ -696,7 +714,7 @@ class NativeConnection:
         except (OSError, ValueError):
             raise NativeError("transport-error", "the native app server input closed") from None
 
-    def pump(self) -> None:
+    def pump(self, *, wait_seconds: float = 0.2) -> None:
         """Dispatch feedback after each I/O step, including a call's reply wait.
 
         Reverse requests record facts and finish their same-id refusal before
@@ -704,18 +722,18 @@ class NativeConnection:
         waiting call without bypassing the refusal or the attention recorder.
         """
         try:
-            self._pump()
+            self._pump(wait_seconds)
         finally:
             self.after_pump()
 
-    def _pump(self) -> None:
+    def _pump(self, wait_seconds: float) -> None:
         if self.cancelled.is_set():
             raise NativeError("cancelled", "the owned ZCode execution was cancelled")
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise NativeRpcError("timeout", "the owned ZCode execution exceeded its deadline")
         try:
-            message = self.messages.get(timeout=min(remaining, 0.2))
+            message = self.messages.get(timeout=min(remaining, wait_seconds))
         except queue.Empty:
             return
         if message is None:
@@ -727,11 +745,7 @@ class NativeConnection:
             if message["method"] == "session/requestRuntimePreferences":
                 self.answer_runtime_preferences(message)
                 return
-            if message["method"] == "interaction/requestOfficialMcpAuthHeaders":
-                # ZCode CLI 0.17.1 requests bundled official-plugin MCP auth
-                # headers during session/create even in a no-tool session. No
-                # Host answer exists (ADR-030), so refuse with -32601 and
-                # retain unsupported evidence instead of a denied interaction.
+            if message["method"] in _UNSUPPORTED_NO_TOOL_REQUESTS:
                 self.unsupported_request(message)
                 self.send({"id": message["id"], "error": {"code": -32601, "message": "This host does not support this request"}})
                 return

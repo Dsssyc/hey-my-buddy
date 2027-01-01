@@ -19,9 +19,11 @@ from typing import Any, Callable, Iterable
 from ...paths import is_absolute_path, native_path, resolved_path
 from ...private_dirs import session_record_path
 from ...protocol import activity as activity_module
+from ..tasks.workspace_bindings import historical_remote_cwd, project_historical_paths
 from ..tasks import macro_tasks, micro_task
 from ..tasks import scheduling
 from ...protocol import schemas
+from ...protocol.checkout import uses_remote_managed_directory
 from ...protocol.remote_redaction import redact_remote_report
 from ...protocol.node_control import validate_execution_report
 from ...protocol.input_failure import INPUT_REJECTED, input_failure_view, is_input_too_large, normalize_input_failure
@@ -43,19 +45,19 @@ from .work import autonomous_tasks
 
 #: Documented task transition table. A transition outside this map is rejected.
 TASK_TRANSITIONS: dict[str, frozenset[str]] = {
-    "queued": frozenset({"queued", "running", "cancelling", "cancelled", "reconciliation-needed"}),
+    "queued": frozenset({"queued", "running", "cancelling", "interrupted", "cancelled", "reconciliation-needed"}),
     # ``running -> queued`` is the micro-task yield: a turn returned a structured
     # attention outcome, the attempt stopped with confirmed shutdown and
     # the same logical task waits for the Host instead of pretending to be complete.
     "running": frozenset(
-        {"running", "queued", "cancelling", "completed", "failed", "cancelled", "reconciliation-needed"}
+        {"running", "queued", "cancelling", "completed", "failed", "interrupted", "cancelled", "reconciliation-needed"}
     ),
-    "cancelling": frozenset({"cancelling", "completed", "failed", "cancelled", "reconciliation-needed"}),
-    "reconciliation-needed": frozenset({"reconciliation-needed", "queued", "cancelling", "cancelled", "failed", "completed"}),
-    "completed": frozenset({"completed", "concluded"}),
-    "failed": frozenset({"failed", "queued", "concluded"}),
-    "cancelled": frozenset({"cancelled", "queued", "concluded"}),
-    "concluded": frozenset({"concluded"}),
+    "cancelling": frozenset({"cancelling", "completed", "failed", "interrupted", "cancelled", "reconciliation-needed"}),
+    "reconciliation-needed": frozenset({"reconciliation-needed", "queued", "cancelling", "interrupted", "cancelled", "failed", "completed"}),
+    "completed": frozenset({"completed", "cancelled"}),
+    "failed": frozenset({"failed", "queued", "cancelled"}),
+    "interrupted": frozenset({"interrupted", "queued", "cancelled"}),
+    "cancelled": frozenset({"cancelled"}),
 }
 
 #: Documented attempt transition table.
@@ -115,10 +117,10 @@ def _overlaps(left: str, right: str, path_type=None) -> bool:
 
 
 def _public_result_payload(payload: dict, directory: Path, result_form: str, *, remote=False,
-                           preserve_cwd=None) -> dict:
+                           checkout_root=None) -> dict:
     """Bound service-owned workspace facts in a reply, leaving the receipt intact."""
     if remote:
-        payload = redact_remote_report(payload, preserve_cwd=preserve_cwd)
+        payload = redact_remote_report(payload, checkout_root=checkout_root)
     result = payload.get("result")
     if not isinstance(result, dict):
         return payload
@@ -185,6 +187,87 @@ def _public_result_payload(payload: dict, directory: Path, result_form: str, *, 
     return {**payload, "result": projected}
 
 
+_MODEL_CORRESPONDENCE_DELETE_TRIGGER = """CREATE TRIGGER model_correspondences_delete_latest_only BEFORE DELETE ON model_correspondences
+WHEN NOT EXISTS(SELECT 1 FROM model_correspondences h
+                WHERE h.node_id=OLD.node_id AND h.harness=OLD.harness AND h.provider=OLD.provider
+                  AND h.model=OLD.model AND h.rowid<OLD.rowid)
+    OR EXISTS(SELECT 1 FROM model_correspondences h
+                WHERE h.node_id=OLD.node_id AND h.harness=OLD.harness AND h.provider=OLD.provider
+                  AND h.model=OLD.model AND h.rowid>OLD.rowid)
+BEGIN SELECT RAISE(ABORT, 'model correspondences only delete the latest change of a service'); END"""
+
+_NODE_HISTORY_REFERENCES = (
+    "SELECT 1 FROM attempts WHERE node_id=? LIMIT 1",
+    "SELECT 1 FROM workflow_runs WHERE target_node_id=? LIMIT 1",
+    "SELECT 1 FROM router_dispatches WHERE node_id=? LIMIT 1",
+    "SELECT 1 FROM buddies WHERE node_id=? LIMIT 1",
+    "SELECT 1 FROM model_services WHERE node_id=? LIMIT 1",
+    "SELECT 1 FROM model_correspondences WHERE node_id=? LIMIT 1",
+)
+
+
+def _purge_revoked_node_state(connection: sqlite3.Connection, node_id: str, now: str) -> None:
+    """Delete a revoked node's live configuration while retaining referenced history."""
+    buddy_ids = tuple(row[0] for row in connection.execute(
+        "SELECT buddy_id FROM buddies WHERE node_id=?", (node_id,)))
+    if buddy_ids:
+        marks = ",".join("?" for _ in buddy_ids)
+        connection.execute(
+            f"UPDATE router_settings SET profile_buddy_id=NULL WHERE profile_buddy_id IN ({marks})", buddy_ids)
+        connection.execute(
+            f"UPDATE router_settings SET maintenance_buddy_id=NULL WHERE maintenance_buddy_id IN ({marks})", buddy_ids)
+        removed = connection.execute(
+            f"DELETE FROM router_buddies WHERE buddy_id IN ({marks})", buddy_ids).rowcount
+        if removed:
+            remaining = [row[0] for row in connection.execute(
+                "SELECT buddy_id FROM router_buddies ORDER BY position")]
+            connection.execute("DELETE FROM router_buddies")
+            connection.executemany(
+                "INSERT INTO router_buddies(position,buddy_id) VALUES(?,?)", enumerate(remaining))
+        connection.execute(
+            f"DELETE FROM evaluation_preferences WHERE buddy_id IN ({marks})", buddy_ids)
+    connection.execute("DELETE FROM harness_health WHERE node_id=?", (node_id,))
+    connection.execute("DELETE FROM harness_account_reads WHERE node_id=?", (node_id,))
+    connection.execute("DELETE FROM catalog_current WHERE node_id=?", (node_id,))
+    connection.execute("DELETE FROM buddy_infrastructure_failures WHERE node_id=?", (node_id,))
+    connection.execute(
+        "DELETE FROM buddies WHERE node_id=? AND buddy_id NOT IN ("
+        " SELECT buddy_id FROM profile_runs UNION SELECT buddy_id FROM maintenance_runs)", (node_id,))
+    connection.execute("UPDATE buddies SET enabled=0, alias=NULL WHERE node_id=?", (node_id,))
+    groups = tuple(row[0] for row in connection.execute(
+        "SELECT DISTINCT concurrency_group_id FROM model_services WHERE node_id=?", (node_id,)))
+    connection.execute(
+        "DELETE FROM model_services WHERE node_id=? AND NOT EXISTS ("
+        " SELECT 1 FROM buddies b WHERE b.node_id=model_services.node_id"
+        " AND b.harness=model_services.harness AND b.provider=model_services.provider"
+        " AND b.model=model_services.model)", (node_id,))
+    connection.execute(
+        "DELETE FROM model_service_cooling WHERE node_id=? AND NOT EXISTS ("
+        " SELECT 1 FROM model_services ms WHERE ms.node_id=model_service_cooling.node_id"
+        " AND ms.harness=model_service_cooling.harness AND ms.provider=model_service_cooling.provider"
+        " AND ms.model=model_service_cooling.model)", (node_id,))
+    connection.execute("UPDATE model_services SET cooling_group_id=NULL WHERE node_id=?", (node_id,))
+    connection.execute("DROP TRIGGER model_correspondences_delete_latest_only")
+    try:
+        connection.execute(
+            "DELETE FROM model_correspondences WHERE node_id=? AND NOT EXISTS ("
+            " SELECT 1 FROM model_services ms WHERE ms.node_id=model_correspondences.node_id"
+            " AND ms.harness=model_correspondences.harness AND ms.provider=model_correspondences.provider"
+            " AND ms.model=model_correspondences.model)", (node_id,))
+    finally:
+        connection.execute(_MODEL_CORRESPONDENCE_DELETE_TRIGGER)
+    for group_id in groups:
+        connection.execute(
+            "DELETE FROM concurrency_groups WHERE group_id=?"
+            " AND NOT EXISTS (SELECT 1 FROM model_services WHERE concurrency_group_id=?)",
+            (group_id, group_id))
+    connection.execute(
+        "UPDATE execution_nodes SET trust_state='revoked', alias=NULL, relay_route=NULL, peer_board_id=NULL, bridge_id=NULL,"
+        " updated_at=? WHERE node_id=?", (now, node_id))
+    if all(connection.execute(query, (node_id,)).fetchone() is None for query in _NODE_HISTORY_REFERENCES):
+        connection.execute("DELETE FROM execution_nodes WHERE node_id=?", (node_id,))
+
+
 class BoardStore:
     """Durable facts plus their in-process change notification.
 
@@ -215,6 +298,11 @@ class BoardStore:
         self.on_change = None
         self.on_publish: Callable[[int], None] | None = None
         self.persistence_error: str | None = None
+        # Remote catalog mirror guards: one monotonic generation per node and
+        # the count of in-flight user-level remote catalog writes.
+        self._catalog_lock = threading.RLock()
+        self._catalog_generations: dict[str, int] = {}
+        self._catalog_pending: dict[str, int] = {}
         # The board is the single composition root for durable evaluation and
         # decision state: both wrap this same store (one SQLite file, one event
         # stream) and neither opens a transaction of its own.
@@ -235,6 +323,25 @@ class BoardStore:
 
     def upgrading(self) -> bool:
         return (self.directory / "upgrade.json").exists()
+
+    def catalog_generation(self, node_id: str) -> int:
+        with self._catalog_lock:
+            return self._catalog_generations.get(node_id, 0)
+
+    def begin_catalog_write(self, node_id: str) -> int:
+        with self._catalog_lock:
+            generation = self._catalog_generations.get(node_id, 0) + 1
+            self._catalog_generations[node_id] = generation
+            self._catalog_pending[node_id] = self._catalog_pending.get(node_id, 0) + 1
+            return generation
+
+    def end_catalog_write(self, node_id: str) -> None:
+        with self._catalog_lock:
+            pending = max(0, self._catalog_pending.get(node_id, 0) - 1)
+            if pending:
+                self._catalog_pending[node_id] = pending
+            else:
+                self._catalog_pending.pop(node_id, None)
 
     # -- lifecycle -----------------------------------------------------------
     def initialize(self) -> None:
@@ -363,7 +470,7 @@ class BoardStore:
                     "SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (after, limit)
                 ).fetchall()
                 head_row = connection.execute("SELECT COALESCE(MAX(seq), 0) AS head FROM events").fetchone()
-        events = [self._event_view(row) for row in rows]
+            events = [self._event_view(connection, row) for row in rows]
         cursor = events[-1]["seq"] if events else after
         return {"events": events, "cursor": cursor, "head": int(head_row["head"]), "truncated": len(events) == limit}
 
@@ -406,8 +513,8 @@ class BoardStore:
 
         return time.monotonic()
 
-    def _event_view(self, row: sqlite3.Row) -> dict:
-        payload = json.loads(row["payload_json"])
+    def _event_view(self, connection, row: sqlite3.Row) -> dict:
+        payload = project_historical_paths(connection, row["task_id"], json.loads(row["payload_json"]))
         if row["actor_role"] is not None:
             payload["actor"] = {"role": row["actor_role"], **({"id": row["actor_id"]} if row["actor_id"] is not None else {})}
         return {
@@ -540,12 +647,12 @@ class BoardStore:
         """Public attempt record. The claim capability and nonce verifier never appear."""
         recorded = json.loads(row["result_json"]) if row["result_json"] else {}
         remote = row["node_id"] != local_node_id(connection)
-        preserve_cwd = self._remote_folder_cwd(connection, row["task_id"]) if remote else None
+        checkout_root = historical_remote_cwd(connection, row["task_id"]) if remote else None
         if include_result and row["result_json"] is not None:
             recorded = _public_result_payload(recorded, self.directory, row["result_form"], remote=remote,
-                                              preserve_cwd=preserve_cwd)
+                                              checkout_root=checkout_root)
         elif remote and recorded:
-            recorded = redact_remote_report(recorded, preserve_cwd=preserve_cwd)
+            recorded = redact_remote_report(recorded, checkout_root=checkout_root)
         view = {
             "attemptId": row["attempt_id"],
             "taskId": row["task_id"],
@@ -647,9 +754,9 @@ class BoardStore:
 
     def _decorate(self, connection: sqlite3.Connection, task: sqlite3.Row, *, lineage_result: dict | None = None) -> dict:
         view = self._task_view(task)
-        if task["state"] in ("cancelled", "cancelling"):
-            from ..tasks.cancellation import for_run
-            view["cancellation"] = for_run(connection, task["task_id"])
+        if task["state"] in ("interrupted", "cancelling"):
+            from ..tasks.interruption import for_run
+            view["interruption"] = for_run(connection, task["task_id"])
         attempt = self._selected_attempt(connection, task)
         view["tokenUsage"] = None
         if attempt is not None:
@@ -716,12 +823,11 @@ class BoardStore:
             view["workflow"] = workflow
             view["workflowState"] = workflow["state"]
             view["actions"] = workflow["actions"]
+            view["workflowActive"] = "await" in workflow["actions"]
             view["awaitingHost"] = workflow["awaitingHost"]
-            if (workflow["state"] == "cancelled" or
-                    (workflow["hostConclusion"] is not None and workflow["hostConclusion"]["executionStatus"] == "cancelled")) and "cancellation" not in view:
-                from ..tasks.cancellation import for_run
-                view["cancellation"] = for_run(connection, task["task_id"])
-        return view
+            if workflow["interruption"] is not None:
+                view["interruption"] = workflow["interruption"]
+        return project_historical_paths(connection, task["task_id"], view)
 
     # -- admission -----------------------------------------------------------
     #: An attempt still consumes capacity and appears in drain reporting while its
@@ -765,6 +871,7 @@ class BoardStore:
         return dict(connection.execute(
             "SELECT m.concurrency_group_id,COUNT(*) FROM attempts a JOIN model_services m"
             " ON (a.node_id,a.model_harness,a.model_provider,a.model_model)=(m.node_id,m.harness,m.provider,m.model)"
+            " JOIN execution_nodes n ON n.node_id=m.node_id AND n.trust_state='active'"
             f" WHERE {self.UNRESOLVED_SQL} GROUP BY m.concurrency_group_id"
         ))
 
@@ -775,7 +882,8 @@ class BoardStore:
             for row in connection.execute(
                 "SELECT m.node_id,m.harness,m.provider,m.model,q.group_id,q.name,q.concurrency_limit,"
                 " c.group_id AS cooling_group_id,c.name AS cooling_group_name"
-                " FROM model_services m JOIN concurrency_groups q ON q.group_id=m.concurrency_group_id"
+                " FROM model_services m JOIN execution_nodes n ON n.node_id=m.node_id AND n.trust_state='active'"
+                " JOIN concurrency_groups q ON q.group_id=m.concurrency_group_id"
                 " LEFT JOIN cooling_groups c ON c.group_id=m.cooling_group_id"
             )
         }
@@ -891,7 +999,8 @@ class BoardStore:
         return {"runId": run_id, "title": owner["title"] if owner else None,
                 "macroTaskId": group_for_task(connection, run_id) if owner else None}
 
-    def _admission_blocker(self, connection: sqlite3.Connection, spec: dict, *, exclude_task: str | None = None, node_id=None) -> str | None:
+    def _admission_blocker(self, connection: sqlite3.Connection, spec: dict, *, exclude_task: str | None = None, node_id=None,
+                           checkout: str | None = None) -> str | None:
         """Why this specification cannot start right now, or ``None`` when it can.
 
         Check the node ceiling, shared concurrency group capacity, and workspace overlap in order.
@@ -907,6 +1016,8 @@ class BoardStore:
         model_service = scheduling.model_service(spec)
         if model_service is not None and self._concurrency_group_at_capacity(connection, (node_id, *model_service)):
             return scheduling.REASON_MODEL_CAPACITY
+        if uses_remote_managed_directory(checkout):
+            return None
         return "cwd-overlap" if self._overlapping_claim(connection, spec["cwd"], exclude_task=exclude_task, node_id=node_id) else None
 
     def _node_at_capacity(self, connection, node_id):
@@ -1108,6 +1219,7 @@ class BoardStore:
                                               (run["run_id"],lead["runId"])).fetchone() is None:
                             raise BoardError("FORBIDDEN","The creation key belongs to another Lead's micro task")
                     require_same_execution_target(connection, run, micro_task["targetNodeId"])
+                    self.workflow.require_same_checkout(run, micro_task["executionWorkspace"]["kind"])
                     return {"task": self._decorate(connection, existing), "duplicate": True}
                 if existing["input_fingerprint"] == fingerprint:
                     response = {"task": self._decorate(connection, existing), "duplicate": True}
@@ -1128,7 +1240,10 @@ class BoardStore:
             else:
                 task_id = task_id or str(uuid.uuid4())
                 now = self.now()
-                blocker = self._admission_blocker(connection, spec, node_id=micro_task["targetNodeId"] if micro_task else None)
+                blocker = self._admission_blocker(
+                    connection, spec, node_id=micro_task["targetNodeId"] if micro_task else None,
+                    checkout=micro_task["executionWorkspace"]["kind"] if micro_task else None,
+                )
                 if blocker == "node-revoked":
                     raise BoardError("NODE_REVOKED", "Execution target is not trusted", nodeId=micro_task["targetNodeId"])
                 connection.execute(
@@ -1185,7 +1300,9 @@ class BoardStore:
             from ..tasks.fixes import view as fix_view
             view = {**self._decorate(connection, row), **fix_view(connection, row["task_id"])}
             if "workflow" in view:
-                view["resumeRecovery"] = self.workflow._resume_recovery(connection, row["task_id"])
+                view["resumeRecovery"] = project_historical_paths(
+                    connection, row["task_id"], self.workflow._resume_recovery(connection, row["task_id"]),
+                )
             return {"task": view}
 
     def task_list(self, params: dict) -> dict:
@@ -1285,14 +1402,6 @@ class BoardStore:
             head = self._head_of(connection)
         return {"runs": tasks, "total": int(total), "cursor": head, "nextCursor": next_cursor}
 
-    @staticmethod
-    def _remote_folder_cwd(connection, task_id):
-        row = connection.execute(
-            "SELECT t.cwd FROM tasks t JOIN workflow_runs r ON r.run_id=t.task_id"
-            " WHERE t.task_id=? AND r.checkout='none'", (task_id,)
-        ).fetchone()
-        return row["cwd"] if row is not None else None
-
     def task_result(self, params: dict) -> dict:
         schemas.reject_unknown(params, {"runId", "requestId"}, "task.result")
         with self.db.read() as connection:
@@ -1308,15 +1417,15 @@ class BoardStore:
             # opaque data, even when it contains fields named result or turn.
             remote = attempt["node_id"] != local_node_id(connection)
             payload = _public_result_payload(payload, self.directory, attempt["result_form"], remote=remote,
-                                             preserve_cwd=self._remote_folder_cwd(connection, task["task_id"]) if remote else None)
+                                             checkout_root=historical_remote_cwd(connection, task["task_id"]) if remote else None)
             view["result"] = payload["result"]
             view["resultMeta"] = {key: value for key, value in payload.items() if key != "result"}
             view["attemptId"] = attempt["attempt_id"]
             view["resultDelivered"] = view["result"] is not None
             turn = connection.execute('SELECT input_json,access FROM workflow_turns WHERE attempt_id=?',
                                       (attempt['attempt_id'],)).fetchone()
-            from ...protocol.turn_input import NONE_TURN_INPUT_VERSION
-            if turn is not None and json.loads(turn['input_json'])['version'] == NONE_TURN_INPUT_VERSION:
+            from ...protocol.turn_input import is_fixed_result_turn
+            if turn is not None and is_fixed_result_turn(json.loads(turn['input_json'])['version']):
                 view.update(self.workflow._none_notice(turn['access']))
         return view
 
@@ -1625,7 +1734,9 @@ class BoardStore:
                 # and claims use tasks.cwd (the effective path), never the source cwd
                 # recorded in the immutable spec_json.
                 effective_spec = {**spec, "cwd": task["cwd"]} if task["cwd"] != spec["cwd"] else spec
-                reason = self._admission_blocker(connection, effective_spec, exclude_task=task["task_id"], node_id=node_id)
+                checkout = run["checkout"] if run is not None else None
+                reason = self._admission_blocker(connection, effective_spec, exclude_task=task["task_id"],
+                                                 node_id=node_id, checkout=checkout)
                 if reason is not None:
                     blocker = reason
                     self._set_queue_reason(connection, task, reason)
@@ -1749,18 +1860,15 @@ class BoardStore:
                     ),
                 )
                 connection.execute("UPDATE attempts SET cleanup_pending=1 WHERE attempt_id=?", (attempt_id,))
-                effective_cwd = chosen["cwd"]
-                for kind, values in (("cwd", [effective_cwd]),):
-                    for resource in values:
-                        # (task, resource) is unique, so a retried task re-holds its own
-                        # previously released claim instead of leaving it released.
-                        connection.execute(
-                            "INSERT INTO resource_claims(claim_id, task_id, attempt_id, resource, kind, state, created_at)"
-                            " VALUES(?,?,?,?,?,?,?)"
-                            " ON CONFLICT(task_id, resource) DO UPDATE SET attempt_id=excluded.attempt_id,"
-                            " kind=excluded.kind, state='held', created_at=excluded.created_at",
-                            (str(uuid.uuid4()), chosen["task_id"], attempt_id, resource, kind, "held", now),
-                        )
+                if not uses_remote_managed_directory(checkout):
+                    # A retried task re-holds its own previously released claim.
+                    connection.execute(
+                        "INSERT INTO resource_claims(claim_id, task_id, attempt_id, resource, kind, state, created_at)"
+                        " VALUES(?,?,?,?,'cwd','held',?)"
+                        " ON CONFLICT(task_id, resource) DO UPDATE SET attempt_id=excluded.attempt_id,"
+                        " state='held', created_at=excluded.created_at",
+                        (str(uuid.uuid4()), chosen["task_id"], attempt_id, chosen["cwd"], now),
+                    )
                 self._transition_task(connection, chosen, "running")
                 connection.execute(
                     "UPDATE tasks SET active_attempt_id=?, selected_attempt_id=?, queue_reason=NULL WHERE task_id=?",
@@ -1859,7 +1967,7 @@ class BoardStore:
         with self.db.read() as connection:
             return [dict(row) for row in connection.execute(
                 "SELECT a.*, d.request_sha256, d.input_ref_json, d.dispatch_state, d.retry_after,"
-                " d.current_call_id, d.receipt_sha256, d.archive_sha256, t.turn_id, t.workspace_id, n.ledger_id"
+                " d.current_call_id, d.receipt_sha256, d.archive_sha256, t.turn_id, t.workspace_id, t.workspace_manifest_sha256, n.ledger_id"
                 " FROM attempt_dispatches d JOIN attempts a USING(attempt_id)"
                 " LEFT JOIN workflow_turns t USING(attempt_id)"
                 " JOIN execution_nodes n USING(node_id)"
@@ -1908,21 +2016,38 @@ class BoardStore:
             if node_id == local_node_id(connection):
                 raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be paired")
             existing = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+            bridge_id = params['bridgeId']
+            if existing is not None and existing['trust_state'] == 'active' and existing['bridge_id'] != bridge_id:
+                raise BoardError('PAIRING_CONFLICT', 'The peer node is already bound to another bridge', nodeId=node_id)
             if existing is not None and existing["ledger_id"] not in (None, info["ledgerId"]):
                 raise BoardError("NODE_LEDGER_MISMATCH", "Execution node has a different dispatch ledger", nodeId=node_id)
-            if "nodeAlias" in params:
+            explicit_alias = "nodeAlias" in params
+            if explicit_alias:
                 alias = schemas.normalize_optional_node_alias(params["nodeAlias"], is_local=False)
             else:
                 alias = existing["alias"] if existing is not None else None
             conflict = node_by_alias(connection, alias or name)
             if conflict is not None and conflict["node_id"] != node_id:
-                raise BoardError("ALIAS_CONFLICT", "Execution node display names must be unique")
+                if explicit_alias or existing is not None:
+                    raise BoardError("ALIAS_CONFLICT", "Execution node display names must be unique")
+                suffix = f"-{node_id[:4]}"
+                alias = name[:schemas.MAX_NODE_ALIAS_LENGTH - len(suffix)] + suffix
+                duplicate = 1
+                while node_by_alias(connection, alias) is not None:
+                    duplicate += 1
+                    suffix = f"-{node_id[:4]}-{duplicate}"
+                    alias = name[:schemas.MAX_NODE_ALIAS_LENGTH - len(suffix)] + suffix
+            account_scope = params.get("accountScope", existing["account_scope"] if existing is not None else "shared")
+            peer_board_id = params.get("peerBoardId", existing["peer_board_id"] if existing is not None else None)
             connection.execute(
-                "INSERT INTO execution_nodes (node_id,node_name,alias,platform,arch,relay_route,ledger_id,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET trust_state='active',"
+                "INSERT INTO execution_nodes (node_id,node_name,alias,platform,arch,relay_route,ledger_id,"
+                " created_at,updated_at,account_scope,peer_board_id,bridge_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET trust_state='active',"
                 " node_name=excluded.node_name,alias=excluded.alias,platform=excluded.platform,arch=excluded.arch,"
-                " relay_route=excluded.relay_route,ledger_id=excluded.ledger_id,updated_at=excluded.updated_at",
-                (node_id, name, alias, info["platform"], info["arch"], params["relayRoute"], info["ledgerId"], now, now),
+                " relay_route=excluded.relay_route,ledger_id=excluded.ledger_id,updated_at=excluded.updated_at,"
+                " account_scope=excluded.account_scope,peer_board_id=excluded.peer_board_id,bridge_id=excluded.bridge_id",
+                (node_id, name, alias, info["platform"], info["arch"], params["relayRoute"], info["ledgerId"],
+                 now, now, account_scope, peer_board_id, bridge_id),
             )
             try:
                 previous = read_private_json(path)
@@ -1939,14 +2064,26 @@ class BoardStore:
     def revoke_node(self, node_id):
         from ...protocol.c4_relay import node_credential_path
         with self.db.write() as connection:
-            row = connection.execute("SELECT is_local FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
+            row = connection.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node_id,)).fetchone()
             if row is None:
                 raise BoardError("NOT_FOUND", "Unknown execution node", nodeId=node_id)
             if row["is_local"]:
                 raise BoardError("INVALID_ARGUMENT", "The local execution node cannot be revoked")
-            connection.execute("UPDATE execution_nodes SET trust_state='revoked',updated_at=? WHERE node_id=?",
-                               (self.now(), node_id))
-            node, head = self._record_node_change(connection, "node.revoked", node_id)
+            now = self.now()
+            _purge_revoked_node_state(connection, node_id, now)
+            exact_stages = {f"catalog-sync:{node_id}", f"reconnection:{node_id}", f"node-stop:{node_id}"}
+            stage_prefixes = (f"harness-discovery:{node_id}:", f"harness-catalog:{node_id}:")
+            for issue in connection.execute("SELECT stage FROM service_issues ORDER BY stage").fetchall():
+                stage = issue["stage"]
+                if stage in exact_stages or stage.startswith(stage_prefixes):
+                    connection.execute("DELETE FROM service_issues WHERE stage=?", (stage,))
+                    self._append_event(connection, "service.issue_resolved", payload={"stage": stage})
+            revoked = dict(row) | {"trust_state": "revoked", "alias": None, "relay_route": None,
+                                   "peer_board_id": None, "bridge_id": None, "updated_at": now}
+            node = self._node_view(revoked)
+            head = self._append_event(connection, "node.revoked", payload={
+                "nodeId": node_id, "nodeAlias": node["alias"], "trustState": node["trustState"],
+                "relayRoute": node["relayRoute"]})
         try:
             node_credential_path(self.directory, node_id).unlink(missing_ok=True)
         finally:
@@ -2000,12 +2137,16 @@ class BoardStore:
                 connection.execute("UPDATE execution_nodes SET ledger_id=?,updated_at=? WHERE node_id=?",
                                    (ledger_id, self.now(), node_id))
 
-    def authorize_node_input(self, fact):
+    def authorize_node_input(self, fact, *, bridge_id=None):
         from ...protocol.node_client import dispatch_input_path
 
         with self.db.read() as connection:
-            if not self.node_is_active(fact["nodeId"], connection=connection):
+            node = connection.execute('SELECT trust_state,bridge_id FROM execution_nodes WHERE node_id=?',
+                                      (fact['nodeId'],)).fetchone()
+            if node is None or node['trust_state'] != 'active':
                 raise BoardError("NODE_REVOKED", "Execution node is not trusted")
+            if bridge_id is not None and node['bridge_id'] != bridge_id:
+                raise BoardError('NODE_INPUT_REFUSED', 'Execution node belongs to another bridge')
             attempt = self._attempt_row(connection, fact["attemptId"])
             self._require_effective_attempt(connection, attempt)
             dispatch = self.attempt_dispatch(connection, fact["attemptId"])
@@ -2509,6 +2650,9 @@ class BoardStore:
                     or dispatch["archive_sha256"] is not None or dispatch["receipt_sha256"] is not None
                     or attempt["identity_confirmed_at"] is not None):
                 raise BoardError("NODE_STOP_BINDING", "Unstarted cancellation requires an empty dispatch tombstone")
+            if ((evidence.get("stopInitiator") == "node-owner")
+                    != (evidence.get("terminationReason") == "node-owner-stop")):
+                raise BoardError("NODE_STOP_BINDING", "Node owner tombstone has inconsistent stop facts")
             return
         received = connection.execute("SELECT sha256 FROM attempt_received_receipts WHERE attempt_id=?",
                                       (attempt["attempt_id"],)).fetchone()
@@ -2521,6 +2665,10 @@ class BoardStore:
                 or evidence.get("execution") not in ("identity-absent", "boot-changed", "job-empty",
                                                      "spawn-unpublished", "spawn-failed", "launch-material-invalid")):
             raise BoardError("NODE_STOP_BINDING", "Archive does not carry usable execution stop evidence")
+        owner = evidence.get("stopInitiator") == "node-owner"
+        owner_reason = evidence.get("terminationReason") == "node-owner-stop"
+        if owner_reason != (owner and evidence["archiveKind"] == "interrupted"):
+            raise BoardError("NODE_STOP_BINDING", "Node owner stop does not match the interrupted archive")
 
     def require_archive_cleanup(self, binding, archive_sha256):
         with self.db.read() as connection:
@@ -2540,8 +2688,8 @@ class BoardStore:
         """Only the effective attempt of an unsettled task may settle the task."""
         return bool(connection.execute(
             "SELECT 1 FROM tasks t LEFT JOIN workflow_runs r ON r.run_id=t.task_id"
-            " WHERE t.task_id=? AND t.state NOT IN ('queued','completed','concluded','cancelled')"
-            " AND (r.state IS NULL OR r.state NOT IN ('accepted','concluded'))"
+            " WHERE t.task_id=? AND t.state NOT IN ('queued','completed','interrupted','cancelled')"
+            " AND (r.state IS NULL OR r.state NOT IN ('accepted','cancelled'))"
             " AND COALESCE(t.active_attempt_id,(SELECT attempt_id FROM attempts"
             " WHERE task_id=t.task_id ORDER BY generation DESC LIMIT 1))=?",
             (attempt["task_id"], attempt["attempt_id"]),
@@ -2648,6 +2796,19 @@ class BoardStore:
             attempt = self._attempt_row(connection, attempt_id_param)
             if (completion_evidence or {}).get("kind") == "execution-node":
                 self._require_node_settlement(connection, attempt, completion_evidence)
+            node_owner_stop = termination_reason == "node-owner-stop"
+            if node_owner_stop:
+                proof = completion_evidence or {}
+                interrupted = proof.get("archiveKind") == "interrupted" or proof.get("status") == "tombstoned"
+                if (status != "cancelled" or completion_evidence is None
+                        or not interrupted or proof.get("stopInitiator") != "node-owner"
+                        or proof.get("terminationReason") != "node-owner-stop"
+                        or proof.get("cancelRequested") is not True):
+                    raise BoardError("NODE_STOP_BINDING", "Node owner stop requires a bound interrupted cancellation")
+            elif ((completion_evidence or {}).get("stopInitiator") == "node-owner"
+                  and ((completion_evidence or {}).get("archiveKind") == "interrupted"
+                       or (completion_evidence or {}).get("status") == "tombstoned")):
+                raise BoardError("NODE_STOP_BINDING", "Interrupted node owner stop requires its cancelled receipt")
             if isinstance(result, dict) and isinstance(result.get("inputFailure"), dict):
                 harness = attempt["model_harness"] or attempt["adapter"]
                 if result["inputFailure"]["harness"]["name"] != harness:
@@ -2734,23 +2895,24 @@ class BoardStore:
                 if shutdown_evidence is not None and attempt["execution_state"] == "finished":
                     connection.execute("UPDATE attempts SET cleanup_pending=1 WHERE attempt_id=?", (attempt_id_param,))
             task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
+            micro_task = self.workflow._run_optional(connection, task["task_id"])
             cancel_requested = attempt["cancel_requested_at"] is not None or task["state"] == "cancelling"
             if not shutdown_confirmed and (cancel_requested or attempt["stop_initiator"] is not None or status == "cancelled"):
                 task_state = "reconciliation-needed"
             elif status == "cancelled" and shutdown_confirmed:
-                task_state = "cancelled"
+                task_state = "interrupted" if micro_task is not None else "cancelled"
             elif status == "ok" and shutdown_confirmed:
                 # A completion that beat a cancel request is the one legal durable
                 # outcome; the race is recorded rather than re-labelled. A micro-task
                 # yield with a validated structured outcome requeues the same logical
                 # task instead of pretending the original micro task completed.
                 micro_task_yield = (
-                    self.workflow._run_optional(connection, task["task_id"]) is not None
+                    micro_task is not None
                     and self.workflow.yield_disposition(result) is not None
                 )
                 # A normal yielded turn is not a completed micro task that can beat a
                 # cancellation. Preserve its raw receipt, but do not requeue it.
-                task_state = ("cancelled" if cancel_requested else "queued") if micro_task_yield else "completed"
+                task_state = ("interrupted" if cancel_requested else "queued") if micro_task_yield else "completed"
             elif status == "ok" and not shutdown_confirmed:
                 task_state = "reconciliation-needed"
             else:
@@ -2762,7 +2924,10 @@ class BoardStore:
             cursor = connection.execute(
                 "UPDATE attempts SET execution_state=?, result_json=?, result_form=COALESCE(result_form,'current-report-v2'),"
                 " shutdown_confirmed=?, runtime_identity=COALESCE(?, runtime_identity),"
-                " stop_initiator=COALESCE(stop_initiator,?), finished_at=?, connection_reason=NULL,"
+                " stop_initiator=CASE WHEN ? THEN 'node-owner' ELSE COALESCE(stop_initiator,?) END,"
+                " stop_purpose=CASE WHEN ? THEN 'end' ELSE stop_purpose END,"
+                " cancel_requested_at=CASE WHEN ? THEN COALESCE(cancel_requested_at,?) ELSE cancel_requested_at END,"
+                " finished_at=?, connection_reason=NULL,"
                 " probe_unknown=0, waiting_reason=NULL, updated_at=?, revision=revision+1"
                 " WHERE attempt_id=? AND revision=?",
                 (
@@ -2770,8 +2935,12 @@ class BoardStore:
                     canonical_json(payload),
                     1 if shutdown_confirmed else 0,
                     request["runtimeIdentity"],
+                    int(node_owner_stop),
                     "unknown" if (termination_reason == "unknown-stop"
                                   or (shutdown_evidence or {}).get("terminationReason") == "unknown-stop") else None,
+                    int(node_owner_stop),
+                    int(node_owner_stop),
+                    now,
                     now,
                     now,
                     attempt["attempt_id"],
@@ -2817,10 +2986,8 @@ class BoardStore:
             task_row = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
             response = {
                 "attempt": self._attempt_view(connection, attempt_row),
-                "task": self._decorate(connection, task_row),
                 "duplicate": False,
                 "committed": True,
-                "taskState": task_state,
             }
             # Completion-to-decision publication happens *inside this transaction*: a
             # recommendation, its retained proposal and the evaluation revision it may
@@ -2842,7 +3009,6 @@ class BoardStore:
                 response["decision"] = decision
                 if decision.get("preflightFallback"):
                     task_row = connection.execute("SELECT * FROM tasks WHERE task_id=?", (task["task_id"],)).fetchone()
-                    response.update(task=self._decorate(connection, task_row), taskState=task_row["state"])
             # The turn outcome, boundary request and workspace seal commit with
             # the attempt that produced them.
             settlement_payload = payload
@@ -2863,9 +3029,8 @@ class BoardStore:
             )
             if micro_task is not None:
                 response["workflow"] = micro_task
-            if micro_task is not None and micro_task.get("autoContinued"):
-                task_row = connection.execute("SELECT * FROM tasks WHERE task_id=?", (task["task_id"],)).fetchone()
-                response.update(task=self._decorate(connection, task_row), taskState=task_row["state"])
+                task_row = self._task_row(connection, {"runId": task["task_id"]})
+            response.update(task=self._decorate(connection, task_row), taskState=task_row["state"])
             if shutdown_confirmed:
                 connection.execute("UPDATE attempt_interruptions SET state='settled',seal_error=NULL WHERE attempt_id=?",
                                    (attempt_id_param,))
@@ -2912,11 +3077,20 @@ class BoardStore:
             if not attempt["cleanup_pending"]:
                 return
             connection.execute("UPDATE attempts SET cleanup_pending=0 WHERE attempt_id=?", (attempt_id,))
+            for stage in ("node-stop", "node-reconciliation"):
+                self._clear_execution_issue(connection, attempt_id, stage)
             activity = self._cleanup_updates_activity(connection, attempt_id)
             self._append_event(connection, "execution.materials_cleaned", task_id=attempt["task_id"],
                                attempt_id=attempt_id, payload={}, activity=activity, wake_owned=activity)
             head = self._head_of(connection)
         self._notify(head)
+
+    def has_pending_cleanup(self, node_id: str) -> bool:
+        with self.db.read() as connection:
+            return connection.execute(
+                "SELECT 1 FROM attempts WHERE node_id=? AND cleanup_pending=1 LIMIT 1",
+                (node_id,),
+            ).fetchone() is not None
 
     def record_service_issue(self, stage: str, error) -> None:
         self._record_runtime_issue(stage, error)
@@ -2941,17 +3115,22 @@ class BoardStore:
 
     def clear_execution_issue(self, attempt_id: str, stage: str) -> None:
         with self.db.write() as connection:
-            removed = connection.execute("DELETE FROM execution_issues WHERE attempt_id=? AND stage=?",
-                                         (attempt_id, stage)).rowcount
-            if not removed:
+            if not self._clear_execution_issue(connection, attempt_id, stage):
                 return
-            task_id = self._attempt_row(connection, attempt_id)["task_id"]
-            activity = (stage not in ('endpoint-cleanup', 'credential-cleanup')
-                        or self._cleanup_updates_activity(connection, attempt_id))
-            self._append_event(connection, "execution.issue_resolved", task_id=task_id, attempt_id=attempt_id,
-                               payload={"stage": stage}, activity=activity, wake_owned=activity)
             head = self._head_of(connection)
         self._notify(head)
+
+    def _clear_execution_issue(self, connection, attempt_id: str, stage: str) -> bool:
+        removed = connection.execute("DELETE FROM execution_issues WHERE attempt_id=? AND stage=?",
+                                     (attempt_id, stage)).rowcount
+        if not removed:
+            return False
+        task_id = self._attempt_row(connection, attempt_id)["task_id"]
+        activity = (stage not in ('endpoint-cleanup', 'credential-cleanup')
+                    or self._cleanup_updates_activity(connection, attempt_id))
+        self._append_event(connection, "execution.issue_resolved", task_id=task_id, attempt_id=attempt_id,
+                           payload={"stage": stage}, activity=activity, wake_owned=activity)
+        return True
 
     def _record_runtime_issue(self, stage: str, error, *, attempt_id: str | None = None) -> None:
         with self.db.write() as connection:
@@ -2965,14 +3144,23 @@ class BoardStore:
         code = error.code if isinstance(error, BoardError) else type(error).__name__
         message = (error.message if isinstance(error, BoardError) else str(error))[:4000]
         attempt_id = attempt['attempt_id'] if attempt is not None else None
-        if attempt is not None and stage == 'connection' and attempt['execution_state'] in ('finalizing', 'finished'):
-            return False
+        if attempt is not None:
+            state = attempt['execution_state']
+            if (stage == 'connection' and state in ('finalizing', 'finished')
+                    or stage == 'node-stop' and state == 'finished'):
+                return False
         table = 'execution_issues' if attempt is not None else 'service_issues'
         selector = 'attempt_id=? AND stage=?' if attempt is not None else 'stage=?'
         keys = (attempt_id, stage) if attempt is not None else (stage,)
         previous = connection.execute(f'SELECT * FROM {table} WHERE {selector}', keys).fetchone()
-        if previous is not None and (previous['code'], previous['message']) == (code, message):
-            return False
+        if previous is not None:
+            if (previous['code'], previous['message']) == (code, message):
+                return False
+            transient = ("NODE_RECONNECT_BACKOFF", "NODE_CONNECT_PENDING")
+            if (code in transient and previous['code'] not in transient
+                    and (stage in ("node-reconciliation", "node-stop")
+                         or stage.startswith(("reconnection", "catalog-sync", "node-stop:")))):
+                return False
         task_id = attempt['task_id'] if attempt is not None else None
         kind = 'execution.issue' if attempt is not None else 'service.issue'
         activity = (attempt_id is None or stage not in ('endpoint-cleanup', 'credential-cleanup')
@@ -3007,17 +3195,33 @@ class BoardStore:
                 raise BoardError("CONFLICT", "An acknowledged execution must be settled from process evidence")
             if (stop_evidence or {}).get("kind") == "execution-node":
                 self._require_node_settlement(connection, attempt, stop_evidence)
+            node_owner_stop = (stop_evidence or {}).get("terminationReason") == "node-owner-stop"
+            now = self.now()
             if (stop_evidence or {}).get("kind") == "board-input-not-dispatched":
                 dispatch = self.attempt_dispatch(connection, attempt_id)
-                if (dispatch is None or dispatch["dispatch_state"] != "preparing-input"
-                        or not (attempt["cancel_requested_at"] or attempt["force_requested_at"])):
-                    raise BoardError("CONFLICT", "Only a cancelled, unsent preparation can be released locally")
-            now = self.now()
+                if reason == "workspace-retired":
+                    if dispatch is None or dispatch["dispatch_state"] != "inflight-unknown":
+                        raise BoardError("CONFLICT", "A workspace retirement must answer an in-flight dispatch")
+                    self.update_attempt_dispatch(connection, attempt_id, dispatch_state="pending-unstarted")
+                    allocation = json.loads(dispatch["input_ref_json"]).get("allocationId")
+                    connection.execute(
+                        "UPDATE remote_managed_workspaces SET state='cleaned',cleared_at=?"
+                        " WHERE workspace_id=? AND node_id=? AND state!='cleaned'"
+                        " AND (node_ledger_id IS NULL OR node_ledger_id=?)",
+                        (now, allocation, attempt["node_id"], stop_evidence["ledgerId"]),
+                    )
+                elif (dispatch is None or dispatch["dispatch_state"] not in ("preparing-input", "pending-unstarted")
+                      or not (attempt["cancel_requested_at"] or attempt["force_requested_at"])):
+                    raise BoardError("CONFLICT", "Only a cancelled, unsent dispatch can be released locally")
             self._transition_attempt(connection, attempt, "finished")
             connection.execute(
                 "UPDATE attempts SET finished_at=?, updated_at=?, shutdown_confirmed=1,"
+                " stop_initiator=CASE WHEN ? THEN 'node-owner' ELSE stop_initiator END,"
+                " stop_purpose=CASE WHEN ? THEN 'end' ELSE stop_purpose END,"
+                " cancel_requested_at=CASE WHEN ? THEN COALESCE(cancel_requested_at,?) ELSE cancel_requested_at END,"
                 " revision=revision+1 WHERE attempt_id=?",
-                (now, now, attempt["attempt_id"]),
+                (now, now, int(node_owner_stop), int(node_owner_stop), int(node_owner_stop), now,
+                 attempt["attempt_id"]),
             )
             proof = stop_evidence or {"kind": "process-not-created"}
             connection.execute("INSERT INTO attempt_shutdown_evidence VALUES(?,?,?,?)",
@@ -3025,8 +3229,10 @@ class BoardStore:
             task = connection.execute("SELECT * FROM tasks WHERE task_id=?", (attempt["task_id"],)).fetchone()
             micro_task = self.workflow._run_optional(connection, task["task_id"])
             cancelled = (task["state"] == "cancelling" or attempt["cancel_requested_at"] is not None
-                         or micro_task is not None and micro_task["state"] == "cancelled")
-            self._transition_task(connection, task, "cancelled" if cancelled else "failed")
+                         or attempt["force_requested_at"] is not None or node_owner_stop
+                         or micro_task is not None and micro_task["state"] == "interrupted")
+            stopped_state = "interrupted" if micro_task is not None else "cancelled"
+            self._transition_task(connection, task, stopped_state if cancelled else "failed")
             connection.execute(
                 "UPDATE tasks SET active_attempt_id=NULL, queue_reason=NULL, updated_at=? WHERE task_id=?",
                 (now, attempt["task_id"]),
@@ -3393,15 +3599,16 @@ class BoardStore:
             queued = connection.execute("SELECT * FROM tasks WHERE state='queued' ORDER BY created_at").fetchall()
             return {
                 "attempts": [
-                    {
+                    project_historical_paths(connection, row["task_id"], {
                         **self._attempt_view(connection, row, include_result=False),
                         "taskState": row["task_state"],
                         "cwd": row["cwd"],
                         "requestId": row["request_id"],
-                    }
+                    })
                     for row in attempts
                 ],
-                "queuedTasks": [self._task_view(row) for row in queued],
+                "queuedTasks": [project_historical_paths(connection, row["task_id"], self._task_view(row))
+                                for row in queued],
             }
 
     def count_tasks(self) -> int:

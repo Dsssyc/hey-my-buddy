@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import zhBuddies from "./zh/buddies";
+import enBuddies from "./en/buddies";
 import zhSettings from "./zh/settings";
 import enSettings from "./en/settings";
 import zhStorage from "./zh/settings-storage";
+import enStorage from "./en/settings-storage";
 import zhTaskDetail from "./zh/taskDetail";
 import zhCommon from "./zh/common";
 import zhConsole from "./zh/console";
+import zhNodes from "./zh/nodes";
+import enNodes from "./en/nodes";
 
 /**
  * A word that no view says is dead text in two languages: the copy of a page holds
@@ -14,6 +18,7 @@ import zhConsole from "./zh/console";
  */
 const pages = {
   settings: import.meta.glob<string>(["../Settings.tsx", "../settings/*.{ts,tsx}"], { query: "?raw", import: "default", eager: true }),
+  storage: import.meta.glob<string>(["../MacroRemoteWorkspaces.tsx"], { query: "?raw", import: "default", eager: true }),
   buddies: import.meta.glob<string>(["../App.tsx", "../BuddyConfig.tsx", "../buddies/*.{ts,tsx}", "../components/**/*.{ts,tsx}"], { query: "?raw", import: "default", eager: true }),
   taskDetail: import.meta.glob<string>(["../MacroTasks.tsx", "../task-detail/*.{ts,tsx}", "../session-view/*.{ts,tsx}", "../macro-task-display.ts", "../usage-totals.ts", "../components/**/*.{ts,tsx}"], { query: "?raw", import: "default", eager: true }),
   shared: import.meta.glob<string>(["../**/*.{ts,tsx}", "!../i18n/**/*.{ts,tsx}"], { query: "?raw", import: "default", eager: true }),
@@ -65,11 +70,21 @@ describe("the copy of the pages", () => {
   it("has no retired settings copy", () => {
     const source = sourceOf(pages.settings).replaceAll("settingsStorage:", "");
     expect(unused(zhSettings, source)).toEqual([]);
-    expect(unused(zhStorage, source)).toEqual([]);
+    expect(leaves(enStorage).sort()).toEqual(leaves(zhStorage).sort());
+    expect(unused(zhStorage, source + sourceOf(pages.storage))).toEqual([]);
+  });
+
+  it("has no retired Nodes copy", () => {
+    expect(unusedNamespace(zhNodes, pages.shared, "nodes")).toEqual([]);
+    expect(JSON.stringify(zhNodes)).not.toMatch(/邀请/);
+    expect(JSON.stringify(enNodes)).not.toMatch(/\binvit(?:e|es|ed|ing|ation|ations)\b/i);
   });
 
   it("has no key of the Buddy page that no view uses", () => {
-    expect(unused(zhBuddies, sourceOf(pages.buddies))).toEqual([]);
+    const source = sourceOf(pages.buddies);
+    expect(leaves(enBuddies).sort()).toEqual(leaves(zhBuddies).sort());
+    expect(unused(zhBuddies, source)).toEqual([]);
+    expect(unused(enBuddies, source)).toEqual([]);
   });
 
   it("has no key of the detail of a micro task that no view uses", () => {

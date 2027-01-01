@@ -222,19 +222,23 @@ class SyntheticBoard:
             # Every fifth synthetic routing carries an exploration quota; its
             # answer names the preferred buddy and keeps it.
             decision.update(preferredBuddyId=BUDDY_ID)
-        self.call('execution_result', {'attemptId': attempt['attemptId'], 'generation': attempt['generation'], 'nonce': NONCE, 'status': 'ok', 'shutdownConfirmed': True, 'result': {**claim_tool_receipt(claim, state_dir=self.board.directory), 'status': 'ok', 'operation': 'select', 'stopEvidence': {'shutdownConfirmed': True, 'native': {'shutdownConfirmed': True}}, 'usage': {'elapsedMs': 0, 'toolCalls': 0}, 'inputVerification': {'unchanged': True, 'snapshotSha256': 'fixture-digest', 'manifestSha256': document['executionWorkspace']['manifestSha256']}, 'decision': decision}})
+        self.call('execution_result', {'attemptId': attempt['attemptId'], 'generation': attempt['generation'], 'nonce': NONCE, 'status': 'ok', 'shutdownConfirmed': True, 'result': {**claim_tool_receipt(claim, state_dir=self.board.directory), 'status': 'ok', 'operation': 'select', 'stopEvidence': {'shutdownConfirmed': True, 'native': {'shutdownConfirmed': True}}, 'usage': {'elapsedMs': 0, 'toolCalls': 1}, 'inputVerification': {'unchanged': True, 'snapshotSha256': 'fixture-digest', 'manifestSha256': document['executionWorkspace']['manifestSha256']}, 'decision': decision}})
 
     def _finish(self, run_id, *, disposition="completed", claim=None, historical=False):
         from protocol.fixtures.native_turn import claim_record
         claim = claim or self.board.service.admit_execution(NONCE, task_id=run_id)["claim"]
         attempt = claim["attempt"]
-        outcome = {"disposition": disposition, "summary": "Fictional short display summary.",
-                   "decisions": [], "remaining": [], "artifacts": [], "request": None}
-        if disposition in ("attention", "assistance"):
-            outcome.update(remaining=["Fictional Host review"], request={
-                "summary": "Fictional review", "attempted": "Synthetic implementation",
-                "neededWork": "Inspect fictional output", "acceptance": "Fictional review recorded",
-                "expectedArtifacts": []})
+        if historical:
+            outcome = {"disposition": disposition, "summary": "Fictional short display summary.",
+                       "decisions": [], "remaining": [], "artifacts": [], "request": None}
+            if disposition in ("attention", "assistance"):
+                outcome.update(remaining=["Fictional Host review"], request={
+                    "summary": "Fictional review", "attempted": "Synthetic implementation",
+                    "neededWork": "Inspect fictional output", "acceptance": "Fictional review recorded",
+                    "expectedArtifacts": []})
+        else:
+            outcome = {"disposition": disposition, "summary": "Fictional short display summary.",
+                       "needed": "Inspect fictional output" if disposition == "attention" else None}
         if historical:
             from hey_my_buddy.blackboard.tasks.workflow import WorkflowCoordinator
             from hey_my_buddy.protocol.turn_output import HISTORICAL_TURN_OUTPUT_VERSION

@@ -3,7 +3,7 @@ import { expandDetailTimeline, open, test } from "./preview";
 
 const MACRO = "macro-22222222-2222-4222-8222-222222222222";
 
-for (const [locale, conclusion] of [["zh-CN", "Host 的结论"], ["en-US", "Host's conclusion"]]) {
+for (const [locale, conclusion, step] of [["zh-CN", "取消决定", "等待验收"], ["en-US", "Cancellation", "Awaiting acceptance"]] as const) {
   test.describe(`structured actors in ${locale}`, () => {
     test.use({ locale, viewport: { width: 1440, height: 1000 } });
 
@@ -12,7 +12,7 @@ for (const [locale, conclusion] of [["zh-CN", "Host 的结论"], ["en-US", "Host
       const detail = page.locator("[data-slot=task-detail]");
       await expect(detail).toBeVisible();
       await expandDetailTimeline(page);
-      await page.locator("[data-slot=detail-strip]").getByRole("button", { name: /^(结论|Conclusion) ·/ }).click();
+      await page.locator("[data-slot=detail-strip]").getByRole("button", { name: new RegExp(`^${step}(?: ·|$)`) }).click();
       const section = page.locator("[data-slot=detail-pane]").getByRole("group", { name: conclusion });
       const title = page.locator("[data-slot=detail-pane] [data-slot=pane-title]");
       await expect(title).toContainText("Lead · preview-run-b1");

@@ -123,12 +123,12 @@ class HostQuotaRecoveryTests(MicroTaskWorkerTestCase):
             checkout = Path(failed["workspace"]["path"])
             (checkout / "tracked.txt").write_text("host review notes after the failure\n", encoding="utf-8", newline="\n")
             worker_partial_snapshot = partial["outputSnapshotSha256"]
-            concluded = self.cli("conclude", json.dumps({
+            concluded = self.cli("cancel", json.dumps({
                 **common,
                 "note": "Incomplete work is retained in the partial artifact; no further execution.",
             }), env=self.env())[1]
-            self.assertEqual(concluded["state"], "concluded")
-            self.assertIsNotNone(concluded["conclusionId"])
+            self.assertEqual(concluded["state"], "cancelled")
+            self.assertIsNotNone(concluded["cancellationId"])
             self.assertTrue(concluded["reclaim"]["removed"], concluded["reclaim"])
             self.assertFalse(checkout.exists())
             # The Host seal is a new artifact with its own binding; the Worker's
@@ -145,7 +145,7 @@ class HostQuotaRecoveryTests(MicroTaskWorkerTestCase):
             self.assertEqual(host_artifact["kind"], "partial-output")
             self.assertEqual(host_artifact["integrationSource"]["kind"], "patch")
             self.assertNotEqual(host_artifact["sealedEvidence"]["tree"], partial["sealedEvidence"]["tree"])
-            replay = self.cli("conclude", json.dumps({**common, "note": "Incomplete work is retained in the "
+            replay = self.cli("cancel", json.dumps({**common, "note": "Incomplete work is retained in the "
                 "partial artifact; no further execution."}), env=self.env())[1]
             self.assertTrue(replay["alreadyResponded"])
             # Both partial outputs stay readable after the reclaim.

@@ -21,6 +21,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from blackboard.routing.fixtures.selection import fast_document
+from buddy.harnesses.snapshot_support import decision
 from hey_my_buddy.protocol.live import InquiryPayload, LiveReply, LiveRequest
 from hey_my_buddy.protocol.turn_checkpoint import checkpoint_resumable, input_hash
 from hey_my_buddy.buddy.roles import structured_call
@@ -393,11 +395,15 @@ class WorkerRegisteredRunTests(AntigravityRoleCase):
 
 
 class FastAndNativeOperationTests(AntigravityRoleCase):
-    def invoke(self, *, timeout=20):
+    def invoke(self, *, timeout=20, submit=False):
         context = ExecutionContext("task", "attempt-1", 1, {**SPEC, "cwd": str(self.cwd),
                                   "modelResponseWaitSeconds": timeout}, self.root / "attempt-1", {},
             self.environment, session_record_path=str(self.root / "session-attempt-1.jsonl"))
-        request = NoToolStructuredRequest(str(self.cwd), "Choose a buddy", SCHEMA)
+        if submit:
+            buddy = {key: SPEC[key] for key in ("provider", "model", "effort")}
+            context.decision_input = fast_document(
+                Path(self.environment["HMB_STATE_DIR"]), "fixture", {"harness": "antigravity", **buddy}, [])
+        request = NoToolStructuredRequest(str(self.cwd), "Choose a buddy", None if submit else SCHEMA)
         handle = start_router_preparation(FastPreparation("antigravity", request, context, self.cwd))
         self.addCleanup(lambda: (handle.terminate(grace_seconds=0.1), handle.wait(15)) if not handle.finished else None)
         self.assertIsNotNone(handle.wait(timeout + 10))
@@ -422,15 +428,17 @@ class FastAndNativeOperationTests(AntigravityRoleCase):
         self.assertEqual([row["value"] for row in self.agent_log() if row.get("event") == "config-set"],
                          ["gemini-4-pro", "high", "default"])
 
-    def test_one_correction_is_the_next_prompt_on_the_same_session(self):
-        self.point_record("--prompt-mode", "final", "--final-answer", "not json", "--final-answer", '{"choice":"a"}')
-        _context, _handle, outcome = self.invoke()
+    def test_rejected_submission_is_corrected_in_one_native_prompt(self):
+        self.point_record("--prompt-mode", "final", "--final-answer", "")
+        _context, handle, outcome = self.invoke(submit=True)
         self.assertEqual(outcome.status, "ok", outcome.to_report())
         self.assertEqual(outcome.result["correctionCount"], 1)
-        self.assertEqual(outcome.result["rawAnswer"], '{"choice":"a"}')
+        self.assertTrue(handle.result.completion_evidence.stream_end)
+        self.assertEqual(outcome.result["decision"], decision())
+        self.assertEqual(outcome.result["decisionCallId"], "submitted")
         methods = [row["raw"]["method"] for row in self.agent_log()
                    if row.get("dir") == "in" and (row.get("raw") or {}).get("method") and "id" in row["raw"]]
-        self.assertEqual((methods.count("session/new"), methods.count("session/prompt")), (1, 2))
+        self.assertEqual((methods.count("session/new"), methods.count("session/prompt")), (1, 1))
 
     def test_discovery_and_deletion_route_through_the_seam_over_the_selected_record(self):
         from hey_my_buddy.harness_selection import bound

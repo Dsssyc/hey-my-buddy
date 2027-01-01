@@ -2,11 +2,14 @@ import i18n from "i18next";
 import { parseActor } from "./actor";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { on } from "node:events";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { ApiError, createApi, snapshotHarnesses } from "./api";
+import { ApiError, createApi, parseAutostartStatus, snapshotHarnesses } from "./api";
+import { autostartOff } from "./autostart-fixtures";
 import { createTaskDetailClient } from "./task-detail/client";
 import { parseTask } from "./task-detail/parse";
 import { usageLabel } from "./task-detail/usage";
@@ -35,7 +38,7 @@ import type { Snapshot } from "./types";
 type ManifestEntry = {
   scenario: string;
   path: string;
-  kind: "console-snapshot" | "lineage-records" | "runtime-version" | "macro-tasks-page" | "macro-task-timeline" | "workflow-get"
+  kind: "console-snapshot" | "nodes-live" | "lineage-records" | "runtime-version" | "macro-tasks-page" | "macro-task-timeline" | "workflow-get"
     | "workflow-audit" | "message-list";
   endpoint: string;
   httpStatus: number;
@@ -56,23 +59,27 @@ type Manifest = {
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(testDirectory, "..", "..", "..");
 const previewScript = join(repositoryRoot, "tests", "probes", "macro_task_console_preview.py");
+const previewCommand = process.env.HMB_PREVIEW_PYTHON ? [process.env.HMB_PREVIEW_PYTHON] : ["uv", "run", "--frozen", "python"];
+
+function previewEnvironment() {
+  const environment = { ...process.env };
+  for (const key of ["HMB_STATE_DIR", "HMB_RUNTIME_ROOT", "HMB_RUNTIME", "HMB_RUNTIME_IDENTITY",
+    "HMB_WORKER_STATE", "HMB_WORKER_ID", "HMB_AGENT_CREDENTIAL_FILE", "HMB_AGENT_CREDENTIAL_FD",
+    "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"]) delete environment[key];
+  environment.PYTHONUTF8 = "1";
+  return environment;
+}
 
 /** The preview script's emitted tree, generated once for this test file. */
 function resolveFixtures(): { directory: string; generated: boolean } {
   const configured = process.env.HMB_PREVIEW_FIXTURES;
   if (configured) return { directory: resolve(configured), generated: false };
-  const python = process.env.HMB_PREVIEW_PYTHON;
-  const command = python ? [python] : ["uv", "run", "--frozen", "python"];
   const directory = mkdtempSync(join(tmpdir(), "hey-my-buddy-preview-"));
-  const previewEnvironment = { ...process.env };
-  for (const key of ["HMB_STATE_DIR", "HMB_RUNTIME_ROOT", "HMB_RUNTIME", "HMB_RUNTIME_IDENTITY",
-    "HMB_WORKER_STATE", "HMB_WORKER_ID", "HMB_AGENT_CREDENTIAL_FILE", "HMB_AGENT_CREDENTIAL_FD",
-    "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"]) delete previewEnvironment[key];
-  const result = spawnSync(command[0], [...command.slice(1), previewScript, "--emit-fixtures", directory], {
-    cwd: repositoryRoot, encoding: "utf8", env: previewEnvironment,
+  const result = spawnSync(previewCommand[0], [...previewCommand.slice(1), previewScript, "--emit-fixtures", directory], {
+    cwd: repositoryRoot, encoding: "utf8", env: previewEnvironment(),
   });
   if (result.status !== 0) {
-    throw new Error(`could not emit the preview fixtures with ${command.join(" ")}: ${result.stdout ?? ""}${result.stderr ?? ""}`);
+    throw new Error(`could not emit the preview fixtures with ${previewCommand.join(" ")}: ${result.stdout ?? ""}${result.stderr ?? ""}`);
   }
   return { directory, generated: true };
 }
@@ -83,6 +90,50 @@ afterAll(() => { if (fixtures.generated) rmSync(fixtureDir, { recursive: true, f
 
 const reportPath = process.env.HMB_PREVIEW_REPORT ?? "";
 const manifest = JSON.parse(readFileSync(join(fixtureDir, "manifest.json"), "utf8")) as Manifest;
+
+it("reads and changes login autostart against the live synthetic preview", async () => {
+  const preview = spawn(previewCommand[0], [...previewCommand.slice(1), previewScript, "--assets", fixtureDir], {
+    cwd: repositoryRoot, env: previewEnvironment(), stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  preview.stderr.setEncoding("utf8");
+  preview.stderr.on("data", chunk => { stderr += chunk; });
+  const closed = new Promise<void>(resolve => preview.once("close", () => resolve()));
+  const lines = createInterface({ input: preview.stdout });
+  const signal = AbortSignal.timeout(10_000);
+  try {
+    let base: string | undefined;
+    for await (const [line] of on(lines, "line", { close: ["close"], signal })) {
+      base = /^base URL:\s+(http:\/\/127\.0\.0\.1:\d+\/)$/.exec(line)?.[1];
+      if (base) break;
+    }
+    if (!base) throw new Error(`Synthetic preview exited before announcing its URL${stderr ? `: ${stderr}` : ""}`);
+    const api = createApi(base, (input, init) => fetch(input, { ...init, signal }));
+    const { csrfToken } = await api.snapshot();
+    await expect(api.autostart()).resolves.toEqual(autostartOff);
+    for (const enabled of [true, false]) {
+      const expected = { ...autostartOff, enabled, upToDate: enabled };
+      const result = await api.command("autostart_set", { enabled }, csrfToken);
+      expect(parseAutostartStatus(result)).toEqual(expected);
+      await expect(api.autostart()).resolves.toEqual(expected);
+    }
+  } finally {
+    lines.close();
+    preview.stdout.destroy();
+    preview.stderr.destroy();
+    if (preview.exitCode === null && preview.signalCode === null) {
+      if (process.platform === "win32" && preview.pid) {
+        const killed = spawnSync("taskkill", ["/pid", String(preview.pid), "/t", "/f"], { stdio: "ignore", timeout: 5_000 });
+        if ((killed.error || killed.status !== 0) && preview.exitCode === null && preview.signalCode === null) {
+          preview.kill();
+        }
+      } else {
+        preview.kill("SIGTERM");
+      }
+    }
+    await closed;
+  }
+}, 15_000);
 
 function bodyFor(entry: ManifestEntry): unknown {
   const value = JSON.parse(readFileSync(join(fixtureDir, entry.path), "utf8")) as unknown;
@@ -135,6 +186,11 @@ async function parseEntry(entry: ManifestEntry): Promise<Outcome> {
           providers: row.providers,
         })),
       };
+    } else if (entry.kind === "nodes-live") {
+      const live = await api.nodesLive();
+      outcome.facts = { bridges: live.bridges.length,
+        peers: live.bridges.flatMap(bridge => bridge.peers.map(peer => peer.selectedPath?.kind ?? null)),
+        inboundPeers: live.inboundPeers.length, c4: live.c4.available };
     } else if (entry.kind === "lineage-records") {
       // Internal task views support the probe's lineage checks; this is no HTTP read.
       const records = bodyFor(entry) as { runs: import("./types").Task[]; total: number; nextCursor: string | null };
@@ -149,6 +205,13 @@ async function parseEntry(entry: ManifestEntry): Promise<Outcome> {
       outcome.facts = { totals: page.totals, cursor: page.cursor, changed: page.changed };
     } else if (entry.kind === "macro-task-timeline") {
       const { timeline } = await api.macroTaskTimeline(entry.request?.macroTaskId ?? "", {});
+      const silentTurn = timeline.spans.find(span => span.spanId === "execution:att-a3-1");
+      if (silentTurn) {
+        expect(silentTurn.expectedSeconds).toBe(600);
+        expect(silentTurn.reminders).toEqual({
+          possiblyStuck: true, lastNativeEventAt: expect.any(String), toolInProgress: false,
+        });
+      }
       for (const event of timeline.events) if (event.actor !== null) expect(parseActor(event.actor)).toEqual(event.actor);
       outcome.facts = {
         macroTaskId: timeline.macroTask.macroTaskId,
@@ -172,17 +235,19 @@ async function parseEntry(entry: ManifestEntry): Promise<Outcome> {
     } else {
       const runId = entry.request?.runId ?? "";
       const { value: workflow } = await createTaskDetailClient(api, "fixture-csrf").workflow(runId);
-      if (workflow.hostConclusion?.actor) expect(parseActor(workflow.hostConclusion.actor)).toEqual(workflow.hostConclusion.actor);
+      if (workflow.cancellation?.actor) expect(parseActor(workflow.cancellation.actor)).toEqual(workflow.cancellation.actor);
+      if (workflow.interruption?.actor) expect(parseActor(workflow.interruption.actor)).toEqual(workflow.interruption.actor);
       for (const record of workflow.integrations) if (record.actor) expect(parseActor(record.actor)).toEqual(record.actor);
       const t = i18n.getFixedT(null, "taskDetail");
-      const conclusion = workflow.hostConclusion;
+      const cancellation = workflow.cancellation;
       outcome.facts = {
         runId: workflow.runId,
-        hostConclusion: conclusion && {
-          executionStatus: conclusion.executionStatus,
-          statusLabel: t(`acceptance.status.${conclusion.executionStatus}` as "acceptance.status.failed", { defaultValue: conclusion.executionStatus }),
-          failed: conclusion.executionStatus === "failed", cancelled: conclusion.executionStatus === "cancelled",
+        cancellation: cancellation && {
+          executionStatus: cancellation.executionStatus,
+          statusLabel: t(`acceptance.status.${cancellation.executionStatus}` as "acceptance.status.failed", { defaultValue: cancellation.executionStatus }),
+          failed: cancellation.executionStatus === "failed", interrupted: cancellation.executionStatus === "interrupted",
         },
+        interruption: workflow.interruption && { eventId: workflow.interruption.eventId, note: workflow.interruption.note },
         turns: workflow.turns.map(turn => ({
           turnIndex: turn.turnIndex,
           attemptId: turn.attemptId,
@@ -210,12 +275,12 @@ async function parseEntry(entry: ManifestEntry): Promise<Outcome> {
 }
 
 describe("synthetic preview fixtures through the real console parsers", () => {
-  it("declares the seven preview reads and internal lineage records and a self-consistent manifest", () => {
+  it("declares the eight preview reads and internal lineage records and a self-consistent manifest", () => {
     expect(manifest.fixtureVersion).toBe(1);
     expect(manifest.source).toBe("tests/probes/macro_task_console_preview.py");
     expect(manifest.scenarios).toEqual(["normal", "truncated", "error"]);
     expect(new Set(manifest.files.map(entry => entry.kind))).toEqual(
-      new Set(["console-snapshot", "lineage-records", "runtime-version", "macro-tasks-page", "macro-task-timeline", "workflow-get", "workflow-audit", "message-list"]));
+      new Set(["console-snapshot", "lineage-records", "nodes-live", "runtime-version", "macro-tasks-page", "macro-task-timeline", "workflow-get", "workflow-audit", "message-list"]));
     for (const entry of manifest.files) {
       expect(entry.expected === "accepted" ? entry.expectedCode === undefined : typeof entry.expectedCode === "string").toBe(true);
     }
@@ -259,7 +324,7 @@ describe("synthetic preview fixtures through the real console parsers", () => {
       accepted: true, facts: { macroTaskId: "macro-55555555-5555-4555-8555-555555555555", rows: 2 },
     });
     expect(outcomes.find(outcome => outcome.path === "normal/timeline-macro-c.json")).toMatchObject({
-      accepted: true, facts: { macroTaskId: "macro-33333333-3333-4333-8333-333333333333", rows: 7 },
+      accepted: true, facts: { macroTaskId: "macro-33333333-3333-4333-8333-333333333333", rows: 8 },
     });
 
     // A preview snapshot must carry the current Router and profile settings.
@@ -291,10 +356,12 @@ describe("synthetic preview fixtures through the real console parsers", () => {
     expect(turns.some(turn => turn.tokenUsage.includes("含缓存"))).toBe(true);
     expect(turns.some(turn => turn.tokenUsage.includes("未知"))).toBe(true);
 
-    // Host conclusion, partial output, cumulative patch and Host paths.
-    const concluded = workflows.find(workflow => workflow.facts.hostConclusion !== null)!;
-    const conclusion = concluded.facts.hostConclusion as { executionStatus?: string; statusLabel: string };
-    expect(["失败", "已取消"]).toContain(conclusion.statusLabel);
+    // Terminal cancellation, interruption, partial output, cumulative patch and Host paths.
+    const cancelled = workflows.find(workflow => workflow.facts.cancellation !== null)!;
+    const cancellation = cancelled.facts.cancellation as { executionStatus?: string; statusLabel: string };
+    expect(["失败", "已打断", "待验收"]).toContain(cancellation.statusLabel);
+    const interrupted = workflows.find(workflow => workflow.facts.interruption !== null)!;
+    expect(interrupted.facts.interruption).toMatchObject({ eventId: expect.any(Number) });
 
     const artifacts = workflows.flatMap(workflow => (workflow.facts.artifacts as {
       state: { partial: boolean; verified: boolean; final: boolean }; cumulativePatch: { complete: boolean } | null;

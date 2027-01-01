@@ -214,7 +214,7 @@ class SnapshotQueryTests(unittest.TestCase):
         routing_tools = {tool["name"]: tool["description"] for tool in routing.tools()}
         self.assertIn("Passing taskType requires domainNodeId.", routing_tools["query_compare"])
         self.assertIn("only when taskTruncated is true", routing_tools["query_task"])
-        self.assertIn("offset to the preview's length in Unicode code points", routing_tools["query_task"])
+        self.assertIn("taskNextOffset as the initial offset", routing_tools["query_task"])
         self.assertIn("taskCharacters is the full text length", routing_tools["query_task"])
         for tool in routing.tools() + maintenance.tools():
             if "cursor" in tool["inputSchema"]["properties"]:

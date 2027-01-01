@@ -28,6 +28,8 @@
 
 **Host 怎样得知（2026-10-25 补充，开发者定）。** Host 得知黑板上的事只经 `await` 一条路。各 harness 的 Host 等待方式只负责让 `await` 挂着、返回时把 Host 叫醒，并把返回原样交给 Host，不按返回的种类分别处理。某个 harness 叫不醒已经结束回合的 Host 时，黑板可以为它加一个只说“某个微任务有新消息”的门铃，不带内容。2026-11-21（开发者定）：暂不实施 Host 门铃。Claude Code 与 Antigravity 已原生支持后台命令结束时唤醒空闲会话，Codex 亦有 `wake_on_agent_messages` 处于开发中；不为单一 harness 尚未补齐的后台等待机制在黑板引入额外推送通道与契约复杂度，Codex 当 Host 时沿用 `docs/reference/host-codex.md` 既有等待方式。若日后出现通用需求再重新评估。
 
+**2026-12-24 的修订（开发者定，随 `0.87.0` 实施）：退役 `expected-duration` 执行提醒与 `overdue` 告警，仅保留原生静默（`native-silence`）承担停滞检测。** `expectedSeconds` 仍为提交微任务时的必填字段，但仅作 Host 对任务体量的判断、Router 负载与排队等待估算（`load.wait`）及控制台只读中性展示，不再产生 `expected-duration` 提醒、不再提前打断 Host `await` 或唤醒等待中的 Lead，也不再在执行状态与时间线上展示“已超过预期”（`overdue` / 橙色超时刻度）。停滞提醒统一由第 3 条的原生静默（`native-silence`，默认 15 分钟）承担；历史背景中的 229 分钟失联发生在原生静默引入之前，按 0.x 不替未发生过的活锁情形预先设防的原则不再维护第二套墙钟闹钟。SQL 升级步骤 `50 → 51` 重建 `attempt_reminders`，清除已退役的 `expected-duration` 行并删去 `kind`、`expected_multiple`、`task_id` 与 `delivered_at` 列（保留 `sqlite_sequence` 高水位、未退场的 `native-silence` 记录及历史 `events` 表原文）。第 4–7 条（有序收尾、不设硬时限、Router 响应预算、`await` 命令名与终止原因）不变。
+
 ## 考虑过的方案
 
 - **维持硬时限。** 实现最简单，但持续丢失半成品和报告，Host 也难以判断 Worker 停在了哪里。
