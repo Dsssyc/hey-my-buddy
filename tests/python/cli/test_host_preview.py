@@ -115,6 +115,7 @@ class PreviewFixtureTest(unittest.TestCase):
                 cwd=str(CONSOLE),
                 env=child_environment({
                     "HMB_PREVIEW_FIXTURES": str(emitted),
+                    "HMB_PREVIEW_PYTHON": sys.executable,
                     "HMB_PREVIEW_REPORT": str(report_path),
                     "CI": "1",
                     "NO_COLOR": "1",

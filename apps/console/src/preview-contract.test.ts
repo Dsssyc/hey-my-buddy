@@ -93,8 +93,11 @@ const manifest = JSON.parse(readFileSync(join(fixtureDir, "manifest.json"), "utf
 
 it("reads and changes login autostart against the live synthetic preview", async () => {
   const preview = spawn(previewCommand[0], [...previewCommand.slice(1), previewScript, "--assets", fixtureDir], {
-    cwd: repositoryRoot, env: previewEnvironment(), stdio: ["ignore", "pipe", "inherit"],
+    cwd: repositoryRoot, env: previewEnvironment(), stdio: ["ignore", "pipe", "pipe"],
   });
+  let stderr = "";
+  preview.stderr.setEncoding("utf8");
+  preview.stderr.on("data", chunk => { stderr += chunk; });
   const closed = new Promise<void>(resolve => preview.once("close", () => resolve()));
   const lines = createInterface({ input: preview.stdout });
   const signal = AbortSignal.timeout(10_000);
@@ -104,7 +107,7 @@ it("reads and changes login autostart against the live synthetic preview", async
       base = /^base URL:\s+(http:\/\/127\.0\.0\.1:\d+\/)$/.exec(line)?.[1];
       if (base) break;
     }
-    if (!base) throw new Error("Synthetic preview exited before announcing its URL");
+    if (!base) throw new Error(`Synthetic preview exited before announcing its URL${stderr ? `: ${stderr}` : ""}`);
     const api = createApi(base, (input, init) => fetch(input, { ...init, signal }));
     const { csrfToken } = await api.snapshot();
     await expect(api.autostart()).resolves.toEqual(autostartOff);
@@ -116,7 +119,18 @@ it("reads and changes login autostart against the live synthetic preview", async
     }
   } finally {
     lines.close();
-    preview.kill("SIGTERM");
+    preview.stdout.destroy();
+    preview.stderr.destroy();
+    if (preview.exitCode === null && preview.signalCode === null) {
+      if (process.platform === "win32" && preview.pid) {
+        const killed = spawnSync("taskkill", ["/pid", String(preview.pid), "/t", "/f"], { stdio: "ignore", timeout: 5_000 });
+        if ((killed.error || killed.status !== 0) && preview.exitCode === null && preview.signalCode === null) {
+          preview.kill();
+        }
+      } else {
+        preview.kill("SIGTERM");
+      }
+    }
     await closed;
   }
 }, 15_000);
